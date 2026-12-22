@@ -50,6 +50,8 @@ pub enum DualSenseCommand {
     TriggerHaptic { left: u8, right: u8, duration_ms: u64 },
     SetAdaptiveTriggers(bool),
     SetEnabled(bool),
+    /// Suppresses high-frequency UI HID IPC wakeups while playing a game (keeps PS long-press overlay working!)
+    SetInGameLowPower(bool),
 }
 
 pub struct DualSenseManager {
@@ -316,6 +318,7 @@ fn run_controller_loop(
     cmd_rx: Receiver<DualSenseCommand>,
 ) {
     let mut enabled = true;
+    let mut in_game_low_power = false;
     let mut lightbar_rgb: (u8, u8, u8) = (0, 112, 209);
     let mut adaptive_triggers = true;
     let mut active_rumble: Option<((u8, u8), Instant)> = None;
@@ -331,6 +334,7 @@ fn run_controller_loop(
                 DualSenseCommand::SetLightbar(r, g, b) => lightbar_rgb = (r, g, b),
                 DualSenseCommand::SetAdaptiveTriggers(v) => adaptive_triggers = v,
                 DualSenseCommand::SetEnabled(v) => enabled = v,
+                DualSenseCommand::SetInGameLowPower(v) => in_game_low_power = v,
                 DualSenseCommand::TriggerHaptic { .. } => {}
             }
         }
@@ -405,6 +409,9 @@ fn run_controller_loop(
                     DualSenseCommand::SetEnabled(v) => {
                         enabled = v;
                     }
+                    DualSenseCommand::SetInGameLowPower(v) => {
+                        in_game_low_power = v;
+                    }
                 }
             }
 
@@ -425,6 +432,7 @@ fn run_controller_loop(
                 let started = ps_pressed_since.get_or_insert_with(Instant::now);
                 if !ps_long_fired && started.elapsed() >= Duration::from_millis(500) {
                     ps_long_fired = true;
+                    in_game_low_power = false;
                     active_rumble = Some(((95, 95), Instant::now() + Duration::from_millis(95)));
                     needs_output_refresh = true;
                     if let Some(win) = app.get_webview_window("main") {
@@ -501,10 +509,12 @@ fn run_controller_loop(
                             buf[10 + offset],
                             false,
                         );
-                        emit_button_diffs(&app, prev_buttons, curr);
+                        if !in_game_low_power {
+                            emit_button_diffs(&app, prev_buttons, curr);
+                        }
                         prev_buttons = curr;
 
-                        if last_stick_emit.elapsed() >= Duration::from_millis(22) {
+                        if !in_game_low_power && last_stick_emit.elapsed() >= Duration::from_millis(22) {
                             let lx = norm(buf[1 + offset]);
                             let ly = norm(buf[2 + offset]);
                             let rx = norm(buf[3 + offset]);
@@ -520,7 +530,7 @@ fn run_controller_loop(
                             }
                         }
 
-                        if n >= 38 + offset {
+                        if !in_game_low_power && n >= 38 + offset {
                             let tp_active = (buf[33 + offset] & 0x80) == 0;
                             if tp_active {
                                 let x = (buf[34 + offset] as u16)
@@ -597,10 +607,12 @@ fn run_controller_loop(
                             buf[7 + offset],
                             true,
                         );
-                        emit_button_diffs(&app, prev_buttons, curr);
+                        if !in_game_low_power {
+                            emit_button_diffs(&app, prev_buttons, curr);
+                        }
                         prev_buttons = curr;
 
-                        if last_stick_emit.elapsed() >= Duration::from_millis(22) {
+                        if !in_game_low_power && last_stick_emit.elapsed() >= Duration::from_millis(22) {
                             let lx = norm(buf[1 + offset]);
                             let ly = norm(buf[2 + offset]);
                             let rx = norm(buf[3 + offset]);
@@ -617,7 +629,7 @@ fn run_controller_loop(
                         }
 
                         // DS4 Touchpad point 0 at byte 35 (USB) / 37 (BT)
-                        if n >= 40 + offset {
+                        if !in_game_low_power && n >= 40 + offset {
                             let tp_active = (buf[35 + offset] & 0x80) == 0;
                             if tp_active {
                                 let x = (buf[36 + offset] as u16)
@@ -689,7 +701,7 @@ fn run_controller_loop(
                 Err(_) => break,
             }
 
-            thread::sleep(Duration::from_millis(8));
+            thread::sleep(Duration::from_millis(if in_game_low_power { 22 } else { 8 }));
         }
 
         if let Ok(mut st) = status_arc.lock() {

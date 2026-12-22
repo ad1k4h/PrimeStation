@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { AnimatePresence } from "framer-motion";
+import { AnimatePresence, MotionConfig } from "framer-motion";
 import { AddGameModal } from "./components/AddGameModal";
 import { AmbientBackdrop } from "./components/AmbientBackdrop";
 import { BootSplash } from "./components/BootSplash";
@@ -49,7 +49,14 @@ export function App() {
     setBootComplete(true);
   }, [setBootComplete]);
 
-  // Apply live Appearance settings (glass blur, focus pulse, card sheen, accent) globally to CSS root
+  const perf = settings.performance;
+  const inGameLowPower = Boolean(runningGame) && !controlCenterOpen && (perf?.gameModeEnabled ?? true);
+  const disableAnimations =
+    (inGameLowPower && (perf?.pauseAnimationsInGame ?? true)) || Boolean(perf?.ecoModeAlways);
+  const disableBlur =
+    (inGameLowPower && (perf?.disableBlurInGame ?? true)) || Boolean(perf?.ecoModeAlways);
+
+  // Apply live Appearance & Game Performance Mode settings globally to CSS root
   useEffect(() => {
     const ap = settings.appearance;
     if (!ap) return;
@@ -61,7 +68,19 @@ export function App() {
     );
     root.dataset.cardSheen = ap.enableCardSheen ? "on" : "off";
     root.dataset.focusPulse = ap.enableFocusPulse ? "on" : "off";
-  }, [settings.appearance]);
+    root.dataset.perfNoAnim = disableAnimations ? "on" : "off";
+    root.dataset.perfNoBlur = disableBlur ? "on" : "off";
+  }, [settings.appearance, disableAnimations, disableBlur]);
+
+  // Synchronize controller engine & Rust DualSense/process priority throttling while a game is running
+  useEffect(() => {
+    controllerBus.setInGameLowPower(
+      inGameLowPower && (perf?.reduceControllerPollingInGame ?? true),
+    );
+    if (isTauriRuntime() && runningGame) {
+      void api.setInGameOverlayActive(controlCenterOpen);
+    }
+  }, [inGameLowPower, controlCenterOpen, runningGame, perf]);
 
   // Boot PrimeStation store & backend sync
   useEffect(() => {
@@ -196,14 +215,29 @@ export function App() {
       usePrimeStore.getState().setUpdateProgress(pct);
     }).then((u) => unlisteners.push(u));
 
-    // Periodic background PrimeTorrent telemetry & completion poller (runs even in-game so overlay notifications fire!)
+    // Periodic background PrimeTorrent telemetry & completion poller (respects Game Performance Mode!)
+    let txTick = 0;
     const txTimer = window.setInterval(() => {
-      void usePrimeStore.getState().pollTransmission();
+      txTick += 1;
+      const st = usePrimeStore.getState();
+      const pf = st.settings.performance;
+      if (st.runningGame && !st.controlCenterOpen && pf?.gameModeEnabled) {
+        if (pf.pauseTorrentsInGame) return;
+        if (pf.reduceTorrentPollingInGame && txTick % 6 !== 0) return;
+      }
+      void st.pollTransmission();
     }, 4000);
 
-    // Live hardware CPU/GPU temperature & RAM telemetry poller (2.5s)
+    // Live hardware CPU/GPU temperature & RAM telemetry poller (2.5s; suspended automatically in-game!)
     const telTimer = window.setInterval(() => {
       const st = usePrimeStore.getState();
+      const pf = st.settings.performance;
+      const suspendInGame =
+        Boolean(st.runningGame) &&
+        !st.controlCenterOpen &&
+        (pf?.gameModeEnabled ?? true) &&
+        (pf?.suspendDashboardInGame ?? true);
+      if (suspendInGame) return;
       const w = st.settings.widgets;
       const needsTelemetry =
         w.showPerformance ||
@@ -212,15 +246,21 @@ export function App() {
         w.topBarRam ||
         st.activeScreen === "settings" ||
         st.controlCenterOpen;
-      if (!st.runningGame && needsTelemetry) {
+      if (needsTelemetry) {
         void st.pollTelemetry();
       }
     }, 2500);
 
-    // Live network status poller (8s)
+    // Live network status poller (8s; suspended automatically in-game!)
     const netTimer = window.setInterval(() => {
       const st = usePrimeStore.getState();
-      if (!st.runningGame) {
+      const pf = st.settings.performance;
+      const suspendInGame =
+        Boolean(st.runningGame) &&
+        !st.controlCenterOpen &&
+        (pf?.gameModeEnabled ?? true) &&
+        (pf?.suspendDashboardInGame ?? true);
+      if (!suspendInGame) {
         void st.pollNetwork();
       }
     }, 8000);
@@ -276,14 +316,16 @@ export function App() {
   );
 
   return (
-    <div className="relative w-screen h-screen overflow-hidden bg-[#05070e] text-white">
-      {/* Living PS5 Hero Art + Bokeh Ambient Canvas */}
-      <AmbientBackdrop
-        heroUrl={activeScreen === "home" ? bgHero : null}
-        accentColor={bgAccent}
-        dimmed={activeScreen !== "home" || controlCenterOpen}
-        paused={Boolean(runningGame) || activeScreen === "browser"}
-      />
+    <MotionConfig reducedMotion={disableAnimations ? "always" : "user"}>
+      <div className="relative w-screen h-screen overflow-hidden bg-[#05070e] text-white">
+        {/* Living Hero Art + Bokeh Ambient Canvas (completely halted during Game Performance Mode / Eco Mode!) */}
+        <AmbientBackdrop
+          heroUrl={activeScreen === "home" ? bgHero : null}
+          accentColor={bgAccent}
+          dimmed={activeScreen !== "home" || controlCenterOpen}
+          paused={disableAnimations || Boolean(runningGame) || activeScreen === "browser"}
+          ultraLight={disableAnimations}
+        />
 
       {/* Cold Boot Splash Sequence (startup controlled by store init; also supports Settings 4K preview) */}
       <AnimatePresence>
@@ -313,7 +355,8 @@ export function App() {
       <FileBrowserModal />
       <VirtualKeyboard />
       <ToastContainer />
-    </div>
+      </div>
+    </MotionConfig>
   );
 }
 

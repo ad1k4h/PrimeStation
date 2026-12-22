@@ -27,6 +27,7 @@ pub struct TransmissionManager {
     queue_order: Arc<Mutex<Vec<String>>>,
     rpc_session_id: Arc<Mutex<String>>,
     completed_hashes: Arc<Mutex<HashSet<String>>>,
+    paused_for_game_ids: Arc<Mutex<Vec<usize>>>,
     client: Client,
     alt_speed_flag: Arc<Mutex<bool>>,
 }
@@ -55,6 +56,7 @@ impl TransmissionManager {
             queue_order: Arc::new(Mutex::new(initial_order)),
             rpc_session_id: Arc::new(Mutex::new(String::new())),
             completed_hashes: Arc::new(Mutex::new(HashSet::new())),
+            paused_for_game_ids: Arc::new(Mutex::new(Vec::new())),
             client,
             alt_speed_flag: Arc::new(Mutex::new(false)),
         }
@@ -191,6 +193,74 @@ impl TransmissionManager {
             let _ = self.ensure_builtin_session(settings).await?;
         }
         Ok(())
+    }
+
+    pub async fn pause_active_for_game(&self, settings: &TransmissionSettings) {
+        if settings.engine_mode == "external_rpc" {
+            let _ = self
+                .rpc_call(settings, "torrent-stop", serde_json::json!({}))
+                .await;
+            return;
+        }
+        let guard = self.session.lock().await;
+        let Some(sess) = guard.as_ref() else {
+            return;
+        };
+        let active: Vec<(usize, _)> = sess.with_torrents(|iter| {
+            iter.filter_map(|(id, h)| {
+                let st = h.stats();
+                if matches!(
+                    st.state,
+                    TorrentStatsState::Live | TorrentStatsState::Initializing { paused: false }
+                ) {
+                    Some((id, h.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect()
+        });
+        let mut paused_ids = Vec::new();
+        for (id, h) in active {
+            if sess.pause(&h).await.is_ok() {
+                paused_ids.push(id);
+            }
+        }
+        if !paused_ids.is_empty() {
+            if let Ok(mut lock) = self.paused_for_game_ids.lock() {
+                for id in paused_ids {
+                    if !lock.contains(&id) {
+                        lock.push(id);
+                    }
+                }
+            }
+        }
+    }
+
+    pub async fn resume_paused_for_game(&self, settings: &TransmissionSettings) {
+        let ids: Vec<usize> = self
+            .paused_for_game_ids
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default();
+        if settings.engine_mode == "external_rpc" {
+            let _ = self
+                .rpc_call(settings, "torrent-start", serde_json::json!({}))
+                .await;
+            return;
+        }
+        if ids.is_empty() {
+            return;
+        }
+        let guard = self.session.lock().await;
+        let Some(sess) = guard.as_ref() else {
+            return;
+        };
+        for id in ids {
+            if let Some(handle) = sess.get(TorrentIdOrHash::Id(id)) {
+                let _ = sess.unpause(&handle).await;
+            }
+        }
     }
 
     pub fn shutdown_daemon(&self) {

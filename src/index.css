@@ -139,3 +139,20 @@ input[type="range"].ps5-ctrl-focus {
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+/* Game Performance Mode / Eco Mode: zero CSS animation & GPU blur overhead while gaming */
+:root[data-perf-no-anim="on"] *,
+:root[data-perf-no-anim="on"] *::before,
+:root[data-perf-no-anim="on"] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+}
+
+:root[data-perf-no-blur="on"] .ps5-glass,
+:root[data-perf-no-blur="on"] .ps5-glass-light,
+:root[data-perf-no-blur="on"] [class*="backdrop-blur"] {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: rgba(10, 14, 24, 0.94) !important;
+}

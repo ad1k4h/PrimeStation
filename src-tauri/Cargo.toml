@@ -1,7 +1,7 @@
 [package]
 name = "primestation"
 version = "1.0.0"
-description = "PrimeStation — Native PlayStation 5 Console Experience for Windows PC"
+description = "PrimeStation — Native Living-Room Gaming Console Experience for Windows PC"
 authors = ["Adam \"ad1k4h\" Kecskes"]
 license = "MIT"
 repository = "https://github.com/ad1k4h/PrimeStation"

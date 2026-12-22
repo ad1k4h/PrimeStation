@@ -124,6 +124,20 @@ export interface AppearanceSettings {
   enableFocusPulse: boolean;
 }
 
+export interface PerformanceSettings {
+  gameModeEnabled: boolean;
+  pauseAnimationsInGame: boolean;
+  disableBlurInGame: boolean;
+  suspendDashboardInGame: boolean;
+  minimizeOnGameLaunch: boolean;
+  lowerProcessPriorityInGame: boolean;
+  suspendAudioInGame: boolean;
+  reduceControllerPollingInGame: boolean;
+  pauseTorrentsInGame: boolean;
+  reduceTorrentPollingInGame: boolean;
+  ecoModeAlways: boolean;
+}
+
 export interface CustomNewsFeed {
   id: string;
   name: string;
@@ -169,6 +183,7 @@ export interface AppSettings {
   transmission: TransmissionSettings;
   widgets: WidgetSettings;
   appearance: AppearanceSettings;
+  performance: PerformanceSettings;
   demoMode: boolean;
 }
 

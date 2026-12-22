@@ -100,6 +100,19 @@ const DEFAULT_SETTINGS: AppSettings = {
     enableCardSheen: false,
     enableFocusPulse: false,
   },
+  performance: {
+    gameModeEnabled: true,
+    pauseAnimationsInGame: true,
+    disableBlurInGame: true,
+    suspendDashboardInGame: true,
+    minimizeOnGameLaunch: true,
+    lowerProcessPriorityInGame: true,
+    suspendAudioInGame: true,
+    reduceControllerPollingInGame: true,
+    pauseTorrentsInGame: false,
+    reduceTorrentPollingInGame: true,
+    ecoModeAlways: false,
+  },
   demoMode: false,
 };
 
@@ -169,6 +182,7 @@ interface PrimeStore {
   browserCurrentUrl: string;
   controlCenterOpen: boolean;
   controlCenterSummonedInGame: boolean;
+  controlCenterInitialPanel: "power" | null;
   donateModalOpen: boolean;
   addGameModalOpen: boolean;
   addGameInitialExe: string | null;
@@ -198,6 +212,8 @@ interface PrimeStore {
   closeTorrentImportModal: () => void;
   confirmTorrentImport: (downloadDir: string) => Promise<void>;
   setControlCenterOpen: (open: boolean) => void;
+  openPowerMenu: () => void;
+  clearControlCenterInitialPanel: () => void;
   openInGameOverlay: () => void;
   setDonateModalOpen: (open: boolean) => void;
   openAddGameModal: (initialExe?: string | null) => void;
@@ -286,6 +302,7 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   browserCurrentUrl: "",
   controlCenterOpen: false,
   controlCenterSummonedInGame: false,
+  controlCenterInitialPanel: null,
   donateModalOpen: false,
   addGameModalOpen: false,
   addGameInitialExe: null,
@@ -356,6 +373,7 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
         },
         widgets: { ...DEFAULT_SETTINGS.widgets, ...(rawSettings.widgets ?? {}) },
         appearance: { ...DEFAULT_SETTINGS.appearance, ...(rawSettings.appearance ?? {}) },
+        performance: { ...DEFAULT_SETTINGS.performance, ...(rawSettings.performance ?? {}) },
       };
 
       ps5Audio.configure(
@@ -527,8 +545,24 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     if (get().activeScreen === "browser" && isTauriRuntime()) {
       void api.browserSetVisible(!open);
     }
-    set({ controlCenterOpen: open, ...(open ? {} : { controlCenterSummonedInGame: false }) });
+    set({
+      controlCenterOpen: open,
+      ...(open ? {} : { controlCenterSummonedInGame: false, controlCenterInitialPanel: null }),
+    });
   },
+
+  openPowerMenu: () => {
+    ps5Audio.playControlCenter(true);
+    if (get().activeScreen === "browser" && isTauriRuntime()) {
+      void api.browserSetVisible(false);
+    }
+    set({
+      controlCenterOpen: true,
+      controlCenterInitialPanel: "power",
+    });
+  },
+
+  clearControlCenterInitialPanel: () => set({ controlCenterInitialPanel: null }),
 
   openInGameOverlay: () => {
     ps5Audio.playControlCenter(true);
@@ -610,7 +644,9 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   setGames: (games) => set({ games }),
   setController: (controller) => set({ controller }),
   setRunningGame: (runningGame) => {
-    ps5Audio.setAmbientSuspended(Boolean(runningGame) || get().activeScreen === "browser");
+    const perf = get().settings.performance;
+    const muteForGame = Boolean(runningGame) && (!perf.gameModeEnabled || perf.suspendAudioInGame);
+    ps5Audio.setAmbientSuspended(muteForGame || get().activeScreen === "browser");
     set({ runningGame });
   },
   setUpdateProgress: (updateProgress) => set({ updateProgress }),
@@ -637,6 +673,10 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
       appearance: {
         ...get().settings.appearance,
         ...(patch.appearance ?? {}),
+      },
+      performance: {
+        ...get().settings.performance,
+        ...(patch.performance ?? {}),
       },
     };
     ps5Audio.configure(

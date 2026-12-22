@@ -27,6 +27,7 @@ pub fn launch_game(
     app: &AppHandle,
     game: &Game,
     running_arc: Arc<Mutex<Option<RunningGameInfo>>>,
+    minimize_window: bool,
     on_exit_update: Box<dyn FnOnce(String, u64) + Send>,
 ) -> Result<RunningGameInfo, String> {
     let started_at = Utc::now().to_rfc3339();
@@ -59,10 +60,12 @@ pub fn launch_game(
 
             let _ = app.emit("game-started", info.clone());
 
-            // Drop Always-on-Top and minimize PrimeStation while the game runs so the game stays strictly on top!
+            // Drop Always-on-Top and optionally minimize PrimeStation while the game runs so the game stays strictly on top with zero GPU compositing overhead!
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.set_always_on_top(false);
-                let _ = win.minimize();
+                if minimize_window {
+                    let _ = win.minimize();
+                }
             }
 
             let app_clone = app.clone();
@@ -111,10 +114,12 @@ pub fn launch_game(
         }
         let _ = app.emit("game-started", info.clone());
 
-        // Drop Always-on-Top and minimize so the launched Steam/Epic/GOG game stays strictly on top
+        // Drop Always-on-Top and optionally minimize so the launched Steam/Epic/GOG game stays strictly on top
         if let Some(win) = app.get_webview_window("main") {
             let _ = win.set_always_on_top(false);
-            let _ = win.minimize();
+            if minimize_window {
+                let _ = win.minimize();
+            }
         }
 
         // For URI launches, track briefly and let user switch back via long-press PS overlay

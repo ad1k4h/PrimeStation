@@ -8,6 +8,7 @@ interface AmbientBackdropProps {
   accentColor: string;
   dimmed?: boolean;
   paused?: boolean;
+  ultraLight?: boolean;
 }
 
 export interface WallpaperPresetDef {
@@ -106,6 +107,7 @@ export const AmbientBackdrop: React.FC<AmbientBackdropProps> = ({
   accentColor,
   dimmed = false,
   paused = false,
+  ultraLight = false,
 }) => {
   const appearance = usePrimeStore((s) => s.settings.appearance);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -137,7 +139,7 @@ export const AmbientBackdrop: React.FC<AmbientBackdropProps> = ({
   // Dynamic Animated Canvas Engine (Silk Waves / Aurora / Stardust / Grid Pulse / Off)
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas || paused || animStyle === "none") {
+    if (!canvas || paused || ultraLight || animStyle === "none") {
       if (canvas) {
         const ctx = canvas.getContext("2d");
         ctx?.clearRect(0, 0, canvas.width, canvas.height);
@@ -285,9 +287,14 @@ export const AmbientBackdrop: React.FC<AmbientBackdropProps> = ({
       cancelAnimationFrame(rafId);
       window.removeEventListener("resize", onResize);
     };
-  }, [paused, heroUrl, animStyle, speedMult, particleCount, preset]);
+  }, [paused, ultraLight, heroUrl, animStyle, speedMult, particleCount, preset]);
 
   const effectiveAccent = heroUrl ? accentColor : appearance?.accentColor || accentColor;
+
+  // Ultra-low-overhead static backdrop while a game runs or Eco Mode is active (zero canvas/GPU shader work)
+  if (ultraLight) {
+    return <div className="fixed inset-0 z-0 overflow-hidden pointer-events-none bg-[#05070e]" />;
+  }
 
   return (
     <div className="fixed inset-0 z-0 overflow-hidden pointer-events-none bg-[#05070e]">

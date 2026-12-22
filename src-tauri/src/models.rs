@@ -239,6 +239,51 @@ impl Default for AppearanceSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PerformanceSettings {
+    /// Master switch: minimize PrimeStation CPU/GPU/RAM/IO load automatically while a game is running
+    pub game_mode_enabled: bool,
+    /// Freeze background canvas, Framer Motion springs, CSS animations & trailers while in-game
+    pub pause_animations_in_game: bool,
+    /// Disable GPU-heavy backdrop-filter glass blur shaders while in-game
+    pub disable_blur_in_game: bool,
+    /// Suspend heavy Dashboard rendering, hardware telemetry & network polling while in-game
+    pub suspend_dashboard_in_game: bool,
+    /// Minimize PrimeStation window on game launch so DWM skips compositing behind the game
+    pub minimize_on_game_launch: bool,
+    /// Lower PrimeStation OS process priority & trim working set RAM on Windows while playing
+    pub lower_process_priority_in_game: bool,
+    /// Suspend ambient console audio DSP while playing
+    pub suspend_audio_in_game: bool,
+    /// Suppress gameplay HID stick/button/touch IPC wakeups while in-game (keeps PS long-press overlay active!)
+    pub reduce_controller_polling_in_game: bool,
+    /// Automatically pause active PrimeTorrent downloads/uploads while playing & resume on game exit
+    pub pause_torrents_in_game: bool,
+    /// Slow background PrimeTorrent status polling from 4s to 25s while playing
+    pub reduce_torrent_polling_in_game: bool,
+    /// Optional Eco Mode: keep animations & heavy blur disabled even on the Dashboard (for low-end PCs)
+    pub eco_mode_always: bool,
+}
+
+impl Default for PerformanceSettings {
+    fn default() -> Self {
+        Self {
+            game_mode_enabled: true,
+            pause_animations_in_game: true,
+            disable_blur_in_game: true,
+            suspend_dashboard_in_game: true,
+            minimize_on_game_launch: true,
+            lower_process_priority_in_game: true,
+            suspend_audio_in_game: true,
+            reduce_controller_polling_in_game: true,
+            pause_torrents_in_game: false,
+            reduce_torrent_polling_in_game: true,
+            eco_mode_always: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomNewsFeed {
     pub id: String,
@@ -283,6 +328,7 @@ pub struct AppSettings {
     pub transmission: TransmissionSettings,
     pub widgets: WidgetSettings,
     pub appearance: AppearanceSettings,
+    pub performance: PerformanceSettings,
     pub demo_mode: bool,
 }
 
@@ -332,6 +378,7 @@ impl Default for AppSettings {
             transmission: TransmissionSettings::default(),
             widgets: WidgetSettings::default(),
             appearance: AppearanceSettings::default(),
+            performance: PerformanceSettings::default(),
             demo_mode: false,
         }
     }

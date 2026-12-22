@@ -5,6 +5,7 @@ import {
   Flame,
   MemoryStick,
   Network,
+  Power,
   Search,
   Settings,
   Wifi,
@@ -75,6 +76,7 @@ export const TopBar: React.FC<TopBarProps> = ({ topBarRef }) => {
   const setActiveScreen = usePrimeStore((s) => s.setActiveScreen);
   const openSettingsCategory = usePrimeStore((s) => s.openSettingsCategory);
   const setControlCenterOpen = usePrimeStore((s) => s.setControlCenterOpen);
+  const openPowerMenu = usePrimeStore((s) => s.openPowerMenu);
   const setSelectedRibbonIndex = usePrimeStore((s) => s.setSelectedRibbonIndex);
   const controller = usePrimeStore((s) => s.controller);
   const transmission = usePrimeStore((s) => s.transmission);
@@ -318,10 +320,20 @@ export const TopBar: React.FC<TopBarProps> = ({ topBarRef }) => {
           )}
         </button>
 
-        {/* Crisp PS5 Clock */}
+        {/* Crisp Clock */}
         <span className="text-[19px] font-light tracking-wide text-white/95 tabular-nums min-w-[72px] text-right">
           {clock}
         </span>
+
+        {/* Mouse & Controller Accessible Power / Exit Menu Button */}
+        <button
+          onClick={() => openPowerMenu()}
+          aria-label={t.controlCenter.powerTitle}
+          title={`${t.controlCenter.powerTitle} (${t.controlCenter.exitApp})`}
+          className="w-10 h-10 rounded-full bg-white/8 text-white/85 hover:bg-rose-500 hover:text-white border border-white/12 hover:border-rose-400/60 flex items-center justify-center transition-all cursor-pointer ml-1"
+        >
+          <Power className="w-[18px] h-[18px]" />
+        </button>
       </div>
     </header>
   );

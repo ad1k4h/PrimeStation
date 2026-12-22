@@ -239,7 +239,7 @@ export const en = {
     quickBookmarks: "Quick Browser & Bookmarks",
     recentNotifications: "Recent Notifications",
     holdPsHint: "Hold PS Button anytime (even in-game) to summon this overlay",
-    exitApp: "Exit PrimeStation",
+    exitApp: "Close PrimeStation",
     minimizeDesktop: "Minimize to Desktop",
     sleepPc: "Standby / Sleep",
     hibernatePc: "Hibernate PC",
@@ -338,6 +338,7 @@ export const en = {
     categories: {
       general: "General & Language",
       appearance: "Themes, Wallpapers & Animations",
+      performance: "Performance & Game Mode",
       widgets: "Dashboard & Top-Bar Widgets",
       news: "Gaming & Esports News Portals",
       display: "Display & Console",
@@ -498,6 +499,52 @@ export const en = {
     done: "Done",
     paste: "Paste",
     clear: "Clear",
+  },
+
+  performance: {
+    title: "Game Performance Mode & Resource Control",
+    subtitle:
+      "Automatically halt animations, GPU blur, telemetry, and background tasks while a game is running so your games get maximum FPS with zero micro-stutters.",
+    activeBannerTitle: "Game Performance Mode Active",
+    activeBannerDesc:
+      "Dashboard widgets, canvas animations, GPU blur, and background polling are paused to maximize FPS while your game runs.",
+    presetsLabel: "Quick Presets",
+    presetMaxFps: "Max FPS (Zero Overhead)",
+    presetBalanced: "Balanced (Default)",
+    presetEco: "Eco / Low-End PC",
+    gameModeEnabled: "Enable Automatic Game Performance Mode",
+    gameModeEnabledDesc:
+      "Master switch: automatically engage all selected optimizations the moment any game launches, and restore everything cleanly when you exit.",
+    pauseAnimations: "Disable UI Animations, Canvas & Trailers In-Game",
+    pauseAnimationsDesc:
+      "Stops the background animated canvas, Framer Motion springs, CSS animations, and pauses any playing game trailers while gaming.",
+    disableBlur: "Disable GPU Glass Blur (backdrop-filter) In-Game",
+    disableBlurDesc:
+      "Turns off GPU-heavy frosted glass shaders behind the game to prevent DWM/GPU frame pacing stutters.",
+    suspendDashboard: "Suspend Dashboard, Hardware Telemetry & Network Polling",
+    suspendDashboardDesc:
+      "Pauses live Dashboard rendering, CPU/GPU/RAM sensor queries (nvidia-smi/WMI), and network scans while a game is running.",
+    minimizeOnLaunch: "Minimize PrimeStation Window on Game Launch",
+    minimizeOnLaunchDesc:
+      "Minimizes the console window when a game starts so Windows DWM skips compositing WebView2 behind your game, and restores it automatically on exit.",
+    lowerPriority: "Lower OS Process Priority & Trim RAM (Windows)",
+    lowerPriorityDesc:
+      "Drops PrimeStation to Below Normal CPU priority and trims unused working-set RAM while gaming, restoring Normal priority on exit.",
+    suspendAudio: "Suspend Ambient Menu Audio In-Game",
+    suspendAudioDesc:
+      "Halts the WebAudio ambient soundscape engine during gameplay to free audio DSP cycles.",
+    reduceController: "Reduce Controller Polling Overhead In-Game",
+    reduceControllerDesc:
+      "Suppresses high-frequency UI stick/button/touchpad wakeups while playing while keeping long-press PS Button overlay detection active.",
+    pauseTorrents: "Auto-Pause PrimeTorrent Downloads While Gaming",
+    pauseTorrentsDesc:
+      "Automatically pauses active downloads/uploads when launching a game (saving SSD I/O, CPU & ping) and resumes only those torrents when you exit.",
+    reduceTorrentPoll: "Reduce Background Torrent Polling In-Game (4s → 24s)",
+    reduceTorrentPollDesc:
+      "Checks PrimeTorrent status 6x less frequently during gameplay while still firing download-complete overlay notifications.",
+    ecoModeAlways: "Always-On Eco Mode (Dashboard & Menus)",
+    ecoModeAlwaysDesc:
+      "Keeps heavy canvas animations and GPU glass blur disabled everywhere in PrimeStation — ideal for laptops, handhelds, or older GPUs.",
   },
 
   fileBrowser: {

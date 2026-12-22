@@ -24,6 +24,7 @@ import {
   Palette,
   Play,
   Plus,
+  Power,
   RefreshCw,
   RotateCcw,
   Sparkles,
@@ -34,6 +35,7 @@ import {
   VolumeX,
   Wifi,
   WifiOff,
+  Zap,
 } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
@@ -57,6 +59,7 @@ import { ControllerBatteryBadge } from "./TopBar";
 type CatKey =
   | "general"
   | "appearance"
+  | "performance"
   | "widgets"
   | "news"
   | "display"
@@ -71,6 +74,7 @@ type CatKey =
 const CATEGORIES: Array<{ key: CatKey; icon: React.ComponentType<{ className?: string }> }> = [
   { key: "general", icon: Globe },
   { key: "appearance", icon: Palette },
+  { key: "performance", icon: Zap },
   { key: "widgets", icon: Activity },
   { key: "news", icon: Newspaper },
   { key: "display", icon: Monitor },
@@ -123,6 +127,7 @@ export const SettingsScreen: React.FC = () => {
   const updateSettings = usePrimeStore((s) => s.updateSettings);
   const setActiveScreen = usePrimeStore((s) => s.setActiveScreen);
   const setDonateModalOpen = usePrimeStore((s) => s.setDonateModalOpen);
+  const openPowerMenu = usePrimeStore((s) => s.openPowerMenu);
   const replayBootSplash = usePrimeStore((s) => s.replayBootSplash);
   const openVirtualKeyboard = usePrimeStore((s) => s.openVirtualKeyboard);
   const openFileBrowser = usePrimeStore((s) => s.openFileBrowser);
@@ -364,16 +369,26 @@ export const SettingsScreen: React.FC = () => {
           </h1>
         </div>
 
-        <button
-          onClick={() => {
-            ps5Audio.playSelect();
-            setDonateModalOpen(true);
-          }}
-          className="h-10 px-5 rounded-full bg-gradient-to-r from-[#0070ba] to-[#005ea6] hover:brightness-110 text-white text-xs font-semibold flex items-center gap-2 shadow-lg transition cursor-pointer"
-        >
-          <Heart className="w-3.5 h-3.5 text-rose-300 fill-rose-300" />
-          <span>{t.donate.buttonShort}</span>
-        </button>
+        <div className="flex items-center gap-2.5">
+          <button
+            onClick={() => {
+              ps5Audio.playSelect();
+              setDonateModalOpen(true);
+            }}
+            className="h-10 px-5 rounded-full bg-gradient-to-r from-[#0070ba] to-[#005ea6] hover:brightness-110 text-white text-xs font-semibold flex items-center gap-2 shadow-lg transition cursor-pointer"
+          >
+            <Heart className="w-3.5 h-3.5 text-rose-300 fill-rose-300" />
+            <span>{t.donate.buttonShort}</span>
+          </button>
+
+          <button
+            onClick={() => openPowerMenu()}
+            title={`${t.controlCenter.powerTitle} (${t.controlCenter.exitApp})`}
+            className="w-10 h-10 rounded-full bg-white/10 hover:bg-rose-500 text-white border border-white/15 hover:border-rose-400/60 flex items-center justify-center transition cursor-pointer"
+          >
+            <Power className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       {/* Authentic PS5 Two-Column Settings Layout */}
@@ -1087,6 +1102,269 @@ export const SettingsScreen: React.FC = () => {
                   </div>
                 </div>
               )}
+            </>
+          )}
+
+          {activeCat === "performance" && (
+            <>
+              <div className="p-5 rounded-2xl bg-gradient-to-br from-emerald-500/12 via-sky-500/8 to-transparent border border-emerald-400/25 space-y-4">
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <p className="text-base font-semibold text-white flex items-center gap-2">
+                      <Zap className="w-4 h-4 text-emerald-400" />
+                      <span>{t.performance.title}</span>
+                    </p>
+                    <p className="text-xs text-white/65 mt-1 leading-relaxed">
+                      {t.performance.subtitle}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Quick 1-click Performance Presets */}
+                <div className="space-y-2">
+                  <p className="text-[11px] uppercase tracking-wider text-white/50 font-semibold">
+                    {t.performance.presetsLabel}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        void updateSettings({
+                          performance: {
+                            gameModeEnabled: true,
+                            pauseAnimationsInGame: true,
+                            disableBlurInGame: true,
+                            suspendDashboardInGame: true,
+                            minimizeOnGameLaunch: true,
+                            lowerProcessPriorityInGame: true,
+                            suspendAudioInGame: true,
+                            reduceControllerPollingInGame: true,
+                            pauseTorrentsInGame: true,
+                            reduceTorrentPollingInGame: true,
+                            ecoModeAlways: false,
+                          },
+                        });
+                      }}
+                      className="px-4 py-2 rounded-full bg-emerald-500/25 hover:bg-emerald-500/40 border border-emerald-400/40 text-emerald-100 text-xs font-semibold cursor-pointer transition"
+                    >
+                      {t.performance.presetMaxFps}
+                    </button>
+                    <button
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        void updateSettings({
+                          performance: {
+                            gameModeEnabled: true,
+                            pauseAnimationsInGame: true,
+                            disableBlurInGame: true,
+                            suspendDashboardInGame: true,
+                            minimizeOnGameLaunch: true,
+                            lowerProcessPriorityInGame: true,
+                            suspendAudioInGame: true,
+                            reduceControllerPollingInGame: true,
+                            pauseTorrentsInGame: false,
+                            reduceTorrentPollingInGame: true,
+                            ecoModeAlways: false,
+                          },
+                        });
+                      }}
+                      className="px-4 py-2 rounded-full bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/35 text-sky-100 text-xs font-semibold cursor-pointer transition"
+                    >
+                      {t.performance.presetBalanced}
+                    </button>
+                    <button
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        void updateSettings({
+                          performance: {
+                            gameModeEnabled: true,
+                            pauseAnimationsInGame: true,
+                            disableBlurInGame: true,
+                            suspendDashboardInGame: true,
+                            minimizeOnGameLaunch: true,
+                            lowerProcessPriorityInGame: true,
+                            suspendAudioInGame: true,
+                            reduceControllerPollingInGame: true,
+                            pauseTorrentsInGame: true,
+                            reduceTorrentPollingInGame: true,
+                            ecoModeAlways: true,
+                          },
+                        });
+                      }}
+                      className="px-4 py-2 rounded-full bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/35 text-amber-100 text-xs font-semibold cursor-pointer transition"
+                    >
+                      {t.performance.presetEco}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Master Switch */}
+              <ToggleRow
+                title={t.performance.gameModeEnabled}
+                desc={t.performance.gameModeEnabledDesc}
+                checked={settings.performance.gameModeEnabled}
+                onToggle={() =>
+                  void updateSettings({
+                    performance: {
+                      ...settings.performance,
+                      gameModeEnabled: !settings.performance.gameModeEnabled,
+                    },
+                  })
+                }
+              />
+
+              {/* Granular In-Game Resource Controls */}
+              <div
+                className={`space-y-3 transition-opacity ${
+                  settings.performance.gameModeEnabled ? "opacity-100" : "opacity-50"
+                }`}
+              >
+                <ToggleRow
+                  title={t.performance.pauseAnimations}
+                  desc={t.performance.pauseAnimationsDesc}
+                  checked={settings.performance.pauseAnimationsInGame}
+                  onToggle={() =>
+                    void updateSettings({
+                      performance: {
+                        ...settings.performance,
+                        pauseAnimationsInGame: !settings.performance.pauseAnimationsInGame,
+                      },
+                    })
+                  }
+                />
+
+                <ToggleRow
+                  title={t.performance.disableBlur}
+                  desc={t.performance.disableBlurDesc}
+                  checked={settings.performance.disableBlurInGame}
+                  onToggle={() =>
+                    void updateSettings({
+                      performance: {
+                        ...settings.performance,
+                        disableBlurInGame: !settings.performance.disableBlurInGame,
+                      },
+                    })
+                  }
+                />
+
+                <ToggleRow
+                  title={t.performance.suspendDashboard}
+                  desc={t.performance.suspendDashboardDesc}
+                  checked={settings.performance.suspendDashboardInGame}
+                  onToggle={() =>
+                    void updateSettings({
+                      performance: {
+                        ...settings.performance,
+                        suspendDashboardInGame: !settings.performance.suspendDashboardInGame,
+                      },
+                    })
+                  }
+                />
+
+                <ToggleRow
+                  title={t.performance.minimizeOnLaunch}
+                  desc={t.performance.minimizeOnLaunchDesc}
+                  checked={settings.performance.minimizeOnGameLaunch}
+                  onToggle={() =>
+                    void updateSettings({
+                      performance: {
+                        ...settings.performance,
+                        minimizeOnGameLaunch: !settings.performance.minimizeOnGameLaunch,
+                      },
+                    })
+                  }
+                />
+
+                <ToggleRow
+                  title={t.performance.lowerPriority}
+                  desc={t.performance.lowerPriorityDesc}
+                  checked={settings.performance.lowerProcessPriorityInGame}
+                  onToggle={() =>
+                    void updateSettings({
+                      performance: {
+                        ...settings.performance,
+                        lowerProcessPriorityInGame: !settings.performance.lowerProcessPriorityInGame,
+                      },
+                    })
+                  }
+                />
+
+                <ToggleRow
+                  title={t.performance.suspendAudio}
+                  desc={t.performance.suspendAudioDesc}
+                  checked={settings.performance.suspendAudioInGame}
+                  onToggle={() =>
+                    void updateSettings({
+                      performance: {
+                        ...settings.performance,
+                        suspendAudioInGame: !settings.performance.suspendAudioInGame,
+                      },
+                    })
+                  }
+                />
+
+                <ToggleRow
+                  title={t.performance.reduceController}
+                  desc={t.performance.reduceControllerDesc}
+                  checked={settings.performance.reduceControllerPollingInGame}
+                  onToggle={() =>
+                    void updateSettings({
+                      performance: {
+                        ...settings.performance,
+                        reduceControllerPollingInGame:
+                          !settings.performance.reduceControllerPollingInGame,
+                      },
+                    })
+                  }
+                />
+
+                <ToggleRow
+                  title={t.performance.pauseTorrents}
+                  desc={t.performance.pauseTorrentsDesc}
+                  checked={settings.performance.pauseTorrentsInGame}
+                  onToggle={() =>
+                    void updateSettings({
+                      performance: {
+                        ...settings.performance,
+                        pauseTorrentsInGame: !settings.performance.pauseTorrentsInGame,
+                      },
+                    })
+                  }
+                />
+
+                <ToggleRow
+                  title={t.performance.reduceTorrentPoll}
+                  desc={t.performance.reduceTorrentPollDesc}
+                  checked={settings.performance.reduceTorrentPollingInGame}
+                  onToggle={() =>
+                    void updateSettings({
+                      performance: {
+                        ...settings.performance,
+                        reduceTorrentPollingInGame:
+                          !settings.performance.reduceTorrentPollingInGame,
+                      },
+                    })
+                  }
+                />
+              </div>
+
+              {/* Always-On Eco Mode */}
+              <div className="pt-2 border-t border-white/10">
+                <ToggleRow
+                  title={t.performance.ecoModeAlways}
+                  desc={t.performance.ecoModeAlwaysDesc}
+                  checked={settings.performance.ecoModeAlways}
+                  onToggle={() =>
+                    void updateSettings({
+                      performance: {
+                        ...settings.performance,
+                        ecoModeAlways: !settings.performance.ecoModeAlways,
+                      },
+                    })
+                  }
+                />
+              </div>
             </>
           )}
 

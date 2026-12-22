@@ -169,10 +169,16 @@ export const HomeScreen: React.FC<{
   const clampedMediaIdx = Math.max(0, Math.min(selectedMediaIndex, mediaTiles.length - 1));
   const activeMediaTile = mediaTiles[clampedMediaIdx] ?? mediaTiles[0];
 
-  // Duck ambient music cleanly whenever a trailer video is playing
+  // Pause/close trailer immediately when a game starts, and duck ambient audio according to Performance settings
   useEffect(() => {
-    ps5Audio.setAmbientSuspended(Boolean(activeVideo) || Boolean(runningGame));
-  }, [activeVideo, runningGame]);
+    if (runningGame && activeVideo) {
+      videoElRef.current?.pause();
+      setActiveVideo(null);
+    }
+    const perf = settings.performance;
+    const muteForGame = Boolean(runningGame) && (!perf?.gameModeEnabled || perf.suspendAudioInGame);
+    ps5Audio.setAmbientSuspended(Boolean(activeVideo) || muteForGame);
+  }, [activeVideo, runningGame, settings.performance]);
 
   // Sync dynamic PS5 Hero Artwork & DualSense/DualShock Lightbar color
   useEffect(() => {

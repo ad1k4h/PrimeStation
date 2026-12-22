@@ -17,6 +17,7 @@ import {
   Link2,
   Pause,
   Play,
+  Power,
   RefreshCw,
   Settings,
   ShieldCheck,
@@ -81,6 +82,7 @@ export const TransmissionScreen: React.FC = () => {
   const pendingTorrentImport = usePrimeStore((s) => s.pendingTorrentImport);
   const setActiveScreen = usePrimeStore((s) => s.setActiveScreen);
   const openSettingsCategory = usePrimeStore((s) => s.openSettingsCategory);
+  const openPowerMenu = usePrimeStore((s) => s.openPowerMenu);
   const openVirtualKeyboard = usePrimeStore((s) => s.openVirtualKeyboard);
   const openFileBrowser = usePrimeStore((s) => s.openFileBrowser);
   const openAddGameModal = usePrimeStore((s) => s.openAddGameModal);
@@ -563,6 +565,14 @@ export const TransmissionScreen: React.FC = () => {
             className="w-11 h-11 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 flex items-center justify-center transition cursor-pointer"
           >
             <Settings className="w-4 h-4" />
+          </button>
+
+          <button
+            onClick={() => openPowerMenu()}
+            title={`${t.controlCenter.powerTitle} (${t.controlCenter.exitApp})`}
+            className="w-11 h-11 rounded-full bg-white/10 hover:bg-rose-500 text-white border border-white/15 hover:border-rose-400/60 flex items-center justify-center transition cursor-pointer"
+          >
+            <Power className="w-4 h-4" />
           </button>
         </div>
       </div>

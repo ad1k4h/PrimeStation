@@ -70,6 +70,8 @@ export const api = {
     invoke<AppSettings>("restore_excluded_game", { excludedId }),
   launchGame: (gameId: string) => invoke<RunningGameInfo>("launch_game_cmd", { gameId }),
   stopRunningGame: () => invoke<void>("stop_running_game_cmd"),
+  setInGameOverlayActive: (active: boolean) =>
+    invoke<void>("set_in_game_overlay_active", { active }),
   getRunningGame: () => invoke<RunningGameInfo | null>("get_running_game"),
 
   getControllerStatus: () => invoke<ControllerStatus>("get_controller_status"),

@@ -647,3 +647,42 @@ pub fn open_external_url(url: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Drops PrimeStation's OS process priority and trims working-set RAM while a game runs on Windows,
+/// ensuring zero CPU/scheduler contention or frame-pacing micro-stutters.
+pub fn set_process_low_priority(low: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+        const NORMAL_PRIORITY_CLASS: u32 = 0x0000_0020;
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> isize;
+            fn SetPriorityClass(h_process: isize, dw_priority_class: u32) -> i32;
+            fn SetProcessWorkingSetSize(
+                h_process: isize,
+                dw_minimum_working_set_size: usize,
+                dw_maximum_working_set_size: usize,
+            ) -> i32;
+        }
+
+        unsafe {
+            let proc = GetCurrentProcess();
+            let class = if low {
+                BELOW_NORMAL_PRIORITY_CLASS
+            } else {
+                NORMAL_PRIORITY_CLASS
+            };
+            let _ = SetPriorityClass(proc, class);
+            if low {
+                // Passing -1, -1 (usize::MAX) asks Windows kernel to gently trim unused pages from RAM
+                let _ = SetProcessWorkingSetSize(proc, usize::MAX, usize::MAX);
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = low;
+    }
+}

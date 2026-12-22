@@ -241,7 +241,7 @@ export const hu: TranslationDict = {
     quickBookmarks: "Böngésző és könyvjelzők",
     recentNotifications: "Legutóbbi értesítések",
     holdPsHint: "Tartsd nyomva a PS gombot bármikor (játék közben is) az overlay megnyitásához",
-    exitApp: "Kilépés a PrimeStationből",
+    exitApp: "Alkalmazás bezárása",
     minimizeDesktop: "Kis méret az Asztalra",
     sleepPc: "Standby / Alvó mód",
     hibernatePc: "Hibernálás",
@@ -340,6 +340,7 @@ export const hu: TranslationDict = {
     categories: {
       general: "Általános és Nyelv",
       appearance: "Háttérképek, Témák és Animációk",
+      performance: "Teljesítmény és Játék mód",
       widgets: "Dashboard és Felső sáv widgetek",
       news: "Játék- és Esport Hírportálok",
       display: "Kijelző és Konzol mód",
@@ -500,6 +501,52 @@ export const hu: TranslationDict = {
     done: "Kész",
     paste: "Beillesztés",
     clear: "Törlés",
+  },
+
+  performance: {
+    title: "Játék teljesítmény mód és Erőforrás-kezelés",
+    subtitle:
+      "Játék futása közben automatikusan leállítja az animációkat, a GPU elmosást, a telemetriát és a háttérfolyamatokat, hogy a játék maximális FPS-sel, szaggatásmentesen fusson.",
+    activeBannerTitle: "Játék teljesítmény mód aktív",
+    activeBannerDesc:
+      "A Dashboard widgetek, háttéranimációk, GPU elmosás és háttér-lekérdezések szünetelnek a maximális FPS érdekében.",
+    presetsLabel: "Gyors profilok",
+    presetMaxFps: "Max FPS (Zéró terhelés)",
+    presetBalanced: "Kiegyensúlyozott (Alapértelmezett)",
+    presetEco: "Takarékos / Gyengébb PC",
+    gameModeEnabled: "Automatikus Játék teljesítmény mód engedélyezése",
+    gameModeEnabledDesc:
+      "Főkapcsoló: játék indításakor automatikusan bekapcsolja az összes kiválasztott optimalizálást, kilépéskor pedig mindent visszaállít.",
+    pauseAnimations: "UI animációk, háttér-canvas és trailerek leállítása játék közben",
+    pauseAnimationsDesc:
+      "Leállítja az animált hátteret, a Framer Motion mozgásokat, a CSS animációkat és az elindított trailer videókat játék közben.",
+    disableBlur: "GPU üveg-elmosás (backdrop-filter) kikapcsolása játék közben",
+    disableBlurDesc:
+      "Kikapcsolja a GPU-igényes üveghatás shadereket játék alatt, megelőzve a DWM / frame-pacing akadásokat.",
+    suspendDashboard: "Dashboard, hardver telemetria és hálózat figyelés szüneteltetése",
+    suspendDashboardDesc:
+      "Játék közben nem rajzolja újra a Dashboard kártyákat, és leállítja a CPU/GPU/RAM szenzorok (nvidia-smi/WMI) és hálózat lekérdezését.",
+    minimizeOnLaunch: "PrimeStation ablak kis méretre tétele játék indításakor",
+    minimizeOnLaunchDesc:
+      "Játék indításakor tálcára teszi az ablakot (így a Windows nem rendereli a WebView2-t a játék mögött), kilépéskor pedig automatikusan visszahozza.",
+    lowerPriority: "Folyamat prioritás csökkentése és RAM ürítés (Windows)",
+    lowerPriorityDesc:
+      "Játék közben Normál alatti CPU prioritásra váltja a PrimeStationt és felszabadítja a felesleges RAM-ot, kilépéskor pedig visszaállítja.",
+    suspendAudio: "Háttérzene / menü audio motor szüneteltetése játék közben",
+    suspendAudioDesc:
+      "Játék alatt felfüggeszti a WebAudio hangmotort a felesleges CPU/DSP terhelés elkerüléséért.",
+    reduceController: "Kontroller háttér-lekérdezés visszafogása játék közben",
+    reduceControllerDesc:
+      "Leállítja a felesleges UI stick/gomb eseményeket játék alatt, miközben a hosszú PS gombos overlay továbbra is működik.",
+    pauseTorrents: "Aktív PrimeTorrent letöltések automatikus szüneteltetése játék közben",
+    pauseTorrentsDesc:
+      "Játék indításakor szünetelteti a futó letöltéseket/feltöltéseket (kímélve az SSD-t, CPU-t és pinget), kilépéskor pedig csak azokat folytatja.",
+    reduceTorrentPoll: "Torrent háttér-ellenőrzés ritkítása játék közben (4mp → 24mp)",
+    reduceTorrentPollDesc:
+      "Játék alatt 6× ritkábban kérdezi le a torrent állapotot, miközben a letöltés kész értesítések továbbra is megjelennek.",
+    ecoModeAlways: "Állandó Takarékos (Eco) mód a teljes felületen",
+    ecoModeAlwaysDesc:
+      "A Dashboardon és a menükben is kikapcsolva tartja a nehéz háttéranimációkat és a GPU elmosást — ideális laptopra vagy gyengébb gépre.",
   },
 
   fileBrowser: {

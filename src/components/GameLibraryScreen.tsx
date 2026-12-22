@@ -1,6 +1,6 @@
 import React, { useCallback, useMemo, useState } from "react";
 import { motion } from "framer-motion";
-import { ArrowLeft, FolderPlus, Gamepad2, RefreshCw, Star } from "lucide-react";
+import { ArrowLeft, FolderPlus, Gamepad2, Power, RefreshCw, Star } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
 import { useConsoleInput } from "../input/controllerEngine";
@@ -23,6 +23,7 @@ export const GameLibraryScreen: React.FC = () => {
   const scanLibrary = usePrimeStore((s) => s.scanLibrary);
   const isScanning = usePrimeStore((s) => s.isScanning);
   const openAddGameModal = usePrimeStore((s) => s.openAddGameModal);
+  const openPowerMenu = usePrimeStore((s) => s.openPowerMenu);
   const activeScreen = usePrimeStore((s) => s.activeScreen);
   const controlCenterOpen = usePrimeStore((s) => s.controlCenterOpen);
   const addGameModalOpen = usePrimeStore((s) => s.addGameModalOpen);
@@ -173,6 +174,14 @@ export const GameLibraryScreen: React.FC = () => {
             <PSButtonGlyph button="square" />
             <FolderPlus className="w-4 h-4" />
             <span>{t.library.addExe}</span>
+          </button>
+
+          <button
+            onClick={() => openPowerMenu()}
+            title={`${t.controlCenter.powerTitle} (${t.controlCenter.exitApp})`}
+            className="w-11 h-11 rounded-full bg-white/10 hover:bg-rose-500 text-white border border-white/15 hover:border-rose-400/60 flex items-center justify-center transition cursor-pointer"
+          >
+            <Power className="w-4 h-4" />
           </button>
         </div>
       </div>

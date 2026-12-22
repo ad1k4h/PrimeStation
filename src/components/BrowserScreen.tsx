@@ -11,6 +11,7 @@ import {
   Power,
   RotateCw,
   Search,
+  X,
 } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
@@ -31,6 +32,7 @@ export const BrowserScreen: React.FC = () => {
   const setBrowserCurrentUrl = usePrimeStore((s) => s.setBrowserCurrentUrl);
   const setBrowserRunning = usePrimeStore((s) => s.setBrowserRunning);
   const closeBrowserApp = usePrimeStore((s) => s.closeBrowserApp);
+  const openPowerMenu = usePrimeStore((s) => s.openPowerMenu);
   const openVirtualKeyboard = usePrimeStore((s) => s.openVirtualKeyboard);
   const controlCenterOpen = usePrimeStore((s) => s.controlCenterOpen);
   const pendingTorrentImport = usePrimeStore((s) => s.pendingTorrentImport);
@@ -379,10 +381,19 @@ export const BrowserScreen: React.FC = () => {
         <button
           onClick={() => void closeBrowserApp()}
           title={t.browser.closeBrowser}
-          className="h-10 px-4 rounded-full bg-rose-500/20 hover:bg-rose-500 border border-rose-400/40 text-rose-200 hover:text-white text-xs font-semibold flex items-center gap-2 transition cursor-pointer shrink-0"
+          className="h-10 px-4 rounded-full bg-amber-500/20 hover:bg-amber-500 border border-amber-400/40 text-amber-100 hover:text-slate-950 text-xs font-semibold flex items-center gap-2 transition cursor-pointer shrink-0"
+        >
+          <X className="w-4 h-4" />
+          <span>{t.browser.closeBrowser}</span>
+        </button>
+
+        {/* Power / Exit PrimeStation Menu */}
+        <button
+          onClick={() => openPowerMenu()}
+          title={`${t.controlCenter.powerTitle} (${t.controlCenter.exitApp})`}
+          className="w-10 h-10 rounded-full bg-white/10 hover:bg-rose-500 text-white border border-white/15 hover:border-rose-400/60 flex items-center justify-center transition cursor-pointer shrink-0"
         >
           <Power className="w-4 h-4" />
-          <span>{t.browser.closeBrowser}</span>
         </button>
       </div>
 

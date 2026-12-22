@@ -16,6 +16,7 @@ import {
   Info,
   LayoutDashboard,
   Layers,
+  LogOut,
   Maximize2,
   Minimize2,
   Moon,
@@ -86,6 +87,8 @@ const LIGHTBAR_SWATCHES = [
 export const ControlCenter: React.FC = () => {
   const open = usePrimeStore((s) => s.controlCenterOpen);
   const summonedInGame = usePrimeStore((s) => s.controlCenterSummonedInGame);
+  const controlCenterInitialPanel = usePrimeStore((s) => s.controlCenterInitialPanel);
+  const clearControlCenterInitialPanel = usePrimeStore((s) => s.clearControlCenterInitialPanel);
   const setOpen = usePrimeStore((s) => s.setControlCenterOpen);
   const settings = usePrimeStore((s) => s.settings);
   const updateSettings = usePrimeStore((s) => s.updateSettings);
@@ -170,14 +173,25 @@ export const ControlCenter: React.FC = () => {
 
   useEffect(() => {
     if (open) {
-      setFocusArea(runningApps.length > 0 ? "panel" : "dock");
+      if (controlCenterInitialPanel === "power") {
+        setExpandedPanel("power");
+        setFocusArea("panel");
+        setPowerConfirm(null);
+        const pIdx = dockItems.findIndex((d) => d.id === "power");
+        if (pIdx >= 0) setDockIdx(pIdx);
+        clearControlCenterInitialPanel();
+      } else {
+        setFocusArea(runningApps.length > 0 ? "panel" : "dock");
+      }
       setAppMenuTarget(null);
       void pollSystemAudio();
     } else {
       clearSpatialFocus(panelRef.current);
       setAppMenuTarget(null);
+      setExpandedPanel(null);
+      setPowerConfirm(null);
     }
-  }, [open, pollSystemAudio]);
+  }, [open, controlCenterInitialPanel, clearControlCenterInitialPanel, pollSystemAudio]);
 
   useEffect(() => {
     if (!open || appMenuTarget) return;
@@ -979,11 +993,21 @@ export const ControlCenter: React.FC = () => {
                   initial={{ opacity: 0, y: 20, scale: 0.96 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 12, scale: 0.96 }}
-                  className="w-full max-w-xl ps5-glass rounded-3xl p-6 space-y-3"
+                  className="w-full max-w-xl ps5-glass rounded-3xl p-6 space-y-4"
                 >
-                  <h3 className="text-lg font-semibold text-white mb-1">
-                    {t.controlCenter.powerTitle}
-                  </h3>
+                  <div className="flex items-center justify-between gap-3">
+                    <h3 className="text-lg font-semibold text-white flex items-center gap-2.5">
+                      <Power className="w-5 h-5 text-rose-400" />
+                      <span>{t.controlCenter.powerTitle}</span>
+                    </h3>
+                    <button
+                      onClick={handleDismissOverlay}
+                      aria-label={t.common.close}
+                      className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white/80 hover:text-white transition cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
 
                   {powerConfirm ? (
                     <div className="space-y-4 py-2">
@@ -1022,7 +1046,32 @@ export const ControlCenter: React.FC = () => {
                     </div>
                   ) : (
                     <>
+                      {/* Primary PrimeStation App Exit & Minimize Controls (easy 1-click for Mouse & Controller!) */}
                       <div className="grid grid-cols-2 gap-2.5">
+                        <button
+                          onClick={() => {
+                            if (isTauriRuntime()) void api.exitApp();
+                            else setOpen(false);
+                          }}
+                          className="px-4 py-3.5 rounded-2xl bg-rose-500/22 text-rose-100 border border-rose-400/40 hover:bg-rose-500 hover:text-white transition flex items-center gap-3 text-sm font-semibold cursor-pointer"
+                        >
+                          <LogOut className="w-4 h-4 shrink-0" />
+                          <span>{t.controlCenter.exitApp}</span>
+                        </button>
+                        <button
+                          onClick={() => {
+                            if (isTauriRuntime()) void api.minimizeApp();
+                            setOpen(false);
+                          }}
+                          className="px-4 py-3.5 rounded-2xl bg-white/10 hover:bg-white hover:text-slate-950 border border-white/15 transition flex items-center gap-3 text-sm font-semibold cursor-pointer"
+                        >
+                          <Minimize2 className="w-4 h-4 shrink-0" />
+                          <span>{t.controlCenter.minimizeDesktop}</span>
+                        </button>
+                      </div>
+
+                      {/* PC System Power Controls */}
+                      <div className="grid grid-cols-2 gap-2.5 pt-3 border-t border-white/10">
                         <button
                           onClick={() => setPowerConfirm("standby")}
                           className="px-4 py-3.5 rounded-2xl bg-amber-500/15 text-amber-100 border border-amber-400/25 hover:bg-amber-400 hover:text-slate-950 transition flex items-center gap-3 text-sm font-semibold cursor-pointer"
@@ -1046,33 +1095,10 @@ export const ControlCenter: React.FC = () => {
                         </button>
                         <button
                           onClick={() => setPowerConfirm("shutdown")}
-                          className="px-4 py-3.5 rounded-2xl bg-rose-500/18 text-rose-100 border border-rose-400/30 hover:bg-rose-500 hover:text-white transition flex items-center gap-3 text-sm font-semibold cursor-pointer"
+                          className="px-4 py-3.5 rounded-2xl bg-rose-500/15 text-rose-100 border border-rose-400/25 hover:bg-rose-500 hover:text-white transition flex items-center gap-3 text-sm font-semibold cursor-pointer"
                         >
                           <Power className="w-4 h-4 shrink-0" />
                           <span>{t.controlCenter.shutdownPc}</span>
-                        </button>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-white/10">
-                        <button
-                          onClick={() => {
-                            if (isTauriRuntime()) void api.minimizeApp();
-                            setOpen(false);
-                          }}
-                          className="px-4 py-3 rounded-2xl bg-white/8 hover:bg-white hover:text-slate-950 transition flex items-center gap-2.5 text-xs font-medium cursor-pointer"
-                        >
-                          <Minimize2 className="w-4 h-4 shrink-0" />
-                          <span>{t.controlCenter.minimizeDesktop}</span>
-                        </button>
-                        <button
-                          onClick={() => {
-                            if (isTauriRuntime()) void api.exitApp();
-                            else setOpen(false);
-                          }}
-                          className="px-4 py-3 rounded-2xl bg-white/8 hover:bg-white hover:text-slate-950 transition flex items-center gap-2.5 text-xs font-medium cursor-pointer"
-                        >
-                          <Power className="w-4 h-4 shrink-0" />
-                          <span>{t.controlCenter.exitApp}</span>
                         </button>
                       </div>
                     </>

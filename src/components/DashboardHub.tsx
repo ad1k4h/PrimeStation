@@ -114,9 +114,18 @@ export const DashboardHub: React.FC<{
   const openSettingsCategory = usePrimeStore((s) => s.openSettingsCategory);
   const openBrowserWithUrl = usePrimeStore((s) => s.openBrowserWithUrl);
   const setDonateModalOpen = usePrimeStore((s) => s.setDonateModalOpen);
+  const runningGame = usePrimeStore((s) => s.runningGame);
+  const controlCenterOpen = usePrimeStore((s) => s.controlCenterOpen);
+  const returnToGame = usePrimeStore((s) => s.returnToGame);
 
   const t = getTranslations(settings.language);
   const w = settings.widgets;
+  const perf = settings.performance;
+  const isSuspendedForGame =
+    Boolean(runningGame) &&
+    !controlCenterOpen &&
+    (perf?.gameModeEnabled ?? true) &&
+    (perf?.suspendDashboardInGame ?? true);
   const [editing, setEditing] = useState(false);
   const [newsSourceFilter, setNewsSourceFilter] = useState<string>("all");
 
@@ -124,12 +133,12 @@ export const DashboardHub: React.FC<{
   const filteredNews =
     newsSourceFilter === "all" ? news : news.filter((a) => a.source === newsSourceFilter);
 
-  // Auto-load live gaming news when Dashboard opens or language changes
+  // Auto-load live gaming news when Dashboard opens or language changes (skipped when suspended in-game)
   useEffect(() => {
-    if (w.showNews && news.length === 0 && !newsLoading) {
+    if (!isSuspendedForGame && w.showNews && news.length === 0 && !newsLoading) {
       void fetchNews();
     }
-  }, [w.showNews, news.length, newsLoading, fetchNews]);
+  }, [isSuspendedForGame, w.showNews, news.length, newsLoading, fetchNews]);
 
   const visibleGames = games.filter((g) => !g.hidden);
   const recentGames = visibleGames.slice(0, 5);
@@ -157,6 +166,45 @@ export const DashboardHub: React.FC<{
       widgets: { ...w, [key]: !w[key] },
     });
   };
+
+  // Ultra-lightweight static Dashboard view while a game is running so GPU/CPU load stays near 0%
+  if (isSuspendedForGame && runningGame) {
+    return (
+      <div
+        ref={scrollRef}
+        className="flex-1 flex items-center justify-center pb-20 px-6"
+      >
+        <div className="w-full max-w-2xl rounded-3xl bg-[#0d1220] border border-emerald-400/30 p-8 text-center space-y-5">
+          <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-300 text-xs font-semibold">
+            <Zap className="w-3.5 h-3.5" />
+            <span>{t.performance.activeBannerTitle}</span>
+          </div>
+          <div>
+            <h2 className="text-2xl font-semibold text-white">{runningGame.title}</h2>
+            <p className="text-sm text-white/60 mt-2 leading-relaxed">
+              {t.performance.activeBannerDesc}
+            </p>
+          </div>
+          <div className="flex items-center justify-center gap-3 flex-wrap pt-2">
+            <button
+              onClick={() => void returnToGame()}
+              className="h-11 px-6 rounded-full bg-white text-slate-950 font-semibold text-sm flex items-center gap-2 hover:bg-sky-100 cursor-pointer"
+            >
+              <Play className="w-4 h-4 fill-current" />
+              <span>{t.controlCenter.returnToGame}</span>
+            </button>
+            <button
+              onClick={() => openSettingsCategory("performance")}
+              className="h-11 px-5 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-white text-sm font-medium flex items-center gap-2 cursor-pointer"
+            >
+              <SlidersHorizontal className="w-4 h-4" />
+              <span>{t.settings.categories.performance}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <motion.div

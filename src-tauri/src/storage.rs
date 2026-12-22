@@ -192,6 +192,11 @@ mod tests {
         s.appearance.clock_24h = false;
         s.appearance.enable_card_sheen = false;
         s.appearance.enable_focus_pulse = false;
+        s.performance.game_mode_enabled = true;
+        s.performance.pause_animations_in_game = true;
+        s.performance.disable_blur_in_game = true;
+        s.performance.pause_torrents_in_game = true;
+        s.performance.eco_mode_always = true;
         s.news_portals = vec!["esport1".into(), "pcguru".into(), "gamestar_hu".into()];
         s.custom_news_feeds.push(CustomNewsFeed {
             id: "custom-1".into(),
@@ -209,6 +214,9 @@ mod tests {
         assert!(!loaded.appearance.clock_24h);
         assert!(!loaded.appearance.enable_card_sheen);
         assert!(!loaded.appearance.enable_focus_pulse);
+        assert!(loaded.performance.game_mode_enabled);
+        assert!(loaded.performance.pause_torrents_in_game);
+        assert!(loaded.performance.eco_mode_always);
         assert_eq!(loaded.news_portals, vec!["esport1", "pcguru", "gamestar_hu"]);
         assert_eq!(loaded.custom_news_feeds.len(), 1);
         assert_eq!(loaded.custom_news_feeds[0].name, "My Gaming Feed");
@@ -219,6 +227,9 @@ mod tests {
         assert!(raw.contains("\"bootSoundEnabled\": false"));
         assert!(raw.contains("\"tileSize\": \"large\""));
         assert!(raw.contains("\"clock24h\": false"));
+        assert!(raw.contains("\"gameModeEnabled\": true"));
+        assert!(raw.contains("\"pauseTorrentsInGame\": true"));
+        assert!(raw.contains("\"ecoModeAlways\": true"));
         assert!(raw.contains("\"newsPortals\""));
         assert!(raw.contains("\"customNewsFeeds\""));
 

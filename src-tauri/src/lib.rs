@@ -34,7 +34,7 @@ pub struct AppState {
     pub games: Arc<Mutex<Vec<Game>>>,
     pub bookmarks: Arc<Mutex<Vec<BrowserBookmark>>>,
     pub dualsense: DualSenseManager,
-    pub transmission: TransmissionManager,
+    pub transmission: Arc<TransmissionManager>,
     pub launcher: LauncherState,
     pub telemetry: TelemetryMonitor,
     pub network: NetworkMonitor,
@@ -395,12 +395,19 @@ fn launch_game_cmd(
             .ok_or_else(|| "Game not found".to_string())?
     };
 
-    if state
+    let (haptics_enabled, perf_settings, tx_settings) = state
         .settings
         .lock()
-        .map(|s| s.dualsense.haptics_enabled)
-        .unwrap_or(true)
-    {
+        .map(|s| {
+            (
+                s.dualsense.haptics_enabled,
+                s.performance.clone(),
+                s.transmission.clone(),
+            )
+        })
+        .unwrap_or_default();
+
+    if haptics_enabled {
         state.dualsense.send(DualSenseCommand::TriggerHaptic {
             left: 110,
             right: 85,
@@ -408,15 +415,52 @@ fn launch_game_cmd(
         });
     }
 
+    // Engage Game Performance Mode optimizations on the backend
+    if perf_settings.game_mode_enabled {
+        if perf_settings.lower_process_priority_in_game {
+            system::set_process_low_priority(true);
+        }
+        if perf_settings.reduce_controller_polling_in_game {
+            state.dualsense.send(DualSenseCommand::SetInGameLowPower(true));
+        }
+        if perf_settings.pause_torrents_in_game {
+            let tx_arc = Arc::clone(&state.transmission);
+            let tx_cfg = tx_settings.clone();
+            tauri::async_runtime::spawn(async move {
+                tx_arc.pause_active_for_game(&tx_cfg).await;
+            });
+        }
+    }
+
+    let minimize_window = !perf_settings.game_mode_enabled || perf_settings.minimize_on_game_launch;
     let games_arc = Arc::clone(&state.games);
+    let tx_for_exit = Arc::clone(&state.transmission);
+    let settings_for_exit = Arc::clone(&state.settings);
     let base_dir = state.storage.base_dir.clone();
     let app_for_save = app.clone();
 
-    launcher::launch_game(
+    let launch_res = launcher::launch_game(
         &app,
         &game,
         Arc::clone(&state.launcher.running),
+        minimize_window,
         Box::new(move |gid, elapsed_mins| {
+            // Restore full performance immediately upon game exit
+            system::set_process_low_priority(false);
+            if let Some(st) = app_for_save.try_state::<AppState>() {
+                st.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
+            }
+            let (resume_tx, tx_cfg) = settings_for_exit
+                .lock()
+                .map(|s| (s.performance.pause_torrents_in_game, s.transmission.clone()))
+                .unwrap_or_default();
+            if resume_tx {
+                let tx_arc = Arc::clone(&tx_for_exit);
+                tauri::async_runtime::spawn(async move {
+                    tx_arc.resume_paused_for_game(&tx_cfg).await;
+                });
+            }
+
             if let Ok(mut list) = games_arc.lock() {
                 if let Some(g) = list.iter_mut().find(|item| item.id == gid) {
                     g.playtime_minutes += elapsed_mins;
@@ -427,12 +471,70 @@ fn launch_game_cmd(
                 let _ = app_for_save.emit("games-updated", list.clone());
             }
         }),
-    )
+    );
+
+    if launch_res.is_err() {
+        system::set_process_low_priority(false);
+        state.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
+        if perf_settings.game_mode_enabled && perf_settings.pause_torrents_in_game {
+            let tx_arc = Arc::clone(&state.transmission);
+            tauri::async_runtime::spawn(async move {
+                tx_arc.resume_paused_for_game(&tx_settings).await;
+            });
+        }
+    }
+
+    launch_res
 }
 
 #[tauri::command]
 fn stop_running_game_cmd(app: AppHandle, state: State<AppState>) -> Result<(), String> {
-    launcher::stop_running_game(&app, Arc::clone(&state.launcher.running))
+    let res = launcher::stop_running_game(&app, Arc::clone(&state.launcher.running));
+    system::set_process_low_priority(false);
+    state.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
+    let (resume_tx, tx_cfg) = state
+        .settings
+        .lock()
+        .map(|s| (s.performance.pause_torrents_in_game, s.transmission.clone()))
+        .unwrap_or_default();
+    if resume_tx {
+        let tx_arc = Arc::clone(&state.transmission);
+        tauri::async_runtime::spawn(async move {
+            tx_arc.resume_paused_for_game(&tx_cfg).await;
+        });
+    }
+    res
+}
+
+#[tauri::command]
+fn set_in_game_overlay_active(state: State<AppState>, active: bool) {
+    let game_running = state.launcher.get_running().is_some();
+    if !game_running {
+        system::set_process_low_priority(false);
+        state.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
+        return;
+    }
+    let perf = state
+        .settings
+        .lock()
+        .map(|s| s.performance.clone())
+        .unwrap_or_default();
+    if !perf.game_mode_enabled {
+        return;
+    }
+    if active {
+        // User opened the overlay mid-game: restore responsive priority & full controller input
+        system::set_process_low_priority(false);
+        state.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
+    } else {
+        // User returned to the game: re-engage low-overhead background throttling
+        if perf.lower_process_priority_in_game {
+            system::set_process_low_priority(true);
+        }
+        if perf.reduce_controller_polling_in_game {
+            state.dualsense.send(DualSenseCommand::SetInGameLowPower(true));
+        }
+    }
 }
 
 #[tauri::command]
@@ -885,7 +987,7 @@ pub fn run() {
             }
 
             let dualsense = DualSenseManager::start(app.handle().clone());
-            let transmission = TransmissionManager::new(storage.transmission_config_dir.clone());
+            let transmission = Arc::new(TransmissionManager::new(storage.transmission_config_dir.clone()));
             let telemetry = TelemetryMonitor::new();
             let network = NetworkMonitor::new();
 
@@ -946,6 +1048,7 @@ pub fn run() {
             restore_excluded_game,
             launch_game_cmd,
             stop_running_game_cmd,
+            set_in_game_overlay_active,
             get_running_game,
             get_controller_status,
             set_dualsense_lightbar,
