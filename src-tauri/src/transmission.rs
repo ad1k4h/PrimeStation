@@ -7,14 +7,14 @@ use librqbit::{
 };
 use reqwest::Client;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 use tokio::sync::Mutex as AsyncMutex;
 
 const PEER_CLIENT_NAME: &str = "PrimeStation 1.0.0";
@@ -23,6 +23,8 @@ const PEER_ID_PREFIX_LABEL: &str = "-PS1000- (PrimeStation 1.0.0)";
 pub struct TransmissionManager {
     session: AsyncMutex<Option<Arc<Session>>>,
     session_dir: PathBuf,
+    queue_order_path: PathBuf,
+    queue_order: Arc<Mutex<Vec<String>>>,
     rpc_session_id: Arc<Mutex<String>>,
     completed_hashes: Arc<Mutex<HashSet<String>>>,
     client: Client,
@@ -38,16 +40,56 @@ impl TransmissionManager {
             .unwrap_or_else(|_| Client::new());
 
         let session_dir = config_dir.join("primetorrent-session");
+        let queue_order_path = config_dir.join("queue_order.json");
         let _ = fs::create_dir_all(&session_dir);
+
+        let initial_order: Vec<String> = fs::read_to_string(&queue_order_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
 
         Self {
             session: AsyncMutex::new(None),
             session_dir,
+            queue_order_path,
+            queue_order: Arc::new(Mutex::new(initial_order)),
             rpc_session_id: Arc::new(Mutex::new(String::new())),
             completed_hashes: Arc::new(Mutex::new(HashSet::new())),
             client,
             alt_speed_flag: Arc::new(Mutex::new(false)),
         }
+    }
+
+    fn save_queue_order(&self, order: &[String]) {
+        if let Ok(json) = serde_json::to_string_pretty(order) {
+            let _ = fs::write(&self.queue_order_path, json);
+        }
+    }
+
+    pub fn move_queue_order(&self, hash: &str, direction: &str) -> Result<(), String> {
+        let mut order = self.queue_order.lock().map_err(|e| e.to_string())?;
+        let Some(pos) = order.iter().position(|h| h == hash) else {
+            return Ok(());
+        };
+        match direction {
+            "up" if pos > 0 => {
+                order.swap(pos, pos - 1);
+            }
+            "down" if pos + 1 < order.len() => {
+                order.swap(pos, pos + 1);
+            }
+            "top" if pos > 0 => {
+                let item = order.remove(pos);
+                order.insert(0, item);
+            }
+            "bottom" if pos + 1 < order.len() => {
+                let item = order.remove(pos);
+                order.push(item);
+            }
+            _ => {}
+        }
+        self.save_queue_order(&order);
+        Ok(())
     }
 
     fn build_session_options(&self, settings: &TransmissionSettings) -> SessionOptions {
@@ -73,7 +115,7 @@ impl TransmissionManager {
 
         let alt_on = self.alt_speed_flag.lock().map(|g| *g).unwrap_or(false);
         let dl_kbps = if alt_on && settings.max_download_kbps == 0 {
-            2048 // Default 2 MB/s turtle cap if user toggles Alt Speed with unlimited base
+            2048
         } else if alt_on {
             (settings.max_download_kbps / 3).max(256)
         } else {
@@ -107,6 +149,7 @@ impl TransmissionManager {
                 upload_bps,
             },
             peer_limit: Some(settings.peer_limit.clamp(10, 500)),
+            runtime_worker_threads: Some(settings.worker_threads.clamp(1, 32)),
             concurrent_init_limit: Some(settings.concurrent_init_limit.clamp(1, 16)),
             disable_local_service_discovery: !settings.enable_lsd,
             ipv4_only: settings.ipv4_only,
@@ -137,8 +180,6 @@ impl TransmissionManager {
         Ok(sess)
     }
 
-    /// Cleanly restarts the built-in session so updated ports, DHT, uTP, UPnP, peer limits,
-    /// speed limits, and download directory take effect immediately!
     pub async fn reconfigure_session(&self, settings: &TransmissionSettings) -> Result<(), String> {
         {
             let mut guard = self.session.lock().await;
@@ -171,11 +212,11 @@ impl TransmissionManager {
 
     pub async fn fetch_state(
         &self,
-        _app: &AppHandle,
+        app: &AppHandle,
         settings: &TransmissionSettings,
     ) -> (TransmissionState, Vec<String>) {
         if settings.engine_mode == "external_rpc" {
-            return self.fetch_external_rpc_state(settings).await;
+            return self.fetch_external_rpc_state(app, settings).await;
         }
 
         let sess = match self.ensure_builtin_session(settings).await {
@@ -193,6 +234,8 @@ impl TransmissionManager {
                         listen_port: settings.listen_port,
                         dht_enabled: settings.enable_dht,
                         peer_limit: settings.peer_limit,
+                        max_active_torrents: settings.max_active_torrents,
+                        worker_threads: settings.worker_threads,
                         error: Some(err),
                         ..Default::default()
                     },
@@ -203,9 +246,11 @@ impl TransmissionManager {
 
         let default_dl = settings.download_dir.clone();
 
-        let (mut torrents, newly_completed_dirs) = sess.with_torrents(|iter| {
+        let (mut torrents, newly_completed_dirs, newly_completed_names) = sess.with_torrents(|iter| {
             let mut torrents: Vec<TorrentItem> = Vec::new();
             let mut newly_completed_dirs: Vec<String> = Vec::new();
+            let mut newly_completed_names: Vec<String> = Vec::new();
+
             for (id, handle) in iter {
                 let stats = handle.stats();
                 let hash_string = handle.info_hash().as_string();
@@ -283,7 +328,7 @@ impl TransmissionManager {
                 let item = TorrentItem {
                     id: id as i64,
                     hash_string: hash_string.clone(),
-                    name,
+                    name: name.clone(),
                     status,
                     percent_done,
                     total_size,
@@ -304,18 +349,77 @@ impl TransmissionManager {
 
                 if stats.finished && !hash_string.is_empty() {
                     if let Ok(mut done_set) = self.completed_hashes.lock() {
-                        if done_set.insert(hash_string) && !default_dl.is_empty() {
-                            newly_completed_dirs.push(default_dl.clone());
+                        if done_set.insert(hash_string) {
+                            newly_completed_names.push(name);
+                            if !default_dl.is_empty() {
+                                newly_completed_dirs.push(default_dl.clone());
+                            }
                         }
                     }
                 }
 
                 torrents.push(item);
             }
-            (torrents, newly_completed_dirs)
+            (torrents, newly_completed_dirs, newly_completed_names)
         });
 
-        torrents.sort_by(|a, b| b.id.cmp(&a.id));
+        // Notify frontend overlay immediately when any torrent finishes downloading
+        for name in newly_completed_names {
+            let _ = app.emit("torrent-completed", name);
+        }
+
+        // Sync persistent queue_order and sort torrents by user's priority order
+        let rank_map: HashMap<String, usize> = {
+            if let Ok(mut order) = self.queue_order.lock() {
+                let live_hashes: HashSet<String> =
+                    torrents.iter().map(|t| t.hash_string.clone()).collect();
+                let mut changed = false;
+                let before_len = order.len();
+                order.retain(|h| live_hashes.contains(h));
+                if order.len() != before_len {
+                    changed = true;
+                }
+                for t in &torrents {
+                    if !t.hash_string.is_empty() && !order.contains(&t.hash_string) {
+                        order.push(t.hash_string.clone());
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.save_queue_order(&order);
+                }
+                order
+                    .iter()
+                    .enumerate()
+                    .map(|(i, h)| (h.clone(), i))
+                    .collect()
+            } else {
+                HashMap::new()
+            }
+        };
+
+        torrents.sort_by_key(|t| {
+            rank_map
+                .get(&t.hash_string)
+                .copied()
+                .unwrap_or(usize::MAX)
+        });
+
+        // Enforce max_active_torrents limit cleanly in queue order (only pauses excess active downloads)
+        if settings.max_active_torrents > 0 {
+            let active_downloading: Vec<usize> = torrents
+                .iter()
+                .filter(|t| t.status == 4 || t.status == 2)
+                .map(|t| t.id as usize)
+                .collect();
+            if active_downloading.len() > settings.max_active_torrents {
+                for excess_id in active_downloading.into_iter().skip(settings.max_active_torrents) {
+                    if let Some(handle) = sess.get(TorrentIdOrHash::Id(excess_id)) {
+                        let _ = sess.pause(&handle).await;
+                    }
+                }
+            }
+        }
 
         let download_speed: u64 = torrents.iter().map(|t| t.rate_download).sum();
         let upload_speed: u64 = torrents.iter().map(|t| t.rate_upload).sum();
@@ -339,6 +443,8 @@ impl TransmissionManager {
             listen_port: settings.listen_port,
             dht_enabled: settings.enable_dht,
             peer_limit: settings.peer_limit,
+            max_active_torrents: settings.max_active_torrents,
+            worker_threads: settings.worker_threads,
             error: None,
             torrents,
         };
@@ -498,7 +604,6 @@ impl TransmissionManager {
             if let Some(ref dir) = download_dir {
                 let _ = fs::create_dir_all(dir);
             }
-            // Re-apply live rate limits cleanly
             if alt_speed_enabled.is_some() {
                 let mut updated = settings.clone();
                 if let Some(dir) = download_dir {
@@ -576,6 +681,7 @@ impl TransmissionManager {
 
     async fn fetch_external_rpc_state(
         &self,
+        app: &AppHandle,
         settings: &TransmissionSettings,
     ) -> (TransmissionState, Vec<String>) {
         let session_res = self.rpc_call(settings, "session-get", json!({})).await;
@@ -656,8 +762,11 @@ impl TransmissionManager {
 
                     if item.percent_done >= 0.9999 && !item.hash_string.is_empty() {
                         if let Ok(mut done_set) = self.completed_hashes.lock() {
-                            if done_set.insert(item.hash_string.clone()) && !item.download_dir.is_empty() {
-                                newly_completed_dirs.push(item.download_dir.clone());
+                            if done_set.insert(item.hash_string.clone()) {
+                                let _ = app.emit("torrent-completed", item.name.clone());
+                                if !item.download_dir.is_empty() {
+                                    newly_completed_dirs.push(item.download_dir.clone());
+                                }
                             }
                         }
                     }
@@ -700,6 +809,8 @@ impl TransmissionManager {
                 listen_port: settings.listen_port,
                 dht_enabled: settings.enable_dht,
                 peer_limit: settings.peer_limit,
+                max_active_torrents: settings.max_active_torrents,
+                worker_threads: settings.worker_threads,
                 error: None,
                 torrents,
             },

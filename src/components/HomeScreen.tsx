@@ -4,7 +4,6 @@ import {
   ChevronDown,
   Clock,
   Film,
-  FolderPlus,
   Gamepad2,
   Grid2x2,
   LayoutDashboard,
@@ -32,8 +31,7 @@ import { formatSpeed, TopBar } from "./TopBar";
 type RibbonItem =
   | { kind: "dashboard" }
   | { kind: "library" }
-  | { kind: "game"; game: Game }
-  | { kind: "add" };
+  | { kind: "game"; game: Game };
 
 type MediaTile = {
   id: string;
@@ -70,10 +68,8 @@ export const HomeScreen: React.FC<{
   const setActiveScreen = usePrimeStore((s) => s.setActiveScreen);
   const openBrowserWithUrl = usePrimeStore((s) => s.openBrowserWithUrl);
   const setGameOptionsGameId = usePrimeStore((s) => s.setGameOptionsGameId);
-  const scanLibrary = usePrimeStore((s) => s.scanLibrary);
-  const openFileBrowser = usePrimeStore((s) => s.openFileBrowser);
   const openVirtualKeyboard = usePrimeStore((s) => s.openVirtualKeyboard);
-  const addGameFromExe = usePrimeStore((s) => s.addGameFromExe);
+  const openAddGameModal = usePrimeStore((s) => s.openAddGameModal);
   const addCustomBookmark = usePrimeStore((s) => s.addCustomBookmark);
   const removeBookmark = usePrimeStore((s) => s.removeBookmark);
   const launchGame = usePrimeStore((s) => s.launchGame);
@@ -85,6 +81,7 @@ export const HomeScreen: React.FC<{
   const activeScreen = usePrimeStore((s) => s.activeScreen);
   const controlCenterOpen = usePrimeStore((s) => s.controlCenterOpen);
   const donateModalOpen = usePrimeStore((s) => s.donateModalOpen);
+  const addGameModalOpen = usePrimeStore((s) => s.addGameModalOpen);
   const gameOptionsGameId = usePrimeStore((s) => s.gameOptionsGameId);
   const virtualKeyboard = usePrimeStore((s) => s.virtualKeyboard);
   const fileBrowser = usePrimeStore((s) => s.fileBrowser);
@@ -92,11 +89,11 @@ export const HomeScreen: React.FC<{
   const t = getTranslations(settings.language);
   const visibleGames = useMemo(() => games.filter((g) => !g.hidden), [games]);
 
-  // Authentic PS5 Ribbon: Dashboard (Welcome Hub) -> Game Library -> Games -> + EXE
+  // Authentic PS5 Ribbon: Dashboard (Welcome Hub) -> Game Library -> Games
+  // (Game Scan & Manual Add live cleanly in Settings!)
   const ribbonItems = useMemo<RibbonItem[]>(() => {
     const items: RibbonItem[] = [{ kind: "dashboard" }, { kind: "library" }];
     visibleGames.forEach((g) => items.push({ kind: "game", game: g }));
-    items.push({ kind: "add" });
     return items;
   }, [visibleGames]);
 
@@ -200,15 +197,8 @@ export const HomeScreen: React.FC<{
   }, [clampedGameIdx, clampedMediaIdx, homeTab]);
 
   const handleOpenExePicker = useCallback(() => {
-    openFileBrowser({
-      title: t.home.addExe,
-      mode: "file",
-      extensionFilter: "exe",
-      onSelect: (path) => {
-        void addGameFromExe(path);
-      },
-    });
-  }, [openFileBrowser, t.home.addExe, addGameFromExe]);
+    openAddGameModal();
+  }, [openAddGameModal]);
 
   const openAddBookmarkModal = useCallback(() => {
     ps5Audio.playSelect();
@@ -248,11 +238,6 @@ export const HomeScreen: React.FC<{
       setActiveScreen("library");
       return;
     }
-    if (activeRibbonItem.kind === "add") {
-      if (heroBtnIndex === 1) handleOpenExePicker();
-      else void scanLibrary();
-      return;
-    }
     if (activeGame) {
       if (heroBtnIndex === 1) {
         setGameOptionsGameId(activeGame.id);
@@ -274,8 +259,6 @@ export const HomeScreen: React.FC<{
     setActiveScreen,
     openBrowserWithUrl,
     openAddBookmarkModal,
-    handleOpenExePicker,
-    scanLibrary,
     setGameOptionsGameId,
     stopRunningGame,
     launchGame,
@@ -285,6 +268,7 @@ export const HomeScreen: React.FC<{
     activeScreen === "home" &&
     !controlCenterOpen &&
     !donateModalOpen &&
+    !addGameModalOpen &&
     !gameOptionsGameId &&
     !virtualKeyboard &&
     !fileBrowser;
@@ -381,7 +365,7 @@ export const HomeScreen: React.FC<{
 
       if (focusZone === "hero") {
         const hasVideo = Boolean(activeGame?.videos?.length);
-        const maxBtn = activeRibbonItem.kind === "add" ? 1 : activeGame ? (hasVideo ? 2 : 1) : 0;
+        const maxBtn = activeGame ? (hasVideo ? 2 : 1) : 0;
         if (action === "up") {
           ps5Audio.playMove();
           setFocusZone("ribbon");
@@ -571,37 +555,6 @@ export const HomeScreen: React.FC<{
                         );
                       }
 
-                      if (item.kind === "add") {
-                        return (
-                          <button
-                            key="tile-add"
-                            onClick={() => {
-                              setSelectedRibbonIndex(idx);
-                              setFocusZone("hero");
-                              ps5Audio.playMove();
-                            }}
-                            onMouseEnter={() => {
-                              if (clampedGameIdx !== idx) {
-                                ps5Audio.playMove();
-                                setSelectedRibbonIndex(idx);
-                              }
-                            }}
-                            className={`relative shrink-0 rounded-[20px] flex flex-col items-center justify-center gap-1.5 transition-all duration-300 cursor-pointer ${
-                              isSelected ? "w-[126px] h-[126px]" : "w-[96px] h-[96px] opacity-78 hover:opacity-100"
-                            } ${
-                              isRing
-                                ? "ps5-focus-ring bg-gradient-to-br from-emerald-500/45 to-sky-900/75"
-                                : "bg-white/10 border border-white/15 backdrop-blur-md"
-                            }`}
-                          >
-                            <FolderPlus className={isSelected ? "w-10 h-10 text-white" : "w-8 h-8 text-white/85"} />
-                            <span className="text-[10px] font-semibold tracking-wider uppercase text-white/90">
-                              + EXE
-                            </span>
-                          </button>
-                        );
-                      }
-
                       const g = item.game;
                       const coverUrl = resolveAssetUrl(g.coverPath) || resolveAssetUrl(g.heroPath);
                       const isRunningThis = runningGame?.gameId === g.id;
@@ -745,9 +698,7 @@ export const HomeScreen: React.FC<{
                       ? t.dashboard.tileTitle
                       : activeRibbonItem.kind === "library"
                         ? t.home.gameLibrary
-                        : activeRibbonItem.kind === "add"
-                          ? t.home.addGameTile
-                          : activeGame?.title}
+                        : activeGame?.title}
                 </span>
                 {isScanning && (
                   <span className="inline-flex items-center gap-1.5 text-xs text-sky-300 animate-pulse">
@@ -775,7 +726,7 @@ export const HomeScreen: React.FC<{
                     <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-xs font-medium text-sky-200 mb-4">
                       {activeMediaTile.kind === "transmission"
                         ? transmission.connected
-                          ? `${t.media.connected} • ${transmission.peerIdentity || transmission.version}`
+                          ? t.media.connected
                           : t.media.offline
                         : t.tabs.media}
                     </div>
@@ -1006,7 +957,7 @@ export const HomeScreen: React.FC<{
                   </div>
                 </motion.div>
               ) : (
-                /* Library or + EXE Utility Hero (NO Demo Button!) */
+                /* Game Library Utility Hero */
                 <motion.div
                   key={`util-${activeRibbonItem.kind}`}
                   initial={{ opacity: 0, y: 18 }}
@@ -1016,59 +967,27 @@ export const HomeScreen: React.FC<{
                   className="max-w-3xl pb-6"
                 >
                   <h2 className="text-5xl font-semibold tracking-tight text-white">
-                    {activeRibbonItem.kind === "library"
-                      ? t.home.gameLibrary
-                      : t.home.addGameTile}
+                    {t.home.gameLibrary}
                   </h2>
                   <p className="mt-3 text-base text-white/75 leading-relaxed max-w-2xl">
-                    {activeRibbonItem.kind === "library"
-                      ? t.home.gameLibraryDesc
-                      : t.home.addGameDesc}
+                    {t.home.gameLibraryDesc}
                   </p>
 
                   <div className="mt-7 flex flex-wrap items-center gap-3.5">
-                    {activeRibbonItem.kind === "library" ? (
-                      <button
-                        onClick={() => {
-                          ps5Audio.playSelect();
-                          setActiveScreen("library");
-                        }}
-                        className={`ps5-pill-btn h-13 px-9 rounded-full font-semibold text-base flex items-center gap-2.5 cursor-pointer ${
-                          focusZone === "hero"
-                            ? "bg-white text-slate-950 ps5-focus-ring scale-105"
-                            : "bg-white/92 text-slate-950 hover:bg-white"
-                        }`}
-                      >
-                        <Grid2x2 className="w-4 h-4" />
-                        {t.common.open} ({visibleGames.length})
-                      </button>
-                    ) : (
-                      <>
-                        <button
-                          onClick={() => void scanLibrary()}
-                          className={`ps5-pill-btn h-13 px-8 rounded-full font-semibold text-sm flex items-center gap-2.5 cursor-pointer ${
-                            focusZone === "hero" && heroBtnIndex === 0
-                              ? "bg-white text-slate-950 ps5-focus-ring scale-105"
-                              : "bg-white/92 text-slate-950 hover:bg-white"
-                          }`}
-                        >
-                          <RefreshCw className={`w-4 h-4 ${isScanning ? "animate-spin" : ""}`} />
-                          {t.home.scanNow}
-                        </button>
-
-                        <button
-                          onClick={handleOpenExePicker}
-                          className={`ps5-pill-btn h-13 px-7 rounded-full font-semibold text-sm flex items-center gap-2.5 cursor-pointer ${
-                            focusZone === "hero" && heroBtnIndex === 1
-                              ? "bg-white text-slate-950 ps5-focus-ring scale-105"
-                              : "bg-white/14 text-white border border-white/20 hover:bg-white/22 backdrop-blur-md"
-                          }`}
-                        >
-                          <FolderPlus className="w-4 h-4" />
-                          {t.home.addExe}
-                        </button>
-                      </>
-                    )}
+                    <button
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        setActiveScreen("library");
+                      }}
+                      className={`ps5-pill-btn h-13 px-9 rounded-full font-semibold text-base flex items-center gap-2.5 cursor-pointer ${
+                        focusZone === "hero"
+                          ? "bg-white text-slate-950 ps5-focus-ring scale-105"
+                          : "bg-white/92 text-slate-950 hover:bg-white"
+                      }`}
+                    >
+                      <Grid2x2 className="w-4 h-4" />
+                      {t.common.open} ({visibleGames.length})
+                    </button>
                   </div>
                 </motion.div>
               )}

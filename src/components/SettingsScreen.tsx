@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import {
   Activity,
@@ -58,6 +58,7 @@ export const SettingsScreen: React.FC = () => {
   const replayBootSplash = usePrimeStore((s) => s.replayBootSplash);
   const openVirtualKeyboard = usePrimeStore((s) => s.openVirtualKeyboard);
   const openFileBrowser = usePrimeStore((s) => s.openFileBrowser);
+  const openAddGameModal = usePrimeStore((s) => s.openAddGameModal);
   const scanLibrary = usePrimeStore((s) => s.scanLibrary);
   const clearAllGames = usePrimeStore((s) => s.clearAllGames);
   const applyTorrentSettings = usePrimeStore((s) => s.applyTorrentSettings);
@@ -65,14 +66,16 @@ export const SettingsScreen: React.FC = () => {
   const controller = usePrimeStore((s) => s.controller);
   const systemInfo = usePrimeStore((s) => s.systemInfo);
   const telemetry = usePrimeStore((s) => s.telemetry);
-  const transmission = usePrimeStore((s) => s.transmission);
   const updateInfo = usePrimeStore((s) => s.updateInfo);
   const updateProgress = usePrimeStore((s) => s.updateProgress);
   const checkForUpdates = usePrimeStore((s) => s.checkForUpdates);
   const installUpdateNow = usePrimeStore((s) => s.installUpdateNow);
   const activeScreen = usePrimeStore((s) => s.activeScreen);
+  const settingsInitialCategory = usePrimeStore((s) => s.settingsInitialCategory);
+  const clearSettingsInitialCategory = usePrimeStore((s) => s.clearSettingsInitialCategory);
   const controlCenterOpen = usePrimeStore((s) => s.controlCenterOpen);
   const donateModalOpen = usePrimeStore((s) => s.donateModalOpen);
+  const addGameModalOpen = usePrimeStore((s) => s.addGameModalOpen);
   const virtualKeyboard = usePrimeStore((s) => s.virtualKeyboard);
   const fileBrowser = usePrimeStore((s) => s.fileBrowser);
 
@@ -82,11 +85,24 @@ export const SettingsScreen: React.FC = () => {
   const [confirmClear, setConfirmClear] = useState(false);
   const [applyingTx, setApplyingTx] = useState(false);
 
+  useEffect(() => {
+    if (settingsInitialCategory) {
+      const idx = CATEGORIES.findIndex((c) => c.key === settingsInitialCategory);
+      if (idx >= 0) setCatIdx(idx);
+      clearSettingsInitialCategory();
+    }
+  }, [settingsInitialCategory, clearSettingsInitialCategory]);
+
   const activeCat = CATEGORIES[catIdx].key;
 
   useConsoleInput(
     10,
-    activeScreen === "settings" && !controlCenterOpen && !donateModalOpen && !virtualKeyboard && !fileBrowser,
+    activeScreen === "settings" &&
+      !controlCenterOpen &&
+      !donateModalOpen &&
+      !addGameModalOpen &&
+      !virtualKeyboard &&
+      !fileBrowser,
     useCallback(
       (action) => {
         if (action === "circle") {
@@ -491,6 +507,28 @@ export const SettingsScreen: React.FC = () => {
                 {t.settings.artworkSourcesInfo}
               </div>
 
+              {/* Manual Game Add (.exe + Custom Name for automatic Cover/Icon/Trailer lookup) */}
+              <div className="p-5 rounded-2xl bg-gradient-to-br from-sky-500/18 via-indigo-950/40 to-black/40 border border-sky-400/35 flex items-center justify-between gap-4">
+                <div>
+                  <p className="text-base font-semibold text-white">
+                    {t.settings.manualAddTitle}
+                  </p>
+                  <p className="text-xs text-white/65 mt-1 leading-relaxed">
+                    {t.settings.manualAddDesc}
+                  </p>
+                </div>
+                <button
+                  onClick={() => {
+                    ps5Audio.playSelect();
+                    openAddGameModal();
+                  }}
+                  className="px-5 py-2.5 rounded-full bg-white hover:bg-sky-100 text-slate-950 text-xs font-semibold flex items-center gap-2 shrink-0 cursor-pointer shadow-lg transition"
+                >
+                  <Gamepad2 className="w-4 h-4" />
+                  <span>{t.settings.manualAddBtn}</span>
+                </button>
+              </div>
+
               <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-4">
                 <div className="flex items-center justify-between gap-4">
                   <div>
@@ -808,14 +846,9 @@ export const SettingsScreen: React.FC = () => {
 
           {activeCat === "transmission" && (
             <>
-              {/* Engine Mode + Peer Identity */}
+              {/* Engine Mode */}
               <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
-                <div className="flex items-center justify-between flex-wrap gap-2">
-                  <p className="text-base font-medium text-white">{t.settings.engineMode}</p>
-                  <span className="text-xs font-mono text-sky-300">
-                    {transmission.peerIdentity || "-PS1000- (PrimeStation 1.0.0)"}
-                  </span>
-                </div>
+                <p className="text-base font-medium text-white">{t.settings.engineMode}</p>
                 <div className="flex flex-wrap gap-2.5">
                   {(
                     [
@@ -970,16 +1003,82 @@ export const SettingsScreen: React.FC = () => {
                     </div>
                   </div>
 
+                  {/* Max Active Torrents */}
+                  <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <p className="text-base font-medium text-white">
+                        {t.settings.maxActiveTorrents}
+                      </p>
+                      <span className="text-sm font-semibold text-sky-300 tabular-nums">
+                        {settings.transmission.maxActiveTorrents === 0
+                          ? t.common.unlimited
+                          : settings.transmission.maxActiveTorrents}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {[1, 2, 3, 5, 10, 0].map((n) => (
+                        <button
+                          key={n}
+                          onClick={() => {
+                            ps5Audio.playSelect();
+                            void updateSettings({
+                              transmission: { ...settings.transmission, maxActiveTorrents: n },
+                            });
+                          }}
+                          className={`px-4 py-1.5 rounded-full text-xs font-semibold cursor-pointer transition ${
+                            settings.transmission.maxActiveTorrents === n
+                              ? "bg-white text-slate-950"
+                              : "bg-white/10 text-white/80 hover:bg-white/20"
+                          }`}
+                        >
+                          {n === 0 ? t.common.unlimited : n}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Max Active Worker Threads */}
+                  <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <p className="text-base font-medium text-white">
+                        {t.settings.workerThreads}
+                      </p>
+                      <span className="text-sm font-semibold text-sky-300 tabular-nums">
+                        {settings.transmission.workerThreads}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {[2, 4, 8, 12, 16].map((n) => (
+                        <button
+                          key={n}
+                          onClick={() => {
+                            ps5Audio.playSelect();
+                            void updateSettings({
+                              transmission: { ...settings.transmission, workerThreads: n },
+                            });
+                          }}
+                          className={`px-4 py-1.5 rounded-full text-xs font-semibold cursor-pointer transition ${
+                            settings.transmission.workerThreads === n
+                              ? "bg-white text-slate-950"
+                              : "bg-white/10 text-white/80 hover:bg-white/20"
+                          }`}
+                        >
+                          {n}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
                   {/* Max Peer Connections per Torrent */}
                   <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
                     <div className="flex items-center justify-between">
                       <p className="text-base font-medium text-white">{t.settings.peerLimit}</p>
                       <span className="text-sm font-semibold text-sky-300 tabular-nums">
-                        {settings.transmission.peerLimit} peers
+                        {settings.transmission.peerLimit}
                       </span>
                     </div>
                     <div className="flex flex-wrap gap-2">
-                      {[30, 50, 80, 150, 250].map((n) => (
+                      {[30, 50, 80, 150, 250, 500].map((n) => (
                         <button
                           key={n}
                           onClick={() => {
@@ -997,6 +1096,23 @@ export const SettingsScreen: React.FC = () => {
                           {n}
                         </button>
                       ))}
+                      <button
+                        onClick={() =>
+                          openVirtualKeyboard({
+                            title: t.settings.peerLimit,
+                            initialValue: String(settings.transmission.peerLimit),
+                            onSubmit: (raw) => {
+                              const n = Math.max(10, Math.min(2000, parseInt(raw, 10) || 80));
+                              void updateSettings({
+                                transmission: { ...settings.transmission, peerLimit: n },
+                              });
+                            },
+                          })
+                        }
+                        className="px-3.5 py-1.5 rounded-full text-xs font-semibold bg-sky-500/20 text-sky-200 cursor-pointer"
+                      >
+                        Custom
+                      </button>
                     </div>
                   </div>
 

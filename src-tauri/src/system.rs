@@ -262,9 +262,15 @@ pub fn system_power_action(action: &str) -> Result<(), String> {
                     .spawn()
                     .map_err(|e| e.to_string())?;
             }
-            "sleep" => {
+            "sleep" | "standby" => {
                 Command::new("rundll32.exe")
                     .args(["powrprof.dll,SetSuspendState", "0,1,0"])
+                    .spawn()
+                    .map_err(|e| e.to_string())?;
+            }
+            "hibernate" => {
+                Command::new("shutdown")
+                    .args(["/h"])
                     .spawn()
                     .map_err(|e| e.to_string())?;
             }

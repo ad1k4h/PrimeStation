@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { AnimatePresence } from "framer-motion";
+import { AddGameModal } from "./components/AddGameModal";
 import { AmbientBackdrop } from "./components/AmbientBackdrop";
 import { BootSplash } from "./components/BootSplash";
 import { BrowserScreen } from "./components/BrowserScreen";
@@ -120,16 +121,50 @@ export function App() {
       });
     }).then((u) => unlisteners.push(u));
 
+    void safeListen<boolean>("ps-long-overlay", () => {
+      usePrimeStore.getState().openInGameOverlay();
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<string>("torrent-completed", (torrentName) => {
+      const st = usePrimeStore.getState();
+      const t = getTranslations(st.settings.language);
+      st.pushToast({
+        title: t.toasts.torrentCompleted,
+        subtitle: torrentName,
+        kind: "download",
+      });
+      void st.pollTransmission();
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<RunningGameInfo>("iso-installer-started", (info) => {
+      const st = usePrimeStore.getState();
+      const t = getTranslations(st.settings.language);
+      st.pushToast({
+        title: t.toasts.installerStarted,
+        subtitle: info.title,
+        kind: "info",
+      });
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<string>("iso-installer-finished", () => {
+      const st = usePrimeStore.getState();
+      const t = getTranslations(st.settings.language);
+      st.pushToast({
+        title: t.toasts.installerFinished,
+        subtitle: t.toasts.installerFinishedSub,
+        kind: "success",
+      });
+      st.openAddGameModal();
+    }).then((u) => unlisteners.push(u));
+
     void safeListen<number>("update-download-progress", (pct) => {
       usePrimeStore.getState().setUpdateProgress(pct);
     }).then((u) => unlisteners.push(u));
 
-    // Periodic background PrimeTorrent telemetry refresh
+    // Periodic background PrimeTorrent telemetry & completion poller (runs even in-game so overlay notifications fire!)
     const txTimer = window.setInterval(() => {
-      if (!usePrimeStore.getState().runningGame) {
-        void usePrimeStore.getState().pollTransmission();
-      }
-    }, 5000);
+      void usePrimeStore.getState().pollTransmission();
+    }, 4000);
 
     // Live hardware CPU/GPU temperature & RAM telemetry poller (2.5s)
     const telTimer = window.setInterval(() => {
@@ -216,6 +251,7 @@ export function App() {
 
       {/* Overlays & Modals */}
       <ControlCenter />
+      <AddGameModal />
       <DonateModal />
       <GameOptionsModal />
       <FileBrowserModal />

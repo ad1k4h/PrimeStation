@@ -5,25 +5,31 @@ import {
   ArrowLeft,
   ArrowUp,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Disc3,
   Download,
   FilePlus2,
   FolderOpen,
+  Gamepad2,
   Gauge,
   HardDrive,
   Link2,
   Pause,
   Play,
   RefreshCw,
+  Settings,
   ShieldCheck,
   Sparkles,
   Trash2,
+  X,
 } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
 import { useConsoleInput } from "../input/controllerEngine";
 import { api, isTauriRuntime } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
-import type { TorrentItem } from "../types";
+import type { IsoMountInfo, TorrentItem } from "../types";
 import { BottomHintBar } from "./BottomHintBar";
 import { PSButtonGlyph } from "./PS5Icons";
 import { formatSpeed } from "./TopBar";
@@ -46,20 +52,38 @@ function formatEta(secs: number): string {
   return `${h}h ${m % 60}m`;
 }
 
+function joinTorrentPath(baseDir: string, relFile: string): string {
+  const cleanBase = baseDir.replace(/[\\/]+$/, "");
+  const cleanRel = relFile.replace(/^[\\/]+/, "");
+  const sep = cleanBase.includes("\\") ? "\\" : "/";
+  const normalizedRel = sep === "\\" ? cleanRel.replace(/\//g, "\\") : cleanRel.replace(/\\/g, "/");
+  return cleanBase ? `${cleanBase}${sep}${normalizedRel}` : normalizedRel;
+}
+
+function findIsoPathForTorrent(item: TorrentItem): string | null {
+  const isoFile = item.files.find((f) => f.name.toLowerCase().endsWith(".iso"));
+  if (!isoFile) return null;
+  return joinTorrentPath(item.downloadDir, isoFile.name);
+}
+
 export const TransmissionScreen: React.FC = () => {
   const settings = usePrimeStore((s) => s.settings);
   const updateSettings = usePrimeStore((s) => s.updateSettings);
   const applyTorrentSettings = usePrimeStore((s) => s.applyTorrentSettings);
+  const moveTorrentQueue = usePrimeStore((s) => s.moveTorrentQueue);
   const transmission = usePrimeStore((s) => s.transmission);
   const pollTransmission = usePrimeStore((s) => s.pollTransmission);
   const addMagnetToTransmission = usePrimeStore((s) => s.addMagnetToTransmission);
   const setActiveScreen = usePrimeStore((s) => s.setActiveScreen);
+  const openSettingsCategory = usePrimeStore((s) => s.openSettingsCategory);
   const openVirtualKeyboard = usePrimeStore((s) => s.openVirtualKeyboard);
   const openFileBrowser = usePrimeStore((s) => s.openFileBrowser);
+  const openAddGameModal = usePrimeStore((s) => s.openAddGameModal);
   const scanLibrary = usePrimeStore((s) => s.scanLibrary);
   const pushToast = usePrimeStore((s) => s.pushToast);
   const activeScreen = usePrimeStore((s) => s.activeScreen);
   const controlCenterOpen = usePrimeStore((s) => s.controlCenterOpen);
+  const addGameModalOpen = usePrimeStore((s) => s.addGameModalOpen);
   const virtualKeyboard = usePrimeStore((s) => s.virtualKeyboard);
   const fileBrowser = usePrimeStore((s) => s.fileBrowser);
 
@@ -69,7 +93,14 @@ export const TransmissionScreen: React.FC = () => {
   const [actionMenuTorrent, setActionMenuTorrent] = useState<TorrentItem | null>(null);
   const [actionIdx, setActionIdx] = useState(0);
 
-  // Fast 1.5s polling while Transmission screen is visible
+  // ISO Mount & Installer Modal State
+  const [isoModalOpen, setIsoModalOpen] = useState(false);
+  const [isoMounting, setIsoMounting] = useState(false);
+  const [isoMountInfo, setIsoMountInfo] = useState<IsoMountInfo | null>(null);
+  const [isoError, setIsoError] = useState<string | null>(null);
+  const [installerLaunched, setInstallerLaunched] = useState(false);
+
+  // Fast 1.5s polling while PrimeTorrent screen is visible
   useEffect(() => {
     void pollTransmission();
     const id = window.setInterval(() => void pollTransmission(), 1500);
@@ -89,6 +120,95 @@ export const TransmissionScreen: React.FC = () => {
 
   const clampedIdx = Math.max(0, Math.min(selectedIdx, Math.max(0, filtered.length - 1)));
   const selectedTorrent = filtered[clampedIdx] ?? null;
+
+  const handleMountIsoPath = useCallback(
+    async (isoPath: string) => {
+      ps5Audio.playSelect();
+      setIsoModalOpen(true);
+      setIsoMounting(true);
+      setIsoMountInfo(null);
+      setIsoError(null);
+      setInstallerLaunched(false);
+
+      if (!isTauriRuntime()) {
+        setIsoMounting(false);
+        setIsoError("Native ISO mounting is available in the desktop runtime.");
+        return;
+      }
+
+      try {
+        const info = await api.mountIso(isoPath);
+        setIsoMountInfo(info);
+        pushToast({
+          title: t.toasts.isoMounted,
+          subtitle: info.mountPath,
+          kind: "success",
+        });
+      } catch (e) {
+        setIsoError(String(e));
+        pushToast({
+          title: t.torrents.iso.title,
+          subtitle: String(e),
+          kind: "warning",
+        });
+      } finally {
+        setIsoMounting(false);
+      }
+    },
+    [pushToast, t],
+  );
+
+  const handlePickStandaloneIso = useCallback(() => {
+    ps5Audio.playSelect();
+    openFileBrowser({
+      title: t.torrents.mountIsoFile,
+      mode: "file",
+      extensionFilter: "iso",
+      initialPath: transmission.downloadDir || settings.transmission.downloadDir || undefined,
+      onSelect: (isoPath) => {
+        void handleMountIsoPath(isoPath);
+      },
+    });
+  }, [openFileBrowser, t.torrents.mountIsoFile, transmission.downloadDir, settings.transmission.downloadDir, handleMountIsoPath]);
+
+  const handleLaunchInstaller = useCallback(
+    async (installerPath: string) => {
+      if (!isoMountInfo || !isTauriRuntime()) return;
+      ps5Audio.playLaunch();
+      try {
+        await api.launchIsoInstaller(installerPath, isoMountInfo.isoPath);
+        setInstallerLaunched(true);
+      } catch (e) {
+        pushToast({
+          title: t.torrents.iso.runInstaller,
+          subtitle: String(e),
+          kind: "warning",
+        });
+      }
+    },
+    [isoMountInfo, pushToast, t.torrents.iso.runInstaller],
+  );
+
+  const handleUnmountIso = useCallback(async () => {
+    if (!isoMountInfo || !isTauriRuntime()) return;
+    ps5Audio.playBack();
+    try {
+      await api.unmountIso(isoMountInfo.isoPath);
+      pushToast({
+        title: t.toasts.isoUnmounted,
+        subtitle: isoMountInfo.mountPath,
+        kind: "info",
+      });
+      setIsoMountInfo(null);
+      setIsoModalOpen(false);
+    } catch (e) {
+      pushToast({
+        title: t.torrents.iso.unmount,
+        subtitle: String(e),
+        kind: "warning",
+      });
+    }
+  }, [isoMountInfo, pushToast, t]);
 
   const handleAddMagnet = useCallback(() => {
     ps5Audio.playSelect();
@@ -118,7 +238,7 @@ export const TransmissionScreen: React.FC = () => {
           pushToast({ title: t.toasts.torrentAdded, subtitle: path, kind: "download" });
           void pollTransmission();
         } catch (e) {
-          pushToast({ title: "Transmission", subtitle: String(e), kind: "warning" });
+          pushToast({ title: "PrimeTorrent", subtitle: String(e), kind: "warning" });
         }
       },
     });
@@ -131,7 +251,7 @@ export const TransmissionScreen: React.FC = () => {
       await api.transmissionStartDaemon();
       window.setTimeout(() => void pollTransmission(), 1000);
     } catch (e) {
-      pushToast({ title: "Transmission", subtitle: String(e), kind: "warning" });
+      pushToast({ title: "PrimeTorrent", subtitle: String(e), kind: "warning" });
     }
   }, [pollTransmission, pushToast]);
 
@@ -142,7 +262,7 @@ export const TransmissionScreen: React.FC = () => {
         await api.transmissionControl(id, action, deleteData);
         void pollTransmission();
       } catch (e) {
-        pushToast({ title: "Transmission", subtitle: String(e), kind: "warning" });
+        pushToast({ title: "PrimeTorrent", subtitle: String(e), kind: "warning" });
       }
     },
     [pollTransmission, pushToast],
@@ -151,13 +271,40 @@ export const TransmissionScreen: React.FC = () => {
   const torrentActions = useMemo(() => {
     if (!actionMenuTorrent) return [];
     const isPaused = actionMenuTorrent.status === 0;
-    return [
+    const isoPath = findIsoPathForTorrent(actionMenuTorrent);
+
+    const actions = [
       {
         id: "toggle",
         label: isPaused ? t.torrents.actions.resume : t.torrents.actions.pause,
         icon: isPaused ? Play : Pause,
         danger: false,
         run: () => void controlSelected(actionMenuTorrent.id, isPaused ? "start" : "stop"),
+      },
+      ...(isoPath
+        ? [
+            {
+              id: "mount-iso",
+              label: t.torrents.actions.mountIso,
+              icon: Disc3,
+              danger: false,
+              run: () => void handleMountIsoPath(isoPath),
+            },
+          ]
+        : []),
+      {
+        id: "move-up",
+        label: t.torrents.actions.moveUp,
+        icon: ChevronUp,
+        danger: false,
+        run: () => void moveTorrentQueue(actionMenuTorrent.hashString, "up"),
+      },
+      {
+        id: "move-down",
+        label: t.torrents.actions.moveDown,
+        icon: ChevronDown,
+        danger: false,
+        run: () => void moveTorrentQueue(actionMenuTorrent.hashString, "down"),
       },
       {
         id: "verify",
@@ -199,11 +346,13 @@ export const TransmissionScreen: React.FC = () => {
         run: () => void controlSelected(actionMenuTorrent.id, "remove", true),
       },
     ];
-  }, [actionMenuTorrent, t, controlSelected, scanLibrary]);
+    return actions;
+  }, [actionMenuTorrent, t, controlSelected, handleMountIsoPath, moveTorrentQueue, scanLibrary]);
 
   const isActive =
     activeScreen === "torrents" &&
     !controlCenterOpen &&
+    !addGameModalOpen &&
     !virtualKeyboard &&
     !fileBrowser;
 
@@ -212,6 +361,14 @@ export const TransmissionScreen: React.FC = () => {
     isActive,
     useCallback(
       (action) => {
+        if (isoModalOpen) {
+          if (action === "circle") {
+            ps5Audio.playBack();
+            setIsoModalOpen(false);
+          }
+          return true;
+        }
+
         if (actionMenuTorrent) {
           if (action === "circle" || action === "options") {
             ps5Audio.playBack();
@@ -277,6 +434,7 @@ export const TransmissionScreen: React.FC = () => {
         return true;
       },
       [
+        isoModalOpen,
         actionMenuTorrent,
         torrentActions,
         actionIdx,
@@ -298,19 +456,19 @@ export const TransmissionScreen: React.FC = () => {
       className="relative z-20 flex flex-col h-full w-full px-10 pt-7 pb-16"
     >
       {/* Header */}
-      <div className="flex items-center justify-between mb-6">
-        <div className="flex items-center gap-4">
+      <div className="flex items-center justify-between gap-4 mb-6">
+        <div className="flex items-center gap-4 min-w-0">
           <button
             onClick={() => {
               ps5Audio.playBack();
               setActiveScreen("home");
             }}
-            className="w-11 h-11 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center transition cursor-pointer"
+            className="w-11 h-11 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center transition cursor-pointer shrink-0"
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
-          <div>
-            <div className="flex items-center gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2.5 flex-wrap">
               <h1 className="text-3xl font-semibold tracking-tight text-white">
                 {t.torrents.title}
               </h1>
@@ -321,17 +479,15 @@ export const TransmissionScreen: React.FC = () => {
                     : "bg-amber-500/20 text-amber-200 border-amber-400/35"
                 }`}
               >
-                {transmission.connected ? transmission.version || t.media.connected : t.media.offline}
+                {transmission.connected ? t.media.connected : t.media.offline}
               </span>
-              {transmission.peerIdentity && (
-                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-sky-500/18 text-sky-200 border border-sky-400/35">
-                  {t.torrents.peerBadge}: {transmission.peerIdentity}
-                </span>
-              )}
               <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-white/8 text-white/75 border border-white/12">
                 Port {transmission.listenPort || settings.transmission.listenPort} •{" "}
-                {transmission.dhtEnabled ? "DHT ON" : "DHT OFF"} • Max{" "}
-                {transmission.peerLimit || settings.transmission.peerLimit} peers
+                {transmission.peerLimit || settings.transmission.peerLimit} peers •{" "}
+                {transmission.workerThreads || settings.transmission.workerThreads} threads • Max{" "}
+                {(transmission.maxActiveTorrents ?? settings.transmission.maxActiveTorrents) === 0
+                  ? "∞"
+                  : transmission.maxActiveTorrents || settings.transmission.maxActiveTorrents}
               </span>
             </div>
             <p className="text-xs text-white/55 mt-0.5 flex items-center gap-2">
@@ -343,7 +499,7 @@ export const TransmissionScreen: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5 shrink-0">
           {transmission.connected && (
             <button
               onClick={() => {
@@ -366,6 +522,14 @@ export const TransmissionScreen: React.FC = () => {
           )}
 
           <button
+            onClick={handlePickStandaloneIso}
+            className="h-11 px-4 rounded-full bg-indigo-500/25 hover:bg-indigo-500/40 border border-indigo-400/40 text-indigo-100 font-semibold text-xs flex items-center gap-2 transition cursor-pointer"
+          >
+            <Disc3 className="w-4 h-4" />
+            <span>{t.torrents.mountIsoFile}</span>
+          </button>
+
+          <button
             onClick={handleAddMagnet}
             className="h-11 px-5 rounded-full bg-white text-slate-950 font-semibold text-sm flex items-center gap-2 hover:bg-sky-100 transition cursor-pointer"
           >
@@ -376,11 +540,22 @@ export const TransmissionScreen: React.FC = () => {
 
           <button
             onClick={handleAddFile}
-            className="h-11 px-5 rounded-full bg-white/12 hover:bg-white/22 border border-white/15 text-white font-medium text-sm flex items-center gap-2 transition cursor-pointer"
+            className="h-11 px-4 rounded-full bg-white/12 hover:bg-white/22 border border-white/15 text-white font-medium text-sm flex items-center gap-2 transition cursor-pointer"
           >
             <PSButtonGlyph button="square" />
             <FilePlus2 className="w-4 h-4" />
             <span>{t.torrents.addFile}</span>
+          </button>
+
+          <button
+            onClick={() => {
+              ps5Audio.playSelect();
+              openSettingsCategory("transmission");
+            }}
+            title={t.torrents.engineSettings}
+            className="w-11 h-11 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 flex items-center justify-center transition cursor-pointer"
+          >
+            <Settings className="w-4 h-4" />
           </button>
         </div>
       </div>
@@ -430,7 +605,7 @@ export const TransmissionScreen: React.FC = () => {
           className="ps5-glass rounded-2xl p-4 flex items-center justify-between min-w-0 hover:border-sky-400/50 transition text-left cursor-pointer"
         >
           <div className="min-w-0 pr-2">
-            <p className="text-xs text-sky-300 font-medium">{t.torrents.downloadDir} (Edit)</p>
+            <p className="text-xs text-sky-300 font-medium">{t.torrents.downloadDir}</p>
             <p className="text-xs font-mono text-white/85 truncate mt-1.5">
               {transmission.downloadDir || settings.transmission.downloadDir}
             </p>
@@ -501,7 +676,7 @@ export const TransmissionScreen: React.FC = () => {
                 {t.torrents.startDaemon}
               </button>
               <button
-                onClick={() => setActiveScreen("settings")}
+                onClick={() => openSettingsCategory("transmission")}
                 className="h-12 px-6 rounded-full bg-white/12 hover:bg-white/22 text-white text-sm font-medium cursor-pointer"
               >
                 {t.common.settings}
@@ -520,6 +695,7 @@ export const TransmissionScreen: React.FC = () => {
             const pct = Math.round(item.percentDone * 1000) / 10;
             const isComplete = item.percentDone >= 0.9999;
             const isPaused = item.status === 0;
+            const isoPath = findIsoPathForTorrent(item);
 
             return (
               <div
@@ -536,9 +712,12 @@ export const TransmissionScreen: React.FC = () => {
                     : "ps5-glass opacity-85 hover:opacity-100"
                 }`}
               >
-                <div className="flex items-center justify-between gap-6">
+                <div className="flex items-center justify-between gap-5">
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2.5">
+                      <span className="text-[11px] font-mono text-white/40 w-5 shrink-0">
+                        #{idx + 1}
+                      </span>
                       {isComplete ? (
                         <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
                       ) : isPaused ? (
@@ -549,6 +728,11 @@ export const TransmissionScreen: React.FC = () => {
                       <h3 className="text-base font-semibold text-white truncate">
                         {item.name}
                       </h3>
+                      {isoPath && (
+                        <span className="px-2 py-0.5 rounded-md bg-indigo-500/25 border border-indigo-400/35 text-[10px] font-semibold text-indigo-200 shrink-0">
+                          ISO
+                        </span>
+                      )}
                     </div>
 
                     {/* Progress Bar */}
@@ -590,7 +774,49 @@ export const TransmissionScreen: React.FC = () => {
                     )}
                   </div>
 
+                  {/* Row Controls: Queue Up/Down + Mount ISO + Play/Pause */}
                   <div className="flex items-center gap-2 shrink-0">
+                    {isoPath && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleMountIsoPath(isoPath);
+                        }}
+                        title={t.torrents.actions.mountIso}
+                        className="h-10 px-3.5 rounded-full bg-indigo-500/25 hover:bg-indigo-500 border border-indigo-400/40 text-indigo-100 hover:text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
+                      >
+                        <Disc3 className="w-4 h-4" />
+                        <span>ISO</span>
+                      </button>
+                    )}
+
+                    <div className="flex flex-col gap-1">
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          ps5Audio.playMove();
+                          void moveTorrentQueue(item.hashString, "up");
+                        }}
+                        disabled={idx === 0}
+                        title={t.torrents.actions.moveUp}
+                        className="w-7 h-5 rounded-md bg-white/10 hover:bg-white hover:text-slate-950 disabled:opacity-25 flex items-center justify-center transition cursor-pointer"
+                      >
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          ps5Audio.playMove();
+                          void moveTorrentQueue(item.hashString, "down");
+                        }}
+                        disabled={idx === filtered.length - 1}
+                        title={t.torrents.actions.moveDown}
+                        className="w-7 h-5 rounded-md bg-white/10 hover:bg-white hover:text-slate-950 disabled:opacity-25 flex items-center justify-center transition cursor-pointer"
+                      >
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
@@ -599,7 +825,11 @@ export const TransmissionScreen: React.FC = () => {
                       }}
                       className="w-11 h-11 rounded-full bg-white/12 hover:bg-white hover:text-slate-950 flex items-center justify-center transition cursor-pointer"
                     >
-                      {isPaused ? <Play className="w-4 h-4 fill-current" /> : <Pause className="w-4 h-4" />}
+                      {isPaused ? (
+                        <Play className="w-4 h-4 fill-current" />
+                      ) : (
+                        <Pause className="w-4 h-4" />
+                      )}
                     </button>
                   </div>
                 </div>
@@ -633,7 +863,7 @@ export const TransmissionScreen: React.FC = () => {
                 {actionMenuTorrent.name}
               </h2>
 
-              <div className="space-y-2 mb-6">
+              <div className="space-y-2 mb-6 overflow-y-auto no-scrollbar">
                 {torrentActions.map((act, idx) => {
                   const Icon = act.icon;
                   const focused = idx === actionIdx;
@@ -680,6 +910,130 @@ export const TransmissionScreen: React.FC = () => {
                   </div>
                 </div>
               )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ISO Mount & Game Installer Modal */}
+      <AnimatePresence>
+        {isoModalOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setIsoModalOpen(false)}
+            className="fixed inset-0 z-[125] bg-black/75 backdrop-blur-xl flex items-center justify-center p-8"
+          >
+            <motion.div
+              initial={{ scale: 0.92, y: 20 }}
+              animate={{ scale: 1, y: 0 }}
+              exit={{ scale: 0.92, y: 20 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-2xl ps5-glass rounded-[32px] p-8 space-y-6 border border-indigo-400/30 shadow-[0_24px_80px_rgba(0,0,0,0.9)]"
+            >
+              <div className="flex items-center justify-between gap-4">
+                <div className="flex items-center gap-3.5">
+                  <div className="w-12 h-12 rounded-2xl bg-indigo-500/25 border border-indigo-400/40 flex items-center justify-center text-indigo-300">
+                    <Disc3 className={`w-6 h-6 ${isoMounting ? "animate-spin" : ""}`} />
+                  </div>
+                  <div>
+                    <h2 className="text-2xl font-semibold text-white">{t.torrents.iso.title}</h2>
+                    {isoMountInfo && (
+                      <p className="text-xs font-mono text-indigo-200 mt-0.5">
+                        {t.torrents.iso.mountedAt}: {isoMountInfo.mountPath}
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <button
+                  onClick={() => setIsoModalOpen(false)}
+                  className="w-10 h-10 rounded-full bg-white/10 hover:bg-white hover:text-slate-950 flex items-center justify-center transition cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {isoMounting ? (
+                <div className="py-10 text-center space-y-3">
+                  <RefreshCw className="w-8 h-8 text-sky-400 animate-spin mx-auto" />
+                  <p className="text-sm text-white/75">{t.torrents.iso.mounting}</p>
+                </div>
+              ) : isoError ? (
+                <div className="p-4 rounded-2xl bg-rose-500/15 border border-rose-400/30 text-sm text-rose-200">
+                  {isoError}
+                </div>
+              ) : isoMountInfo ? (
+                <div className="space-y-5">
+                  {installerLaunched && (
+                    <div className="p-4 rounded-2xl bg-emerald-500/15 border border-emerald-400/30 text-xs text-emerald-100 leading-relaxed">
+                      {t.torrents.iso.installerActive}
+                    </div>
+                  )}
+
+                  {/* Detected Setup Executables */}
+                  <div className="space-y-2.5">
+                    <p className="text-xs uppercase tracking-widest text-sky-300 font-semibold">
+                      {t.torrents.iso.detectedInstallers}
+                    </p>
+                    {isoMountInfo.installers.length > 0 ? (
+                      <div className="space-y-2 max-h-[180px] overflow-y-auto no-scrollbar">
+                        {isoMountInfo.installers.map((inst) => (
+                          <div
+                            key={inst}
+                            className="p-3.5 rounded-2xl bg-white/[0.06] border border-white/12 flex items-center justify-between gap-3"
+                          >
+                            <span className="text-xs font-mono text-white/90 truncate">{inst}</span>
+                            <button
+                              onClick={() => void handleLaunchInstaller(inst)}
+                              className="h-9 px-4 rounded-full bg-white hover:bg-sky-100 text-slate-950 text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer transition"
+                            >
+                              <Play className="w-3.5 h-3.5 fill-current" />
+                              <span>{t.torrents.iso.runInstaller}</span>
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-white/60 leading-relaxed">
+                        {t.torrents.iso.noInstallerFound}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Next Step: Add the newly installed game .exe to Library! */}
+                  <div className="pt-2 border-t border-white/10 flex flex-wrap items-center gap-3">
+                    <button
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        setIsoModalOpen(false);
+                        openAddGameModal();
+                      }}
+                      className="flex-1 h-12 px-5 rounded-2xl bg-sky-500 hover:bg-sky-400 text-white text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer transition shadow-lg"
+                    >
+                      <Gamepad2 className="w-4 h-4" />
+                      <span>{t.torrents.iso.addInstalledGame}</span>
+                    </button>
+
+                    <button
+                      onClick={() => {
+                        if (isTauriRuntime()) void api.revealPath(isoMountInfo.mountPath);
+                      }}
+                      className="h-12 px-4 rounded-2xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold flex items-center gap-2 cursor-pointer transition"
+                    >
+                      <FolderOpen className="w-4 h-4" />
+                      <span>{t.torrents.iso.openDrive}</span>
+                    </button>
+
+                    <button
+                      onClick={() => void handleUnmountIso()}
+                      className="h-12 px-4 rounded-2xl bg-rose-500/20 hover:bg-rose-500 border border-rose-400/35 text-rose-100 hover:text-white text-xs font-semibold cursor-pointer transition"
+                    >
+                      {t.torrents.iso.unmount}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
             </motion.div>
           </motion.div>
         )}

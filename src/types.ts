@@ -74,6 +74,8 @@ export interface TransmissionSettings {
   enableLsd: boolean;
   ipv4Only: boolean;
   concurrentInitLimit: number;
+  maxActiveTorrents: number;
+  workerThreads: number;
 }
 
 export interface WidgetSettings {
@@ -166,8 +168,16 @@ export interface TransmissionState {
   listenPort: number;
   dhtEnabled: boolean;
   peerLimit: number;
+  maxActiveTorrents: number;
+  workerThreads: number;
   error: string | null;
   torrents: TorrentItem[];
+}
+
+export interface IsoMountInfo {
+  isoPath: string;
+  mountPath: string;
+  installers: string[];
 }
 
 export interface BrowserBookmark {

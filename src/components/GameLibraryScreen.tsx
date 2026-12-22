@@ -22,10 +22,10 @@ export const GameLibraryScreen: React.FC = () => {
   const setGameOptionsGameId = usePrimeStore((s) => s.setGameOptionsGameId);
   const scanLibrary = usePrimeStore((s) => s.scanLibrary);
   const isScanning = usePrimeStore((s) => s.isScanning);
-  const openFileBrowser = usePrimeStore((s) => s.openFileBrowser);
-  const addGameFromExe = usePrimeStore((s) => s.addGameFromExe);
+  const openAddGameModal = usePrimeStore((s) => s.openAddGameModal);
   const activeScreen = usePrimeStore((s) => s.activeScreen);
   const controlCenterOpen = usePrimeStore((s) => s.controlCenterOpen);
+  const addGameModalOpen = usePrimeStore((s) => s.addGameModalOpen);
   const gameOptionsGameId = usePrimeStore((s) => s.gameOptionsGameId);
   const virtualKeyboard = usePrimeStore((s) => s.virtualKeyboard);
   const fileBrowser = usePrimeStore((s) => s.fileBrowser);
@@ -46,17 +46,13 @@ export const GameLibraryScreen: React.FC = () => {
   const clampedIdx = Math.max(0, Math.min(focusedIdx, Math.max(0, filtered.length - 1)));
 
   const handleAddExe = useCallback(() => {
-    openFileBrowser({
-      title: t.home.addExe,
-      mode: "file",
-      extensionFilter: "exe",
-      onSelect: (path) => void addGameFromExe(path),
-    });
-  }, [openFileBrowser, t.home.addExe, addGameFromExe]);
+    openAddGameModal();
+  }, [openAddGameModal]);
 
   const isActive =
     activeScreen === "library" &&
     !controlCenterOpen &&
+    !addGameModalOpen &&
     !gameOptionsGameId &&
     !virtualKeyboard &&
     !fileBrowser;

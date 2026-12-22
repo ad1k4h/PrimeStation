@@ -59,8 +59,9 @@ pub fn launch_game(
 
             let _ = app.emit("game-started", info.clone());
 
-            // Minimize PrimeStation while the game runs to guarantee 0% GPU/FPS overhead
+            // Drop Always-on-Top and minimize PrimeStation while the game runs so the game stays strictly on top!
             if let Some(win) = app.get_webview_window("main") {
+                let _ = win.set_always_on_top(false);
                 let _ = win.minimize();
             }
 
@@ -80,10 +81,14 @@ pub fn launch_game(
                 on_exit_update(game_id.clone(), elapsed_mins);
                 let _ = app_clone.emit("game-exited", game_id);
 
-                // Restore PrimeStation seamlessly to console fullscreen foreground
+                // Restore PrimeStation seamlessly to console fullscreen & Always-on-Top foreground
                 if let Some(win) = app_clone.get_webview_window("main") {
                     let _ = win.unminimize();
                     let _ = win.show();
+                    let is_fs = win.is_fullscreen().unwrap_or(false);
+                    if is_fs {
+                        let _ = win.set_always_on_top(true);
+                    }
                     let _ = win.set_focus();
                 }
             });
@@ -106,7 +111,13 @@ pub fn launch_game(
         }
         let _ = app.emit("game-started", info.clone());
 
-        // For URI launches, track briefly and let user switch back via Control Center or PS button
+        // Drop Always-on-Top and minimize so the launched Steam/Epic/GOG game stays strictly on top
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.set_always_on_top(false);
+            let _ = win.minimize();
+        }
+
+        // For URI launches, track briefly and let user switch back via long-press PS overlay
         let app_clone = app.clone();
         let game_id = game.id.clone();
         let running_clone = Arc::clone(&running_arc);
@@ -163,6 +174,9 @@ pub fn stop_running_game(app: &AppHandle, running_arc: Arc<Mutex<Option<RunningG
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
         let _ = win.show();
+        if win.is_fullscreen().unwrap_or(false) {
+            let _ = win.set_always_on_top(true);
+        }
         let _ = win.set_focus();
     }
 

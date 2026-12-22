@@ -457,7 +457,7 @@ export const DashboardHub: React.FC<{
                 <div>
                   <h3 className="text-base font-semibold text-white">PrimeTorrent</h3>
                   <p className="text-[10px] font-mono text-sky-300/85">
-                    {transmission.peerIdentity || "-PS1000- (PrimeStation 1.0.0)"} • Port {transmission.listenPort || 6881}
+                    Port {transmission.listenPort || 6881} • {transmission.activeCount} {t.torrents.active}
                   </p>
                 </div>
               </div>

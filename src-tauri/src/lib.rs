@@ -1,5 +1,6 @@
 mod browser;
 mod dualsense;
+mod iso;
 mod launcher;
 mod metadata;
 mod models;
@@ -13,8 +14,8 @@ mod updater;
 use crate::dualsense::{parse_hex_rgb, DualSenseCommand, DualSenseManager};
 use crate::launcher::LauncherState;
 use crate::models::{
-    AppSettings, BrowserBookmark, ControllerStatus, FsEntry, Game, HardwareTelemetry, NewsArticle,
-    RunningGameInfo, ScanSummary, SystemInfo, TransmissionState, UpdateInfo,
+    AppSettings, BrowserBookmark, ControllerStatus, FsEntry, Game, HardwareTelemetry, IsoMountInfo,
+    NewsArticle, RunningGameInfo, ScanSummary, SystemInfo, TransmissionState, UpdateInfo,
 };
 use crate::storage::Storage;
 use crate::system::TelemetryMonitor;
@@ -65,7 +66,9 @@ fn save_settings(
     }
 
     if let Some(win) = app.get_webview_window("main") {
+        let game_active = state.launcher.get_running().is_some();
         let _ = win.set_fullscreen(settings.start_fullscreen);
+        let _ = win.set_always_on_top(settings.start_fullscreen && !game_active);
     }
 
     state.storage.save_settings(&settings)?;
@@ -76,9 +79,11 @@ fn save_settings(
 }
 
 #[tauri::command]
-fn set_fullscreen(app: AppHandle, fullscreen: bool) -> Result<(), String> {
+fn set_fullscreen(app: AppHandle, state: State<AppState>, fullscreen: bool) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("main") {
+        let game_active = state.launcher.get_running().is_some();
         win.set_fullscreen(fullscreen).map_err(|e| e.to_string())?;
+        let _ = win.set_always_on_top(fullscreen && !game_active);
     }
     Ok(())
 }
@@ -86,7 +91,17 @@ fn set_fullscreen(app: AppHandle, fullscreen: bool) -> Result<(), String> {
 #[tauri::command]
 fn minimize_app(app: AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_always_on_top(false);
         let _ = win.set_fullscreen(false);
+        win.minimize().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn return_to_running_game(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_always_on_top(false);
         win.minimize().map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -514,6 +529,34 @@ async fn transmission_apply_settings(state: State<'_, AppState>) -> Result<(), S
 }
 
 #[tauri::command]
+fn transmission_move_queue(
+    state: State<AppState>,
+    hash: String,
+    direction: String,
+) -> Result<(), String> {
+    state.transmission.move_queue_order(&hash, &direction)
+}
+
+#[tauri::command]
+fn mount_iso_cmd(iso_path: String) -> Result<IsoMountInfo, String> {
+    iso::mount_and_inspect_iso(&iso_path)
+}
+
+#[tauri::command]
+fn unmount_iso_cmd(iso_path: String) -> Result<(), String> {
+    iso::unmount_iso(&iso_path)
+}
+
+#[tauri::command]
+fn launch_iso_installer_cmd(
+    app: AppHandle,
+    installer_path: String,
+    iso_path: String,
+) -> Result<(), String> {
+    iso::launch_iso_installer(&app, &installer_path, &iso_path)
+}
+
+#[tauri::command]
 async fn transmission_add_magnet(
     state: State<'_, AppState>,
     magnet: String,
@@ -773,7 +816,10 @@ pub fn run() {
             if settings.start_fullscreen && !force_windowed {
                 if let Some(win) = app.get_webview_window("main") {
                     let _ = win.set_fullscreen(true);
+                    let _ = win.set_always_on_top(true);
                 }
+            } else if let Some(win) = app.get_webview_window("main") {
+                let _ = win.set_always_on_top(false);
             }
 
             app.manage(AppState {
@@ -803,6 +849,7 @@ pub fn run() {
             save_settings,
             set_fullscreen,
             minimize_app,
+            return_to_running_game,
             exit_app,
             get_games,
             clear_all_games,
@@ -821,6 +868,10 @@ pub fn run() {
             transmission_get_state,
             transmission_start_daemon,
             transmission_apply_settings,
+            transmission_move_queue,
+            mount_iso_cmd,
+            unmount_iso_cmd,
+            launch_iso_installer_cmd,
             transmission_add_magnet,
             transmission_add_file,
             transmission_control,

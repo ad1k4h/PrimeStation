@@ -7,6 +7,7 @@ import type {
   FsEntry,
   Game,
   HardwareTelemetry,
+  IsoMountInfo,
   NewsArticle,
   RunningGameInfo,
   ScanSummary,
@@ -45,6 +46,7 @@ export const api = {
   saveSettings: (settings: AppSettings) => invoke<AppSettings>("save_settings", { settings }),
   setFullscreen: (fullscreen: boolean) => invoke<void>("set_fullscreen", { fullscreen }),
   minimizeApp: () => invoke<void>("minimize_app"),
+  returnToRunningGame: () => invoke<void>("return_to_running_game"),
   exitApp: () => invoke<void>("exit_app"),
 
   getGames: () => invoke<Game[]>("get_games"),
@@ -71,6 +73,12 @@ export const api = {
   transmissionGetState: () => invoke<TransmissionState>("transmission_get_state"),
   transmissionStartDaemon: () => invoke<boolean>("transmission_start_daemon"),
   transmissionApplySettings: () => invoke<void>("transmission_apply_settings"),
+  transmissionMoveQueue: (hash: string, direction: "up" | "down" | "top" | "bottom") =>
+    invoke<void>("transmission_move_queue", { hash, direction }),
+  mountIso: (isoPath: string) => invoke<IsoMountInfo>("mount_iso_cmd", { isoPath }),
+  unmountIso: (isoPath: string) => invoke<void>("unmount_iso_cmd", { isoPath }),
+  launchIsoInstaller: (installerPath: string, isoPath: string) =>
+    invoke<void>("launch_iso_installer_cmd", { installerPath, isoPath }),
   transmissionAddMagnet: (magnet: string, downloadDir?: string) =>
     invoke<void>("transmission_add_magnet", { magnet, downloadDir: downloadDir || null }),
   transmissionAddFile: (filePath: string, downloadDir?: string) =>
@@ -102,7 +110,7 @@ export const api = {
   getGamingNews: (language: string) => invoke<NewsArticle[]>("get_gaming_news_cmd", { language }),
   getSystemInfo: () => invoke<SystemInfo>("get_system_info_cmd"),
   getTelemetry: () => invoke<HardwareTelemetry>("get_telemetry_cmd"),
-  systemPower: (action: "sleep" | "restart" | "shutdown") =>
+  systemPower: (action: "sleep" | "standby" | "hibernate" | "restart" | "shutdown") =>
     invoke<void>("system_power_cmd", { action }),
   listDirectory: (path?: string, extensionFilter?: string) =>
     invoke<[string, FsEntry[]]>("list_directory_cmd", {

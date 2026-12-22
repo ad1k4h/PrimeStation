@@ -2,17 +2,23 @@ import React, { useCallback, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Activity,
+  AlertTriangle,
   Bell,
+  Bookmark,
+  CheckCircle2,
   Download,
   Gamepad2,
   Globe,
+  HardDriveDownload,
   Heart,
   Home,
+  Info,
   LayoutDashboard,
   Layers,
   Maximize2,
   Minimize2,
   Moon,
+  Play,
   Power,
   RotateCcw,
   Settings,
@@ -24,21 +30,24 @@ import { getTranslations } from "../i18n";
 import { useConsoleInput } from "../input/controllerEngine";
 import { api, isTauriRuntime } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
+import { BrandIcon } from "./BrandIcons";
 import { DualSenseIcon } from "./PS5Icons";
 import { ControllerBatteryBadge, formatSpeed } from "./TopBar";
 
 type DockId =
   | "home"
+  | "widgets"
+  | "bookmarks"
   | "switcher"
   | "notifications"
   | "downloads"
-  | "browser"
-  | "widgets"
   | "sound"
   | "controller"
   | "donate"
   | "settings"
   | "power";
+
+type PowerActionType = "standby" | "hibernate" | "restart" | "shutdown";
 
 const LIGHTBAR_SWATCHES = [
   "#0070d1",
@@ -53,33 +62,43 @@ const LIGHTBAR_SWATCHES = [
 
 export const ControlCenter: React.FC = () => {
   const open = usePrimeStore((s) => s.controlCenterOpen);
+  const summonedInGame = usePrimeStore((s) => s.controlCenterSummonedInGame);
   const setOpen = usePrimeStore((s) => s.setControlCenterOpen);
   const settings = usePrimeStore((s) => s.settings);
   const updateSettings = usePrimeStore((s) => s.updateSettings);
   const setActiveScreen = usePrimeStore((s) => s.setActiveScreen);
+  const openBrowserWithUrl = usePrimeStore((s) => s.openBrowserWithUrl);
   const setDonateModalOpen = usePrimeStore((s) => s.setDonateModalOpen);
+  const bookmarks = usePrimeStore((s) => s.bookmarks);
   const controller = usePrimeStore((s) => s.controller);
   const transmission = usePrimeStore((s) => s.transmission);
   const telemetry = usePrimeStore((s) => s.telemetry);
   const runningGame = usePrimeStore((s) => s.runningGame);
+  const returnToGame = usePrimeStore((s) => s.returnToGame);
   const stopRunningGame = usePrimeStore((s) => s.stopRunningGame);
   const notifications = usePrimeStore((s) => s.notifications);
   const clearNotifications = usePrimeStore((s) => s.clearNotifications);
   const virtualKeyboard = usePrimeStore((s) => s.virtualKeyboard);
   const fileBrowser = usePrimeStore((s) => s.fileBrowser);
+  const addGameModalOpen = usePrimeStore((s) => s.addGameModalOpen);
 
   const t = getTranslations(settings.language);
   const [dockIdx, setDockIdx] = useState(0);
   const [expandedPanel, setExpandedPanel] = useState<DockId | null>(null);
-  const [powerConfirm, setPowerConfirm] = useState<"sleep" | "restart" | "shutdown" | null>(null);
+  const [powerConfirm, setPowerConfirm] = useState<PowerActionType | null>(null);
 
-  const dockItems: Array<{ id: DockId; label: string; icon: React.ComponentType<{ className?: string }>; badge?: number }> = [
+  const dockItems: Array<{
+    id: DockId;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    badge?: number;
+  }> = [
     { id: "home", label: t.controlCenter.home, icon: Home },
     { id: "widgets", label: t.controlCenter.dashboard, icon: LayoutDashboard },
-    { id: "switcher", label: t.controlCenter.switcher, icon: Layers },
-    { id: "notifications", label: t.controlCenter.notifications, icon: Bell, badge: notifications.length || undefined },
+    { id: "bookmarks", label: t.controlCenter.browser, icon: Globe },
     { id: "downloads", label: t.controlCenter.downloads, icon: Download, badge: transmission.activeCount || undefined },
-    { id: "browser", label: t.controlCenter.browser, icon: Globe },
+    { id: "notifications", label: t.controlCenter.notifications, icon: Bell, badge: notifications.length || undefined },
+    { id: "switcher", label: t.controlCenter.switcher, icon: Layers },
     { id: "sound", label: t.controlCenter.sound, icon: Volume2 },
     { id: "controller", label: t.controlCenter.controller, icon: Gamepad2 },
     { id: "donate", label: t.controlCenter.donate, icon: Heart },
@@ -87,15 +106,27 @@ export const ControlCenter: React.FC = () => {
     { id: "power", label: t.controlCenter.power, icon: Power },
   ];
 
+  const handleDismissOverlay = useCallback(() => {
+    setExpandedPanel(null);
+    setPowerConfirm(null);
+    if (summonedInGame && runningGame) {
+      void returnToGame();
+    } else {
+      setOpen(false);
+    }
+  }, [summonedInGame, runningGame, returnToGame, setOpen]);
+
   const activateDock = useCallback(
     (id: DockId) => {
       ps5Audio.playSelect();
       if (id === "home") {
+        setExpandedPanel(null);
         setOpen(false);
         setActiveScreen("home");
         return;
       }
       if (id === "widgets") {
+        setExpandedPanel(null);
         setOpen(false);
         usePrimeStore.getState().setHomeTab("games");
         usePrimeStore.getState().setSelectedRibbonIndex(0);
@@ -103,20 +134,18 @@ export const ControlCenter: React.FC = () => {
         return;
       }
       if (id === "downloads") {
+        setExpandedPanel(null);
         setOpen(false);
         setActiveScreen("torrents");
         return;
       }
-      if (id === "browser") {
-        setOpen(false);
-        setActiveScreen("browser");
-        return;
-      }
       if (id === "donate") {
+        setExpandedPanel(null);
         setDonateModalOpen(true);
         return;
       }
       if (id === "settings") {
+        setExpandedPanel(null);
         setOpen(false);
         setActiveScreen("settings");
         return;
@@ -128,7 +157,7 @@ export const ControlCenter: React.FC = () => {
 
   useConsoleInput(
     60,
-    open && !virtualKeyboard && !fileBrowser,
+    open && !virtualKeyboard && !fileBrowser && !addGameModalOpen,
     useCallback(
       (action) => {
         if (action === "circle" || action === "ps") {
@@ -139,7 +168,7 @@ export const ControlCenter: React.FC = () => {
             ps5Audio.playBack();
             setExpandedPanel(null);
           } else {
-            setOpen(false);
+            handleDismissOverlay();
           }
           return true;
         }
@@ -155,9 +184,17 @@ export const ControlCenter: React.FC = () => {
         }
         return true;
       },
-      [powerConfirm, expandedPanel, dockItems, dockIdx, setOpen, activateDock],
+      [powerConfirm, expandedPanel, dockItems, dockIdx, handleDismissOverlay, activateDock],
     ),
   );
+
+  const renderNotifIcon = (kind: string) => {
+    if (kind === "success") return <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />;
+    if (kind === "download") return <Download className="w-4 h-4 text-sky-400 shrink-0" />;
+    if (kind === "warning") return <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />;
+    if (kind === "controller") return <Gamepad2 className="w-4 h-4 text-sky-300 shrink-0" />;
+    return <Info className="w-4 h-4 text-sky-300 shrink-0" />;
+  };
 
   return (
     <AnimatePresence>
@@ -166,43 +203,130 @@ export const ControlCenter: React.FC = () => {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          onClick={() => setOpen(false)}
-          className="fixed inset-0 z-[100] bg-black/55 backdrop-blur-xl flex flex-col justify-end items-center pb-9 px-8"
+          onClick={handleDismissOverlay}
+          className="fixed inset-0 z-[100] bg-gradient-to-t from-black/88 via-black/62 to-black/30 backdrop-blur-xl flex flex-col justify-end items-center pb-7 px-8"
         >
-          {/* Floating Contextual Cards / Expanded Drawer */}
-          <div
+          {/* Bottom Slide-Up Overlay Sheet Container */}
+          <motion.div
+            initial={{ y: 90, opacity: 0 }}
+            animate={{ y: 0, opacity: 1 }}
+            exit={{ y: 90, opacity: 0 }}
+            transition={{ type: "spring", stiffness: 320, damping: 30 }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-4xl mb-6 flex flex-col items-center gap-4"
+            className="w-full max-w-5xl mb-5 flex flex-col items-center gap-3.5"
           >
-            {/* Active Game Switcher Card */}
+            {/* 1. RUNNING GAME IN-GAME ACTION BAR */}
             {runningGame && (
-              <motion.div
-                initial={{ opacity: 0, y: 14 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="w-full ps5-glass rounded-3xl p-5 flex items-center justify-between"
-              >
-                <div>
-                  <p className="text-xs uppercase tracking-widest text-emerald-300 font-semibold">
-                    {t.common.playing}
-                  </p>
-                  <p className="text-lg font-semibold text-white mt-0.5">{runningGame.title}</p>
+              <div className="w-full ps5-glass rounded-3xl px-6 py-4 border border-emerald-400/30 flex items-center justify-between gap-4 flex-wrap">
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <span className="w-3 h-3 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-[11px] uppercase tracking-[0.2em] text-emerald-300 font-semibold">
+                      {t.common.playing}
+                    </p>
+                    <p className="text-lg font-semibold text-white truncate">{runningGame.title}</p>
+                  </div>
                 </div>
-                <button
-                  onClick={() => {
-                    ps5Audio.playSelect();
-                    void stopRunningGame();
-                    setOpen(false);
-                  }}
-                  className="px-5 py-2.5 rounded-full bg-rose-500 hover:bg-rose-400 text-white text-sm font-semibold flex items-center gap-2 cursor-pointer"
-                >
-                  <Square className="w-3.5 h-3.5 fill-current" />
-                  {t.common.stopGame}
-                </button>
-              </motion.div>
+
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <button
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      void returnToGame();
+                    }}
+                    className="h-11 px-5 rounded-full bg-white hover:bg-sky-100 text-slate-950 text-sm font-semibold flex items-center gap-2 transition cursor-pointer shadow-lg"
+                  >
+                    <Play className="w-4 h-4 fill-current" />
+                    <span>{t.controlCenter.returnToGame}</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      setExpandedPanel(null);
+                      setOpen(false);
+                      setActiveScreen("home");
+                    }}
+                    className="h-11 px-5 rounded-full bg-white/12 hover:bg-white/22 border border-white/15 text-white text-sm font-medium flex items-center gap-2 transition cursor-pointer"
+                  >
+                    <Home className="w-4 h-4" />
+                    <span>{t.controlCenter.returnToPrimeStation}</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      void stopRunningGame();
+                      setOpen(false);
+                    }}
+                    className="h-11 px-5 rounded-full bg-rose-500/85 hover:bg-rose-500 text-white text-sm font-semibold flex items-center gap-2 transition cursor-pointer"
+                  >
+                    <Square className="w-3.5 h-3.5 fill-current" />
+                    <span>{t.common.stopGame}</span>
+                  </button>
+                </div>
+              </div>
             )}
 
-            {/* Expanded Panel for Selected Control Center Item */}
+            {/* 2. EXPANDED PANEL FOR SELECTED DOCK ICON */}
             <AnimatePresence mode="wait">
+              {expandedPanel === "bookmarks" && (
+                <motion.div
+                  key="panel-bookmarks"
+                  initial={{ opacity: 0, y: 20, scale: 0.97 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 12, scale: 0.97 }}
+                  className="w-full max-w-3xl ps5-glass rounded-3xl p-6 space-y-4"
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2.5">
+                      <Bookmark className="w-5 h-5 text-sky-400" />
+                      <h3 className="text-lg font-semibold text-white">
+                        {t.controlCenter.quickBookmarks}
+                      </h3>
+                    </div>
+                    <button
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        setExpandedPanel(null);
+                        setOpen(false);
+                        setActiveScreen("browser");
+                      }}
+                      className="px-4 py-2 rounded-full bg-white text-slate-950 text-xs font-semibold flex items-center gap-2 cursor-pointer hover:bg-sky-100 transition"
+                    >
+                      <Globe className="w-4 h-4" />
+                      <span>{t.media.openBrowser}</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-3 sm:grid-cols-4 gap-3 max-h-[260px] overflow-y-auto no-scrollbar">
+                    {bookmarks.map((bm) => (
+                      <button
+                        key={bm.id}
+                        onClick={() => {
+                          setExpandedPanel(null);
+                          openBrowserWithUrl(bm.url);
+                        }}
+                        className="p-3.5 rounded-2xl bg-white/[0.07] hover:bg-white/[0.18] border border-white/12 hover:border-sky-400/50 transition flex items-center gap-3 text-left cursor-pointer"
+                      >
+                        <div
+                          className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border border-white/15"
+                          style={{ background: `linear-gradient(145deg, ${bm.accent || "#0070d1"}cc, #0a1020)` }}
+                        >
+                          <BrandIcon idOrUrl={bm.url || bm.id} className="w-6 h-6" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-white truncate">{bm.title}</p>
+                          <p className="text-[10px] text-white/50 truncate">
+                            {bm.url.replace(/^https?:\/\/(www\.)?/, "")}
+                          </p>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </motion.div>
+              )}
+
               {expandedPanel === "switcher" && (
                 <motion.div
                   key="panel-switcher"
@@ -224,6 +348,7 @@ export const ControlCenter: React.FC = () => {
                         key={entry.screen}
                         onClick={() => {
                           ps5Audio.playSelect();
+                          setExpandedPanel(null);
                           setActiveScreen(entry.screen);
                         }}
                         className="p-4 rounded-2xl bg-white/8 hover:bg-white hover:text-slate-950 transition flex flex-col items-center gap-2 cursor-pointer"
@@ -260,7 +385,9 @@ export const ControlCenter: React.FC = () => {
                   className="w-full max-w-xl ps5-glass rounded-3xl p-6 max-h-[340px] flex flex-col"
                 >
                   <div className="flex items-center justify-between mb-4">
-                    <h3 className="text-lg font-semibold text-white">{t.controlCenter.notifications}</h3>
+                    <h3 className="text-lg font-semibold text-white">
+                      {t.controlCenter.notifications}
+                    </h3>
                     {notifications.length > 0 && (
                       <button
                         onClick={clearNotifications}
@@ -277,11 +404,17 @@ export const ControlCenter: React.FC = () => {
                       </p>
                     ) : (
                       notifications.map((n) => (
-                        <div key={n.id} className="p-3 rounded-xl bg-white/6 border border-white/8">
-                          <p className="text-sm font-medium text-white">{n.title}</p>
-                          {n.subtitle && (
-                            <p className="text-xs text-white/60 mt-0.5">{n.subtitle}</p>
-                          )}
+                        <div
+                          key={n.id}
+                          className="p-3.5 rounded-xl bg-white/[0.07] border border-white/10 flex items-start gap-3"
+                        >
+                          <div className="mt-0.5">{renderNotifIcon(n.kind)}</div>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-sm font-medium text-white">{n.title}</p>
+                            {n.subtitle && (
+                              <p className="text-xs text-white/60 mt-0.5">{n.subtitle}</p>
+                            )}
+                          </div>
                         </div>
                       ))
                     )}
@@ -396,7 +529,6 @@ export const ControlCenter: React.FC = () => {
                     )}
                   </div>
 
-                  {/* Quick Lightbar Color Swatches */}
                   <div>
                     <p className="text-xs uppercase tracking-widest text-white/55 mb-2.5">
                       {t.controlCenter.lightbarColor}
@@ -461,15 +593,28 @@ export const ControlCenter: React.FC = () => {
                   initial={{ opacity: 0, y: 20, scale: 0.96 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 12, scale: 0.96 }}
-                  className="w-full max-w-lg ps5-glass rounded-3xl p-6 space-y-2.5"
+                  className="w-full max-w-xl ps5-glass rounded-3xl p-6 space-y-3"
                 >
-                  <h3 className="text-lg font-semibold text-white mb-3">
+                  <h3 className="text-lg font-semibold text-white mb-1">
                     {t.controlCenter.powerTitle}
                   </h3>
 
                   {powerConfirm ? (
                     <div className="space-y-4 py-2">
-                      <p className="text-sm text-white/80">{t.controlCenter.confirmPower}</p>
+                      <p className="text-sm text-white/85">
+                        {t.controlCenter.confirmPower}{" "}
+                        <span className="font-semibold text-sky-300">
+                          (
+                          {powerConfirm === "standby"
+                            ? t.controlCenter.sleepPc
+                            : powerConfirm === "hibernate"
+                              ? t.controlCenter.hibernatePc
+                              : powerConfirm === "restart"
+                                ? t.controlCenter.restartPc
+                                : t.controlCenter.shutdownPc}
+                          )
+                        </span>
+                      </p>
                       <div className="flex gap-3">
                         <button
                           onClick={() => {
@@ -491,101 +636,186 @@ export const ControlCenter: React.FC = () => {
                     </div>
                   ) : (
                     <>
-                      <button
-                        onClick={() => {
-                          if (isTauriRuntime()) void api.minimizeApp();
-                          setOpen(false);
-                        }}
-                        className="w-full px-4 py-3 rounded-2xl bg-white/8 hover:bg-white hover:text-slate-950 transition flex items-center gap-3 text-sm font-medium cursor-pointer"
-                      >
-                        <Minimize2 className="w-4 h-4" />
-                        {t.controlCenter.minimizeDesktop}
-                      </button>
-                      <button
-                        onClick={() => {
-                          if (isTauriRuntime()) void api.exitApp();
-                          else setOpen(false);
-                        }}
-                        className="w-full px-4 py-3 rounded-2xl bg-white/8 hover:bg-white hover:text-slate-950 transition flex items-center gap-3 text-sm font-medium cursor-pointer"
-                      >
-                        <Power className="w-4 h-4" />
-                        {t.controlCenter.exitApp}
-                      </button>
-                      <button
-                        onClick={() => setPowerConfirm("sleep")}
-                        className="w-full px-4 py-3 rounded-2xl bg-white/8 hover:bg-amber-400 hover:text-slate-950 transition flex items-center gap-3 text-sm font-medium cursor-pointer"
-                      >
-                        <Moon className="w-4 h-4" />
-                        {t.controlCenter.sleepPc}
-                      </button>
-                      <button
-                        onClick={() => setPowerConfirm("restart")}
-                        className="w-full px-4 py-3 rounded-2xl bg-white/8 hover:bg-sky-400 hover:text-slate-950 transition flex items-center gap-3 text-sm font-medium cursor-pointer"
-                      >
-                        <RotateCcw className="w-4 h-4" />
-                        {t.controlCenter.restartPc}
-                      </button>
-                      <button
-                        onClick={() => setPowerConfirm("shutdown")}
-                        className="w-full px-4 py-3 rounded-2xl bg-rose-500/15 text-rose-200 hover:bg-rose-500 hover:text-white transition flex items-center gap-3 text-sm font-medium cursor-pointer"
-                      >
-                        <Power className="w-4 h-4" />
-                        {t.controlCenter.shutdownPc}
-                      </button>
+                      {/* 4 Native Windows PC Power States: Standby, Hibernate, Restart, Shut Down */}
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <button
+                          onClick={() => setPowerConfirm("standby")}
+                          className="px-4 py-3.5 rounded-2xl bg-amber-500/15 text-amber-100 border border-amber-400/25 hover:bg-amber-400 hover:text-slate-950 transition flex items-center gap-3 text-sm font-semibold cursor-pointer"
+                        >
+                          <Moon className="w-4 h-4 shrink-0" />
+                          <span>{t.controlCenter.sleepPc}</span>
+                        </button>
+                        <button
+                          onClick={() => setPowerConfirm("hibernate")}
+                          className="px-4 py-3.5 rounded-2xl bg-indigo-500/18 text-indigo-100 border border-indigo-400/30 hover:bg-indigo-400 hover:text-slate-950 transition flex items-center gap-3 text-sm font-semibold cursor-pointer"
+                        >
+                          <HardDriveDownload className="w-4 h-4 shrink-0" />
+                          <span>{t.controlCenter.hibernatePc}</span>
+                        </button>
+                        <button
+                          onClick={() => setPowerConfirm("restart")}
+                          className="px-4 py-3.5 rounded-2xl bg-sky-500/18 text-sky-100 border border-sky-400/30 hover:bg-sky-400 hover:text-slate-950 transition flex items-center gap-3 text-sm font-semibold cursor-pointer"
+                        >
+                          <RotateCcw className="w-4 h-4 shrink-0" />
+                          <span>{t.controlCenter.restartPc}</span>
+                        </button>
+                        <button
+                          onClick={() => setPowerConfirm("shutdown")}
+                          className="px-4 py-3.5 rounded-2xl bg-rose-500/18 text-rose-100 border border-rose-400/30 hover:bg-rose-500 hover:text-white transition flex items-center gap-3 text-sm font-semibold cursor-pointer"
+                        >
+                          <Power className="w-4 h-4 shrink-0" />
+                          <span>{t.controlCenter.shutdownPc}</span>
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-white/10">
+                        <button
+                          onClick={() => {
+                            if (isTauriRuntime()) void api.minimizeApp();
+                            setOpen(false);
+                          }}
+                          className="px-4 py-3 rounded-2xl bg-white/8 hover:bg-white hover:text-slate-950 transition flex items-center gap-2.5 text-xs font-medium cursor-pointer"
+                        >
+                          <Minimize2 className="w-4 h-4 shrink-0" />
+                          <span>{t.controlCenter.minimizeDesktop}</span>
+                        </button>
+                        <button
+                          onClick={() => {
+                            if (isTauriRuntime()) void api.exitApp();
+                            else setOpen(false);
+                          }}
+                          className="px-4 py-3 rounded-2xl bg-white/8 hover:bg-white hover:text-slate-950 transition flex items-center gap-2.5 text-xs font-medium cursor-pointer"
+                        >
+                          <Power className="w-4 h-4 shrink-0" />
+                          <span>{t.controlCenter.exitApp}</span>
+                        </button>
+                      </div>
                     </>
                   )}
                 </motion.div>
               )}
             </AnimatePresence>
 
-            {/* Quick Telemetry Pill Row (when no sub-panel open) */}
+            {/* 3. DEFAULT OVERLAY OVERVIEW: RECENT NOTIFICATIONS + QUICK BROWSER/BOOKMARKS + TELEMETRY */}
             {!expandedPanel && (
-              <div className="flex items-center gap-3 flex-wrap justify-center">
-                {telemetry && (
-                  <div className="ps5-glass rounded-2xl px-4 py-2.5 flex items-center gap-3 text-xs tabular-nums">
-                    <Activity className="w-4 h-4 text-emerald-400" />
-                    <span className="text-white/60">CPU</span>
-                    <span className="font-semibold text-white">
-                      {Math.round(telemetry.cpuUsagePercent)}%
-                      {telemetry.cpuTempC != null ? ` • ${Math.round(telemetry.cpuTempC)}°C` : ""}
-                    </span>
-                    {telemetry.gpuTempC != null && (
-                      <>
-                        <span className="text-white/30">|</span>
-                        <span className="text-white/60">GPU</span>
-                        <span className="font-semibold text-violet-300">
-                          {Math.round(telemetry.gpuTempC)}°C
-                        </span>
-                      </>
-                    )}
+              <div className="w-full space-y-3">
+                {/* Live Recent Notifications Strip inside Overlay */}
+                {notifications.length > 0 && (
+                  <div className="ps5-glass rounded-3xl px-5 py-3.5 flex items-center justify-between gap-4">
+                    <div className="flex items-center gap-3 min-w-0 flex-1 overflow-x-auto no-scrollbar">
+                      <Bell className="w-4 h-4 text-sky-400 shrink-0" />
+                      <div className="flex items-center gap-3 min-w-0">
+                        {notifications.slice(0, 2).map((n) => (
+                          <div
+                            key={n.id}
+                            className="px-3.5 py-1.5 rounded-2xl bg-white/[0.07] border border-white/10 flex items-center gap-2 shrink-0 max-w-[340px]"
+                          >
+                            {renderNotifIcon(n.kind)}
+                            <span className="text-xs font-semibold text-white truncate">
+                              {n.title}
+                            </span>
+                            {n.subtitle && (
+                              <span className="text-[11px] text-white/55 truncate">
+                                • {n.subtitle}
+                              </span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        setExpandedPanel("notifications");
+                      }}
+                      className="text-xs text-sky-300 hover:text-white font-semibold shrink-0 cursor-pointer"
+                    >
+                      {t.controlCenter.notifications} ({notifications.length})
+                    </button>
                   </div>
                 )}
-                <div className="ps5-glass rounded-2xl px-4 py-2.5 flex items-center gap-3 text-xs">
-                  <Download className="w-4 h-4 text-sky-400" />
-                  <span className="text-white/60">PrimeTorrent</span>
-                  <span className="font-semibold text-white">
-                    {transmission.connected
-                      ? `${formatSpeed(transmission.downloadSpeed)} • ${transmission.activeCount}`
-                      : t.media.offline}
-                  </span>
+
+                {/* Quick Browser & Bookmarks Strip (e.g. PrimeBrowser + nCore + YouTube...) */}
+                <div className="ps5-glass rounded-3xl px-5 py-3.5 flex items-center gap-2.5 overflow-x-auto no-scrollbar">
+                  <button
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      setOpen(false);
+                      setActiveScreen("browser");
+                    }}
+                    className="h-10 px-4 rounded-2xl bg-sky-500/25 hover:bg-sky-500/40 border border-sky-400/40 text-sky-100 text-xs font-semibold flex items-center gap-2 shrink-0 transition cursor-pointer"
+                  >
+                    <Globe className="w-4 h-4" />
+                    <span>{t.browser.title}</span>
+                  </button>
+
+                  {bookmarks.slice(0, 8).map((bm) => (
+                    <button
+                      key={bm.id}
+                      onClick={() => openBrowserWithUrl(bm.url)}
+                      className="h-10 px-3.5 rounded-2xl bg-white/[0.08] hover:bg-white hover:text-slate-950 border border-white/12 text-white text-xs font-medium flex items-center gap-2 shrink-0 transition cursor-pointer"
+                    >
+                      <BrandIcon idOrUrl={bm.url || bm.id} className="w-4 h-4 shrink-0" />
+                      <span className="max-w-[120px] truncate">{bm.title}</span>
+                    </button>
+                  ))}
                 </div>
-                <div className="ps5-glass rounded-2xl px-4 py-2.5 flex items-center gap-3 text-xs">
-                  <DualSenseIcon className="w-5 h-4 text-sky-300" />
-                  {controller.connected ? (
-                    <ControllerBatteryBadge
-                      percent={controller.batteryPercent}
-                      charging={controller.charging}
-                      batteryState={controller.batteryState}
-                    />
-                  ) : (
-                    <span className="font-semibold text-white/65">Gamepad Ready</span>
+
+                {/* Quick Telemetry Pill Row */}
+                <div className="flex items-center gap-3 flex-wrap justify-center">
+                  {telemetry && (
+                    <div className="ps5-glass rounded-2xl px-4 py-2 flex items-center gap-3 text-xs tabular-nums">
+                      <Activity className="w-4 h-4 text-emerald-400" />
+                      <span className="text-white/60">CPU</span>
+                      <span className="font-semibold text-white">
+                        {Math.round(telemetry.cpuUsagePercent)}%
+                        {telemetry.cpuTempC != null ? ` • ${Math.round(telemetry.cpuTempC)}°C` : ""}
+                      </span>
+                      {telemetry.gpuTempC != null && (
+                        <>
+                          <span className="text-white/30">|</span>
+                          <span className="text-white/60">GPU</span>
+                          <span className="font-semibold text-violet-300">
+                            {Math.round(telemetry.gpuTempC)}°C
+                          </span>
+                        </>
+                      )}
+                    </div>
                   )}
+                  <button
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      setOpen(false);
+                      setActiveScreen("torrents");
+                    }}
+                    className="ps5-glass rounded-2xl px-4 py-2 flex items-center gap-3 text-xs hover:border-sky-400/50 transition cursor-pointer"
+                  >
+                    <Download className="w-4 h-4 text-sky-400" />
+                    <span className="text-white/60">PrimeTorrent</span>
+                    <span className="font-semibold text-white">
+                      {transmission.connected
+                        ? `${formatSpeed(transmission.downloadSpeed)} • ${transmission.activeCount}`
+                        : t.media.offline}
+                    </span>
+                  </button>
+                  <div className="ps5-glass rounded-2xl px-4 py-2 flex items-center gap-3 text-xs">
+                    <DualSenseIcon className="w-5 h-4 text-sky-300" />
+                    {controller.connected ? (
+                      <ControllerBatteryBadge
+                        percent={controller.batteryPercent}
+                        charging={controller.charging}
+                        batteryState={controller.batteryState}
+                      />
+                    ) : (
+                      <span className="font-semibold text-white/65">Gamepad Ready</span>
+                    )}
+                  </div>
                 </div>
               </div>
             )}
-          </div>
+          </motion.div>
 
-          {/* Iconic PS5 Bottom Frosted Control Center Dock */}
+          {/* Iconic PS5 Bottom Frosted Overlay Dock */}
           <motion.div
             initial={{ y: 70, opacity: 0 }}
             animate={{ y: 0, opacity: 1 }}
@@ -609,9 +839,11 @@ export const ControlCenter: React.FC = () => {
                       ? "bg-white text-slate-950 ps5-focus-ring scale-115"
                       : isExpanded
                         ? "bg-sky-500/25 text-sky-200 border border-sky-400/40"
-                        : item.id === "donate"
-                          ? "text-rose-300 hover:bg-rose-500/20"
-                          : "text-white/80 hover:bg-white/12 hover:text-white"
+                        : item.id === "power"
+                          ? "text-rose-300 hover:bg-rose-500/25"
+                          : item.id === "donate"
+                            ? "text-rose-300 hover:bg-rose-500/20"
+                            : "text-white/80 hover:bg-white/12 hover:text-white"
                   }`}
                 >
                   <Icon className="w-5 h-5" />
@@ -624,11 +856,11 @@ export const ControlCenter: React.FC = () => {
               );
             })}
           </motion.div>
-          <p className="mt-3 text-xs font-medium text-white/80 tracking-wide">
+          <p className="mt-2.5 text-xs font-medium text-white/85 tracking-wide">
             {dockItems[dockIdx]?.label}
           </p>
-          <p className="mt-1 text-[11px] text-white/40 tracking-wide">
-            PrimeStation v1.0.0 • PrimeStation 2027 © Adam &quot;ad1k4h&quot; Kecskes
+          <p className="mt-0.5 text-[11px] text-white/40 tracking-wide">
+            {t.controlCenter.holdPsHint} • PrimeStation v1.0.0 • PrimeStation 2027 © Adam &quot;ad1k4h&quot; Kecskes
           </p>
         </motion.div>
       )}

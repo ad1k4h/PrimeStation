@@ -6,7 +6,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 const SONY_VID: u16 = 0x054C;
 const DUALSENSE_PID: u16 = 0x0CE6;
@@ -131,7 +131,9 @@ fn parse_buttons(b0: u8, b1: u8, b2: u8, is_ds4: bool) -> ButtonSnapshot {
 }
 
 fn emit_button_diffs(app: &AppHandle, prev: ButtonSnapshot, curr: ButtonSnapshot) {
-    let checks: [(&str, bool, bool); 19] = [
+    // Note: "ps" button is handled separately in the main loop to cleanly distinguish
+    // short-tap (in-app toggle) vs long-press (>= 500ms, summons Bottom Overlay even in-game).
+    let checks: [(&str, bool, bool); 18] = [
         ("dpad_up", prev.dpad_up, curr.dpad_up),
         ("dpad_down", prev.dpad_down, curr.dpad_down),
         ("dpad_left", prev.dpad_left, curr.dpad_left),
@@ -148,7 +150,6 @@ fn emit_button_diffs(app: &AppHandle, prev: ButtonSnapshot, curr: ButtonSnapshot
         ("options", prev.options, curr.options),
         ("l3", prev.l3, curr.l3),
         ("r3", prev.r3, curr.r3),
-        ("ps", prev.ps, curr.ps),
         ("touchpad", prev.touchpad, curr.touchpad),
         ("mute", prev.mute, curr.mute),
     ];
@@ -365,6 +366,8 @@ fn run_controller_loop(
 
         let mut buf = [0u8; 128];
         let mut prev_buttons = ButtonSnapshot::default();
+        let mut ps_pressed_since: Option<Instant> = None;
+        let mut ps_long_fired = false;
         let mut prev_touch: Option<(u16, u16)> = None;
         let mut last_stick_emit = Instant::now();
         let mut last_battery: u8 = 255;
@@ -414,6 +417,42 @@ fn run_controller_loop(
                     active_rumble = None;
                     needs_output_refresh = true;
                 }
+            }
+
+            // Long-press PS button detection (>= 500ms) — summons PrimeStation Bottom Overlay EVEN IN-GAME!
+            // Short tap (release < 500ms) toggles the overlay only when PrimeStation is visible.
+            if prev_buttons.ps {
+                let started = ps_pressed_since.get_or_insert_with(Instant::now);
+                if !ps_long_fired && started.elapsed() >= Duration::from_millis(500) {
+                    ps_long_fired = true;
+                    active_rumble = Some(((95, 95), Instant::now() + Duration::from_millis(95)));
+                    needs_output_refresh = true;
+                    if let Some(win) = app.get_webview_window("main") {
+                        let _ = win.unminimize();
+                        let _ = win.show();
+                        let _ = win.set_always_on_top(true);
+                        let _ = win.set_focus();
+                    }
+                    let _ = app.emit("ps-long-overlay", true);
+                }
+            } else if ps_pressed_since.is_some() {
+                if !ps_long_fired {
+                    let minimized = app
+                        .get_webview_window("main")
+                        .and_then(|w| w.is_minimized().ok())
+                        .unwrap_or(false);
+                    if !minimized {
+                        let _ = app.emit(
+                            "dualsense-button",
+                            DualSenseButtonEvent {
+                                button: "ps".to_string(),
+                                pressed: true,
+                            },
+                        );
+                    }
+                }
+                ps_pressed_since = None;
+                ps_long_fired = false;
             }
 
             if needs_output_refresh {

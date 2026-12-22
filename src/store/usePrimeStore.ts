@@ -61,6 +61,8 @@ const DEFAULT_SETTINGS: AppSettings = {
     enableLsd: true,
     ipv4Only: false,
     concurrentInitLimit: 4,
+    maxActiveTorrents: 3,
+    workerThreads: 4,
   },
   widgets: {
     showPerformance: true,
@@ -105,6 +107,8 @@ const DEFAULT_TRANSMISSION: TransmissionState = {
   listenPort: 6881,
   dhtEnabled: true,
   peerLimit: 80,
+  maxActiveTorrents: 3,
+  workerThreads: 4,
   error: null,
   torrents: [],
 };
@@ -126,13 +130,17 @@ interface PrimeStore {
   updateProgress: number | null;
 
   activeScreen: ActiveScreen;
+  settingsInitialCategory: string | null;
   homeTab: HomeTab;
   selectedRibbonIndex: number;
   selectedMediaIndex: number;
   browserInitialUrl: string | null;
   browserCurrentUrl: string;
   controlCenterOpen: boolean;
+  controlCenterSummonedInGame: boolean;
   donateModalOpen: boolean;
+  addGameModalOpen: boolean;
+  addGameInitialExe: string | null;
   gameOptionsGameId: string | null;
   virtualKeyboard: VirtualKeyboardRequest | null;
   fileBrowser: FileBrowserRequest | null;
@@ -144,13 +152,18 @@ interface PrimeStore {
   setBootComplete: (done: boolean) => void;
   replayBootSplash: () => void;
   setActiveScreen: (screen: ActiveScreen) => void;
+  openSettingsCategory: (category: string) => void;
+  clearSettingsInitialCategory: () => void;
   setHomeTab: (tab: HomeTab) => void;
   setSelectedRibbonIndex: (idx: number) => void;
   setSelectedMediaIndex: (idx: number) => void;
   openBrowserWithUrl: (url: string) => void;
   setBrowserCurrentUrl: (url: string) => void;
   setControlCenterOpen: (open: boolean) => void;
+  openInGameOverlay: () => void;
   setDonateModalOpen: (open: boolean) => void;
+  openAddGameModal: (initialExe?: string | null) => void;
+  closeAddGameModal: () => void;
   setGameOptionsGameId: (id: string | null) => void;
   openVirtualKeyboard: (req: VirtualKeyboardRequest) => void;
   closeVirtualKeyboard: () => void;
@@ -170,6 +183,7 @@ interface PrimeStore {
   clearAllGames: () => Promise<void>;
   addGameFromExe: (exePath: string, title?: string) => Promise<void>;
   launchGame: (gameId: string) => Promise<void>;
+  returnToGame: () => Promise<void>;
   stopRunningGame: () => Promise<void>;
   refreshMetadata: (gameId: string, overrideQuery?: string) => Promise<void>;
   setCustomArtwork: (gameId: string, slot: "cover" | "hero" | "logo", path: string) => Promise<void>;
@@ -180,6 +194,7 @@ interface PrimeStore {
   fetchNews: () => Promise<void>;
   pollTransmission: () => Promise<void>;
   applyTorrentSettings: () => Promise<void>;
+  moveTorrentQueue: (hash: string, direction: "up" | "down" | "top" | "bottom") => Promise<void>;
   pollTelemetry: () => Promise<void>;
   addMagnetToTransmission: (magnet: string) => Promise<void>;
   checkForUpdates: (silent?: boolean) => Promise<void>;
@@ -204,13 +219,17 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   updateProgress: null,
 
   activeScreen: "home",
+  settingsInitialCategory: null,
   homeTab: "games",
   selectedRibbonIndex: 0, // Tile 0 = PS5 Dashboard!
   selectedMediaIndex: 0,
   browserInitialUrl: null,
   browserCurrentUrl: "",
   controlCenterOpen: false,
+  controlCenterSummonedInGame: false,
   donateModalOpen: false,
+  addGameModalOpen: false,
+  addGameInitialExe: null,
   gameOptionsGameId: null,
   virtualKeyboard: null,
   fileBrowser: null,
@@ -309,8 +328,23 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
       void api.browserSetVisible(false);
     }
     ps5Audio.setAmbientSuspended(screen === "browser" || Boolean(get().runningGame));
-    set({ activeScreen: screen, controlCenterOpen: false });
+    set({ activeScreen: screen, controlCenterOpen: false, controlCenterSummonedInGame: false });
   },
+
+  openSettingsCategory: (category) => {
+    if (get().activeScreen === "browser" && isTauriRuntime()) {
+      void api.browserSetVisible(false);
+    }
+    ps5Audio.setAmbientSuspended(Boolean(get().runningGame));
+    set({
+      activeScreen: "settings",
+      settingsInitialCategory: category,
+      controlCenterOpen: false,
+      controlCenterSummonedInGame: false,
+    });
+  },
+
+  clearSettingsInitialCategory: () => set({ settingsInitialCategory: null }),
 
   setHomeTab: (tab) => {
     if (get().homeTab !== tab) {
@@ -330,6 +364,7 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
       browserInitialUrl: url,
       browserCurrentUrl: url,
       controlCenterOpen: false,
+      controlCenterSummonedInGame: false,
       donateModalOpen: false,
     });
   },
@@ -341,7 +376,18 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     if (get().activeScreen === "browser" && isTauriRuntime()) {
       void api.browserSetVisible(!open);
     }
-    set({ controlCenterOpen: open });
+    set({ controlCenterOpen: open, ...(open ? {} : { controlCenterSummonedInGame: false }) });
+  },
+
+  openInGameOverlay: () => {
+    ps5Audio.playControlCenter(true);
+    if (get().activeScreen === "browser" && isTauriRuntime()) {
+      void api.browserSetVisible(false);
+    }
+    set({
+      controlCenterOpen: true,
+      controlCenterSummonedInGame: Boolean(get().runningGame),
+    });
   },
 
   setDonateModalOpen: (open) => {
@@ -349,6 +395,20 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
       void api.browserSetVisible(!open);
     }
     set({ donateModalOpen: open, controlCenterOpen: false });
+  },
+
+  openAddGameModal: (initialExe = null) => {
+    if (get().activeScreen === "browser" && isTauriRuntime()) {
+      void api.browserSetVisible(false);
+    }
+    set({ addGameModalOpen: true, addGameInitialExe: initialExe, controlCenterOpen: false });
+  },
+
+  closeAddGameModal: () => {
+    set({ addGameModalOpen: false, addGameInitialExe: null });
+    if (get().activeScreen === "browser" && !get().controlCenterOpen && isTauriRuntime()) {
+      void api.browserSetVisible(true);
+    }
   },
 
   setGameOptionsGameId: (id) => set({ gameOptionsGameId: id }),
@@ -524,11 +584,22 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     }
   },
 
+  returnToGame: async () => {
+    set({ controlCenterOpen: false, controlCenterSummonedInGame: false });
+    if (isTauriRuntime()) {
+      try {
+        await api.returnToRunningGame();
+      } catch (e) {
+        console.error(e);
+      }
+    }
+  },
+
   stopRunningGame: async () => {
     if (!isTauriRuntime()) return;
     try {
       await api.stopRunningGame();
-      set({ runningGame: null });
+      set({ runningGame: null, controlCenterSummonedInGame: false });
     } catch (e) {
       console.error(e);
     }
@@ -666,6 +737,16 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
       await get().pollTransmission();
       const t = getTranslations(get().settings.language);
       get().pushToast({ title: t.toasts.torrentApplied, kind: "success" });
+    } catch (e) {
+      get().pushToast({ title: "PrimeTorrent", subtitle: String(e), kind: "warning" });
+    }
+  },
+
+  moveTorrentQueue: async (hash, direction) => {
+    if (!isTauriRuntime()) return;
+    try {
+      await api.transmissionMoveQueue(hash, direction);
+      await get().pollTransmission();
     } catch (e) {
       get().pushToast({ title: "PrimeTorrent", subtitle: String(e), kind: "warning" });
     }

@@ -235,6 +235,8 @@ export function startGlobalControllerListeners(
 
   // 2. Web Gamepad API 60Hz loop (used whenever native DualSense HID isn't driving events)
   const prevButtons = new Map<number, boolean>();
+  let gpPsHeldSince: number | null = null;
+  let gpPsLongFired = false;
   let lastGpStickTime = 0;
   let rafId = 0;
 
@@ -248,6 +250,25 @@ export function startGlobalControllerListeners(
         const btn = pad.buttons[idx];
         const pressed = Boolean(btn && (btn.pressed || btn.value > 0.5));
         const wasPressed = prevButtons.get(idx) ?? false;
+
+        if (action === "ps") {
+          if (pressed) {
+            if (gpPsHeldSince === null) gpPsHeldSince = performance.now();
+            if (!gpPsLongFired && performance.now() - gpPsHeldSince >= 500) {
+              gpPsLongFired = true;
+              controllerBus.emit("ps", 55);
+            }
+          } else if (wasPressed) {
+            if (!gpPsLongFired) {
+              controllerBus.emit("ps", 55);
+            }
+            gpPsHeldSince = null;
+            gpPsLongFired = false;
+          }
+          prevButtons.set(idx, pressed);
+          continue;
+        }
+
         if (pressed && !wasPressed) {
           controllerBus.emit(action, 55);
           if (action === "up" || action === "down" || action === "left" || action === "right") {

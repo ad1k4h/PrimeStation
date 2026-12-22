@@ -115,6 +115,8 @@ pub struct TransmissionSettings {
     pub max_download_kbps: u32,        // 0 = unlimited
     pub max_upload_kbps: u32,          // 0 = unlimited
     pub peer_limit: usize,             // max peer connections per torrent
+    pub max_active_torrents: usize,    // 0 = unlimited
+    pub worker_threads: usize,         // max active worker threads
     pub listen_port: u16,              // 0 = random, default 6881
     pub enable_dht: bool,
     pub enable_upnp: bool,
@@ -142,6 +144,8 @@ impl Default for TransmissionSettings {
             max_download_kbps: 0,
             max_upload_kbps: 0,
             peer_limit: 80,
+            max_active_torrents: 3,
+            worker_threads: 4,
             listen_port: 6881,
             enable_dht: true,
             enable_upnp: true,
@@ -362,8 +366,18 @@ pub struct TransmissionState {
     pub listen_port: u16,
     pub dht_enabled: bool,
     pub peer_limit: usize,
+    pub max_active_torrents: usize,
+    pub worker_threads: usize,
     pub error: Option<String>,
     pub torrents: Vec<TorrentItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IsoMountInfo {
+    pub iso_path: String,
+    pub mount_path: String,
+    pub installers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
