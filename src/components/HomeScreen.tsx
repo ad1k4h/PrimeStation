@@ -18,7 +18,13 @@ import {
 } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
-import { useConsoleInput } from "../input/controllerEngine";
+import { controllerBus, useConsoleInput } from "../input/controllerEngine";
+import {
+  activateSpatialFocus,
+  clearSpatialFocus,
+  focusFirstIn,
+  moveSpatialFocus,
+} from "../input/spatialNav";
 import { resolveAssetUrl } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import type { Game, GameVideo } from "../types";
@@ -136,8 +142,9 @@ export const HomeScreen: React.FC<{
     return base;
   }, [bookmarks, t]);
 
-  const [focusZone, setFocusZone] = useState<"topbar" | "ribbon" | "hero" | "hub">("ribbon");
-  const [topBarIndex, setTopBarIndex] = useState(0);
+  const [focusZone, setFocusZone] = useState<"topbar" | "ribbon" | "hero" | "dashboard" | "hub">(
+    "ribbon",
+  );
   const [heroBtnIndex, setHeroBtnIndex] = useState(0);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [activeVideo, setActiveVideo] = useState<GameVideo | null>(null);
@@ -148,6 +155,10 @@ export const HomeScreen: React.FC<{
   const [bmTitle, setBmTitle] = useState("");
   const [bmAccent, setBmAccent] = useState("#0070d1");
 
+  const topBarRef = useRef<HTMLDivElement | null>(null);
+  const dashboardScrollRef = useRef<HTMLDivElement | null>(null);
+  const hubScrollRef = useRef<HTMLDivElement | null>(null);
+  const bookmarkModalRef = useRef<HTMLDivElement | null>(null);
   const ribbonScrollRef = useRef<HTMLDivElement | null>(null);
   const videoElRef = useRef<HTMLVideoElement | null>(null);
 
@@ -195,6 +206,58 @@ export const HomeScreen: React.FC<{
       el.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
     }
   }, [clampedGameIdx, clampedMediaIdx, homeTab]);
+
+  // Keep spatial focus synchronized when entering/leaving TopBar, Dashboard, Game Hub, or Bookmark Modal
+  useEffect(() => {
+    if (focusZone === "topbar") {
+      clearSpatialFocus(dashboardScrollRef.current);
+      clearSpatialFocus(hubScrollRef.current);
+      focusFirstIn(topBarRef.current);
+    } else if (focusZone === "dashboard") {
+      clearSpatialFocus(topBarRef.current);
+      focusFirstIn(dashboardScrollRef.current);
+    } else if (focusZone === "hub") {
+      clearSpatialFocus(topBarRef.current);
+      window.setTimeout(() => focusFirstIn(hubScrollRef.current), 120);
+    } else {
+      clearSpatialFocus(topBarRef.current);
+      clearSpatialFocus(dashboardScrollRef.current);
+      clearSpatialFocus(hubScrollRef.current);
+    }
+  }, [focusZone]);
+
+  useEffect(() => {
+    if (bookmarkModalOpen) {
+      window.setTimeout(() => focusFirstIn(bookmarkModalRef.current), 60);
+    }
+  }, [bookmarkModalOpen]);
+
+  // Right Analog Stick smooth scrolling inside Dashboard & Game Hub
+  useEffect(() => {
+    return controllerBus.subscribeSticks((st) => {
+      if (activeScreen !== "home" || controlCenterOpen || donateModalOpen || addGameModalOpen || gameOptionsGameId || virtualKeyboard || fileBrowser) {
+        return;
+      }
+      if (Math.abs(st.ry) > 0.22) {
+        if (homeTab === "games" && activeRibbonItem.kind === "dashboard" && dashboardScrollRef.current) {
+          dashboardScrollRef.current.scrollTop += st.ry * 18;
+        } else if (focusZone === "hub" && hubScrollRef.current) {
+          hubScrollRef.current.scrollTop += st.ry * 18;
+        }
+      }
+    });
+  }, [
+    activeScreen,
+    controlCenterOpen,
+    donateModalOpen,
+    addGameModalOpen,
+    gameOptionsGameId,
+    virtualKeyboard,
+    fileBrowser,
+    homeTab,
+    activeRibbonItem.kind,
+    focusZone,
+  ]);
 
   const handleOpenExePicker = useCallback(() => {
     openAddGameModal();
@@ -308,6 +371,10 @@ export const HomeScreen: React.FC<{
           setBookmarkModalOpen(false);
         } else if (action === "r2") {
           void submitBookmark();
+        } else if (action === "up" || action === "down" || action === "left" || action === "right") {
+          moveSpatialFocus(bookmarkModalRef.current, action);
+        } else if (action === "cross") {
+          activateSpatialFocus(bookmarkModalRef.current);
         }
         return true;
       }
@@ -337,28 +404,51 @@ export const HomeScreen: React.FC<{
       }
 
       if (focusZone === "topbar") {
-        if (action === "left") {
-          ps5Audio.playMove();
-          setTopBarIndex((i) => Math.max(0, i - 1));
-        } else if (action === "right") {
-          ps5Audio.playMove();
-          setTopBarIndex((i) => Math.min(2, i + 1));
+        if (action === "left" || action === "right") {
+          moveSpatialFocus(topBarRef.current, action);
         } else if (action === "down" || action === "circle") {
           ps5Audio.playMove();
           setFocusZone("ribbon");
         } else if (action === "cross") {
-          ps5Audio.playSelect();
-          if (topBarIndex === 0) setActiveScreen("search");
-          else if (topBarIndex === 1) setActiveScreen("settings");
-          else usePrimeStore.getState().setControlCenterOpen(true);
+          activateSpatialFocus(topBarRef.current);
+        }
+        return true;
+      }
+
+      if (focusZone === "dashboard") {
+        if (action === "circle") {
+          ps5Audio.playBack();
+          dashboardScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+          setFocusZone("ribbon");
+          return true;
+        }
+        if (action === "up" || action === "down" || action === "left" || action === "right") {
+          const res = moveSpatialFocus(dashboardScrollRef.current, action);
+          if (res === "edge" && action === "up") {
+            ps5Audio.playMove();
+            dashboardScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+            setFocusZone("ribbon");
+          }
+        } else if (action === "cross") {
+          activateSpatialFocus(dashboardScrollRef.current);
         }
         return true;
       }
 
       if (focusZone === "hub") {
-        if (action === "up" || action === "circle") {
+        if (action === "circle") {
           ps5Audio.playBack();
           setFocusZone("hero");
+          return true;
+        }
+        if (action === "up" || action === "down" || action === "left" || action === "right") {
+          const res = moveSpatialFocus(hubScrollRef.current, action);
+          if (res === "edge" && action === "up") {
+            ps5Audio.playBack();
+            setFocusZone("hero");
+          }
+        } else if (action === "cross") {
+          activateSpatialFocus(hubScrollRef.current);
         }
         return true;
       }
@@ -408,12 +498,19 @@ export const HomeScreen: React.FC<{
         ps5Audio.playMove();
         setFocusZone("topbar");
       } else if (action === "down") {
-        if (!(homeTab === "games" && activeRibbonItem.kind === "dashboard")) {
-          ps5Audio.playMove();
+        ps5Audio.playMove();
+        if (homeTab === "games" && activeRibbonItem.kind === "dashboard") {
+          setFocusZone("dashboard");
+        } else {
           setFocusZone("hero");
         }
       } else if (action === "cross") {
-        activateFocusedItem();
+        if (homeTab === "games" && activeRibbonItem.kind === "dashboard") {
+          ps5Audio.playMove();
+          setFocusZone("dashboard");
+        } else {
+          activateFocusedItem();
+        }
       }
       return true;
     },
@@ -423,7 +520,6 @@ export const HomeScreen: React.FC<{
       bookmarkModalOpen,
       submitBookmark,
       focusZone,
-      topBarIndex,
       homeTab,
       activeGame,
       activeMediaTile,
@@ -433,7 +529,6 @@ export const HomeScreen: React.FC<{
       ribbonItems.length,
       mediaTiles.length,
       setHomeTab,
-      setActiveScreen,
       setGameOptionsGameId,
       removeBookmark,
       setSelectedRibbonIndex,
@@ -465,7 +560,7 @@ export const HomeScreen: React.FC<{
 
   return (
     <div className="relative z-10 flex flex-col h-full w-full overflow-hidden">
-      <TopBar focusedZone={focusZone} topBarIndex={topBarIndex} />
+      <TopBar topBarRef={topBarRef} />
 
       <div className="flex-1 relative overflow-hidden">
         <motion.div
@@ -712,7 +807,11 @@ export const HomeScreen: React.FC<{
             {/* Stage Content: PS5 Welcome Hub Dashboard OR Pure Clean Game/Media Hero */}
             <AnimatePresence mode="wait">
               {isDashboardActive ? (
-                <DashboardHub key="ps5-dashboard-hub" onOpenExePicker={handleOpenExePicker} />
+                <DashboardHub
+                  key="ps5-dashboard-hub"
+                  scrollRef={dashboardScrollRef}
+                  onOpenExePicker={handleOpenExePicker}
+                />
               ) : homeTab === "media" && activeMediaTile ? (
                 <motion.div
                   key={`media-${activeMediaTile.id}`}
@@ -998,7 +1097,10 @@ export const HomeScreen: React.FC<{
           {/* BELOW THE FOLD: PS5 GAME HUB (About + TRAILERS + SCREENSHOTS) */}
           {/* ============================================================== */}
           {homeTab === "games" && activeGame && (
-            <div className="h-[88vh] px-10 pt-8 pb-16 overflow-y-auto no-scrollbar">
+            <div
+              ref={hubScrollRef}
+              className="h-[88vh] px-10 pt-8 pb-16 overflow-y-auto no-scrollbar"
+            >
               <div className="ps5-glass rounded-[32px] p-8 space-y-8 max-w-6xl">
                 <div className="flex items-start justify-between gap-8">
                   <div className="space-y-3 flex-1">
@@ -1176,6 +1278,7 @@ export const HomeScreen: React.FC<{
             className="fixed inset-0 z-[125] bg-black/70 backdrop-blur-xl flex items-center justify-center p-8"
           >
             <motion.div
+              ref={bookmarkModalRef}
               initial={{ scale: 0.92, y: 20 }}
               animate={{ scale: 1, y: 0 }}
               exit={{ scale: 0.92, y: 20 }}

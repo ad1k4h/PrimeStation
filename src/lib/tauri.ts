@@ -2,18 +2,22 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppSettings,
+  BluetoothState,
   BrowserBookmark,
   ControllerStatus,
   FsEntry,
   Game,
   HardwareTelemetry,
   IsoMountInfo,
+  NetworkStatus,
   NewsArticle,
   RunningGameInfo,
   ScanSummary,
+  SystemAudioState,
   SystemInfo,
   TransmissionState,
   UpdateInfo,
+  WifiNetwork,
 } from "../types";
 
 export function isTauriRuntime(): boolean {
@@ -60,6 +64,9 @@ export const api = {
     invoke<Game>("set_game_artwork_file", { gameId, slot, sourcePath }),
   updateGame: (game: Game) => invoke<Game>("update_game", { game }),
   removeGame: (gameId: string) => invoke<void>("remove_game", { gameId }),
+  excludeGame: (gameId: string) => invoke<AppSettings>("exclude_game", { gameId }),
+  restoreExcludedGame: (excludedId: string) =>
+    invoke<AppSettings>("restore_excluded_game", { excludedId }),
   launchGame: (gameId: string) => invoke<RunningGameInfo>("launch_game_cmd", { gameId }),
   stopRunningGame: () => invoke<void>("stop_running_game_cmd"),
   getRunningGame: () => invoke<RunningGameInfo | null>("get_running_game"),
@@ -110,6 +117,17 @@ export const api = {
   getGamingNews: (language: string) => invoke<NewsArticle[]>("get_gaming_news_cmd", { language }),
   getSystemInfo: () => invoke<SystemInfo>("get_system_info_cmd"),
   getTelemetry: () => invoke<HardwareTelemetry>("get_telemetry_cmd"),
+  getNetworkStatus: () => invoke<NetworkStatus>("get_network_status_cmd"),
+  scanWifi: () => invoke<WifiNetwork[]>("scan_wifi_cmd"),
+  connectWifi: (ssid: string, password: string) =>
+    invoke<void>("connect_wifi_cmd", { ssid, password }),
+  disconnectWifi: () => invoke<void>("disconnect_wifi_cmd"),
+  getBluetoothState: () => invoke<BluetoothState>("get_bluetooth_state_cmd"),
+  getSystemAudio: () => invoke<SystemAudioState>("get_system_audio_cmd"),
+  setSystemVolume: (percent: number) => invoke<void>("set_system_volume_cmd", { percent }),
+  setSystemMuted: (muted: boolean) => invoke<void>("set_system_muted_cmd", { muted }),
+  openOsSettings: (pane: "wifi" | "network" | "bluetooth" | "bluetooth_pair" | "sound") =>
+    invoke<void>("open_os_settings_cmd", { pane }),
   systemPower: (action: "sleep" | "standby" | "hibernate" | "restart" | "shutdown") =>
     invoke<void>("system_power_cmd", { action }),
   listDirectory: (path?: string, extensionFilter?: string) =>

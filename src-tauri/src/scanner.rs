@@ -1,4 +1,4 @@
-use crate::models::{Game, GameSource, ScanSummary};
+use crate::models::{ExcludedGame, Game, GameSource, ScanSummary};
 use chrono::Utc;
 use once_cell::sync::Lazy;
 use regex::Regex;
@@ -214,7 +214,32 @@ pub fn make_game_entry(
     }
 }
 
-pub fn scan_all_games(existing: &mut Vec<Game>, custom_folders: &[String]) -> ScanSummary {
+pub fn is_game_excluded(candidate: &Game, excluded: &[ExcludedGame]) -> bool {
+    excluded.iter().any(|ex| {
+        if let (Some(a), Some(b)) = (&ex.external_id, &candidate.external_id) {
+            if ex.source == candidate.source && a == b {
+                return true;
+            }
+        }
+        if let (Some(a), Some(b)) = (&ex.executable_path, &candidate.executable_path) {
+            if normalize_path_key(a) == normalize_path_key(b) {
+                return true;
+            }
+        }
+        if let (Some(a), Some(b)) = (&ex.install_dir, &candidate.install_dir) {
+            if normalize_path_key(a) == normalize_path_key(b) {
+                return true;
+            }
+        }
+        ex.source == candidate.source && ex.title.to_lowercase() == candidate.sort_title
+    })
+}
+
+pub fn scan_all_games(
+    existing: &mut Vec<Game>,
+    custom_folders: &[String],
+    excluded: &[ExcludedGame],
+) -> ScanSummary {
     let mut discovered: Vec<Game> = Vec::new();
 
     // 1. Steam
@@ -247,9 +272,12 @@ pub fn scan_all_games(existing: &mut Vec<Game>, custom_folders: &[String]) -> Sc
         }
     }
 
-    // Merge into existing library cleanly without duplicates or losing user edits/playtime
+    // Merge into existing library cleanly without duplicates, excluded games, or losing user edits/playtime
     let mut newly_added = 0usize;
     for candidate in discovered {
+        if is_game_excluded(&candidate, excluded) {
+            continue;
+        }
         let already_exists = existing.iter().any(|g| {
             if let (Some(a), Some(b)) = (&g.external_id, &candidate.external_id) {
                 if g.source == candidate.source && a == b {
@@ -309,6 +337,7 @@ pub fn scan_all_games(existing: &mut Vec<Game>, custom_folders: &[String]) -> Sc
     }
 }
 
+#[allow(dead_code)]
 pub fn scan_single_folder_into(existing: &mut Vec<Game>, folder: &Path) -> Vec<Game> {
     let mut known_dirs: HashSet<String> = HashSet::new();
     for g in existing.iter() {
@@ -897,5 +926,26 @@ mod tests {
         assert!(is_ignored_exe(Path::new("C:\\Games\\Pragmata\\unins000.exe")));
         assert!(is_ignored_exe(Path::new("C:\\Games\\Pragmata\\_CommonRedist\\vcredist_x64.exe")));
         assert!(!is_ignored_exe(Path::new("C:\\Games\\Pragmata\\Pragmata.exe")));
+    }
+
+    #[test]
+    fn skips_excluded_games() {
+        let game = make_game_entry(
+            "Wallpaper Engine".into(),
+            GameSource::Steam,
+            Some("431960".into()),
+            Some("C:\\Games\\Wallpaper\\wallpaper64.exe".into()),
+            Some("C:\\Games\\Wallpaper".into()),
+            None,
+        );
+        let excluded = vec![ExcludedGame {
+            id: "ex-1".into(),
+            title: "Wallpaper Engine".into(),
+            source: GameSource::Steam,
+            external_id: Some("431960".into()),
+            executable_path: Some("C:\\Games\\Wallpaper\\wallpaper64.exe".into()),
+            install_dir: Some("C:\\Games\\Wallpaper".into()),
+        }];
+        assert!(is_game_excluded(&game, &excluded));
     }
 }

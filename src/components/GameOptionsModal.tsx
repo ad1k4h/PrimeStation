@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
+  Ban,
   Edit3,
   FolderOpen,
   Image,
@@ -28,6 +29,7 @@ export const GameOptionsModal: React.FC = () => {
   const setCustomArtwork = usePrimeStore((s) => s.setCustomArtwork);
   const saveGameChanges = usePrimeStore((s) => s.saveGameChanges);
   const deleteGame = usePrimeStore((s) => s.deleteGame);
+  const excludeGame = usePrimeStore((s) => s.excludeGame);
   const openVirtualKeyboard = usePrimeStore((s) => s.openVirtualKeyboard);
   const openFileBrowser = usePrimeStore((s) => s.openFileBrowser);
   const virtualKeyboard = usePrimeStore((s) => s.virtualKeyboard);
@@ -181,6 +183,15 @@ export const GameOptionsModal: React.FC = () => {
           ]
         : []),
       {
+        id: "exclude",
+        label: t.gameOptions.excludeFromLibrary,
+        icon: Ban,
+        danger: true,
+        action: () => {
+          void excludeGame(game.id);
+        },
+      },
+      {
         id: "remove",
         label: t.gameOptions.removeFromLibrary,
         icon: Trash2,
@@ -200,6 +211,7 @@ export const GameOptionsModal: React.FC = () => {
     setCustomArtwork,
     openVirtualKeyboard,
     openFileBrowser,
+    excludeGame,
     deleteGame,
   ]);
 

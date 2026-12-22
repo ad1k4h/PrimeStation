@@ -182,6 +182,14 @@ export function App() {
       }
     }, 2500);
 
+    // Live network status poller (8s)
+    const netTimer = window.setInterval(() => {
+      const st = usePrimeStore.getState();
+      if (!st.runningGame) {
+        void st.pollNetwork();
+      }
+    }, 8000);
+
     // F11 quick fullscreen toggle
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "F11" && isTauriRuntime()) {
@@ -198,6 +206,7 @@ export function App() {
       unlisteners.forEach((u) => u());
       clearInterval(txTimer);
       clearInterval(telTimer);
+      clearInterval(netTimer);
       window.removeEventListener("keydown", onKey);
     };
   }, []);

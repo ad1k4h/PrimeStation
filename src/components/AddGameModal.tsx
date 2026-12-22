@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { FolderOpen, Gamepad2, Keyboard, Sparkles, X } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
 import { useConsoleInput } from "../input/controllerEngine";
+import { activateSpatialFocus, focusFirstIn, moveSpatialFocus } from "../input/spatialNav";
 import { usePrimeStore } from "../store/usePrimeStore";
 
 function guessTitleFromExePath(exePath: string): string {
@@ -55,6 +56,7 @@ export const AddGameModal: React.FC = () => {
   const [exePath, setExePath] = useState("");
   const [gameName, setGameName] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const modalRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -62,6 +64,7 @@ export const AddGameModal: React.FC = () => {
       setExePath(nextExe);
       setGameName(nextExe ? guessTitleFromExePath(nextExe) : "");
       setSubmitting(false);
+      window.setTimeout(() => focusFirstIn(modalRef.current), 60);
     }
   }, [open, initialExe]);
 
@@ -114,11 +117,19 @@ export const AddGameModal: React.FC = () => {
           });
           return true;
         }
-        if (action === "r2" || action === "cross") {
-          if (exePath.trim()) {
-            void handleSubmit();
-          } else {
-            handlePickExe();
+        if (action === "up" || action === "down" || action === "left" || action === "right") {
+          moveSpatialFocus(modalRef.current, action);
+          return true;
+        }
+        if (action === "r2") {
+          if (exePath.trim()) void handleSubmit();
+          else handlePickExe();
+          return true;
+        }
+        if (action === "cross") {
+          if (!activateSpatialFocus(modalRef.current)) {
+            if (exePath.trim()) void handleSubmit();
+            else handlePickExe();
           }
           return true;
         }
@@ -148,6 +159,7 @@ export const AddGameModal: React.FC = () => {
           className="fixed inset-0 z-[132] bg-black/75 backdrop-blur-xl flex items-center justify-center p-8"
         >
           <motion.div
+            ref={modalRef}
             initial={{ scale: 0.92, y: 20 }}
             animate={{ scale: 1, y: 0 }}
             exit={{ scale: 0.92, y: 20 }}

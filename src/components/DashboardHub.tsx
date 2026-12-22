@@ -7,17 +7,22 @@ import {
   Cpu,
   Download,
   ExternalLink,
+  Fan,
   Flame,
   FolderPlus,
   Gamepad2,
+  Gauge,
   HardDrive,
   Heart,
   MemoryStick,
+  Network,
   Newspaper,
   Play,
   RefreshCw,
   SlidersHorizontal,
   Thermometer,
+  Wifi,
+  WifiOff,
   Zap,
 } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
@@ -34,6 +39,53 @@ function tempColor(c: number | null): string {
   return "text-emerald-300";
 }
 
+function gpuVendorStyle(vendor: string | null | undefined): {
+  badgeBg: string;
+  barGrad: string;
+  iconColor: string;
+  label: string;
+} {
+  const v = (vendor ?? "").toLowerCase();
+  if (v.includes("nvidia")) {
+    return {
+      badgeBg: "bg-emerald-500/20 border-emerald-400/40 text-emerald-300",
+      barGrad: "from-emerald-400 to-lime-300",
+      iconColor: "text-emerald-400",
+      label: "NVIDIA",
+    };
+  }
+  if (v.includes("amd") || v.includes("radeon")) {
+    return {
+      badgeBg: "bg-rose-500/20 border-rose-400/40 text-rose-300",
+      barGrad: "from-rose-500 to-orange-400",
+      iconColor: "text-rose-400",
+      label: "AMD Radeon",
+    };
+  }
+  if (v.includes("apple") || v.includes("metal")) {
+    return {
+      badgeBg: "bg-sky-500/20 border-sky-300/40 text-sky-200",
+      barGrad: "from-sky-400 to-indigo-300",
+      iconColor: "text-sky-300",
+      label: "Apple Metal",
+    };
+  }
+  if (v.includes("intel")) {
+    return {
+      badgeBg: "bg-cyan-500/20 border-cyan-400/40 text-cyan-200",
+      barGrad: "from-cyan-400 to-sky-400",
+      iconColor: "text-cyan-300",
+      label: "Intel Graphics",
+    };
+  }
+  return {
+    badgeBg: "bg-violet-500/20 border-violet-400/35 text-violet-200",
+    barGrad: "from-violet-400 to-fuchsia-400",
+    iconColor: "text-violet-400",
+    label: "GPU",
+  };
+}
+
 function formatUptime(secs: number): string {
   const h = Math.floor(secs / 3600);
   const m = Math.floor((secs % 3600) / 60);
@@ -41,12 +93,14 @@ function formatUptime(secs: number): string {
 }
 
 export const DashboardHub: React.FC<{
+  scrollRef?: React.RefObject<HTMLDivElement | null>;
   onOpenExePicker: () => void;
-}> = ({ onOpenExePicker }) => {
+}> = ({ scrollRef, onOpenExePicker }) => {
   const settings = usePrimeStore((s) => s.settings);
   const updateSettings = usePrimeStore((s) => s.updateSettings);
   const telemetry = usePrimeStore((s) => s.telemetry);
   const systemInfo = usePrimeStore((s) => s.systemInfo);
+  const networkStatus = usePrimeStore((s) => s.networkStatus);
   const controller = usePrimeStore((s) => s.controller);
   const transmission = usePrimeStore((s) => s.transmission);
   const games = usePrimeStore((s) => s.games);
@@ -57,6 +111,7 @@ export const DashboardHub: React.FC<{
   const scanLibrary = usePrimeStore((s) => s.scanLibrary);
   const isScanning = usePrimeStore((s) => s.isScanning);
   const setActiveScreen = usePrimeStore((s) => s.setActiveScreen);
+  const openSettingsCategory = usePrimeStore((s) => s.openSettingsCategory);
   const openBrowserWithUrl = usePrimeStore((s) => s.openBrowserWithUrl);
   const setDonateModalOpen = usePrimeStore((s) => s.setDonateModalOpen);
 
@@ -73,6 +128,11 @@ export const DashboardHub: React.FC<{
 
   const visibleGames = games.filter((g) => !g.hidden);
   const recentGames = visibleGames.slice(0, 5);
+  const gpuStyle = gpuVendorStyle(telemetry?.gpuVendor);
+  const vramPct =
+    telemetry?.gpuVramTotalMb && telemetry?.gpuVramUsedMb != null
+      ? Math.min(100, (telemetry.gpuVramUsedMb / telemetry.gpuVramTotalMb) * 100)
+      : null;
 
   const greeting = (() => {
     const hr = new Date().getHours();
@@ -95,30 +155,60 @@ export const DashboardHub: React.FC<{
 
   return (
     <motion.div
-      initial={{ opacity: 0, y: 16 }}
+      ref={scrollRef}
+      initial={{ opacity: 0, y: 18 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -12 }}
-      transition={{ duration: 0.32 }}
-      className="flex-1 overflow-y-auto no-scrollbar pb-16 pt-2 space-y-5"
+      transition={{ duration: 0.34, ease: [0.22, 1, 0.36, 1] }}
+      className="flex-1 overflow-y-auto no-scrollbar pb-24 pt-2 px-1 space-y-5"
     >
       {/* Dashboard Header Bar */}
-      <div className="flex items-center justify-between gap-4">
+      <div className="flex items-center justify-between gap-4 flex-wrap">
         <div>
           <h2 className="text-3xl font-semibold tracking-tight text-white">
             {greeting}, <span className="text-sky-300">{settings.userName}</span>
           </h2>
-          <p className="text-xs text-white/55 mt-1 flex items-center gap-3">
+          <p className="text-xs text-white/55 mt-1 flex items-center gap-3 flex-wrap">
             <span>PrimeStation v1.0.0</span>
             {telemetry && (
               <span>
                 • {t.widgets.uptime}: {formatUptime(telemetry.uptimeSeconds)}
               </span>
             )}
-            <span>• {visibleGames.length} {t.library.installedCount}</span>
+            <span>
+              • {visibleGames.length} {t.library.installedCount}
+            </span>
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2.5 flex-wrap">
+          {/* Quick Live Network Pill */}
+          <button
+            onClick={() => {
+              ps5Audio.playSelect();
+              openSettingsCategory("network");
+            }}
+            className="h-10 px-4 rounded-full bg-white/[0.08] hover:bg-white/[0.16] border border-white/12 text-xs font-semibold text-white/90 flex items-center gap-2 transition cursor-pointer"
+          >
+            {networkStatus?.connectionType === "ethernet" ? (
+              <Network className="w-3.5 h-3.5 text-emerald-300" />
+            ) : networkStatus?.connected === false ? (
+              <WifiOff className="w-3.5 h-3.5 text-rose-400" />
+            ) : (
+              <Wifi className="w-3.5 h-3.5 text-sky-300" />
+            )}
+            <span>
+              {networkStatus?.connected
+                ? networkStatus.ssid || networkStatus.interfaceName || t.settings.networkConnected
+                : t.settings.networkDisconnected}
+            </span>
+            {networkStatus?.ipAddress && (
+              <span className="text-white/45 font-mono text-[10px] hidden md:inline">
+                {networkStatus.ipAddress}
+              </span>
+            )}
+          </button>
+
           <button
             onClick={() => {
               ps5Audio.playSelect();
@@ -150,8 +240,8 @@ export const DashboardHub: React.FC<{
       {/* Inline PS5 Welcome Hub Widget Customizer */}
       {editing && (
         <motion.div
-          initial={{ opacity: 0, height: 0 }}
-          animate={{ opacity: 1, height: "auto" }}
+          initial={{ opacity: 0, y: -8 }}
+          animate={{ opacity: 1, y: 0 }}
           className="ps5-glass rounded-3xl p-5 border border-sky-400/30 space-y-4"
         >
           <div>
@@ -218,10 +308,15 @@ export const DashboardHub: React.FC<{
 
       {/* PS5 Welcome Hub Rich Bento Grid */}
       <div className="grid grid-cols-12 gap-4">
-        {/* 1. DETAILED HARDWARE THERMALS & PERFORMANCE TILE */}
+        {/* 1. DETAILED HARDWARE THERMALS & GPU (NVIDIA / AMD RADEON / APPLE METAL) TILE */}
         {w.showPerformance && (
-          <div className="col-span-12 lg:col-span-6 ps5-glass rounded-[28px] p-6 space-y-5">
-            <div className="flex items-center justify-between">
+          <motion.div
+            initial={{ opacity: 0, y: 14 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.35, delay: 0.04 }}
+            className="col-span-12 lg:col-span-6 ps5-glass ps5-card-sheen rounded-[28px] p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5">
                 <Activity className="w-5 h-5 text-sky-400" />
                 <h3 className="text-base font-semibold text-white">
@@ -233,7 +328,8 @@ export const DashboardHub: React.FC<{
               </span>
             </div>
 
-            <div className="grid grid-cols-3 gap-3.5">
+            {/* CPU & RAM side-by-side */}
+            <div className="grid grid-cols-2 gap-3.5">
               {/* CPU */}
               <div className="rounded-2xl bg-white/[0.05] border border-white/8 p-4 space-y-2">
                 <div className="flex items-center justify-between text-xs">
@@ -241,7 +337,9 @@ export const DashboardHub: React.FC<{
                     <Cpu className="w-3.5 h-3.5 text-sky-400" />
                     CPU
                   </span>
-                  <span className={`font-bold tabular-nums flex items-center gap-0.5 ${tempColor(telemetry?.cpuTempC ?? null)}`}>
+                  <span
+                    className={`font-bold tabular-nums flex items-center gap-0.5 ${tempColor(telemetry?.cpuTempC ?? null)}`}
+                  >
                     <Thermometer className="w-3 h-3" />
                     {telemetry?.cpuTempC != null ? `${Math.round(telemetry.cpuTempC)}°C` : "—"}
                   </span>
@@ -251,36 +349,10 @@ export const DashboardHub: React.FC<{
                 </p>
                 <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
                   <div
-                    className="h-full rounded-full bg-sky-400 transition-all duration-500"
+                    className="h-full rounded-full bg-gradient-to-r from-sky-500 to-cyan-300 transition-all duration-500"
                     style={{ width: `${Math.min(100, telemetry?.cpuUsagePercent ?? 0)}%` }}
                   />
                 </div>
-              </div>
-
-              {/* GPU */}
-              <div className="rounded-2xl bg-white/[0.05] border border-white/8 p-4 space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-white/60 flex items-center gap-1.5 font-medium">
-                    <Flame className="w-3.5 h-3.5 text-violet-400" />
-                    GPU
-                  </span>
-                  <span className={`font-bold tabular-nums flex items-center gap-0.5 ${tempColor(telemetry?.gpuTempC ?? null)}`}>
-                    <Thermometer className="w-3 h-3" />
-                    {telemetry?.gpuTempC != null ? `${Math.round(telemetry.gpuTempC)}°C` : "—"}
-                  </span>
-                </div>
-                <p className="text-2xl font-semibold text-white tabular-nums">
-                  {telemetry?.gpuUsagePercent != null
-                    ? `${Math.round(telemetry.gpuUsagePercent)}%`
-                    : telemetry?.gpuTempC != null
-                      ? `${Math.round(telemetry.gpuTempC)}°C`
-                      : "Active"}
-                </p>
-                <p className="text-[10px] text-white/50 truncate tabular-nums">
-                  {telemetry?.gpuVramTotalMb
-                    ? `VRAM ${((telemetry.gpuVramUsedMb ?? 0) / 1024).toFixed(1)} / ${(telemetry.gpuVramTotalMb / 1024).toFixed(0)} GB`
-                    : telemetry?.gpuName || "Integrated / System GPU"}
-                </p>
               </div>
 
               {/* RAM */}
@@ -295,24 +367,100 @@ export const DashboardHub: React.FC<{
                   </span>
                 </div>
                 <p className="text-xl font-semibold text-white tabular-nums">
-                  {telemetry ? `${telemetry.ramUsedGb} GB` : "—"}
+                  {telemetry ? `${telemetry.ramUsedGb} / ${telemetry.ramTotalGb} GB` : "—"}
                 </p>
                 <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
                   <div
-                    className="h-full rounded-full bg-emerald-400 transition-all duration-500"
+                    className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-teal-300 transition-all duration-500"
                     style={{ width: `${Math.min(100, telemetry?.ramPercent ?? 0)}%` }}
                   />
                 </div>
-                <p className="text-[10px] text-white/45 tabular-nums">
-                  / {telemetry?.ramTotalGb ?? 0} GB
-                </p>
+              </div>
+            </div>
+
+            {/* Dedicated Rich GPU Card (NVIDIA / AMD Radeon / Intel / Apple Metal) */}
+            <div className="rounded-2xl bg-white/[0.055] border border-white/10 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Flame className={`w-4 h-4 shrink-0 ${gpuStyle.iconColor}`} />
+                  <span
+                    className={`px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase tracking-wider shrink-0 ${gpuStyle.badgeBg}`}
+                  >
+                    {gpuStyle.label}
+                  </span>
+                  <span className="text-xs font-semibold text-white truncate">
+                    {telemetry?.gpuName || "Graphics Adapter"}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-3 shrink-0 tabular-nums text-xs">
+                  {telemetry?.gpuUsagePercent != null && (
+                    <span className="font-bold text-white">
+                      {Math.round(telemetry.gpuUsagePercent)}%
+                    </span>
+                  )}
+                  <span
+                    className={`font-bold flex items-center gap-0.5 ${tempColor(telemetry?.gpuTempC ?? null)}`}
+                  >
+                    <Thermometer className="w-3.5 h-3.5" />
+                    {telemetry?.gpuTempC != null ? `${Math.round(telemetry.gpuTempC)}°C` : "—"}
+                  </span>
+                </div>
+              </div>
+
+              {/* GPU Load or VRAM Progress Bar */}
+              {(telemetry?.gpuUsagePercent != null || vramPct != null) && (
+                <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full bg-gradient-to-r ${gpuStyle.barGrad} transition-all duration-500`}
+                    style={{
+                      width: `${Math.min(100, telemetry?.gpuUsagePercent ?? vramPct ?? 0)}%`,
+                    }}
+                  />
+                </div>
+              )}
+
+              {/* GPU Metrics Chips: VRAM, Clock MHz, Power W, Fan %, Driver / Metal */}
+              <div className="flex flex-wrap items-center gap-2 text-[11px] tabular-nums">
+                {telemetry?.gpuVramTotalMb ? (
+                  <span className="px-2.5 py-1 rounded-lg bg-black/35 border border-white/10 text-white/85">
+                    VRAM{" "}
+                    {telemetry.gpuVramUsedMb != null
+                      ? `${(telemetry.gpuVramUsedMb / 1024).toFixed(1)} / `
+                      : ""}
+                    {(telemetry.gpuVramTotalMb / 1024).toFixed(0)} GB
+                  </span>
+                ) : null}
+                {telemetry?.gpuClockMhz != null && (
+                  <span className="px-2.5 py-1 rounded-lg bg-black/35 border border-white/10 text-sky-200 flex items-center gap-1">
+                    <Gauge className="w-3 h-3" />
+                    {telemetry.gpuClockMhz} MHz
+                  </span>
+                )}
+                {telemetry?.gpuPowerW != null && (
+                  <span className="px-2.5 py-1 rounded-lg bg-black/35 border border-white/10 text-amber-200 flex items-center gap-1">
+                    <Zap className="w-3 h-3" />
+                    {telemetry.gpuPowerW.toFixed(0)} W
+                  </span>
+                )}
+                {telemetry?.gpuFanPercent != null && (
+                  <span className="px-2.5 py-1 rounded-lg bg-black/35 border border-white/10 text-white/80 flex items-center gap-1">
+                    <Fan className="w-3 h-3" />
+                    {telemetry.gpuFanPercent}%
+                  </span>
+                )}
+                {telemetry?.gpuDriver && (
+                  <span className="px-2.5 py-1 rounded-lg bg-black/35 border border-white/10 text-white/60">
+                    {telemetry.gpuDriver}
+                  </span>
+                )}
               </div>
             </div>
 
             {/* Individual Live Thermal Sensors Strip */}
             {telemetry && telemetry.sensors.length > 0 && (
-              <div className="flex flex-wrap gap-2 pt-1">
-                {telemetry.sensors.slice(0, 6).map((s) => (
+              <div className="flex flex-wrap gap-2">
+                {telemetry.sensors.slice(0, 5).map((s) => (
                   <span
                     key={s.label}
                     className="px-2.5 py-1 rounded-lg bg-black/35 border border-white/8 text-[11px] flex items-center gap-1.5"
@@ -325,12 +473,17 @@ export const DashboardHub: React.FC<{
                 ))}
               </div>
             )}
-          </div>
+          </motion.div>
         )}
 
         {/* 2. STORAGE & DRIVES TILE */}
         {w.showStorage && (
-          <div className="col-span-12 md:col-span-6 lg:col-span-3 ps5-glass rounded-[28px] p-6 flex flex-col justify-between space-y-4">
+          <motion.div
+            initial={{ opacity: 0, y: 14 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.35, delay: 0.08 }}
+            className="col-span-12 md:col-span-6 lg:col-span-3 ps5-glass ps5-card-sheen rounded-[28px] p-6 flex flex-col justify-between space-y-4"
+          >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <HardDrive className="w-5 h-5 text-amber-300" />
@@ -370,12 +523,17 @@ export const DashboardHub: React.FC<{
                 );
               })}
             </div>
-          </div>
+          </motion.div>
         )}
 
         {/* 3. DUALSENSE / DUALSHOCK CONTROLLER BATTERY TILE */}
         {w.showController && (
-          <div className="col-span-12 md:col-span-6 lg:col-span-3 ps5-glass rounded-[28px] p-6 flex flex-col justify-between space-y-4">
+          <motion.div
+            initial={{ opacity: 0, y: 14 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.35, delay: 0.12 }}
+            className="col-span-12 md:col-span-6 lg:col-span-3 ps5-glass ps5-card-sheen rounded-[28px] p-6 flex flex-col justify-between space-y-4"
+          >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <DualSenseIcon className="w-6 h-5 text-sky-300" />
@@ -418,14 +576,16 @@ export const DashboardHub: React.FC<{
                   </span>
                 </div>
 
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2 text-xs text-white/60">
-                    <span
-                      className="w-4 h-4 rounded-full ring-2 ring-white/30"
-                      style={{ backgroundColor: controller.lightbarColor || "#0070d1" }}
-                    />
-                    <span>Lightbar</span>
-                  </div>
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      openSettingsCategory("bluetooth");
+                    }}
+                    className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-sky-200 transition cursor-pointer"
+                  >
+                    Bluetooth
+                  </button>
                   <button
                     onClick={() => {
                       ps5Audio.playLaunch();
@@ -438,26 +598,41 @@ export const DashboardHub: React.FC<{
                 </div>
               </div>
             ) : (
-              <div className="flex-1 flex flex-col justify-center items-center text-center py-3 gap-2">
+              <div className="flex-1 flex flex-col justify-center items-center text-center py-3 gap-2.5">
                 <Gamepad2 className="w-9 h-9 text-white/25" />
                 <p className="text-xs text-white/55">
                   {t.dashboard.connectControllerHint}
                 </p>
+                <button
+                  onClick={() => {
+                    ps5Audio.playSelect();
+                    openSettingsCategory("bluetooth");
+                  }}
+                  className="px-3.5 py-1.5 rounded-full bg-sky-500/25 hover:bg-sky-500/40 border border-sky-400/35 text-sky-100 text-[11px] font-semibold cursor-pointer"
+                >
+                  {t.settings.bluetoothPairNew}
+                </button>
               </div>
             )}
-          </div>
+          </motion.div>
         )}
 
         {/* 4. PRIMETORRENT LIVE ACTIVITY TILE */}
         {w.showTorrents && (
-          <div className="col-span-12 lg:col-span-5 ps5-glass rounded-[28px] p-6 flex flex-col justify-between space-y-4">
+          <motion.div
+            initial={{ opacity: 0, y: 14 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.35, delay: 0.16 }}
+            className="col-span-12 lg:col-span-5 ps5-glass ps5-card-sheen rounded-[28px] p-6 flex flex-col justify-between space-y-4"
+          >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <Download className="w-5 h-5 text-rose-400" />
                 <div>
                   <h3 className="text-base font-semibold text-white">PrimeTorrent</h3>
                   <p className="text-[10px] font-mono text-sky-300/85">
-                    Port {transmission.listenPort || 6881} • {transmission.activeCount} {t.torrents.active}
+                    Port {transmission.listenPort || 6881} • {transmission.activeCount}{" "}
+                    {t.torrents.active}
                   </p>
                 </div>
               </div>
@@ -517,15 +692,21 @@ export const DashboardHub: React.FC<{
               </div>
             ) : (
               <p className="text-xs text-white/50 truncate font-mono">
-                {t.torrents.downloadDir}: {transmission.downloadDir || settings.transmission.downloadDir}
+                {t.torrents.downloadDir}:{" "}
+                {transmission.downloadDir || settings.transmission.downloadDir}
               </p>
             )}
-          </div>
+          </motion.div>
         )}
 
         {/* 5. QUICK RESUME / RECENT GAMES TILE */}
         {w.showRecentGames && (
-          <div className="col-span-12 lg:col-span-7 ps5-glass rounded-[28px] p-6 flex flex-col justify-between space-y-4">
+          <motion.div
+            initial={{ opacity: 0, y: 14 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.35, delay: 0.2 }}
+            className="col-span-12 lg:col-span-7 ps5-glass ps5-card-sheen rounded-[28px] p-6 flex flex-col justify-between space-y-4"
+          >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <Gamepad2 className="w-5 h-5 text-sky-400" />
@@ -596,12 +777,17 @@ export const DashboardHub: React.FC<{
                 })}
               </div>
             )}
-          </div>
+          </motion.div>
         )}
 
         {/* 6. LIVE GAMING NEWS FEED TILE */}
         {w.showNews && (
-          <div className="col-span-12 ps5-glass rounded-[28px] p-6 space-y-4">
+          <motion.div
+            initial={{ opacity: 0, y: 14 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.35, delay: 0.24 }}
+            className="col-span-12 ps5-glass rounded-[28px] p-6 space-y-4"
+          >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <Newspaper className="w-5 h-5 text-sky-400" />
@@ -631,7 +817,7 @@ export const DashboardHub: React.FC<{
                   <button
                     key={article.id}
                     onClick={() => openBrowserWithUrl(article.url)}
-                    className="group rounded-2xl overflow-hidden bg-white/[0.05] hover:bg-white/[0.11] border border-white/10 hover:border-sky-400/50 text-left flex flex-col transition cursor-pointer"
+                    className="group ps5-card-sheen rounded-2xl overflow-hidden bg-white/[0.05] hover:bg-white/[0.11] border border-white/10 hover:border-sky-400/50 text-left flex flex-col transition cursor-pointer"
                   >
                     {article.imageUrl ? (
                       <div className="h-32 w-full overflow-hidden bg-black/40 relative">
@@ -670,7 +856,7 @@ export const DashboardHub: React.FC<{
                 ))}
               </div>
             )}
-          </div>
+          </motion.div>
         )}
       </div>
     </motion.div>

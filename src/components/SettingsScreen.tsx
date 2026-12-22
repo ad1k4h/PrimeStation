@@ -1,27 +1,47 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import {
   Activity,
   ArrowLeft,
+  Ban,
+  Bluetooth,
   Cpu,
   Download,
+  ExternalLink,
+  Flame,
   FolderPlus,
   Gamepad2,
   Globe,
   HardDrive,
+  Headphones,
   Heart,
+  Keyboard,
+  Lock,
   Monitor,
+  Network,
   Play,
+  Plus,
   RefreshCw,
+  RotateCcw,
   Thermometer,
   Trash2,
   Volume2,
+  VolumeX,
+  Wifi,
+  WifiOff,
 } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
-import { useConsoleInput } from "../input/controllerEngine";
+import { controllerBus, useConsoleInput } from "../input/controllerEngine";
+import {
+  activateSpatialFocus,
+  clearSpatialFocus,
+  focusFirstIn,
+  moveSpatialFocus,
+} from "../input/spatialNav";
 import { api, isTauriRuntime } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
+import type { WifiNetwork } from "../types";
 import { BottomHintBar } from "./BottomHintBar";
 import { BrandIcon } from "./BrandIcons";
 import { PrimeLogo } from "./PS5Icons";
@@ -32,6 +52,8 @@ type CatKey =
   | "widgets"
   | "display"
   | "library"
+  | "network"
+  | "bluetooth"
   | "dualsense"
   | "audio"
   | "transmission"
@@ -42,6 +64,8 @@ const CATEGORIES: Array<{ key: CatKey; icon: React.ComponentType<{ className?: s
   { key: "widgets", icon: Activity },
   { key: "display", icon: Monitor },
   { key: "library", icon: FolderPlus },
+  { key: "network", icon: Wifi },
+  { key: "bluetooth", icon: Bluetooth },
   { key: "dualsense", icon: Gamepad2 },
   { key: "audio", icon: Volume2 },
   { key: "transmission", icon: Download },
@@ -61,11 +85,21 @@ export const SettingsScreen: React.FC = () => {
   const openAddGameModal = usePrimeStore((s) => s.openAddGameModal);
   const scanLibrary = usePrimeStore((s) => s.scanLibrary);
   const clearAllGames = usePrimeStore((s) => s.clearAllGames);
+  const restoreExcludedGame = usePrimeStore((s) => s.restoreExcludedGame);
   const applyTorrentSettings = usePrimeStore((s) => s.applyTorrentSettings);
+  const pushToast = usePrimeStore((s) => s.pushToast);
   const isScanning = usePrimeStore((s) => s.isScanning);
   const controller = usePrimeStore((s) => s.controller);
   const systemInfo = usePrimeStore((s) => s.systemInfo);
   const telemetry = usePrimeStore((s) => s.telemetry);
+  const networkStatus = usePrimeStore((s) => s.networkStatus);
+  const pollNetwork = usePrimeStore((s) => s.pollNetwork);
+  const bluetoothState = usePrimeStore((s) => s.bluetoothState);
+  const pollBluetooth = usePrimeStore((s) => s.pollBluetooth);
+  const systemAudio = usePrimeStore((s) => s.systemAudio);
+  const pollSystemAudio = usePrimeStore((s) => s.pollSystemAudio);
+  const setSystemVolume = usePrimeStore((s) => s.setSystemVolume);
+  const setSystemMuted = usePrimeStore((s) => s.setSystemMuted);
   const updateInfo = usePrimeStore((s) => s.updateInfo);
   const updateProgress = usePrimeStore((s) => s.updateProgress);
   const checkForUpdates = usePrimeStore((s) => s.checkForUpdates);
@@ -81,9 +115,14 @@ export const SettingsScreen: React.FC = () => {
 
   const t = getTranslations(settings.language);
   const [catIdx, setCatIdx] = useState(0);
+  const [paneFocus, setPaneFocus] = useState<"categories" | "detail">("categories");
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [applyingTx, setApplyingTx] = useState(false);
+  const [wifiList, setWifiList] = useState<WifiNetwork[]>([]);
+  const [scanningWifi, setScanningWifi] = useState(false);
+  const [btLoading, setBtLoading] = useState(false);
+  const detailRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (settingsInitialCategory) {
@@ -95,6 +134,83 @@ export const SettingsScreen: React.FC = () => {
 
   const activeCat = CATEGORIES[catIdx].key;
 
+  // Refresh live OS subsystems when entering their category
+  useEffect(() => {
+    if (activeCat === "network") {
+      void pollNetwork();
+    } else if (activeCat === "bluetooth") {
+      setBtLoading(true);
+      void pollBluetooth().finally(() => setBtLoading(false));
+    } else if (activeCat === "audio") {
+      void pollSystemAudio();
+    }
+  }, [activeCat, pollNetwork, pollBluetooth, pollSystemAudio]);
+
+  // Sync spatial focus when entering/leaving the right detail panel
+  useEffect(() => {
+    if (paneFocus === "detail") {
+      focusFirstIn(detailRef.current);
+    } else {
+      clearSpatialFocus(detailRef.current);
+    }
+  }, [paneFocus, activeCat]);
+
+  // Right Stick smooth scrolling inside the right settings panel
+  useEffect(() => {
+    return controllerBus.subscribeSticks((st) => {
+      if (
+        activeScreen !== "settings" ||
+        controlCenterOpen ||
+        donateModalOpen ||
+        addGameModalOpen ||
+        virtualKeyboard ||
+        fileBrowser
+      ) {
+        return;
+      }
+      if (Math.abs(st.ry) > 0.22 && detailRef.current) {
+        detailRef.current.scrollTop += st.ry * 18;
+      }
+    });
+  }, [activeScreen, controlCenterOpen, donateModalOpen, addGameModalOpen, virtualKeyboard, fileBrowser]);
+
+  const handleScanWifi = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    ps5Audio.playSelect();
+    setScanningWifi(true);
+    try {
+      const list = await api.scanWifi();
+      setWifiList(list);
+      await pollNetwork();
+    } catch (e) {
+      pushToast({ title: "Wi-Fi", subtitle: String(e), kind: "warning" });
+    } finally {
+      setScanningWifi(false);
+    }
+  }, [pollNetwork, pushToast]);
+
+  const handleConnectWifi = useCallback(
+    (net: WifiNetwork) => {
+      ps5Audio.playSelect();
+      openVirtualKeyboard({
+        title: `${t.settings.wifiPasswordPrompt}: ${net.ssid}`,
+        initialValue: "",
+        placeholder: "Wi-Fi Password",
+        onSubmit: async (pwd) => {
+          if (!isTauriRuntime()) return;
+          try {
+            await api.connectWifi(net.ssid, pwd);
+            pushToast({ title: t.toasts.wifiConnected, subtitle: net.ssid, kind: "success" });
+            window.setTimeout(() => void pollNetwork(), 1800);
+          } catch (e) {
+            pushToast({ title: "Wi-Fi", subtitle: String(e), kind: "warning" });
+          }
+        },
+      });
+    },
+    [openVirtualKeyboard, t, pushToast, pollNetwork],
+  );
+
   useConsoleInput(
     10,
     activeScreen === "settings" &&
@@ -105,24 +221,61 @@ export const SettingsScreen: React.FC = () => {
       !fileBrowser,
     useCallback(
       (action) => {
+        if (action === "l1") {
+          ps5Audio.playTab();
+          setPaneFocus("categories");
+          setCatIdx((i) => (i - 1 + CATEGORIES.length) % CATEGORIES.length);
+          return true;
+        }
+        if (action === "r1") {
+          ps5Audio.playTab();
+          setPaneFocus("categories");
+          setCatIdx((i) => (i + 1) % CATEGORIES.length);
+          return true;
+        }
+
+        if (paneFocus === "detail") {
+          if (action === "circle") {
+            ps5Audio.playBack();
+            setPaneFocus("categories");
+            return true;
+          }
+          if (action === "up" || action === "down" || action === "left" || action === "right") {
+            const res = moveSpatialFocus(detailRef.current, action);
+            if (res === "edge" && action === "left") {
+              ps5Audio.playMove();
+              setPaneFocus("categories");
+            }
+          } else if (action === "cross") {
+            activateSpatialFocus(detailRef.current);
+          }
+          return true;
+        }
+
+        // paneFocus === "categories"
         if (action === "circle") {
           ps5Audio.playBack();
           setActiveScreen("home");
           return true;
         }
-        if (action === "up" || action === "l1") {
+        if (action === "up") {
           ps5Audio.playMove();
           setCatIdx((i) => (i - 1 + CATEGORIES.length) % CATEGORIES.length);
           return true;
         }
-        if (action === "down" || action === "r1") {
+        if (action === "down") {
           ps5Audio.playMove();
           setCatIdx((i) => (i + 1) % CATEGORIES.length);
           return true;
         }
+        if (action === "right" || action === "cross") {
+          ps5Audio.playSelect();
+          setPaneFocus("detail");
+          return true;
+        }
         return true;
       },
-      [setActiveScreen],
+      [paneFocus, setActiveScreen],
     ),
   );
 
@@ -212,11 +365,14 @@ export const SettingsScreen: React.FC = () => {
                 onClick={() => {
                   ps5Audio.playMove();
                   setCatIdx(idx);
+                  setPaneFocus("categories");
                 }}
-                className={`w-full px-5 py-4 rounded-2xl flex items-center gap-3.5 text-left transition cursor-pointer ${
-                  active
+                className={`w-full px-5 py-3.5 rounded-2xl flex items-center gap-3.5 text-left transition cursor-pointer ${
+                  active && paneFocus === "categories"
                     ? "bg-white text-slate-950 font-semibold ps5-focus-ring"
-                    : "bg-white/[0.05] text-white/78 hover:bg-white/[0.11] hover:text-white"
+                    : active
+                      ? "bg-sky-500/25 text-white font-semibold border border-sky-400/45"
+                      : "bg-white/[0.05] text-white/78 hover:bg-white/[0.11] hover:text-white"
                 }`}
               >
                 <Icon className="w-5 h-5 shrink-0" />
@@ -226,8 +382,12 @@ export const SettingsScreen: React.FC = () => {
           })}
         </div>
 
-        {/* Right Detail Panel */}
-        <div className="col-span-8 ps5-glass rounded-[32px] p-8 overflow-y-auto no-scrollbar space-y-5">
+        {/* Right Detail Panel (100% Spatial Controller Navigable!) */}
+        <div
+          ref={detailRef}
+          onClick={() => setPaneFocus("detail")}
+          className="col-span-8 ps5-glass rounded-[32px] p-8 overflow-y-auto no-scrollbar space-y-5"
+        >
           {activeCat === "general" && (
             <>
               <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
@@ -627,6 +787,53 @@ export const SettingsScreen: React.FC = () => {
                 </span>
               </button>
 
+              {/* Excluded Games Blacklist */}
+              <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-base font-medium text-white flex items-center gap-2">
+                      <Ban className="w-4 h-4 text-amber-300" />
+                      <span>{t.settings.excludedGamesTitle}</span>
+                    </p>
+                    <p className="text-xs text-white/55 mt-1">{t.settings.excludedGamesDesc}</p>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-full bg-white/10 text-xs font-semibold tabular-nums">
+                    {(settings.excludedGames ?? []).length}
+                  </span>
+                </div>
+
+                {(settings.excludedGames ?? []).length === 0 ? (
+                  <p className="text-xs text-white/45 py-1">{t.settings.excludedGamesEmpty}</p>
+                ) : (
+                  <div className="space-y-2 max-h-[200px] overflow-y-auto no-scrollbar">
+                    {(settings.excludedGames ?? []).map((ex) => (
+                      <div
+                        key={ex.id}
+                        className="px-4 py-2.5 rounded-xl bg-black/35 border border-white/10 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-white truncate">{ex.title}</p>
+                          <p className="text-[11px] font-mono text-white/45 truncate">
+                            {ex.source.toUpperCase()}
+                            {ex.executablePath ? ` • ${ex.executablePath}` : ""}
+                          </p>
+                        </div>
+                        <button
+                          onClick={() => {
+                            ps5Audio.playSelect();
+                            void restoreExcludedGame(ex.id);
+                          }}
+                          className="px-3.5 py-1.5 rounded-full bg-sky-500/25 hover:bg-sky-500 text-sky-100 hover:text-white text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer transition"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>{t.settings.restoreExcluded}</span>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               {/* Clear Entire Library */}
               <div className="p-5 rounded-2xl bg-rose-500/10 border border-rose-400/25 flex items-center justify-between gap-4">
                 <div>
@@ -660,6 +867,256 @@ export const SettingsScreen: React.FC = () => {
                     <Trash2 className="w-4 h-4" />
                     <span>{t.common.delete}</span>
                   </button>
+                )}
+              </div>
+            </>
+          )}
+
+          {activeCat === "network" && (
+            <>
+              <div className="p-6 rounded-2xl bg-gradient-to-br from-sky-500/18 via-slate-900/50 to-black/50 border border-sky-400/30 space-y-4">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-3.5">
+                    <div className="w-12 h-12 rounded-2xl bg-sky-500/20 border border-sky-400/35 flex items-center justify-center">
+                      {networkStatus?.connectionType === "ethernet" ? (
+                        <Network className="w-6 h-6 text-emerald-300" />
+                      ) : networkStatus?.connected === false ? (
+                        <WifiOff className="w-6 h-6 text-rose-400" />
+                      ) : (
+                        <Wifi className="w-6 h-6 text-sky-300" />
+                      )}
+                    </div>
+                    <div>
+                      <p className="text-lg font-semibold text-white">
+                        {networkStatus?.connected
+                          ? networkStatus.connectionType === "wifi"
+                            ? networkStatus.ssid || t.settings.networkWifi
+                            : t.settings.networkEthernet
+                          : t.settings.networkDisconnected}
+                      </p>
+                      <p className="text-xs text-white/60 mt-0.5">
+                        {networkStatus?.interfaceName || t.settings.networkTitle}
+                        {networkStatus?.signalPercent != null
+                          ? ` • ${networkStatus.signalPercent}%`
+                          : ""}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => void pollNetwork()}
+                    className="px-4 py-2 rounded-full bg-white/12 hover:bg-white hover:text-slate-950 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>{t.common.refresh}</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+                  <div className="p-3 rounded-xl bg-black/35 border border-white/8">
+                    <span className="text-white/50 block">{t.settings.networkIp}</span>
+                    <span className="text-white font-mono font-semibold mt-1 block">
+                      {networkStatus?.ipAddress || "—"}
+                    </span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-black/35 border border-white/8">
+                    <span className="text-white/50 block">{t.settings.networkGateway}</span>
+                    <span className="text-white font-mono font-semibold mt-1 block">
+                      {networkStatus?.gateway || "—"}
+                    </span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-black/35 border border-white/8">
+                    <span className="text-white/50 block">{t.settings.networkDns}</span>
+                    <span className="text-white font-mono font-semibold mt-1 block truncate">
+                      {networkStatus?.dns?.length ? networkStatus.dns.join(", ") : "—"}
+                    </span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-black/35 border border-white/8">
+                    <span className="text-white/50 block">{t.settings.networkSpeed}</span>
+                    <span className="text-sky-300 font-mono font-semibold mt-1 block tabular-nums">
+                      ↓ {networkStatus?.rxKbps ?? 0} • ↑ {networkStatus?.txKbps ?? 0} KB/s
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Wi-Fi Scan & Actions */}
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  onClick={() => void handleScanWifi()}
+                  className="h-11 px-5 rounded-full bg-white hover:bg-sky-100 text-slate-950 text-xs font-semibold flex items-center gap-2 cursor-pointer transition shadow"
+                >
+                  <RefreshCw className={`w-4 h-4 ${scanningWifi ? "animate-spin" : ""}`} />
+                  <span>{scanningWifi ? t.settings.scanningWifi : t.settings.scanWifi}</span>
+                </button>
+
+                {networkStatus?.connectionType === "wifi" && (
+                  <button
+                    onClick={async () => {
+                      if (!isTauriRuntime()) return;
+                      ps5Audio.playBack();
+                      try {
+                        await api.disconnectWifi();
+                        pushToast({ title: t.toasts.wifiDisconnected, kind: "info" });
+                        window.setTimeout(() => void pollNetwork(), 1000);
+                      } catch (e) {
+                        pushToast({ title: "Wi-Fi", subtitle: String(e), kind: "warning" });
+                      }
+                    }}
+                    className="h-11 px-5 rounded-full bg-rose-500/20 hover:bg-rose-500 border border-rose-400/35 text-rose-100 hover:text-white text-xs font-semibold cursor-pointer transition"
+                  >
+                    {t.settings.wifiDisconnect}
+                  </button>
+                )}
+
+                <button
+                  onClick={() => {
+                    ps5Audio.playSelect();
+                    if (isTauriRuntime()) void api.openOsSettings("wifi");
+                  }}
+                  className="h-11 px-5 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-white text-xs font-semibold flex items-center gap-2 cursor-pointer transition"
+                >
+                  <ExternalLink className="w-4 h-4" />
+                  <span>{t.settings.openOsNetwork}</span>
+                </button>
+              </div>
+
+              {/* Discovered Wi-Fi Networks List */}
+              {wifiList.length > 0 && (
+                <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+                  <p className="text-xs uppercase tracking-widest text-sky-300 font-semibold">
+                    {t.settings.wifiNetworksTitle} ({wifiList.length})
+                  </p>
+                  <div className="space-y-2">
+                    {wifiList.map((net) => (
+                      <button
+                        key={net.ssid}
+                        onClick={() => handleConnectWifi(net)}
+                        className="w-full p-4 rounded-2xl bg-black/35 hover:bg-white/[0.12] border border-white/10 flex items-center justify-between gap-4 text-left transition cursor-pointer"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <Wifi className={`w-5 h-5 shrink-0 ${net.connected ? "text-emerald-400" : "text-sky-300"}`} />
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-white truncate">{net.ssid}</p>
+                            <p className="text-[11px] text-white/50 flex items-center gap-2">
+                              <Lock className="w-3 h-3" />
+                              <span>{net.security}</span>
+                              <span>• {net.signalPercent}%</span>
+                            </p>
+                          </div>
+                        </div>
+                        <span
+                          className={`px-3.5 py-1.5 rounded-full text-xs font-semibold shrink-0 ${
+                            net.connected
+                              ? "bg-emerald-500/20 text-emerald-300 border border-emerald-400/35"
+                              : "bg-white text-slate-950"
+                          }`}
+                        >
+                          {net.connected ? t.settings.networkConnected : t.settings.wifiConnect}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          {activeCat === "bluetooth" && (
+            <>
+              <div className="p-6 rounded-2xl bg-gradient-to-br from-indigo-500/20 via-sky-950/50 to-black/50 border border-sky-400/35 flex items-center justify-between gap-4 flex-wrap">
+                <div className="flex items-center gap-3.5">
+                  <div className="w-12 h-12 rounded-2xl bg-sky-500/25 border border-sky-400/40 flex items-center justify-center text-sky-300">
+                    <Bluetooth className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <h3 className="text-lg font-semibold text-white">{t.settings.bluetoothTitle}</h3>
+                    <p className="text-xs text-white/65 mt-0.5">
+                      {bluetoothState?.enabled
+                        ? t.settings.bluetoothEnabled
+                        : t.settings.bluetoothDisabled}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <button
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      setBtLoading(true);
+                      void pollBluetooth().finally(() => setBtLoading(false));
+                    }}
+                    className="h-10 px-4 rounded-full bg-white/12 hover:bg-white/22 text-white text-xs font-semibold flex items-center gap-2 cursor-pointer transition"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${btLoading ? "animate-spin" : ""}`} />
+                    <span>{t.settings.bluetoothScan}</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      if (isTauriRuntime()) void api.openOsSettings("bluetooth_pair");
+                    }}
+                    className="h-10 px-5 rounded-full bg-white hover:bg-sky-100 text-slate-950 text-xs font-semibold flex items-center gap-2 cursor-pointer shadow transition"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>{t.settings.bluetoothPairNew}</span>
+                  </button>
+                </div>
+              </div>
+
+              <p className="text-xs text-white/55 px-1">{t.settings.bluetoothPairHint}</p>
+
+              <div className="space-y-2.5">
+                {!bluetoothState || bluetoothState.devices.length === 0 ? (
+                  <div className="p-8 rounded-2xl bg-white/[0.05] border border-white/10 text-center space-y-2">
+                    <Bluetooth className="w-9 h-9 text-white/25 mx-auto" />
+                    <p className="text-sm text-white/60">{t.settings.bluetoothEmpty}</p>
+                  </div>
+                ) : (
+                  bluetoothState.devices.map((dev) => {
+                    const DevIcon =
+                      dev.deviceType === "controller"
+                        ? Gamepad2
+                        : dev.deviceType === "audio"
+                          ? Headphones
+                          : dev.deviceType === "input"
+                            ? Keyboard
+                            : Bluetooth;
+                    return (
+                      <div
+                        key={dev.id}
+                        className="p-4 rounded-2xl bg-white/[0.06] border border-white/10 flex items-center justify-between gap-4"
+                      >
+                        <div className="flex items-center gap-3.5 min-w-0">
+                          <div
+                            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                              dev.connected
+                                ? "bg-sky-500/25 text-sky-300 border border-sky-400/35"
+                                : "bg-white/10 text-white/60"
+                            }`}
+                          >
+                            <DevIcon className="w-5 h-5" />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-white truncate">{dev.name}</p>
+                            <p className="text-[11px] text-white/50">
+                              {dev.connected ? t.settings.bluetoothConnected : t.settings.bluetoothPaired}
+                              {dev.batteryPercent != null ? ` • Battery ${dev.batteryPercent}%` : ""}
+                            </p>
+                          </div>
+                        </div>
+                        <span
+                          className={`px-3 py-1 rounded-full text-[11px] font-semibold shrink-0 ${
+                            dev.connected
+                              ? "bg-emerald-500/20 text-emerald-300 border border-emerald-400/35"
+                              : "bg-white/10 text-white/60"
+                          }`}
+                        >
+                          {dev.connected ? t.settings.bluetoothConnected : t.settings.bluetoothPaired}
+                        </span>
+                      </div>
+                    );
+                  })
                 )}
               </div>
             </>
@@ -787,6 +1244,88 @@ export const SettingsScreen: React.FC = () => {
 
           {activeCat === "audio" && (
             <>
+              {/* Real System Master Volume, Mute & Output Devices */}
+              <div className="p-5 rounded-2xl bg-gradient-to-br from-sky-500/15 via-slate-900/40 to-black/40 border border-sky-400/30 space-y-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-base font-semibold text-white flex items-center gap-2">
+                      {systemAudio?.muted ? (
+                        <VolumeX className="w-5 h-5 text-rose-400" />
+                      ) : (
+                        <Volume2 className="w-5 h-5 text-sky-400" />
+                      )}
+                      <span>{t.settings.systemMasterVolume}</span>
+                    </p>
+                    {systemAudio?.defaultDevice && (
+                      <p className="text-xs text-sky-200/80 mt-0.5">{systemAudio.defaultDevice}</p>
+                    )}
+                  </div>
+                  <span className="text-lg font-semibold text-sky-300 tabular-nums">
+                    {systemAudio?.muted ? "Muted" : `${systemAudio?.volumePercent ?? 75}%`}
+                  </span>
+                </div>
+
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={systemAudio?.volumePercent ?? 75}
+                  onChange={(e) => void setSystemVolume(Number(e.target.value))}
+                  className="w-full accent-sky-400"
+                />
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      void setSystemMuted(!(systemAudio?.muted ?? false));
+                    }}
+                    className={`h-10 px-4 rounded-full text-xs font-semibold flex items-center gap-2 cursor-pointer transition ${
+                      systemAudio?.muted
+                        ? "bg-rose-500 text-white"
+                        : "bg-white/12 hover:bg-white/22 text-white"
+                    }`}
+                  >
+                    <VolumeX className="w-4 h-4" />
+                    <span>{t.settings.systemMute}</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      if (isTauriRuntime()) void api.openOsSettings("sound");
+                    }}
+                    className="h-10 px-4 rounded-full bg-white text-slate-950 hover:bg-sky-100 text-xs font-semibold flex items-center gap-2 cursor-pointer transition"
+                  >
+                    <ExternalLink className="w-4 h-4" />
+                    <span>{t.settings.openOsAudio}</span>
+                  </button>
+                </div>
+
+                {systemAudio && systemAudio.devices.length > 0 && (
+                  <div className="pt-3 border-t border-white/10 space-y-2">
+                    <p className="text-[11px] uppercase tracking-widest text-white/55 font-semibold">
+                      {t.settings.audioOutputs}
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {systemAudio.devices.map((dev) => (
+                        <span
+                          key={dev.id}
+                          className={`px-3 py-1.5 rounded-xl text-xs flex items-center gap-1.5 ${
+                            dev.isDefault
+                              ? "bg-sky-500/25 border border-sky-400/40 text-sky-100 font-semibold"
+                              : "bg-black/35 border border-white/10 text-white/70"
+                          }`}
+                        >
+                          <Headphones className="w-3.5 h-3.5" />
+                          <span>{dev.name}</span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
                 <div className="flex justify-between">
                   <span className="text-base font-medium text-white">
@@ -1207,20 +1746,6 @@ export const SettingsScreen: React.FC = () => {
                 </>
               )}
 
-              <ToggleRow
-                title={t.settings.autoScanTorrents}
-                desc={t.settings.autoScanTorrentsDesc}
-                checked={settings.transmission.autoScanCompleted}
-                onToggle={() =>
-                  void updateSettings({
-                    transmission: {
-                      ...settings.transmission,
-                      autoScanCompleted: !settings.transmission.autoScanCompleted,
-                    },
-                  })
-                }
-              />
-
               {settings.transmission.engineMode === "external_rpc" && (
                 <button
                   onClick={() =>
@@ -1408,6 +1933,27 @@ export const SettingsScreen: React.FC = () => {
                         {systemInfo.cpuBrand}
                       </span>
                     </div>
+                    {telemetry?.gpuName && (
+                      <div className="col-span-2 p-3 rounded-xl bg-black/30 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <span className="text-white/50 flex items-center gap-1.5">
+                            <Flame className="w-3.5 h-3.5 text-sky-400" />
+                            <span>GPU ({telemetry.gpuVendor || "Graphics"})</span>
+                          </span>
+                          <span className="text-white font-medium mt-0.5 block truncate">
+                            {telemetry.gpuName}
+                            {telemetry.gpuVramTotalMb
+                              ? ` • ${(telemetry.gpuVramTotalMb / 1024).toFixed(0)} GB VRAM`
+                              : ""}
+                          </span>
+                        </div>
+                        {telemetry.gpuDriver && (
+                          <span className="px-2.5 py-1 rounded-lg bg-white/10 text-[11px] font-mono text-sky-200 shrink-0">
+                            {telemetry.gpuDriver}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {systemInfo.drives.length > 0 && (

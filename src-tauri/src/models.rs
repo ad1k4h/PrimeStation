@@ -73,6 +73,17 @@ pub struct Game {
     pub metadata_fetched: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExcludedGame {
+    pub id: String,
+    pub title: String,
+    pub source: GameSource,
+    pub external_id: Option<String>,
+    pub executable_path: Option<String>,
+    pub install_dir: Option<String>,
+}
+
 fn default_accent() -> String {
     "#0070d1".to_string()
 }
@@ -140,7 +151,7 @@ impl Default for TransmissionSettings {
             username: String::new(),
             password: String::new(),
             download_dir: default_dl,
-            auto_scan_completed: true,
+            auto_scan_completed: false,
             max_download_kbps: 0,
             max_upload_kbps: 0,
             peer_limit: 80,
@@ -204,6 +215,7 @@ pub struct AppSettings {
     pub ambient_music_enabled: bool,
     pub ambient_music_volume: f32,
     pub scan_folders: Vec<String>,
+    pub excluded_games: Vec<ExcludedGame>,
     pub steamgriddb_api_key: String,
     pub rawg_api_key: String,
     pub github_token: String,
@@ -247,6 +259,7 @@ impl Default for AppSettings {
             ambient_music_enabled: true,
             ambient_music_volume: 0.25,
             scan_folders: default_folders,
+            excluded_games: Vec::new(),
             steamgriddb_api_key: String::new(),
             rawg_api_key: String::new(),
             github_token: String::new(),
@@ -434,11 +447,16 @@ pub struct SensorReading {
 pub struct HardwareTelemetry {
     pub cpu_usage_percent: f32,
     pub cpu_temp_c: Option<f32>,
+    pub gpu_vendor: Option<String>,
     pub gpu_name: Option<String>,
     pub gpu_usage_percent: Option<f32>,
     pub gpu_temp_c: Option<f32>,
     pub gpu_vram_used_mb: Option<u64>,
     pub gpu_vram_total_mb: Option<u64>,
+    pub gpu_clock_mhz: Option<u32>,
+    pub gpu_power_w: Option<f32>,
+    pub gpu_fan_percent: Option<u32>,
+    pub gpu_driver: Option<String>,
     pub ram_used_gb: f64,
     pub ram_total_gb: f64,
     pub ram_percent: f32,
@@ -446,6 +464,67 @@ pub struct HardwareTelemetry {
     pub disk_total_gb: f64,
     pub uptime_seconds: u64,
     pub sensors: Vec<SensorReading>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WifiNetwork {
+    pub ssid: String,
+    pub signal_percent: u8,
+    pub security: String,
+    pub connected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkStatus {
+    pub connected: bool,
+    pub connection_type: String, // "ethernet" | "wifi" | "disconnected"
+    pub interface_name: String,
+    pub ssid: Option<String>,
+    pub ip_address: String,
+    pub gateway: String,
+    pub dns: Vec<String>,
+    pub signal_percent: Option<u8>,
+    pub rx_kbps: u64,
+    pub tx_kbps: u64,
+    pub wifi_enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BluetoothDevice {
+    pub id: String,
+    pub name: String,
+    pub connected: bool,
+    pub paired: bool,
+    pub device_type: String, // "controller" | "audio" | "input" | "device"
+    pub battery_percent: Option<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct BluetoothState {
+    pub supported: bool,
+    pub enabled: bool,
+    pub devices: Vec<BluetoothDevice>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioDevice {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemAudioState {
+    pub volume_percent: u8,
+    pub muted: bool,
+    pub default_device: String,
+    pub devices: Vec<AudioDevice>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -5,14 +5,17 @@ import { api, isTauriRuntime } from "../lib/tauri";
 import type {
   ActiveScreen,
   AppSettings,
+  BluetoothState,
   BrowserBookmark,
   ControllerStatus,
   FileBrowserRequest,
   Game,
   HardwareTelemetry,
   HomeTab,
+  NetworkStatus,
   NewsArticle,
   RunningGameInfo,
+  SystemAudioState,
   SystemInfo,
   ToastItem,
   TransmissionState,
@@ -31,6 +34,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   ambientMusicEnabled: true,
   ambientMusicVolume: 0.25,
   scanFolders: [],
+  excludedGames: [],
   steamgriddbApiKey: "",
   rawgApiKey: "",
   githubToken: "",
@@ -50,7 +54,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     username: "",
     password: "",
     downloadDir: "",
-    autoScanCompleted: true,
+    autoScanCompleted: false,
     maxDownloadKbps: 0,
     maxUploadKbps: 0,
     peerLimit: 80,
@@ -125,6 +129,9 @@ interface PrimeStore {
   transmission: TransmissionState;
   systemInfo: SystemInfo | null;
   telemetry: HardwareTelemetry | null;
+  networkStatus: NetworkStatus | null;
+  bluetoothState: BluetoothState | null;
+  systemAudio: SystemAudioState | null;
   runningGame: RunningGameInfo | null;
   updateInfo: UpdateInfo | null;
   updateProgress: number | null;
@@ -189,6 +196,8 @@ interface PrimeStore {
   setCustomArtwork: (gameId: string, slot: "cover" | "hero" | "logo", path: string) => Promise<void>;
   saveGameChanges: (game: Game) => Promise<void>;
   deleteGame: (gameId: string) => Promise<void>;
+  excludeGame: (gameId: string) => Promise<void>;
+  restoreExcludedGame: (excludedId: string) => Promise<void>;
   addCustomBookmark: (rawUrl: string, customTitle?: string, accent?: string) => Promise<void>;
   removeBookmark: (bookmarkId: string) => Promise<void>;
   fetchNews: () => Promise<void>;
@@ -196,6 +205,11 @@ interface PrimeStore {
   applyTorrentSettings: () => Promise<void>;
   moveTorrentQueue: (hash: string, direction: "up" | "down" | "top" | "bottom") => Promise<void>;
   pollTelemetry: () => Promise<void>;
+  pollNetwork: () => Promise<void>;
+  pollBluetooth: () => Promise<void>;
+  pollSystemAudio: () => Promise<void>;
+  setSystemVolume: (percent: number) => Promise<void>;
+  setSystemMuted: (muted: boolean) => Promise<void>;
   addMagnetToTransmission: (magnet: string) => Promise<void>;
   checkForUpdates: (silent?: boolean) => Promise<void>;
   installUpdateNow: () => Promise<void>;
@@ -214,6 +228,9 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   transmission: DEFAULT_TRANSMISSION,
   systemInfo: null,
   telemetry: null,
+  networkStatus: null,
+  bluetoothState: null,
+  systemAudio: null,
   runningGame: null,
   updateInfo: null,
   updateProgress: null,
@@ -298,6 +315,8 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
       }
 
       void get().pollTransmission();
+      void get().pollNetwork();
+      void get().pollSystemAudio();
       if (settings.widgets.showNews) {
         void get().fetchNews();
       }
@@ -663,6 +682,36 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     }
   },
 
+  excludeGame: async (gameId) => {
+    if (!isTauriRuntime()) return;
+    try {
+      const gameTitle = get().games.find((g) => g.id === gameId)?.title ?? "";
+      const savedSettings = await api.excludeGame(gameId);
+      const games = await api.getGames();
+      const t = getTranslations(get().settings.language);
+      set({ settings: savedSettings, games, gameOptionsGameId: null });
+      get().pushToast({
+        title: t.toasts.gameExcluded,
+        subtitle: gameTitle,
+        kind: "info",
+      });
+    } catch (e) {
+      get().pushToast({ title: "Error", subtitle: String(e), kind: "warning" });
+    }
+  },
+
+  restoreExcludedGame: async (excludedId) => {
+    if (!isTauriRuntime()) return;
+    try {
+      const savedSettings = await api.restoreExcludedGame(excludedId);
+      const t = getTranslations(get().settings.language);
+      set({ settings: savedSettings });
+      get().pushToast({ title: t.toasts.gameRestored, kind: "success" });
+    } catch (e) {
+      console.error(e);
+    }
+  },
+
   addCustomBookmark: async (rawUrl, customTitle, accent = "#0070d1") => {
     const trimmed = rawUrl.trim();
     if (!trimmed) return;
@@ -759,6 +808,63 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
       set({ telemetry: tel });
     } catch {
       // ignore transient errors
+    }
+  },
+
+  pollNetwork: async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const net = await api.getNetworkStatus();
+      set({ networkStatus: net });
+    } catch {
+      // ignore
+    }
+  },
+
+  pollBluetooth: async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const bt = await api.getBluetoothState();
+      set({ bluetoothState: bt });
+    } catch {
+      // ignore
+    }
+  },
+
+  pollSystemAudio: async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const audio = await api.getSystemAudio();
+      set({ systemAudio: audio });
+    } catch {
+      // ignore
+    }
+  },
+
+  setSystemVolume: async (percent) => {
+    const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+    set((s) => ({
+      systemAudio: s.systemAudio ? { ...s.systemAudio, volumePercent: clamped, muted: false } : null,
+    }));
+    if (isTauriRuntime()) {
+      try {
+        await api.setSystemVolume(clamped);
+      } catch (e) {
+        console.error(e);
+      }
+    }
+  },
+
+  setSystemMuted: async (muted) => {
+    set((s) => ({
+      systemAudio: s.systemAudio ? { ...s.systemAudio, muted } : null,
+    }));
+    if (isTauriRuntime()) {
+      try {
+        await api.setSystemMuted(muted);
+      } catch (e) {
+        console.error(e);
+      }
     }
   },
 

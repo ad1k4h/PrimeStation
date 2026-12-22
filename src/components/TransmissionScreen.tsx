@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   ArrowDown,
@@ -20,13 +20,17 @@ import {
   RefreshCw,
   Settings,
   ShieldCheck,
-  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
 import { useConsoleInput } from "../input/controllerEngine";
+import {
+  activateSpatialFocus,
+  focusFirstIn,
+  moveSpatialFocus,
+} from "../input/spatialNav";
 import { api, isTauriRuntime } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import type { IsoMountInfo, TorrentItem } from "../types";
@@ -79,7 +83,6 @@ export const TransmissionScreen: React.FC = () => {
   const openVirtualKeyboard = usePrimeStore((s) => s.openVirtualKeyboard);
   const openFileBrowser = usePrimeStore((s) => s.openFileBrowser);
   const openAddGameModal = usePrimeStore((s) => s.openAddGameModal);
-  const scanLibrary = usePrimeStore((s) => s.scanLibrary);
   const pushToast = usePrimeStore((s) => s.pushToast);
   const activeScreen = usePrimeStore((s) => s.activeScreen);
   const controlCenterOpen = usePrimeStore((s) => s.controlCenterOpen);
@@ -99,6 +102,13 @@ export const TransmissionScreen: React.FC = () => {
   const [isoMountInfo, setIsoMountInfo] = useState<IsoMountInfo | null>(null);
   const [isoError, setIsoError] = useState<string | null>(null);
   const [installerLaunched, setInstallerLaunched] = useState(false);
+  const isoModalRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (isoModalOpen && !isoMounting) {
+      window.setTimeout(() => focusFirstIn(isoModalRef.current), 60);
+    }
+  }, [isoModalOpen, isoMounting, isoMountInfo]);
 
   // Fast 1.5s polling while PrimeTorrent screen is visible
   useEffect(() => {
@@ -325,13 +335,6 @@ export const TransmissionScreen: React.FC = () => {
         },
       },
       {
-        id: "scan",
-        label: t.torrents.actions.scanForGames,
-        icon: Sparkles,
-        danger: false,
-        run: () => void scanLibrary(),
-      },
-      {
         id: "remove-keep",
         label: t.torrents.actions.removeKeep,
         icon: Trash2,
@@ -347,7 +350,7 @@ export const TransmissionScreen: React.FC = () => {
       },
     ];
     return actions;
-  }, [actionMenuTorrent, t, controlSelected, handleMountIsoPath, moveTorrentQueue, scanLibrary]);
+  }, [actionMenuTorrent, t, controlSelected, handleMountIsoPath, moveTorrentQueue]);
 
   const isActive =
     activeScreen === "torrents" &&
@@ -365,6 +368,10 @@ export const TransmissionScreen: React.FC = () => {
           if (action === "circle") {
             ps5Audio.playBack();
             setIsoModalOpen(false);
+          } else if (action === "up" || action === "down" || action === "left" || action === "right") {
+            moveSpatialFocus(isoModalRef.current, action);
+          } else if (action === "cross") {
+            activateSpatialFocus(isoModalRef.current);
           }
           return true;
         }
@@ -492,9 +499,6 @@ export const TransmissionScreen: React.FC = () => {
             </div>
             <p className="text-xs text-white/55 mt-0.5 flex items-center gap-2">
               <span>{t.torrents.subtitle}</span>
-              {settings.transmission.autoScanCompleted && (
-                <span className="text-sky-300">• {t.torrents.autoScanOn}</span>
-              )}
             </p>
           </div>
         </div>
@@ -926,6 +930,7 @@ export const TransmissionScreen: React.FC = () => {
             className="fixed inset-0 z-[125] bg-black/75 backdrop-blur-xl flex items-center justify-center p-8"
           >
             <motion.div
+              ref={isoModalRef}
               initial={{ scale: 0.92, y: 20 }}
               animate={{ scale: 1, y: 0 }}
               exit={{ scale: 0.92, y: 20 }}

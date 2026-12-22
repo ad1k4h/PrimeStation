@@ -1,4 +1,5 @@
 mod browser;
+mod connectivity;
 mod dualsense;
 mod iso;
 mod launcher;
@@ -11,11 +12,13 @@ mod system;
 mod transmission;
 mod updater;
 
+use crate::connectivity::NetworkMonitor;
 use crate::dualsense::{parse_hex_rgb, DualSenseCommand, DualSenseManager};
 use crate::launcher::LauncherState;
 use crate::models::{
-    AppSettings, BrowserBookmark, ControllerStatus, FsEntry, Game, HardwareTelemetry, IsoMountInfo,
-    NewsArticle, RunningGameInfo, ScanSummary, SystemInfo, TransmissionState, UpdateInfo,
+    AppSettings, BluetoothState, BrowserBookmark, ControllerStatus, ExcludedGame, FsEntry, Game,
+    HardwareTelemetry, IsoMountInfo, NetworkStatus, NewsArticle, RunningGameInfo, ScanSummary,
+    SystemAudioState, SystemInfo, TransmissionState, UpdateInfo, WifiNetwork,
 };
 use crate::storage::Storage;
 use crate::system::TelemetryMonitor;
@@ -34,6 +37,7 @@ pub struct AppState {
     pub transmission: TransmissionManager,
     pub launcher: LauncherState,
     pub telemetry: TelemetryMonitor,
+    pub network: NetworkMonitor,
 }
 
 #[tauri::command]
@@ -133,12 +137,13 @@ fn clear_all_games(app: AppHandle, state: State<AppState>) -> Result<(), String>
 
 #[tauri::command]
 async fn scan_library(app: AppHandle, state: State<'_, AppState>) -> Result<ScanSummary, String> {
-    let (folders, sgdb_key, rawg_key) = state
+    let (folders, excluded, sgdb_key, rawg_key) = state
         .settings
         .lock()
         .map(|s| {
             (
                 s.scan_folders.clone(),
+                s.excluded_games.clone(),
                 s.steamgriddb_api_key.clone(),
                 s.rawg_api_key.clone(),
             )
@@ -147,7 +152,7 @@ async fn scan_library(app: AppHandle, state: State<'_, AppState>) -> Result<Scan
 
     let (summary, pending_ids) = {
         let mut games = state.games.lock().map_err(|e| e.to_string())?;
-        let summary = scanner::scan_all_games(&mut games, &folders);
+        let summary = scanner::scan_all_games(&mut games, &folders, &excluded);
         let _ = state.storage.save_games(&games);
         let pending: Vec<String> = games
             .iter()
@@ -325,6 +330,55 @@ fn remove_game(app: AppHandle, state: State<AppState>, game_id: String) -> Resul
 }
 
 #[tauri::command]
+fn exclude_game(
+    app: AppHandle,
+    state: State<AppState>,
+    game_id: String,
+) -> Result<AppSettings, String> {
+    let removed_game = {
+        let mut games = state.games.lock().map_err(|e| e.to_string())?;
+        let idx = games
+            .iter()
+            .position(|g| g.id == game_id)
+            .ok_or_else(|| "Game not found".to_string())?;
+        let removed = games.remove(idx);
+        state.storage.save_games(&games)?;
+        let _ = app.emit("games-updated", games.clone());
+        removed
+    };
+
+    let updated_settings = {
+        let mut settings = state.settings.lock().map_err(|e| e.to_string())?;
+        let entry = ExcludedGame {
+            id: uuid::Uuid::new_v4().to_string(),
+            title: removed_game.title.clone(),
+            source: removed_game.source.clone(),
+            external_id: removed_game.external_id.clone(),
+            executable_path: removed_game.executable_path.clone(),
+            install_dir: removed_game.install_dir.clone(),
+        };
+        if !scanner::is_game_excluded(&removed_game, &settings.excluded_games) {
+            settings.excluded_games.push(entry);
+        }
+        state.storage.save_settings(&settings)?;
+        settings.clone()
+    };
+
+    Ok(updated_settings)
+}
+
+#[tauri::command]
+fn restore_excluded_game(
+    state: State<AppState>,
+    excluded_id: String,
+) -> Result<AppSettings, String> {
+    let mut settings = state.settings.lock().map_err(|e| e.to_string())?;
+    settings.excluded_games.retain(|e| e.id != excluded_id);
+    state.storage.save_settings(&settings)?;
+    Ok(settings.clone())
+}
+
+#[tauri::command]
 fn launch_game_cmd(
     app: AppHandle,
     state: State<AppState>,
@@ -439,71 +493,15 @@ async fn transmission_get_state(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<TransmissionState, String> {
-    let (tx_settings, sgdb_key, rawg_key) = state
+    let tx_settings = state
         .settings
         .lock()
-        .map(|s| {
-            (
-                s.transmission.clone(),
-                s.steamgriddb_api_key.clone(),
-                s.rawg_api_key.clone(),
-            )
-        })
+        .map(|s| s.transmission.clone())
         .unwrap_or_default();
 
-    let (tx_state, completed_dirs) = state.transmission.fetch_state(&app, &tx_settings).await;
-
-    if tx_settings.auto_scan_completed && !completed_dirs.is_empty() {
-        let mut newly_found_ids = Vec::new();
-        if let Ok(mut games) = state.games.lock() {
-            for dir in completed_dirs {
-                let added = scanner::scan_single_folder_into(&mut games, &PathBuf::from(dir));
-                for g in added {
-                    newly_found_ids.push(g.id);
-                }
-            }
-            if !newly_found_ids.is_empty() {
-                let _ = state.storage.save_games(&games);
-                let _ = app.emit("games-updated", games.clone());
-            }
-        }
-
-        if !newly_found_ids.is_empty() {
-            let games_arc = Arc::clone(&state.games);
-            let artwork_dir = state.storage.artwork_dir.clone();
-            let base_dir = state.storage.base_dir.clone();
-            let app_clone = app.clone();
-
-            tauri::async_runtime::spawn(async move {
-                let storage = Storage::new(base_dir);
-                for gid in newly_found_ids {
-                    let target_opt = games_arc
-                        .lock()
-                        .ok()
-                        .and_then(|list| list.iter().find(|g| g.id == gid).cloned());
-                    if let Some(mut game) = target_opt {
-                        let _ = metadata::enrich_game_metadata(
-                            &mut game,
-                            &artwork_dir,
-                            &sgdb_key,
-                            &rawg_key,
-                        )
-                        .await;
-                        let title = game.title.clone();
-                        if let Ok(mut list) = games_arc.lock() {
-                            if let Some(slot) = list.iter_mut().find(|g| g.id == gid) {
-                                *slot = game;
-                            }
-                            let _ = storage.save_games(&list);
-                            let _ = app_clone.emit("games-updated", list.clone());
-                        }
-                        let _ = app_clone.emit("game-auto-imported", title);
-                    }
-                }
-            });
-        }
-    }
-
+    // Auto-importing completed torrent downloads is intentionally disabled:
+    // games typically arrive as ISOs to be mounted, installed, and added manually with custom title.
+    let (tx_state, _completed_dirs) = state.transmission.fetch_state(&app, &tx_settings).await;
     Ok(tx_state)
 }
 
@@ -723,6 +721,51 @@ fn get_telemetry_cmd(state: State<AppState>) -> HardwareTelemetry {
 }
 
 #[tauri::command]
+fn get_network_status_cmd(state: State<AppState>) -> NetworkStatus {
+    state.network.snapshot()
+}
+
+#[tauri::command]
+fn scan_wifi_cmd() -> Vec<WifiNetwork> {
+    connectivity::scan_wifi_networks()
+}
+
+#[tauri::command]
+fn connect_wifi_cmd(ssid: String, password: String) -> Result<(), String> {
+    connectivity::connect_wifi(&ssid, &password)
+}
+
+#[tauri::command]
+fn disconnect_wifi_cmd() -> Result<(), String> {
+    connectivity::disconnect_wifi()
+}
+
+#[tauri::command]
+fn get_bluetooth_state_cmd() -> BluetoothState {
+    connectivity::get_bluetooth_state()
+}
+
+#[tauri::command]
+fn get_system_audio_cmd() -> SystemAudioState {
+    connectivity::get_system_audio_state()
+}
+
+#[tauri::command]
+fn set_system_volume_cmd(percent: u8) -> Result<(), String> {
+    connectivity::set_system_volume(percent)
+}
+
+#[tauri::command]
+fn set_system_muted_cmd(muted: bool) -> Result<(), String> {
+    connectivity::set_system_muted(muted)
+}
+
+#[tauri::command]
+fn open_os_settings_cmd(app: AppHandle, pane: String) -> Result<(), String> {
+    connectivity::open_os_settings(&app, &pane)
+}
+
+#[tauri::command]
 fn system_power_cmd(action: String) -> Result<(), String> {
     system::system_power_action(&action)
 }
@@ -806,6 +849,7 @@ pub fn run() {
             let dualsense = DualSenseManager::start(app.handle().clone());
             let transmission = TransmissionManager::new(storage.transmission_config_dir.clone());
             let telemetry = TelemetryMonitor::new();
+            let network = NetworkMonitor::new();
 
             dualsense.send(DualSenseCommand::SetEnabled(settings.dualsense.enabled));
             dualsense.send(DualSenseCommand::SetAdaptiveTriggers(
@@ -831,6 +875,7 @@ pub fn run() {
                 transmission,
                 launcher: LauncherState::new(),
                 telemetry,
+                network,
             });
 
             Ok(())
@@ -859,6 +904,8 @@ pub fn run() {
             set_game_artwork_file,
             update_game,
             remove_game,
+            exclude_game,
+            restore_excluded_game,
             launch_game_cmd,
             stop_running_game_cmd,
             get_running_game,
@@ -889,6 +936,15 @@ pub fn run() {
             get_gaming_news_cmd,
             get_system_info_cmd,
             get_telemetry_cmd,
+            get_network_status_cmd,
+            scan_wifi_cmd,
+            connect_wifi_cmd,
+            disconnect_wifi_cmd,
+            get_bluetooth_state_cmd,
+            get_system_audio_cmd,
+            set_system_volume_cmd,
+            set_system_muted_cmd,
+            open_os_settings_cmd,
             system_power_cmd,
             list_directory_cmd,
             reveal_path_cmd,

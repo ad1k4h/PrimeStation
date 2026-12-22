@@ -47,6 +47,15 @@ export interface Game {
   metadataFetched: boolean;
 }
 
+export interface ExcludedGame {
+  id: string;
+  title: string;
+  source: GameSource;
+  externalId: string | null;
+  executablePath: string | null;
+  installDir: string | null;
+}
+
 export interface DualSenseSettings {
   enabled: boolean;
   lightbarMode: "game_sync" | "ps5_blue" | "custom" | "off";
@@ -102,6 +111,7 @@ export interface AppSettings {
   ambientMusicEnabled: boolean;
   ambientMusicVolume: number;
   scanFolders: string[];
+  excludedGames: ExcludedGame[];
   steamgriddbApiKey: string;
   rawgApiKey: string;
   githubToken: string;
@@ -221,11 +231,16 @@ export interface SensorReading {
 export interface HardwareTelemetry {
   cpuUsagePercent: number;
   cpuTempC: number | null;
+  gpuVendor: string | null;
   gpuName: string | null;
   gpuUsagePercent: number | null;
   gpuTempC: number | null;
   gpuVramUsedMb: number | null;
   gpuVramTotalMb: number | null;
+  gpuClockMhz: number | null;
+  gpuPowerW: number | null;
+  gpuFanPercent: number | null;
+  gpuDriver: string | null;
   ramUsedGb: number;
   ramTotalGb: number;
   ramPercent: number;
@@ -233,6 +248,55 @@ export interface HardwareTelemetry {
   diskTotalGb: number;
   uptimeSeconds: number;
   sensors: SensorReading[];
+}
+
+export interface WifiNetwork {
+  ssid: string;
+  signalPercent: number;
+  security: string;
+  connected: boolean;
+}
+
+export interface NetworkStatus {
+  connected: boolean;
+  connectionType: "ethernet" | "wifi" | "disconnected" | string;
+  interfaceName: string;
+  ssid: string | null;
+  ipAddress: string;
+  gateway: string;
+  dns: string[];
+  signalPercent: number | null;
+  rxKbps: number;
+  txKbps: number;
+  wifiEnabled: boolean;
+}
+
+export interface BluetoothDevice {
+  id: string;
+  name: string;
+  connected: boolean;
+  paired: boolean;
+  deviceType: "controller" | "audio" | "input" | "device" | string;
+  batteryPercent: number | null;
+}
+
+export interface BluetoothState {
+  supported: boolean;
+  enabled: boolean;
+  devices: BluetoothDevice[];
+}
+
+export interface AudioDevice {
+  id: string;
+  name: string;
+  isDefault: boolean;
+}
+
+export interface SystemAudioState {
+  volumePercent: number;
+  muted: boolean;
+  defaultDevice: string;
+  devices: AudioDevice[];
 }
 
 export interface SystemInfo {

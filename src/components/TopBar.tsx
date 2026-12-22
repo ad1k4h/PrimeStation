@@ -4,9 +4,11 @@ import {
   Download,
   Flame,
   MemoryStick,
+  Network,
   Search,
   Settings,
   Wifi,
+  WifiOff,
   Zap,
 } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
@@ -15,8 +17,7 @@ import { usePrimeStore } from "../store/usePrimeStore";
 import { DualSenseIcon, PSButtonGlyph } from "./PS5Icons";
 
 interface TopBarProps {
-  focusedZone?: "topbar" | "ribbon" | "hero" | "hub";
-  topBarIndex?: number;
+  topBarRef?: React.RefObject<HTMLDivElement | null>;
 }
 
 export function formatSpeed(bytesPerSec: number): string {
@@ -66,16 +67,19 @@ export const ControllerBatteryBadge: React.FC<{
   );
 };
 
-export const TopBar: React.FC<TopBarProps> = ({ focusedZone, topBarIndex = 0 }) => {
+export const TopBar: React.FC<TopBarProps> = ({ topBarRef }) => {
   const settings = usePrimeStore((s) => s.settings);
   const homeTab = usePrimeStore((s) => s.homeTab);
   const setHomeTab = usePrimeStore((s) => s.setHomeTab);
   const activeScreen = usePrimeStore((s) => s.activeScreen);
   const setActiveScreen = usePrimeStore((s) => s.setActiveScreen);
+  const openSettingsCategory = usePrimeStore((s) => s.openSettingsCategory);
   const setControlCenterOpen = usePrimeStore((s) => s.setControlCenterOpen);
+  const setSelectedRibbonIndex = usePrimeStore((s) => s.setSelectedRibbonIndex);
   const controller = usePrimeStore((s) => s.controller);
   const transmission = usePrimeStore((s) => s.transmission);
   const telemetry = usePrimeStore((s) => s.telemetry);
+  const networkStatus = usePrimeStore((s) => s.networkStatus);
   const updateInfo = usePrimeStore((s) => s.updateInfo);
 
   const t = getTranslations(settings.language);
@@ -98,16 +102,25 @@ export const TopBar: React.FC<TopBarProps> = ({ focusedZone, topBarIndex = 0 }) 
     return () => clearInterval(id);
   }, [settings.language]);
 
-  const isTopBarActive = focusedZone === "topbar";
+  const jumpToDashboard = () => {
+    ps5Audio.playSelect();
+    setHomeTab("games");
+    setSelectedRibbonIndex(0);
+    setActiveScreen("home");
+  };
 
   return (
-    <header className="relative z-30 flex items-center justify-between px-10 pt-6 pb-3">
+    <header
+      ref={topBarRef}
+      className="relative z-30 flex items-center justify-between px-10 pt-6 pb-3"
+    >
       {/* Left: Authentic PS5 Games / Media Tab Switcher */}
       <div className="flex items-center gap-7">
         <div className="flex items-center gap-2 opacity-55">
           <PSButtonGlyph button="l1" />
         </div>
         <button
+          data-ctrl-skip="true"
           onClick={() => {
             setActiveScreen("home");
             setHomeTab("games");
@@ -121,6 +134,7 @@ export const TopBar: React.FC<TopBarProps> = ({ focusedZone, topBarIndex = 0 }) 
           {t.tabs.games}
         </button>
         <button
+          data-ctrl-skip="true"
           onClick={() => {
             setActiveScreen("home");
             setHomeTab("media");
@@ -138,34 +152,43 @@ export const TopBar: React.FC<TopBarProps> = ({ focusedZone, topBarIndex = 0 }) 
         </div>
       </div>
 
-      {/* Right: Optional Pinned Mini-Widgets (Temp/RAM/Torrent) + PS5 System Bar */}
-      <div className="flex items-center gap-3">
+      {/* Right: 100% Controller-Reachable Pinned Mini-Widgets + Search + Settings + Player + DualSense + Network + Clock */}
+      <div className="flex items-center gap-2.5">
         {/* Pinned Top-Bar Hardware Mini-Widgets */}
         {w.topBarCpuTemp && telemetry && (
-          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.08] border border-white/10 text-[11px] font-semibold tabular-nums backdrop-blur-md">
+          <button
+            onClick={jumpToDashboard}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-white/[0.08] hover:bg-white/18 border border-white/10 text-[11px] font-semibold tabular-nums backdrop-blur-md transition cursor-pointer"
+          >
             <Cpu className="w-3.5 h-3.5 text-sky-400" />
             <span className={telemetry.cpuTempC != null ? tempColor(telemetry.cpuTempC) : "text-white/85"}>
               {telemetry.cpuTempC != null
                 ? `${Math.round(telemetry.cpuTempC)}°C`
                 : `${Math.round(telemetry.cpuUsagePercent)}%`}
             </span>
-          </div>
+          </button>
         )}
 
         {w.topBarGpuTemp && telemetry?.gpuTempC != null && (
-          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.08] border border-white/10 text-[11px] font-semibold tabular-nums backdrop-blur-md">
+          <button
+            onClick={jumpToDashboard}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-white/[0.08] hover:bg-white/18 border border-white/10 text-[11px] font-semibold tabular-nums backdrop-blur-md transition cursor-pointer"
+          >
             <Flame className="w-3.5 h-3.5 text-violet-400" />
             <span className={tempColor(telemetry.gpuTempC)}>
               {Math.round(telemetry.gpuTempC)}°C
             </span>
-          </div>
+          </button>
         )}
 
         {w.topBarRam && telemetry && (
-          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.08] border border-white/10 text-[11px] font-semibold tabular-nums backdrop-blur-md text-white/85">
+          <button
+            onClick={jumpToDashboard}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-white/[0.08] hover:bg-white/18 border border-white/10 text-[11px] font-semibold tabular-nums backdrop-blur-md text-white/85 transition cursor-pointer"
+          >
             <MemoryStick className="w-3.5 h-3.5 text-emerald-400" />
             <span>{Math.round(telemetry.ramPercent)}%</span>
-          </div>
+          </button>
         )}
 
         {/* Live PrimeTorrent Download Badge */}
@@ -175,7 +198,7 @@ export const TopBar: React.FC<TopBarProps> = ({ focusedZone, topBarIndex = 0 }) 
               ps5Audio.playSelect();
               setActiveScreen("torrents");
             }}
-            className="flex items-center gap-2 px-3 py-1 rounded-full bg-sky-500/20 border border-sky-400/35 text-sky-200 text-xs font-medium hover:bg-sky-500/30 transition cursor-pointer"
+            className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-sky-500/20 border border-sky-400/35 text-sky-200 text-xs font-medium hover:bg-sky-500/30 transition cursor-pointer"
           >
             <Download className="w-3.5 h-3.5 animate-bounce" />
             <span>{transmission.activeCount}</span>
@@ -194,11 +217,7 @@ export const TopBar: React.FC<TopBarProps> = ({ focusedZone, topBarIndex = 0 }) 
             setActiveScreen("search");
           }}
           aria-label={t.common.search}
-          className={`w-10 h-10 rounded-full flex items-center justify-center transition-all cursor-pointer ${
-            isTopBarActive && topBarIndex === 0
-              ? "bg-white text-slate-950 ps5-focus-ring scale-110"
-              : "bg-white/8 text-white/85 hover:bg-white/16"
-          }`}
+          className="w-10 h-10 rounded-full bg-white/8 text-white/85 hover:bg-white hover:text-slate-950 flex items-center justify-center transition-all cursor-pointer"
         >
           <Search className="w-[18px] h-[18px]" />
         </button>
@@ -210,11 +229,7 @@ export const TopBar: React.FC<TopBarProps> = ({ focusedZone, topBarIndex = 0 }) 
             setActiveScreen("settings");
           }}
           aria-label={t.common.settings}
-          className={`relative w-10 h-10 rounded-full flex items-center justify-center transition-all cursor-pointer ${
-            isTopBarActive && topBarIndex === 1
-              ? "bg-white text-slate-950 ps5-focus-ring scale-110"
-              : "bg-white/8 text-white/85 hover:bg-white/16"
-          }`}
+          className="relative w-10 h-10 rounded-full bg-white/8 text-white/85 hover:bg-white hover:text-slate-950 flex items-center justify-center transition-all cursor-pointer"
         >
           <Settings className="w-[18px] h-[18px]" />
           {updateInfo?.updateAvailable && (
@@ -222,14 +237,13 @@ export const TopBar: React.FC<TopBarProps> = ({ focusedZone, topBarIndex = 0 }) 
           )}
         </button>
 
-        {/* User Avatar Pill */}
+        {/* User Avatar Pill (Player 1) */}
         <button
-          onClick={() => setControlCenterOpen(true)}
-          className={`flex items-center gap-2.5 pl-1.5 pr-3.5 py-1 rounded-full transition-all cursor-pointer ${
-            isTopBarActive && topBarIndex === 2
-              ? "bg-white text-slate-950 ps5-focus-ring scale-105"
-              : "bg-white/8 text-white/90 hover:bg-white/16"
-          }`}
+          onClick={() => {
+            ps5Audio.playSelect();
+            setControlCenterOpen(true);
+          }}
+          className="flex items-center gap-2.5 pl-1.5 pr-3.5 py-1 rounded-full bg-white/8 text-white/90 hover:bg-white hover:text-slate-950 transition-all cursor-pointer"
         >
           <span
             className="w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold text-white shadow-inner"
@@ -244,9 +258,12 @@ export const TopBar: React.FC<TopBarProps> = ({ focusedZone, topBarIndex = 0 }) 
 
         <div className="h-5 w-px bg-white/15 mx-0.5" />
 
-        {/* DualSense & DualShock 4 Battery & Charging Indicator */}
+        {/* DualSense & DualShock 4 Battery & Bluetooth Button (Controller-Reachable!) */}
         <button
-          onClick={() => setControlCenterOpen(true)}
+          onClick={() => {
+            ps5Audio.playSelect();
+            openSettingsCategory("bluetooth");
+          }}
           title={
             controller.connected
               ? `${controller.name} (${controller.connectionType.toUpperCase()}) • ${controller.batteryPercent}%${controller.charging ? ` (${t.controlCenter.charging})` : ""}`
@@ -254,8 +271,8 @@ export const TopBar: React.FC<TopBarProps> = ({ focusedZone, topBarIndex = 0 }) 
           }
           className={`flex items-center gap-2 px-3 py-1.5 rounded-full text-xs cursor-pointer transition ${
             controller.connected
-              ? "bg-white/10 border border-white/12 text-white hover:bg-white/18"
-              : "text-white/35 hover:text-white/65"
+              ? "bg-white/10 border border-white/14 text-white hover:bg-white/22"
+              : "bg-white/6 border border-white/10 text-white/55 hover:text-white hover:bg-white/16"
           }`}
         >
           <DualSenseIcon className="w-5 h-4 shrink-0" />
@@ -268,8 +285,38 @@ export const TopBar: React.FC<TopBarProps> = ({ focusedZone, topBarIndex = 0 }) 
           )}
         </button>
 
-        {/* Network + Crisp PS5 Clock */}
-        <Wifi className="w-4 h-4 text-white/75" />
+        {/* Live Network Indicator Button (Wi-Fi / Ethernet / Offline — Controller-Reachable!) */}
+        <button
+          onClick={() => {
+            ps5Audio.playSelect();
+            openSettingsCategory("network");
+          }}
+          title={
+            networkStatus?.connected
+              ? `${networkStatus.connectionType === "wifi" ? networkStatus.ssid || "Wi-Fi" : "Ethernet"} (${networkStatus.ipAddress})`
+              : t.settings.networkDisconnected
+          }
+          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs cursor-pointer transition ${
+            networkStatus?.connected
+              ? "bg-white/10 border border-white/14 text-white/90 hover:bg-white/22"
+              : "bg-rose-500/20 border border-rose-400/35 text-rose-200 hover:bg-rose-500/35"
+          }`}
+        >
+          {networkStatus?.connectionType === "ethernet" ? (
+            <Network className="w-4 h-4 text-emerald-300" />
+          ) : networkStatus?.connected === false ? (
+            <WifiOff className="w-4 h-4 text-rose-300" />
+          ) : (
+            <Wifi className="w-4 h-4 text-sky-300" />
+          )}
+          {networkStatus?.connectionType === "wifi" && networkStatus.ssid && (
+            <span className="max-w-[90px] truncate text-[11px] font-medium hidden xl:inline">
+              {networkStatus.ssid}
+            </span>
+          )}
+        </button>
+
+        {/* Crisp PS5 Clock */}
         <span className="text-[19px] font-light tracking-wide text-white/95 tabular-nums min-w-[72px] text-right">
           {clock}
         </span>

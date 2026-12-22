@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Activity,
@@ -18,16 +18,26 @@ import {
   Maximize2,
   Minimize2,
   Moon,
+  Network,
   Play,
   Power,
   RotateCcw,
   Settings,
   Square,
   Volume2,
+  VolumeX,
+  Wifi,
+  WifiOff,
 } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
 import { useConsoleInput } from "../input/controllerEngine";
+import {
+  activateSpatialFocus,
+  clearSpatialFocus,
+  focusFirstIn,
+  moveSpatialFocus,
+} from "../input/spatialNav";
 import { api, isTauriRuntime } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import { BrandIcon } from "./BrandIcons";
@@ -67,12 +77,18 @@ export const ControlCenter: React.FC = () => {
   const settings = usePrimeStore((s) => s.settings);
   const updateSettings = usePrimeStore((s) => s.updateSettings);
   const setActiveScreen = usePrimeStore((s) => s.setActiveScreen);
+  const openSettingsCategory = usePrimeStore((s) => s.openSettingsCategory);
   const openBrowserWithUrl = usePrimeStore((s) => s.openBrowserWithUrl);
   const setDonateModalOpen = usePrimeStore((s) => s.setDonateModalOpen);
   const bookmarks = usePrimeStore((s) => s.bookmarks);
   const controller = usePrimeStore((s) => s.controller);
   const transmission = usePrimeStore((s) => s.transmission);
   const telemetry = usePrimeStore((s) => s.telemetry);
+  const networkStatus = usePrimeStore((s) => s.networkStatus);
+  const systemAudio = usePrimeStore((s) => s.systemAudio);
+  const pollSystemAudio = usePrimeStore((s) => s.pollSystemAudio);
+  const setSystemVolume = usePrimeStore((s) => s.setSystemVolume);
+  const setSystemMuted = usePrimeStore((s) => s.setSystemMuted);
   const runningGame = usePrimeStore((s) => s.runningGame);
   const returnToGame = usePrimeStore((s) => s.returnToGame);
   const stopRunningGame = usePrimeStore((s) => s.stopRunningGame);
@@ -84,8 +100,28 @@ export const ControlCenter: React.FC = () => {
 
   const t = getTranslations(settings.language);
   const [dockIdx, setDockIdx] = useState(0);
+  const [focusArea, setFocusArea] = useState<"dock" | "panel">("dock");
   const [expandedPanel, setExpandedPanel] = useState<DockId | null>(null);
   const [powerConfirm, setPowerConfirm] = useState<PowerActionType | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setFocusArea("dock");
+      void pollSystemAudio();
+    } else {
+      clearSpatialFocus(panelRef.current);
+    }
+  }, [open, pollSystemAudio]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (focusArea === "panel") {
+      window.setTimeout(() => focusFirstIn(panelRef.current), 45);
+    } else {
+      clearSpatialFocus(panelRef.current);
+    }
+  }, [open, focusArea, expandedPanel, powerConfirm]);
 
   const dockItems: Array<{
     id: DockId;
@@ -150,7 +186,11 @@ export const ControlCenter: React.FC = () => {
         setActiveScreen("settings");
         return;
       }
-      setExpandedPanel((prev) => (prev === id ? null : id));
+      setExpandedPanel((prev) => {
+        const next = prev === id ? null : id;
+        setFocusArea(next ? "panel" : "dock");
+        return next;
+      });
     },
     [setOpen, setActiveScreen, setDonateModalOpen],
   );
@@ -160,7 +200,38 @@ export const ControlCenter: React.FC = () => {
     open && !virtualKeyboard && !fileBrowser && !addGameModalOpen,
     useCallback(
       (action) => {
-        if (action === "circle" || action === "ps") {
+        if (action === "ps") {
+          handleDismissOverlay();
+          return true;
+        }
+
+        if (focusArea === "panel") {
+          if (action === "circle") {
+            ps5Audio.playBack();
+            if (powerConfirm) {
+              setPowerConfirm(null);
+            } else if (expandedPanel) {
+              setExpandedPanel(null);
+              setFocusArea("dock");
+            } else {
+              setFocusArea("dock");
+            }
+            return true;
+          }
+          if (action === "up" || action === "down" || action === "left" || action === "right") {
+            const res = moveSpatialFocus(panelRef.current, action);
+            if (res === "edge" && action === "down") {
+              ps5Audio.playMove();
+              setFocusArea("dock");
+            }
+          } else if (action === "cross") {
+            activateSpatialFocus(panelRef.current);
+          }
+          return true;
+        }
+
+        // focusArea === "dock"
+        if (action === "circle") {
           if (powerConfirm) {
             ps5Audio.playBack();
             setPowerConfirm(null);
@@ -172,7 +243,10 @@ export const ControlCenter: React.FC = () => {
           }
           return true;
         }
-        if (action === "left") {
+        if (action === "up") {
+          ps5Audio.playMove();
+          setFocusArea("panel");
+        } else if (action === "left") {
           ps5Audio.playMove();
           setDockIdx((i) => (i - 1 + dockItems.length) % dockItems.length);
         } else if (action === "right") {
@@ -184,7 +258,7 @@ export const ControlCenter: React.FC = () => {
         }
         return true;
       },
-      [powerConfirm, expandedPanel, dockItems, dockIdx, handleDismissOverlay, activateDock],
+      [focusArea, powerConfirm, expandedPanel, dockItems, dockIdx, handleDismissOverlay, activateDock],
     ),
   );
 
@@ -208,6 +282,7 @@ export const ControlCenter: React.FC = () => {
         >
           {/* Bottom Slide-Up Overlay Sheet Container */}
           <motion.div
+            ref={panelRef}
             initial={{ y: 90, opacity: 0 }}
             animate={{ y: 0, opacity: 1 }}
             exit={{ y: 90, opacity: 0 }}
@@ -430,6 +505,45 @@ export const ControlCenter: React.FC = () => {
                   exit={{ opacity: 0, y: 12, scale: 0.96 }}
                   className="w-full max-w-xl ps5-glass rounded-3xl p-6 space-y-5"
                 >
+                  {/* Real System Master Volume & Mute */}
+                  {systemAudio && (
+                    <div className="pb-4 border-b border-white/10 space-y-3">
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-sm font-semibold text-white flex items-center gap-2">
+                          {systemAudio.muted ? (
+                            <VolumeX className="w-4 h-4 text-rose-400" />
+                          ) : (
+                            <Volume2 className="w-4 h-4 text-sky-400" />
+                          )}
+                          {t.controlCenter.systemMasterVolume}
+                        </span>
+                        <div className="flex items-center gap-2.5">
+                          <span className="text-sky-300 font-semibold text-sm tabular-nums">
+                            {systemAudio.muted ? "Muted" : `${systemAudio.volumePercent}%`}
+                          </span>
+                          <button
+                            onClick={() => void setSystemMuted(!systemAudio.muted)}
+                            className={`px-3 py-1 rounded-full text-xs font-semibold cursor-pointer transition ${
+                              systemAudio.muted
+                                ? "bg-rose-500 text-white"
+                                : "bg-white/10 text-white/80 hover:bg-white/20"
+                            }`}
+                          >
+                            {systemAudio.muted ? t.common.on : t.common.off}
+                          </button>
+                        </div>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={systemAudio.volumePercent}
+                        onChange={(e) => void setSystemVolume(Number(e.target.value))}
+                        className="w-full accent-sky-400"
+                      />
+                    </div>
+                  )}
+
                   <div>
                     <div className="flex justify-between text-sm mb-2">
                       <span className="text-white/85">{t.controlCenter.soundVolume}</span>
@@ -798,7 +912,35 @@ export const ControlCenter: React.FC = () => {
                         : t.media.offline}
                     </span>
                   </button>
-                  <div className="ps5-glass rounded-2xl px-4 py-2 flex items-center gap-3 text-xs">
+                  <button
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      setOpen(false);
+                      openSettingsCategory("network");
+                    }}
+                    className="ps5-glass rounded-2xl px-4 py-2 flex items-center gap-2.5 text-xs hover:border-sky-400/50 transition cursor-pointer"
+                  >
+                    {networkStatus?.connectionType === "ethernet" ? (
+                      <Network className="w-4 h-4 text-emerald-300" />
+                    ) : networkStatus?.connected === false ? (
+                      <WifiOff className="w-4 h-4 text-rose-400" />
+                    ) : (
+                      <Wifi className="w-4 h-4 text-sky-300" />
+                    )}
+                    <span className="font-semibold text-white">
+                      {networkStatus?.connected
+                        ? networkStatus.ssid || networkStatus.interfaceName || "Online"
+                        : t.settings.networkDisconnected}
+                    </span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      setOpen(false);
+                      openSettingsCategory("bluetooth");
+                    }}
+                    className="ps5-glass rounded-2xl px-4 py-2 flex items-center gap-3 text-xs hover:border-sky-400/50 transition cursor-pointer"
+                  >
                     <DualSenseIcon className="w-5 h-4 text-sky-300" />
                     {controller.connected ? (
                       <ControllerBatteryBadge
@@ -807,9 +949,9 @@ export const ControlCenter: React.FC = () => {
                         batteryState={controller.batteryState}
                       />
                     ) : (
-                      <span className="font-semibold text-white/65">Gamepad Ready</span>
+                      <span className="font-semibold text-white/65">Bluetooth / Gamepad</span>
                     )}
-                  </div>
+                  </button>
                 </div>
               </div>
             )}
@@ -826,7 +968,7 @@ export const ControlCenter: React.FC = () => {
           >
             {dockItems.map((item, idx) => {
               const Icon = item.icon;
-              const isFocused = idx === dockIdx;
+              const isFocused = focusArea === "dock" && idx === dockIdx;
               const isExpanded = expandedPanel === item.id;
               return (
                 <button
