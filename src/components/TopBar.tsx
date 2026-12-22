@@ -86,6 +86,8 @@ export const TopBar: React.FC<TopBarProps> = ({ topBarRef }) => {
   const w = settings.widgets;
   const [clock, setClock] = useState("");
 
+  const use24h = settings.appearance?.clock24h ?? true;
+
   useEffect(() => {
     const updateClock = () => {
       const now = new Date();
@@ -93,14 +95,14 @@ export const TopBar: React.FC<TopBarProps> = ({ topBarRef }) => {
         now.toLocaleTimeString(settings.language === "hu" ? "hu-HU" : "en-US", {
           hour: "2-digit",
           minute: "2-digit",
-          hour12: settings.language !== "hu",
+          hour12: !use24h,
         }),
       );
     };
     updateClock();
     const id = window.setInterval(updateClock, 15000);
     return () => clearInterval(id);
-  }, [settings.language]);
+  }, [settings.language, use24h]);
 
   const jumpToDashboard = () => {
     ps5Audio.playSelect();

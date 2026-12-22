@@ -1,10 +1,12 @@
 /**
- * Procedural PlayStation 5–inspired acoustic synthesizer (Web Audio API).
- * Produces crisp, glass-crystalline micro-interactions and a subtle evolving
- * PS5 home screen ambient soundscape with zero latency.
+ * Procedural PrimeStation 2026 acoustic synthesizer (Web Audio API).
+ * Supports independent toggles for UI Menu Sound Effects, Boot Intro Audio,
+ * and Home Ambient Soundscape with zero latency.
  */
-class PS5AudioEngine {
+class PrimeAudioEngine {
   private ctx: AudioContext | null = null;
+  private sfxEnabled = true;
+  private bootSoundEnabled = true;
   private sfxVolume = 0.85;
   private ambientEnabled = true;
   private ambientVolume = 0.25;
@@ -31,7 +33,15 @@ class PS5AudioEngine {
     return this.ctx;
   }
 
-  public configure(sfxVol: number, ambientEnabled: boolean, ambientVol: number) {
+  public configure(
+    sfxEnabled: boolean,
+    sfxVol: number,
+    ambientEnabled: boolean,
+    ambientVol: number,
+    bootSoundEnabled = true,
+  ) {
+    this.sfxEnabled = sfxEnabled;
+    this.bootSoundEnabled = bootSoundEnabled;
     this.sfxVolume = Math.max(0, Math.min(1, sfxVol));
     this.ambientEnabled = ambientEnabled;
     this.ambientVolume = Math.max(0, Math.min(1, ambientVol));
@@ -69,7 +79,6 @@ class PS5AudioEngine {
       filter.frequency.setValueAtTime(340, ctx.currentTime);
       filter.Q.setValueAtTime(1.2, ctx.currentTime);
 
-      // Warm evolving harmonic chord (C2, G2, D3, B3 — signature airy console pad)
       const freqs = [65.41, 98.0, 146.83, 246.94];
       const oscs = freqs.map((f, idx) => {
         const osc = ctx.createOscillator();
@@ -106,40 +115,136 @@ class PS5AudioEngine {
     );
   }
 
-  public playStartup() {
-    if (this.sfxVolume <= 0.01) return;
+  /**
+   * 2026 4K Remastered Boot Intro — Act 1 ("ad1k4h Interactive Entertainment" Diamond):
+   * Massive warm ascending cathedral chord swell with rich sub-bass & sweeping golden harmonics.
+   */
+  public playStartupAct1() {
+    if (!this.bootSoundEnabled || this.sfxVolume <= 0.01) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    const vol = this.sfxVolume * 0.22;
+    const vol = Math.max(0.25, this.sfxVolume) * 0.24;
 
-    // Lush crystalline ascending fifth chord swell
-    const notes = [261.63, 392.0, 523.25, 659.25, 783.99];
-    notes.forEach((freq, i) => {
+    // Deep resonant sub-bass bed (D2 + A2)
+    [73.42, 110.0].forEach((f, idx) => {
       const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
+      const g = ctx.createGain();
+      const lp = ctx.createBiquadFilter();
+      osc.type = "sawtooth";
+      osc.frequency.setValueAtTime(f, now);
+      lp.type = "lowpass";
+      lp.frequency.setValueAtTime(180, now);
+      lp.frequency.exponentialRampToValueAtTime(620, now + 1.8);
+      lp.frequency.exponentialRampToValueAtTime(160, now + 4.8);
+
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.exponentialRampToValueAtTime(vol * (idx === 0 ? 0.55 : 0.35), now + 0.85);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 5.1);
+
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 5.2);
+    });
+
+    // Iconic soaring nostalgic synth chord bloom (D3, A3, D4, F#4, A4, C#5)
+    const chord = [146.83, 220.0, 293.66, 369.99, 440.0, 554.37];
+    chord.forEach((freq, i) => {
+      const oscA = ctx.createOscillator();
+      const oscB = ctx.createOscillator();
       const filter = ctx.createBiquadFilter();
-      osc.type = i < 2 ? "sine" : "triangle";
-      osc.frequency.setValueAtTime(freq, now + i * 0.09);
+      const gain = ctx.createGain();
+
+      oscA.type = i < 2 ? "triangle" : "sawtooth";
+      oscB.type = "sine";
+      const t0 = now + i * 0.14;
+      oscA.frequency.setValueAtTime(freq, t0);
+      oscA.detune.setValueAtTime(-6, t0);
+      oscB.frequency.setValueAtTime(freq * 2, t0);
+      oscB.detune.setValueAtTime(6, t0);
 
       filter.type = "lowpass";
-      filter.frequency.setValueAtTime(600, now + i * 0.09);
-      filter.frequency.exponentialRampToValueAtTime(3600, now + i * 0.09 + 0.65);
+      filter.Q.setValueAtTime(2.2, t0);
+      filter.frequency.setValueAtTime(420, t0);
+      filter.frequency.exponentialRampToValueAtTime(3400, t0 + 1.4);
+      filter.frequency.exponentialRampToValueAtTime(750, t0 + 4.2);
 
-      gain.gain.setValueAtTime(0.0001, now + i * 0.09);
-      gain.gain.exponentialRampToValueAtTime(vol / (1 + i * 0.35), now + i * 0.09 + 0.22);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.09 + 2.1);
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.exponentialRampToValueAtTime(vol / (2.2 + i * 0.4), t0 + 0.55);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 4.3);
 
-      osc.connect(filter);
+      oscA.connect(filter);
+      oscB.connect(filter);
       filter.connect(gain);
       gain.connect(ctx.destination);
-      osc.start(now + i * 0.09);
-      osc.stop(now + i * 0.09 + 2.2);
+      oscA.start(t0);
+      oscB.start(t0);
+      oscA.stop(t0 + 4.4);
+      oscB.stop(t0 + 4.4);
     });
   }
 
+  /**
+   * 2026 4K Remastered Boot Intro — Act 2 ("PrimeStation" Dark Monolith Stage):
+   * Ethereal shimmering crystalline bell arpeggio cascading over a deep cosmic velvet tail.
+   */
+  public playStartupAct2() {
+    if (!this.bootSoundEnabled || this.sfxVolume <= 0.01) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const vol = Math.max(0.25, this.sfxVolume) * 0.22;
+
+    // Deep cosmic velvet pad (C2 + G2 + B3)
+    [65.41, 98.0, 246.94].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = idx === 0 ? "sine" : "triangle";
+      osc.frequency.setValueAtTime(freq, now);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.exponentialRampToValueAtTime(vol * (idx === 0 ? 0.55 : 0.24), now + 0.45);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 4.4);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 4.5);
+    });
+
+    // Shimmering retro-modern crystal bell cascade
+    const bells = [1567.98, 1318.51, 1046.5, 1174.66, 987.77, 1567.98, 2093.0];
+    bells.forEach((freq, i) => {
+      const t0 = now + 0.12 + i * 0.22;
+      const osc = ctx.createOscillator();
+      const overtone = ctx.createOscillator();
+      const gain = ctx.createGain();
+
+      osc.type = "sine";
+      overtone.type = "triangle";
+      osc.frequency.setValueAtTime(freq, t0);
+      overtone.frequency.setValueAtTime(freq * 1.5, t0);
+
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.exponentialRampToValueAtTime(vol * 0.28, t0 + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 1.85);
+
+      osc.connect(gain);
+      overtone.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t0);
+      overtone.start(t0);
+      osc.stop(t0 + 1.95);
+      overtone.stop(t0 + 1.95);
+    });
+  }
+
+  public playStartup() {
+    this.playStartupAct1();
+  }
+
   public playMove() {
-    if (this.sfxVolume <= 0.01) return;
+    if (!this.sfxEnabled || this.sfxVolume <= 0.01) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
@@ -161,7 +266,7 @@ class PS5AudioEngine {
   }
 
   public playTab() {
-    if (this.sfxVolume <= 0.01) return;
+    if (!this.sfxEnabled || this.sfxVolume <= 0.01) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
@@ -184,12 +289,11 @@ class PS5AudioEngine {
   }
 
   public playSelect() {
-    if (this.sfxVolume <= 0.01) return;
+    if (!this.sfxEnabled || this.sfxVolume <= 0.01) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
 
-    // Bright dual-harmonic PS5 Cross confirmation chime
     [659.25, 1318.5].forEach((freq, i) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
@@ -212,7 +316,7 @@ class PS5AudioEngine {
   }
 
   public playBack() {
-    if (this.sfxVolume <= 0.01) return;
+    if (!this.sfxEnabled || this.sfxVolume <= 0.01) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
@@ -234,12 +338,11 @@ class PS5AudioEngine {
   }
 
   public playLaunch() {
-    if (this.sfxVolume <= 0.01) return;
+    if (!this.sfxEnabled || this.sfxVolume <= 0.01) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
 
-    // Deep resonant launch thump + crystal high shimmer
     const sub = ctx.createOscillator();
     const subGain = ctx.createGain();
     sub.type = "sine";
@@ -269,7 +372,7 @@ class PS5AudioEngine {
   }
 
   public playControlCenter(open: boolean) {
-    if (this.sfxVolume <= 0.01) return;
+    if (!this.sfxEnabled || this.sfxVolume <= 0.01) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
@@ -291,12 +394,11 @@ class PS5AudioEngine {
   }
 
   public playToast() {
-    if (this.sfxVolume <= 0.01) return;
+    if (!this.sfxEnabled || this.sfxVolume <= 0.01) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
 
-    // Iconic PlayStation notification dual chime
     [880, 1174.66].forEach((freq, i) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
@@ -313,7 +415,7 @@ class PS5AudioEngine {
   }
 
   public playKey() {
-    if (this.sfxVolume <= 0.01) return;
+    if (!this.sfxEnabled || this.sfxVolume <= 0.01) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
@@ -332,7 +434,7 @@ class PS5AudioEngine {
   }
 
   public playError() {
-    if (this.sfxVolume <= 0.01) return;
+    if (!this.sfxEnabled || this.sfxVolume <= 0.01) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
@@ -351,4 +453,4 @@ class PS5AudioEngine {
   }
 }
 
-export const ps5Audio = new PS5AudioEngine();
+export const ps5Audio = new PrimeAudioEngine();

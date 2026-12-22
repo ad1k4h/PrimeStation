@@ -14,6 +14,7 @@ import type {
   HomeTab,
   NetworkStatus,
   NewsArticle,
+  NewsPortalInfo,
   PendingTorrentImport,
   RunningGameInfo,
   SystemAudioState,
@@ -31,11 +32,15 @@ const DEFAULT_SETTINGS: AppSettings = {
   startFullscreen: true,
   launchOnStartup: false,
   showBootSplash: true,
+  uiSoundsEnabled: true,
+  bootSoundEnabled: true,
   uiSoundVolume: 0.85,
   ambientMusicEnabled: true,
   ambientMusicVolume: 0.25,
   scanFolders: [],
   excludedGames: [],
+  newsPortals: [],
+  customNewsFeeds: [],
   steamgriddbApiKey: "",
   rawgApiKey: "",
   githubToken: "",
@@ -90,8 +95,10 @@ const DEFAULT_SETTINGS: AppSettings = {
     particleDensity: "medium",
     glassBlur: "standard",
     accentColor: "#0070d1",
-    enableCardSheen: true,
-    enableFocusPulse: true,
+    tileSize: "standard",
+    clock24h: true,
+    enableCardSheen: false,
+    enableFocusPulse: false,
   },
   demoMode: false,
 };
@@ -136,6 +143,7 @@ interface PrimeStore {
   settings: AppSettings;
   games: Game[];
   bookmarks: BrowserBookmark[];
+  newsPortals: NewsPortalInfo[];
   news: NewsArticle[];
   newsLoading: boolean;
   controller: ControllerStatus;
@@ -242,12 +250,17 @@ interface PrimeStore {
   syncAccentToDualSense: (hex: string) => void;
 }
 
+// Serializes settings disk writes strictly in order so rapid clicks NEVER race or lose settings!
+let settingsSaveQueue: Promise<void> = Promise.resolve();
+let initStarted = false;
+
 export const usePrimeStore = create<PrimeStore>((set, get) => ({
   initialized: false,
   bootComplete: false,
   settings: DEFAULT_SETTINGS,
   games: [],
   bookmarks: [],
+  newsPortals: [],
   news: [],
   newsLoading: false,
   controller: DEFAULT_CONTROLLER,
@@ -284,6 +297,8 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   toasts: [],
 
   initialize: async () => {
+    if (initStarted) return;
+    initStarted = true;
     if (!isTauriRuntime()) {
       set({
         initialized: true,
@@ -301,16 +316,25 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     }
 
     try {
-      const [rawSettings, games, bookmarks, controller, systemInfo, runningGame, telemetry] =
-        await Promise.all([
-          api.getSettings(),
-          api.getGames(),
-          api.getBookmarks(),
-          api.getControllerStatus(),
-          api.getSystemInfo(),
-          api.getRunningGame(),
-          api.getTelemetry(),
-        ]);
+      const [
+        rawSettings,
+        games,
+        bookmarks,
+        newsPortals,
+        controller,
+        systemInfo,
+        runningGame,
+        telemetry,
+      ] = await Promise.all([
+        api.getSettings(),
+        api.getGames(),
+        api.getBookmarks(),
+        api.getNewsPortals(),
+        api.getControllerStatus(),
+        api.getSystemInfo(),
+        api.getRunningGame(),
+        api.getTelemetry(),
+      ]);
 
       const txRaw = rawSettings.transmission ?? {};
       const defaultDir = txRaw.downloadDir || DEFAULT_SETTINGS.transmission.downloadDir;
@@ -335,9 +359,11 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
       };
 
       ps5Audio.configure(
+        settings.uiSoundsEnabled,
         settings.uiSoundVolume,
         settings.ambientMusicEnabled,
         settings.ambientMusicVolume,
+        settings.bootSoundEnabled,
       );
 
       set({
@@ -346,6 +372,7 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
         settings,
         games,
         bookmarks,
+        newsPortals,
         controller,
         systemInfo,
         runningGame,
@@ -590,6 +617,8 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
 
   updateSettings: async (patch) => {
     const prevLang = get().settings.language;
+    const prevPortals = JSON.stringify(get().settings.newsPortals);
+    const prevCustomFeeds = JSON.stringify(get().settings.customNewsFeeds);
     const merged: AppSettings = {
       ...get().settings,
       ...patch,
@@ -611,20 +640,29 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
       },
     };
     ps5Audio.configure(
+      merged.uiSoundsEnabled,
       merged.uiSoundVolume,
       merged.ambientMusicEnabled,
       merged.ambientMusicVolume,
+      merged.bootSoundEnabled,
     );
+    // Immediately update Zustand state optimistically & persist sequentially without overwriting newer state!
     set({ settings: merged });
     if (isTauriRuntime()) {
-      try {
-        const saved = await api.saveSettings(merged);
-        set({ settings: saved });
-      } catch (e) {
-        console.error("saveSettings failed:", e);
-      }
+      settingsSaveQueue = settingsSaveQueue
+        .then(async () => {
+          await api.saveSettings(get().settings);
+        })
+        .catch((e) => {
+          console.error("saveSettings failed:", e);
+        });
+      await settingsSaveQueue;
     }
-    if (patch.language && patch.language !== prevLang) {
+    if (
+      (patch.language && patch.language !== prevLang) ||
+      (patch.newsPortals && JSON.stringify(patch.newsPortals) !== prevPortals) ||
+      (patch.customNewsFeeds && JSON.stringify(patch.customNewsFeeds) !== prevCustomFeeds)
+    ) {
       void get().fetchNews();
     }
   },

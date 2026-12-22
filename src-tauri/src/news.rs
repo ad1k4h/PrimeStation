@@ -1,57 +1,165 @@
-use crate::models::NewsArticle;
+use crate::models::{CustomNewsFeed, NewsArticle, NewsPortalInfo};
+use futures_util::future::join_all;
 use reqwest::Client;
 use std::time::Duration;
 
 fn news_client() -> Client {
     Client::builder()
-        .timeout(Duration::from_secs(10))
-        .user_agent("PrimeStation/1.0.0 (+https://github.com/ad1k4h/PrimeStation)")
+        .timeout(Duration::from_secs(7))
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) PrimeStation/1.0.0")
         .build()
         .unwrap_or_else(|_| Client::new())
 }
 
-pub async fn fetch_gaming_news(language: &str) -> Vec<NewsArticle> {
+pub fn builtin_news_portals() -> Vec<NewsPortalInfo> {
+    vec![
+        // Hungarian Gaming & Esports Portals
+        NewsPortalInfo {
+            id: "esport1".into(),
+            name: "Esport1".into(),
+            language: "hu".into(),
+            url: "https://esport1.hu/rss".into(),
+            accent: "#f59e0b".into(),
+        },
+        NewsPortalInfo {
+            id: "pcguru".into(),
+            name: "PC Guru".into(),
+            language: "hu".into(),
+            url: "https://www.pcguru.hu/rss".into(),
+            accent: "#ef4444".into(),
+        },
+        NewsPortalInfo {
+            id: "gamestar".into(),
+            name: "GameStar HU".into(),
+            language: "hu".into(),
+            url: "https://www.gamestar.hu/site/rss/rss.xml".into(),
+            accent: "#f97316".into(),
+        },
+        NewsPortalInfo {
+            id: "ign_hu".into(),
+            name: "IGN Hungary".into(),
+            language: "hu".into(),
+            url: "https://hu.ign.com/feed.xml".into(),
+            accent: "#dc2626".into(),
+        },
+        NewsPortalInfo {
+            id: "gamekapocs".into(),
+            name: "Gamekapocs".into(),
+            language: "hu".into(),
+            url: "https://www.gamekapocs.hu/rss".into(),
+            accent: "#38bdf8".into(),
+        },
+        NewsPortalInfo {
+            id: "gamepod".into(),
+            name: "GAMEPOD.hu".into(),
+            language: "hu".into(),
+            url: "https://gamepod.hu/hirfolyam/hirek/rss.xml".into(),
+            accent: "#10b981".into(),
+        },
+        // International Gaming & Hardware Portals
+        NewsPortalInfo {
+            id: "pcgamer".into(),
+            name: "PC Gamer".into(),
+            language: "en".into(),
+            url: "https://www.pcgamer.com/rss/".into(),
+            accent: "#dc2626".into(),
+        },
+        NewsPortalInfo {
+            id: "ign".into(),
+            name: "IGN".into(),
+            language: "en".into(),
+            url: "https://feeds.feedburner.com/ign/games-all".into(),
+            accent: "#ef4444".into(),
+        },
+        NewsPortalInfo {
+            id: "vgc".into(),
+            name: "VGC".into(),
+            language: "en".into(),
+            url: "https://www.videogameschronicle.com/feed/".into(),
+            accent: "#0ea5e9".into(),
+        },
+        NewsPortalInfo {
+            id: "dsogaming".into(),
+            name: "DSOGaming".into(),
+            language: "en".into(),
+            url: "https://www.dsogaming.com/feed/".into(),
+            accent: "#8b5cf6".into(),
+        },
+        NewsPortalInfo {
+            id: "eurogamer".into(),
+            name: "Eurogamer".into(),
+            language: "en".into(),
+            url: "https://www.eurogamer.net/feed".into(),
+            accent: "#2563eb".into(),
+        },
+        NewsPortalInfo {
+            id: "gamespot".into(),
+            name: "GameSpot".into(),
+            language: "en".into(),
+            url: "https://www.gamespot.com/feeds/game-news/".into(),
+            accent: "#f59e0b".into(),
+        },
+    ]
+}
+
+pub async fn fetch_gaming_news(
+    language: &str,
+    selected_portals: &[String],
+    custom_feeds: &[CustomNewsFeed],
+) -> Vec<NewsArticle> {
     let client = news_client();
+    let catalog = builtin_news_portals();
 
-    let feeds: Vec<(&str, &str)> = if language == "hu" {
-        vec![
-            ("GameStar HU", "https://www.gamestar.hu/site/rss/rss.xml"),
-            ("IGN Hungary", "https://hu.ign.com/feed.xml"),
-            ("PC Gamer", "https://www.pcgamer.com/rss/"),
-        ]
+    let mut targets: Vec<(String, String)> = Vec::new();
+
+    if selected_portals.is_empty() {
+        // Smart defaults by active language (HU automatically includes Esport1, PC Guru, GameStar, IGN HU, Gamekapocs, GAMEPOD!)
+        for portal in &catalog {
+            if portal.language == language {
+                targets.push((portal.name.clone(), portal.url.clone()));
+            }
+        }
     } else {
-        vec![
-            ("IGN", "https://feeds.feedburner.com/ign/games-all"),
-            ("PC Gamer", "https://www.pcgamer.com/rss/"),
-            ("GameSpot", "https://www.gamespot.com/feeds/game-news/"),
-        ]
-    };
-
-    let mut all: Vec<NewsArticle> = Vec::new();
-
-    for (source_name, url) in feeds {
-        if let Ok(items) = fetch_single_rss(&client, source_name, url).await {
-            all.extend(items.into_iter().take(6));
-        }
-        if all.len() >= 12 {
-            break;
-        }
-    }
-
-    // Fallback to English PC Gamer / IGN if Hungarian feeds were unreachable
-    if all.is_empty() && language == "hu" {
-        for (source_name, url) in [
-            ("IGN", "https://feeds.feedburner.com/ign/games-all"),
-            ("PC Gamer", "https://www.pcgamer.com/rss/"),
-        ] {
-            if let Ok(items) = fetch_single_rss(&client, source_name, url).await {
-                all.extend(items.into_iter().take(6));
+        for pid in selected_portals {
+            if let Some(p) = catalog.iter().find(|c| &c.id == pid) {
+                targets.push((p.name.clone(), p.url.clone()));
             }
         }
     }
 
-    all.truncate(12);
-    all
+    for custom in custom_feeds {
+        if !custom.url.trim().is_empty() {
+            targets.push((custom.name.clone(), custom.url.clone()));
+        }
+    }
+
+    // Fetch all selected portals concurrently for blazing-fast load times
+    let futures = targets
+        .into_iter()
+        .map(|(name, url)| {
+            let c = client.clone();
+            async move { fetch_single_rss(&c, &name, &url).await.unwrap_or_default() }
+        })
+        .collect::<Vec<_>>();
+
+    let batches: Vec<Vec<NewsArticle>> = join_all(futures).await;
+
+    // Round-robin interleave articles across portals so the feed always showcases a rich variety!
+    let mut merged: Vec<NewsArticle> = Vec::new();
+    let max_per_source = 6usize;
+    for round in 0..max_per_source {
+        for batch in &batches {
+            if let Some(art) = batch.get(round) {
+                merged.push(art.clone());
+            }
+        }
+        if merged.len() >= 24 {
+            break;
+        }
+    }
+
+    merged.truncate(24);
+    merged
 }
 
 async fn fetch_single_rss(
@@ -64,7 +172,11 @@ async fn fetch_single_rss(
         return Err(format!("HTTP {}", resp.status()));
     }
     let xml = resp.text().await.map_err(|e| e.to_string())?;
-    Ok(parse_rss_items(&xml, source_name))
+    let mut items = parse_rss_items(&xml, source_name);
+    if items.is_empty() {
+        items = parse_atom_entries(&xml, source_name);
+    }
+    Ok(items)
 }
 
 fn parse_rss_items(xml: &str, source_name: &str) -> Vec<NewsArticle> {
@@ -90,12 +202,16 @@ fn parse_rss_items(xml: &str, source_name: &str) -> Vec<NewsArticle> {
             .or_else(|| extract_tag_text(block, "content:encoded"))
             .unwrap_or_default();
         let summary = clean_html_text(&raw_desc);
-        let pub_date = extract_tag_text(block, "pubDate").unwrap_or_default();
-        let image_url = extract_image_url(block).or_else(|| extract_img_src(&raw_desc));
+        let pub_date = extract_tag_text(block, "pubDate")
+            .or_else(|| extract_tag_text(block, "dc:date"))
+            .unwrap_or_default();
+        let image_url = extract_image_url(block)
+            .or_else(|| extract_img_src(&raw_desc))
+            .or_else(|| extract_tag_text(block, "image").filter(|u| u.starts_with("http")));
 
         idx += 1;
         articles.push(NewsArticle {
-            id: format!("{}-{}", source_name.to_lowercase().replace(' ', "-"), idx),
+            id: format!("{}-{}", source_name.to_lowercase().replace([' ', '.'], "-"), idx),
             title: decode_entities(&title),
             summary: summary.chars().take(180).collect(),
             url: link.trim().to_string(),
@@ -110,6 +226,69 @@ fn parse_rss_items(xml: &str, source_name: &str) -> Vec<NewsArticle> {
     }
 
     articles
+}
+
+fn parse_atom_entries(xml: &str, source_name: &str) -> Vec<NewsArticle> {
+    let mut articles = Vec::new();
+    let mut cursor = xml;
+    let mut idx = 0usize;
+
+    while let Some(start) = cursor.find("<entry") {
+        let after_start = &cursor[start..];
+        let Some(end) = after_start.find("</entry>") else {
+            break;
+        };
+        let block = &after_start[..end];
+        cursor = &after_start[end + 8..];
+
+        let title = extract_tag_text(block, "title").unwrap_or_default();
+        let link = extract_atom_link(block).unwrap_or_default();
+        if title.is_empty() || link.is_empty() {
+            continue;
+        }
+
+        let raw_desc = extract_tag_text(block, "summary")
+            .or_else(|| extract_tag_text(block, "content"))
+            .unwrap_or_default();
+        let summary = clean_html_text(&raw_desc);
+        let pub_date = extract_tag_text(block, "updated")
+            .or_else(|| extract_tag_text(block, "published"))
+            .unwrap_or_default();
+        let image_url = extract_image_url(block).or_else(|| extract_img_src(&raw_desc));
+
+        idx += 1;
+        articles.push(NewsArticle {
+            id: format!("{}-a{}", source_name.to_lowercase().replace([' ', '.'], "-"), idx),
+            title: decode_entities(&title),
+            summary: summary.chars().take(180).collect(),
+            url: link.trim().to_string(),
+            image_url,
+            source: source_name.to_string(),
+            published_at: format_pub_date(&pub_date),
+        });
+
+        if articles.len() >= 8 {
+            break;
+        }
+    }
+
+    articles
+}
+
+fn extract_atom_link(block: &str) -> Option<String> {
+    let mut cursor = block;
+    while let Some(pos) = cursor.find("<link") {
+        let slice = &cursor[pos..];
+        let end = slice.find('>').unwrap_or(slice.len().min(300));
+        let tag = &slice[..end];
+        cursor = &slice[end..];
+        if let Some(href) = extract_attr(tag, "href") {
+            if href.starts_with("http") {
+                return Some(href);
+            }
+        }
+    }
+    None
 }
 
 fn extract_tag_text(block: &str, tag: &str) -> Option<String> {
@@ -133,7 +312,7 @@ fn extract_image_url(block: &str) -> Option<String> {
     for marker in ["<media:content", "<media:thumbnail", "<enclosure"] {
         if let Some(pos) = block.find(marker) {
             let slice = &block[pos..];
-            let end = slice.find('>').unwrap_or(slice.len().min(400));
+            let end = slice.find('>').unwrap_or(slice.len().min(450));
             let tag_str = &slice[..end];
             if let Some(url) = extract_attr(tag_str, "url") {
                 if url.starts_with("http") {
@@ -148,7 +327,7 @@ fn extract_image_url(block: &str) -> Option<String> {
 fn extract_img_src(html: &str) -> Option<String> {
     let pos = html.find("<img")?;
     let slice = &html[pos..];
-    let end = slice.find('>').unwrap_or(slice.len().min(400));
+    let end = slice.find('>').unwrap_or(slice.len().min(450));
     let tag_str = &slice[..end];
     extract_attr(tag_str, "src").filter(|u| u.starts_with("http"))
 }
@@ -204,7 +383,6 @@ fn decode_entities(s: &str) -> String {
 }
 
 fn format_pub_date(raw: &str) -> String {
-    // Example: "Tue, 22 Dec 2026 19:30:00 +0000" -> "22 Dec 19:30"
     let parts: Vec<&str> = raw.split_whitespace().collect();
     if parts.len() >= 5 {
         let time_short = parts[4].get(..5).unwrap_or(parts[4]);

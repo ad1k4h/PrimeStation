@@ -11,6 +11,7 @@ import type {
   IsoMountInfo,
   NetworkStatus,
   NewsArticle,
+  NewsPortalInfo,
   RunningGameInfo,
   ScanSummary,
   SystemAudioState,
@@ -115,6 +116,7 @@ export const api = {
   saveBookmarks: (bookmarks: BrowserBookmark[]) =>
     invoke<BrowserBookmark[]>("save_bookmarks", { bookmarks }),
 
+  getNewsPortals: () => invoke<NewsPortalInfo[]>("get_news_portals_cmd"),
   getGamingNews: (language: string) => invoke<NewsArticle[]>("get_gaming_news_cmd", { language }),
   getSystemInfo: () => invoke<SystemInfo>("get_system_info_cmd"),
   getTelemetry: () => invoke<HardwareTelemetry>("get_telemetry_cmd"),

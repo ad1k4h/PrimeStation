@@ -118,6 +118,11 @@ export const DashboardHub: React.FC<{
   const t = getTranslations(settings.language);
   const w = settings.widgets;
   const [editing, setEditing] = useState(false);
+  const [newsSourceFilter, setNewsSourceFilter] = useState<string>("all");
+
+  const newsSources = Array.from(new Set(news.map((a) => a.source)));
+  const filteredNews =
+    newsSourceFilter === "all" ? news : news.filter((a) => a.source === newsSourceFilter);
 
   // Auto-load live gaming news when Dashboard opens or language changes
   useEffect(() => {
@@ -780,7 +785,7 @@ export const DashboardHub: React.FC<{
           </motion.div>
         )}
 
-        {/* 6. LIVE GAMING NEWS FEED TILE */}
+        {/* 6. LIVE GAMER & ESPORTS NEWS HUB TILE (Esport1, PC Guru, GameStar, IGN, PC Gamer, Custom RSS) */}
         {w.showNews && (
           <motion.div
             initial={{ opacity: 0, y: 14 }}
@@ -788,59 +793,116 @@ export const DashboardHub: React.FC<{
             transition={{ duration: 0.35, delay: 0.24 }}
             className="col-span-12 ps5-glass rounded-[28px] p-6 space-y-4"
           >
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-3 flex-wrap">
               <div className="flex items-center gap-2.5">
                 <Newspaper className="w-5 h-5 text-sky-400" />
                 <h3 className="text-base font-semibold text-white">
                   {t.dashboard.newsTile}
                 </h3>
               </div>
-              <button
-                onClick={() => {
-                  ps5Audio.playSelect();
-                  void fetchNews();
-                }}
-                className="px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${newsLoading ? "animate-spin" : ""}`} />
-                <span>{t.common.refresh}</span>
-              </button>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  onClick={() => {
+                    ps5Audio.playSelect();
+                    openSettingsCategory("news");
+                  }}
+                  className="px-3.5 py-1.5 rounded-full bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/35 text-sky-100 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>{t.settings.newsCustomizeBtn}</span>
+                </button>
+                <button
+                  onClick={() => {
+                    ps5Audio.playSelect();
+                    void fetchNews();
+                  }}
+                  className="px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${newsLoading ? "animate-spin" : ""}`} />
+                  <span>{t.common.refresh}</span>
+                </button>
+              </div>
             </div>
 
-            {news.length === 0 ? (
+            {/* Interactive Portal Filter Chips (All / Esport1 / PC Guru / GameStar / IGN / etc.) */}
+            {newsSources.length > 1 && (
+              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                <button
+                  onClick={() => {
+                    ps5Audio.playTab();
+                    setNewsSourceFilter("all");
+                  }}
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-semibold shrink-0 transition cursor-pointer ${
+                    newsSourceFilter === "all"
+                      ? "bg-white text-slate-950"
+                      : "bg-white/8 text-white/70 hover:bg-white/16 hover:text-white"
+                  }`}
+                >
+                  {t.common.all} ({news.length})
+                </button>
+                {newsSources.map((src) => (
+                  <button
+                    key={src}
+                    onClick={() => {
+                      ps5Audio.playTab();
+                      setNewsSourceFilter(src);
+                    }}
+                    className={`px-3.5 py-1.5 rounded-full text-xs font-semibold shrink-0 transition cursor-pointer ${
+                      newsSourceFilter === src
+                        ? "bg-sky-500 text-white"
+                        : "bg-white/8 text-white/70 hover:bg-white/16 hover:text-white"
+                    }`}
+                  >
+                    {src}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {filteredNews.length === 0 ? (
               <p className="text-xs text-white/50 py-4">
                 {newsLoading ? t.common.loading : t.dashboard.newsEmpty}
               </p>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
-                {news.slice(0, 8).map((article) => (
+                {filteredNews.slice(0, 12).map((article, idx) => (
                   <button
                     key={article.id}
                     onClick={() => openBrowserWithUrl(article.url)}
-                    className="group ps5-card-sheen rounded-2xl overflow-hidden bg-white/[0.05] hover:bg-white/[0.11] border border-white/10 hover:border-sky-400/50 text-left flex flex-col transition cursor-pointer"
+                    className={`group rounded-2xl overflow-hidden bg-white/[0.05] hover:bg-white/[0.11] border border-white/10 hover:border-sky-400/50 text-left flex flex-col transition cursor-pointer ${
+                      idx === 0 && filteredNews.length >= 4 ? "md:col-span-2" : ""
+                    }`}
                   >
                     {article.imageUrl ? (
-                      <div className="h-32 w-full overflow-hidden bg-black/40 relative">
+                      <div
+                        className={`${
+                          idx === 0 && filteredNews.length >= 4 ? "h-48" : "h-32"
+                        } w-full overflow-hidden bg-black/40 relative`}
+                      >
                         <img
                           src={article.imageUrl}
                           alt={article.title}
                           className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
                           draggable={false}
                         />
-                        <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-black/70 backdrop-blur text-[10px] font-semibold text-sky-200">
+                        <span className="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-md bg-black/75 backdrop-blur border border-white/15 text-[10px] font-bold text-sky-200 uppercase tracking-wider">
                           {article.source}
                         </span>
                       </div>
                     ) : (
                       <div className="px-4 pt-3.5 flex items-center justify-between">
-                        <span className="px-2 py-0.5 rounded-md bg-sky-500/20 text-[10px] font-semibold text-sky-200">
+                        <span className="px-2.5 py-0.5 rounded-md bg-sky-500/20 text-[10px] font-bold text-sky-200 uppercase tracking-wider">
                           {article.source}
                         </span>
                         <ExternalLink className="w-3.5 h-3.5 text-white/35" />
                       </div>
                     )}
                     <div className="p-4 flex-1 flex flex-col justify-between gap-2">
-                      <p className="text-sm font-semibold text-white leading-snug line-clamp-2 group-hover:text-sky-200 transition">
+                      <p
+                        className={`${
+                          idx === 0 && filteredNews.length >= 4 ? "text-base" : "text-sm"
+                        } font-semibold text-white leading-snug line-clamp-2 group-hover:text-sky-200 transition`}
+                      >
                         {article.title}
                       </p>
                       {article.summary && (

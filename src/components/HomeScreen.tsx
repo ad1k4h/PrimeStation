@@ -557,6 +557,13 @@ export const HomeScreen: React.FC<{
   };
 
   const isDashboardActive = homeTab === "games" && activeRibbonItem.kind === "dashboard";
+  const tileSize = settings.appearance?.tileSize || "standard";
+  const tileDims =
+    tileSize === "compact"
+      ? { active: "w-[110px] h-[110px]", idle: "w-[84px] h-[84px]" }
+      : tileSize === "large"
+        ? { active: "w-[144px] h-[144px]", idle: "w-[110px] h-[110px]" }
+        : { active: "w-[126px] h-[126px]", idle: "w-[96px] h-[96px]" };
 
   return (
     <div className="relative z-10 flex flex-col h-full w-full overflow-hidden">
@@ -603,7 +610,7 @@ export const HomeScreen: React.FC<{
                               }
                             }}
                             className={`relative shrink-0 rounded-[20px] flex flex-col items-center justify-center gap-1.5 transition-all duration-300 cursor-pointer ${
-                              isSelected ? "w-[126px] h-[126px]" : "w-[96px] h-[96px] opacity-78 hover:opacity-100"
+                              isSelected ? tileDims.active : `${tileDims.idle} opacity-78 hover:opacity-100`
                             } ${
                               isRing
                                 ? "ps5-focus-ring bg-gradient-to-br from-[#0070d1] via-sky-600/80 to-indigo-950"
@@ -635,7 +642,7 @@ export const HomeScreen: React.FC<{
                               }
                             }}
                             className={`relative shrink-0 rounded-[20px] flex flex-col items-center justify-center gap-1.5 transition-all duration-300 cursor-pointer ${
-                              isSelected ? "w-[126px] h-[126px]" : "w-[96px] h-[96px] opacity-78 hover:opacity-100"
+                              isSelected ? tileDims.active : `${tileDims.idle} opacity-78 hover:opacity-100`
                             } ${
                               isRing
                                 ? "ps5-focus-ring bg-gradient-to-br from-sky-500/55 to-indigo-900/85"
@@ -673,7 +680,7 @@ export const HomeScreen: React.FC<{
                             }
                           }}
                           className={`relative shrink-0 rounded-[20px] overflow-hidden transition-all duration-300 cursor-pointer ${
-                            isSelected ? "w-[126px] h-[126px]" : "w-[96px] h-[96px] opacity-82 hover:opacity-100"
+                            isSelected ? tileDims.active : `${tileDims.idle} opacity-82 hover:opacity-100`
                           } ${isRing ? "ps5-focus-ring" : "border border-white/15"}`}
                           style={{
                             background: `linear-gradient(145deg, ${g.accentColor}88, #0b1120)`,

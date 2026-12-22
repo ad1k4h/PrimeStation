@@ -118,8 +118,25 @@ export interface AppearanceSettings {
   particleDensity: "off" | "low" | "medium" | "high" | string;
   glassBlur: "subtle" | "standard" | "frosted" | string;
   accentColor: string;
+  tileSize: "compact" | "standard" | "large" | string;
+  clock24h: boolean;
   enableCardSheen: boolean;
   enableFocusPulse: boolean;
+}
+
+export interface CustomNewsFeed {
+  id: string;
+  name: string;
+  url: string;
+  accent: string;
+}
+
+export interface NewsPortalInfo {
+  id: string;
+  name: string;
+  language: string;
+  url: string;
+  accent: string;
 }
 
 export interface PendingTorrentImport {
@@ -135,11 +152,15 @@ export interface AppSettings {
   startFullscreen: boolean;
   launchOnStartup: boolean;
   showBootSplash: boolean;
+  uiSoundsEnabled: boolean;
+  bootSoundEnabled: boolean;
   uiSoundVolume: number;
   ambientMusicEnabled: boolean;
   ambientMusicVolume: number;
   scanFolders: string[];
   excludedGames: ExcludedGame[];
+  newsPortals: string[];
+  customNewsFeeds: CustomNewsFeed[];
   steamgriddbApiKey: string;
   rawgApiKey: string;
   githubToken: string;

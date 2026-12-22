@@ -214,6 +214,8 @@ pub struct AppearanceSettings {
     pub particle_density: String, // "off" | "low" | "medium" | "high"
     pub glass_blur: String,       // "subtle" | "standard" | "frosted"
     pub accent_color: String,
+    pub tile_size: String,        // "compact" | "standard" | "large"
+    pub clock_24h: bool,
     pub enable_card_sheen: bool,
     pub enable_focus_pulse: bool,
 }
@@ -228,10 +230,31 @@ impl Default for AppearanceSettings {
             particle_density: "medium".to_string(),
             glass_blur: "standard".to_string(),
             accent_color: "#0070d1".to_string(),
-            enable_card_sheen: true,
-            enable_focus_pulse: true,
+            tile_size: "standard".to_string(),
+            clock_24h: true,
+            enable_card_sheen: false,
+            enable_focus_pulse: false,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomNewsFeed {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub accent: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewsPortalInfo {
+    pub id: String,
+    pub name: String,
+    pub language: String,
+    pub url: String,
+    pub accent: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -243,11 +266,15 @@ pub struct AppSettings {
     pub start_fullscreen: bool,
     pub launch_on_startup: bool,
     pub show_boot_splash: bool,
+    pub ui_sounds_enabled: bool,
+    pub boot_sound_enabled: bool,
     pub ui_sound_volume: f32,
     pub ambient_music_enabled: bool,
     pub ambient_music_volume: f32,
     pub scan_folders: Vec<String>,
     pub excluded_games: Vec<ExcludedGame>,
+    pub news_portals: Vec<String>,
+    pub custom_news_feeds: Vec<CustomNewsFeed>,
     pub steamgriddb_api_key: String,
     pub rawg_api_key: String,
     pub github_token: String,
@@ -288,11 +315,15 @@ impl Default for AppSettings {
             start_fullscreen: true,
             launch_on_startup: false,
             show_boot_splash: true,
+            ui_sounds_enabled: true,
+            boot_sound_enabled: true,
             ui_sound_volume: 0.85,
             ambient_music_enabled: true,
             ambient_music_volume: 0.25,
             scan_folders: default_folders,
             excluded_games: Vec::new(),
+            news_portals: Vec::new(),
+            custom_news_feeds: Vec::new(),
             steamgriddb_api_key: String::new(),
             rawg_api_key: String::new(),
             github_token: String::new(),

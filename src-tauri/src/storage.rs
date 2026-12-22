@@ -35,12 +35,26 @@ impl Storage {
         self.base_dir.join("bookmarks.json")
     }
 
+    fn atomic_write(&self, target: PathBuf, content: &str) -> Result<(), String> {
+        let tmp = target.with_extension("json.tmp");
+        fs::write(&tmp, content).map_err(|e| e.to_string())?;
+        if let Err(_) = fs::rename(&tmp, &target) {
+            fs::write(&target, content).map_err(|e| e.to_string())?;
+            let _ = fs::remove_file(&tmp);
+        }
+        Ok(())
+    }
+
     pub fn load_settings(&self) -> AppSettings {
         let path = self.settings_path();
-        if let Ok(raw) = fs::read_to_string(&path) {
-            if let Ok(settings) = serde_json::from_str::<AppSettings>(&raw) {
-                return settings;
+        if path.exists() {
+            if let Ok(raw) = fs::read_to_string(&path) {
+                if let Ok(settings) = serde_json::from_str::<AppSettings>(&raw) {
+                    return settings;
+                }
             }
+            // File exists but couldn't be parsed cleanly: return defaults WITHOUT wiping the user's file!
+            return AppSettings::default();
         }
         let defaults = AppSettings::default();
         let _ = self.save_settings(&defaults);
@@ -49,7 +63,7 @@ impl Storage {
 
     pub fn save_settings(&self, settings: &AppSettings) -> Result<(), String> {
         let json = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
-        fs::write(self.settings_path(), json).map_err(|e| e.to_string())
+        self.atomic_write(self.settings_path(), &json)
     }
 
     pub fn load_games(&self) -> Vec<Game> {
@@ -64,7 +78,7 @@ impl Storage {
 
     pub fn save_games(&self, games: &[Game]) -> Result<(), String> {
         let json = serde_json::to_string_pretty(games).map_err(|e| e.to_string())?;
-        fs::write(self.games_path(), json).map_err(|e| e.to_string())
+        self.atomic_write(self.games_path(), &json)
     }
 
     pub fn load_bookmarks(&self) -> Vec<BrowserBookmark> {
@@ -83,7 +97,7 @@ impl Storage {
 
     pub fn save_bookmarks(&self, bookmarks: &[BrowserBookmark]) -> Result<(), String> {
         let json = serde_json::to_string_pretty(bookmarks).map_err(|e| e.to_string())?;
-        fs::write(self.bookmarks_path(), json).map_err(|e| e.to_string())
+        self.atomic_write(self.bookmarks_path(), &json)
     }
 }
 
@@ -154,4 +168,60 @@ pub fn default_bookmarks() -> Vec<BrowserBookmark> {
             custom: false,
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::CustomNewsFeed;
+
+    #[test]
+    fn settings_roundtrip_and_atomic_persistence() {
+        let dir = std::env::temp_dir().join(format!(
+            "primestation_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let storage = Storage::new(dir.clone());
+
+        let mut s = AppSettings::default();
+        s.language = "hu".into();
+        s.ui_sounds_enabled = false;
+        s.boot_sound_enabled = false;
+        s.appearance.tile_size = "large".into();
+        s.appearance.clock_24h = false;
+        s.appearance.enable_card_sheen = false;
+        s.appearance.enable_focus_pulse = false;
+        s.news_portals = vec!["esport1".into(), "pcguru".into(), "gamestar_hu".into()];
+        s.custom_news_feeds.push(CustomNewsFeed {
+            id: "custom-1".into(),
+            name: "My Gaming Feed".into(),
+            url: "https://example.com/rss.xml".into(),
+            accent: "#38bdf8".into(),
+        });
+
+        storage.save_settings(&s).expect("save settings");
+        let loaded = storage.load_settings();
+        assert_eq!(loaded.language, "hu");
+        assert!(!loaded.ui_sounds_enabled);
+        assert!(!loaded.boot_sound_enabled);
+        assert_eq!(loaded.appearance.tile_size, "large");
+        assert!(!loaded.appearance.clock_24h);
+        assert!(!loaded.appearance.enable_card_sheen);
+        assert!(!loaded.appearance.enable_focus_pulse);
+        assert_eq!(loaded.news_portals, vec!["esport1", "pcguru", "gamestar_hu"]);
+        assert_eq!(loaded.custom_news_feeds.len(), 1);
+        assert_eq!(loaded.custom_news_feeds[0].name, "My Gaming Feed");
+
+        // Verify exact camelCase JSON keys expected by TypeScript frontend
+        let raw = fs::read_to_string(dir.join("settings.json")).unwrap();
+        assert!(raw.contains("\"uiSoundsEnabled\": false"));
+        assert!(raw.contains("\"bootSoundEnabled\": false"));
+        assert!(raw.contains("\"tileSize\": \"large\""));
+        assert!(raw.contains("\"clock24h\": false"));
+        assert!(raw.contains("\"newsPortals\""));
+        assert!(raw.contains("\"customNewsFeeds\""));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

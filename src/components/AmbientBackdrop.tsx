@@ -24,8 +24,8 @@ export interface WallpaperPresetDef {
 export const WALLPAPER_PRESETS: WallpaperPresetDef[] = [
   {
     id: "ps5_cobalt",
-    nameEn: "PS5 Classic Cobalt",
-    nameHu: "PS5 Klasszikus Kobalt",
+    nameEn: "Prime Classic Cobalt",
+    nameHu: "Prime Klasszikus Kobalt",
     gradient:
       "radial-gradient(ellipse 92% 72% at 74% 24%, rgba(0,112,209,0.42) 0%, transparent 62%), radial-gradient(ellipse 80% 62% at 18% 82%, rgba(30,58,138,0.46) 0%, transparent 60%), linear-gradient(155deg, #050914 0%, #0c162d 46%, #03050c 100%)",
     ribbonColors: ["rgba(56,189,248,0.08)", "rgba(255,220,165,0.05)", "rgba(125,211,252,0.06)"],
@@ -35,8 +35,8 @@ export const WALLPAPER_PRESETS: WallpaperPresetDef[] = [
   },
   {
     id: "ps5_gold",
-    nameEn: "30th Anniversary Gold",
-    nameHu: "30. Évfordulós Arany",
+    nameEn: "Prime Heritage Gold",
+    nameHu: "Prime Arany Kiadás",
     gradient:
       "radial-gradient(ellipse 88% 68% at 75% 22%, rgba(245,180,65,0.36) 0%, transparent 62%), radial-gradient(ellipse 75% 60% at 18% 82%, rgba(120,75,22,0.38) 0%, transparent 60%), linear-gradient(155deg, #0b0906 0%, #1a140b 48%, #060504 100%)",
     ribbonColors: ["rgba(251,191,36,0.085)", "rgba(255,240,200,0.05)", "rgba(217,119,6,0.06)"],
@@ -315,17 +315,13 @@ export const AmbientBackdrop: React.FC<AmbientBackdropProps> = ({
         )}
       </AnimatePresence>
 
-      {/* Breathing Dynamic Accent Color Glow Wash */}
-      {animStyle !== "none" && (
-        <motion.div
-          animate={{ opacity: [0.58, 1, 0.58] }}
-          transition={{ duration: 6.5 / speedMult, repeat: Infinity, ease: "easeInOut" }}
-          className="absolute inset-0 transition-colors duration-700"
-          style={{
-            background: `radial-gradient(circle at 78% 18%, ${effectiveAccent}3a 0%, transparent 56%)`,
-          }}
-        />
-      )}
+      {/* Steady Dynamic Accent Color Glow Wash (no repetitive flashing) */}
+      <div
+        className="absolute inset-0 transition-colors duration-700"
+        style={{
+          background: `radial-gradient(circle at 78% 18%, ${effectiveAccent}34 0%, transparent 56%)`,
+        }}
+      />
 
       {/* Cinematic PS5 multi-directional contrast gradients */}
       <div

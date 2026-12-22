@@ -17,8 +17,8 @@ use crate::dualsense::{parse_hex_rgb, DualSenseCommand, DualSenseManager};
 use crate::launcher::LauncherState;
 use crate::models::{
     AppSettings, BluetoothState, BrowserBookmark, ControllerStatus, ExcludedGame, FsEntry, Game,
-    HardwareTelemetry, IsoMountInfo, NetworkStatus, NewsArticle, RunningGameInfo, ScanSummary,
-    SystemAudioState, SystemInfo, TransmissionState, UpdateInfo, WifiNetwork,
+    HardwareTelemetry, IsoMountInfo, NetworkStatus, NewsArticle, NewsPortalInfo, RunningGameInfo,
+    ScanSummary, SystemAudioState, SystemInfo, TransmissionState, UpdateInfo, WifiNetwork,
 };
 use crate::storage::Storage;
 use crate::system::TelemetryMonitor;
@@ -77,8 +77,8 @@ fn save_settings(
         let _ = win.set_always_on_top(currently_fs && !game_active);
     }
 
-    state.storage.save_settings(&settings)?;
     if let Ok(mut lock) = state.settings.lock() {
+        state.storage.save_settings(&settings)?;
         *lock = settings.clone();
     }
     Ok(settings)
@@ -713,8 +713,21 @@ fn save_bookmarks(
 // GAMING NEWS, SYSTEM TELEMETRY, FILESYSTEM & UPDATER COMMANDS
 // =========================================================================
 #[tauri::command]
-async fn get_gaming_news_cmd(language: String) -> Vec<NewsArticle> {
-    news::fetch_gaming_news(&language).await
+fn get_news_portals_cmd() -> Vec<NewsPortalInfo> {
+    news::builtin_news_portals()
+}
+
+#[tauri::command]
+async fn get_gaming_news_cmd(
+    state: State<'_, AppState>,
+    language: String,
+) -> Result<Vec<NewsArticle>, String> {
+    let (selected, custom) = state
+        .settings
+        .lock()
+        .map(|s| (s.news_portals.clone(), s.custom_news_feeds.clone()))
+        .unwrap_or_default();
+    Ok(news::fetch_gaming_news(&language, &selected, &custom).await)
 }
 
 #[tauri::command]
@@ -959,6 +972,7 @@ pub fn run() {
             browser_controller_action,
             get_bookmarks,
             save_bookmarks,
+            get_news_portals_cmd,
             get_gaming_news_cmd,
             get_system_info_cmd,
             get_telemetry_cmd,

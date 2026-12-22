@@ -798,6 +798,24 @@ export const ControlCenter: React.FC = () => {
                     </div>
                   )}
 
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm text-white/85">{t.controlCenter.uiSoundsEnabled}</span>
+                    <button
+                      onClick={() =>
+                        void updateSettings({
+                          uiSoundsEnabled: !(settings.uiSoundsEnabled ?? true),
+                        })
+                      }
+                      className={`px-4 py-1.5 rounded-full text-xs font-semibold cursor-pointer transition ${
+                        (settings.uiSoundsEnabled ?? true)
+                          ? "bg-sky-500 text-white"
+                          : "bg-white/10 text-white/65"
+                      }`}
+                    >
+                      {(settings.uiSoundsEnabled ?? true) ? t.common.on : t.common.off}
+                    </button>
+                  </div>
+
                   <div>
                     <div className="flex justify-between text-sm mb-2">
                       <span className="text-white/85">{t.controlCenter.soundVolume}</span>

@@ -20,6 +20,7 @@ import {
   Lock,
   Monitor,
   Network,
+  Newspaper,
   Palette,
   Play,
   Plus,
@@ -57,6 +58,7 @@ type CatKey =
   | "general"
   | "appearance"
   | "widgets"
+  | "news"
   | "display"
   | "library"
   | "network"
@@ -70,6 +72,7 @@ const CATEGORIES: Array<{ key: CatKey; icon: React.ComponentType<{ className?: s
   { key: "general", icon: Globe },
   { key: "appearance", icon: Palette },
   { key: "widgets", icon: Activity },
+  { key: "news", icon: Newspaper },
   { key: "display", icon: Monitor },
   { key: "library", icon: FolderPlus },
   { key: "network", icon: Wifi },
@@ -139,6 +142,7 @@ export const SettingsScreen: React.FC = () => {
   const pollBluetooth = usePrimeStore((s) => s.pollBluetooth);
   const disconnectBluetooth = usePrimeStore((s) => s.disconnectBluetooth);
   const removeBluetooth = usePrimeStore((s) => s.removeBluetooth);
+  const newsPortalsCatalog = usePrimeStore((s) => s.newsPortals);
   const systemAudio = usePrimeStore((s) => s.systemAudio);
   const pollSystemAudio = usePrimeStore((s) => s.pollSystemAudio);
   const setSystemVolume = usePrimeStore((s) => s.setSystemVolume);
@@ -590,7 +594,7 @@ export const SettingsScreen: React.FC = () => {
                 <div className="flex flex-wrap gap-2">
                   {(
                     [
-                      { id: "silk_waves", label: "PS5 Silk Waves" },
+                      { id: "silk_waves", label: "Prime Silk Waves" },
                       { id: "aurora", label: "Aurora Borealis" },
                       { id: "stardust", label: "Bokeh Stardust" },
                       { id: "grid_pulse", label: "Cyber Grid" },
@@ -716,14 +720,39 @@ export const SettingsScreen: React.FC = () => {
                 </div>
               </div>
 
+              {/* Home Tile Size + 24h Clock */}
+              <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+                <p className="text-base font-medium text-white">{t.settings.appearanceTileSize}</p>
+                <div className="flex flex-wrap gap-2">
+                  {(["compact", "standard", "large"] as const).map((sz) => (
+                    <button
+                      key={sz}
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        void updateSettings({
+                          appearance: { ...settings.appearance, tileSize: sz },
+                        });
+                      }}
+                      className={`px-4 py-1.5 rounded-full text-xs font-semibold capitalize cursor-pointer transition ${
+                        (settings.appearance.tileSize || "standard") === sz
+                          ? "bg-white text-slate-950"
+                          : "bg-white/10 text-white/80 hover:bg-white/20"
+                      }`}
+                    >
+                      {sz}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <ToggleRow
-                title={t.settings.appearanceCardSheen}
-                checked={settings.appearance.enableCardSheen}
+                title={t.settings.appearanceClock24h}
+                checked={settings.appearance.clock24h ?? true}
                 onToggle={() =>
                   void updateSettings({
                     appearance: {
                       ...settings.appearance,
-                      enableCardSheen: !settings.appearance.enableCardSheen,
+                      clock24h: !(settings.appearance.clock24h ?? true),
                     },
                   })
                 }
@@ -741,6 +770,166 @@ export const SettingsScreen: React.FC = () => {
                   })
                 }
               />
+            </>
+          )}
+
+          {activeCat === "news" && (
+            <>
+              <div className="flex items-start justify-between gap-4 flex-wrap">
+                <div className="space-y-1">
+                  <h2 className="text-xl font-semibold text-white">{t.settings.newsPortalsTitle}</h2>
+                  <p className="text-xs text-white/60 max-w-2xl leading-relaxed">
+                    {t.settings.newsPortalsDesc}
+                  </p>
+                </div>
+                <button
+                  onClick={() => {
+                    ps5Audio.playSelect();
+                    void updateSettings({ newsPortals: [] });
+                  }}
+                  className="px-4 py-2 rounded-full bg-white/10 hover:bg-white/20 text-xs font-semibold text-white cursor-pointer shrink-0 transition"
+                >
+                  {t.settings.newsUseDefaults}
+                </button>
+              </div>
+
+              {(["hu", "en"] as const).map((langGroup) => {
+                const groupPortals = newsPortalsCatalog.filter((p) => p.language === langGroup);
+                if (groupPortals.length === 0) return null;
+                const activeSet = new Set(
+                  settings.newsPortals.length > 0
+                    ? settings.newsPortals
+                    : newsPortalsCatalog
+                        .filter((p) => p.language === settings.language)
+                        .map((p) => p.id),
+                );
+                return (
+                  <div key={langGroup} className="space-y-2.5">
+                    <p className="text-xs uppercase tracking-[0.2em] text-sky-300 font-semibold pt-1">
+                      {langGroup === "hu" ? t.settings.newsPortalsHu : t.settings.newsPortalsIntl}
+                    </p>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                      {groupPortals.map((portal) => {
+                        const enabled = activeSet.has(portal.id);
+                        return (
+                          <button
+                            key={portal.id}
+                            onClick={() => {
+                              ps5Audio.playSelect();
+                              const baseList =
+                                settings.newsPortals.length > 0
+                                  ? [...settings.newsPortals]
+                                  : newsPortalsCatalog
+                                      .filter((p) => p.language === settings.language)
+                                      .map((p) => p.id);
+                              const next = enabled
+                                ? baseList.filter((id) => id !== portal.id)
+                                : [...baseList, portal.id];
+                              void updateSettings({ newsPortals: next });
+                            }}
+                            className={`p-4 rounded-2xl border flex items-center justify-between gap-2 text-left transition cursor-pointer ${
+                              enabled
+                                ? "bg-white/[0.12] border-sky-400/55 text-white"
+                                : "bg-white/[0.04] border-white/10 text-white/55 hover:bg-white/[0.08]"
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span
+                                className="w-3 h-3 rounded-full shrink-0"
+                                style={{ backgroundColor: portal.accent }}
+                              />
+                              <span className="text-sm font-semibold truncate">{portal.name}</span>
+                            </div>
+                            <span
+                              className={`text-xs font-bold shrink-0 ${
+                                enabled ? "text-emerald-400" : "text-white/30"
+                              }`}
+                            >
+                              {enabled ? "✓" : "+"}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {/* Custom User RSS Portals */}
+              <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-base font-medium text-white">{t.settings.newsCustomTitle}</p>
+                  <button
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      openVirtualKeyboard({
+                        title: t.settings.newsCustomUrl,
+                        initialValue: "https://",
+                        placeholder: "https://example.com/rss",
+                        mode: "url",
+                        onSubmit: (rawUrl) => {
+                          const url = rawUrl.trim();
+                          if (!url || url === "https://") return;
+                          let guessedName = "Custom RSS";
+                          try {
+                            guessedName = new URL(url).hostname.replace(/^www\./, "");
+                          } catch {
+                            // keep default
+                          }
+                          openVirtualKeyboard({
+                            title: t.settings.newsCustomName,
+                            initialValue: guessedName,
+                            onSubmit: (name) => {
+                              const nextFeeds = [
+                                ...(settings.customNewsFeeds ?? []),
+                                {
+                                  id: `rss-${Date.now()}`,
+                                  name: name.trim() || guessedName,
+                                  url,
+                                  accent: "#38bdf8",
+                                },
+                              ];
+                              void updateSettings({ customNewsFeeds: nextFeeds });
+                            },
+                          });
+                        },
+                      });
+                    }}
+                    className="px-4 py-2 rounded-full bg-white text-slate-950 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>{t.settings.newsAddCustom}</span>
+                  </button>
+                </div>
+
+                {(settings.customNewsFeeds ?? []).length > 0 && (
+                  <div className="space-y-2">
+                    {(settings.customNewsFeeds ?? []).map((feed) => (
+                      <div
+                        key={feed.id}
+                        className="px-4 py-2.5 rounded-xl bg-black/35 border border-white/10 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-white truncate">{feed.name}</p>
+                          <p className="text-[11px] font-mono text-white/50 truncate">{feed.url}</p>
+                        </div>
+                        <button
+                          onClick={() =>
+                            void updateSettings({
+                              customNewsFeeds: (settings.customNewsFeeds ?? []).filter(
+                                (f) => f.id !== feed.id,
+                              ),
+                            })
+                          }
+                          className="text-rose-300 hover:text-rose-200 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </>
           )}
 
@@ -1636,6 +1825,22 @@ export const SettingsScreen: React.FC = () => {
                   </div>
                 )}
               </div>
+
+              <ToggleRow
+                title={t.controlCenter.uiSoundsEnabled}
+                checked={settings.uiSoundsEnabled ?? true}
+                onToggle={() =>
+                  void updateSettings({ uiSoundsEnabled: !(settings.uiSoundsEnabled ?? true) })
+                }
+              />
+
+              <ToggleRow
+                title={t.controlCenter.bootSoundEnabled}
+                checked={settings.bootSoundEnabled ?? true}
+                onToggle={() =>
+                  void updateSettings({ bootSoundEnabled: !(settings.bootSoundEnabled ?? true) })
+                }
+              />
 
               <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
                 <div className="flex justify-between">

@@ -45,6 +45,10 @@ export function App() {
     setBgAccent(accent);
   }, []);
 
+  const handleBootFinish = useCallback(() => {
+    setBootComplete(true);
+  }, [setBootComplete]);
+
   // Apply live Appearance settings (glass blur, focus pulse, card sheen, accent) globally to CSS root
   useEffect(() => {
     const ap = settings.appearance;
@@ -221,8 +225,16 @@ export function App() {
       }
     }, 8000);
 
-    // F11 quick fullscreen toggle
+    // Prevent accidental WebView reload/back-navigation shortcuts (which could restart the console UI!) + F11 toggle
     const onKey = (e: KeyboardEvent) => {
+      if (
+        e.key === "F5" ||
+        ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "r") ||
+        (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight"))
+      ) {
+        e.preventDefault();
+        return;
+      }
       if (e.key === "F11" && isTauriRuntime()) {
         e.preventDefault();
         const next = !usePrimeStore.getState().settings.startFullscreen;
@@ -230,7 +242,10 @@ export function App() {
         void api.setFullscreen(next);
       }
     };
+    const preventNav = (e: Event) => e.preventDefault();
     window.addEventListener("keydown", onKey);
+    window.addEventListener("dragover", preventNav);
+    window.addEventListener("drop", preventNav);
 
     return () => {
       stopControllers();
@@ -239,6 +254,8 @@ export function App() {
       clearInterval(telTimer);
       clearInterval(netTimer);
       window.removeEventListener("keydown", onKey);
+      window.removeEventListener("dragover", preventNav);
+      window.removeEventListener("drop", preventNav);
     };
   }, []);
 
@@ -268,11 +285,9 @@ export function App() {
         paused={Boolean(runningGame) || activeScreen === "browser"}
       />
 
-      {/* Cold Boot Splash Sequence */}
+      {/* Cold Boot Splash Sequence (startup controlled by store init; also supports Settings 4K preview) */}
       <AnimatePresence>
-        {initialized && !bootComplete && settings.showBootSplash && (
-          <BootSplash onFinish={() => setBootComplete(true)} />
-        )}
+        {initialized && !bootComplete && <BootSplash onFinish={handleBootFinish} />}
       </AnimatePresence>
 
       {/* Active Console Screen */}

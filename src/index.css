@@ -28,13 +28,13 @@
   }
 }
 
-/* Iconic PS5 glowing dual focus border + breathing halo */
+/* Crisp, steady modern console focus border (NO distracting flashing/glint!) */
 .ps5-focus-ring {
   position: relative;
   box-shadow:
     0 0 0 2.5px rgba(255, 255, 255, 0.96),
-    0 0 28px rgba(125, 211, 252, 0.62),
-    0 18px 46px rgba(0, 0, 0, 0.72);
+    0 0 26px rgba(125, 211, 252, 0.55),
+    0 18px 44px rgba(0, 0, 0, 0.68);
 }
 
 .ps5-focus-ring::after {
@@ -42,25 +42,24 @@
   position: absolute;
   inset: -6px;
   border-radius: inherit;
-  border: 1.5px solid rgba(186, 230, 253, 0.52);
+  border: 1.5px solid rgba(186, 230, 253, 0.45);
   pointer-events: none;
-  animation: ps5PulseRing 2s ease-in-out infinite;
 }
 
-/* Universal PS5 Spatial Controller Focus Indicator (applied dynamically to ANY focused button/card/slider!) */
+/* Universal Spatial Controller Focus Indicator */
 .ps5-ctrl-focus {
   position: relative;
   outline: none !important;
   box-shadow:
     0 0 0 2.5px rgba(255, 255, 255, 0.96),
-    0 0 24px rgba(56, 189, 248, 0.65),
-    0 12px 34px rgba(0, 0, 0, 0.65) !important;
-  transform: scale(1.028);
+    0 0 24px rgba(56, 189, 248, 0.58),
+    0 12px 34px rgba(0, 0, 0, 0.64) !important;
+  transform: scale(1.024);
   z-index: 25;
   transition:
-    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1),
-    background-color 180ms ease;
+    transform 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 170ms ease;
 }
 
 .ps5-ctrl-focus::after {
@@ -68,9 +67,14 @@
   position: absolute;
   inset: -5px;
   border-radius: inherit;
-  border: 1.5px solid rgba(186, 230, 253, 0.55);
+  border: 1.5px solid rgba(186, 230, 253, 0.48);
   pointer-events: none;
-  animation: ps5PulseRing 1.9s ease-in-out infinite;
+}
+
+/* Optional subtle focus breathing ONLY when explicitly enabled in Appearance Settings */
+:root[data-focus-pulse="on"] .ps5-focus-ring::after,
+:root[data-focus-pulse="on"] .ps5-ctrl-focus::after {
+  animation: primePulseRing 2.6s ease-in-out infinite;
 }
 
 input[type="range"].ps5-ctrl-focus {
@@ -79,50 +83,26 @@ input[type="range"].ps5-ctrl-focus {
   background: rgba(56, 189, 248, 0.16);
 }
 
-@keyframes ps5PulseRing {
+@keyframes primePulseRing {
   0%,
   100% {
     opacity: 0.42;
     transform: scale(1);
   }
   50% {
-    opacity: 0.95;
-    transform: scale(1.018);
+    opacity: 0.85;
+    transform: scale(1.012);
   }
 }
 
-@keyframes ps5ShimmerSweep {
-  0% {
-    transform: translateX(-130%) skewX(-20deg);
-  }
-  100% {
-    transform: translateX(230%) skewX(-20deg);
-  }
-}
-
+/* Card glass styling — clean modern depth with NO repetitive glint flash */
 .ps5-card-sheen {
   position: relative;
   overflow: hidden;
-}
-
-.ps5-card-sheen::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  width: 45%;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    rgba(255, 255, 255, 0.08),
-    transparent
-  );
-  transform: translateX(-130%) skewX(-20deg);
-  pointer-events: none;
-}
-
-.ps5-card-sheen:hover::before,
-.ps5-card-sheen.ps5-ctrl-focus::before {
-  animation: ps5ShimmerSweep 0.9s cubic-bezier(0.22, 1, 0.36, 1);
+  transition:
+    border-color 200ms ease,
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 200ms ease;
 }
 
 .ps5-glass {
@@ -135,16 +115,6 @@ input[type="range"].ps5-ctrl-focus {
   -webkit-backdrop-filter: blur(var(--ps-glass-blur, 30px)) saturate(175%);
   border: 1px solid rgba(255, 255, 255, 0.13);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
-}
-
-:root[data-card-sheen="off"] .ps5-card-sheen::before {
-  display: none !important;
-}
-
-:root[data-focus-pulse="off"] .ps5-focus-ring::after,
-:root[data-focus-pulse="off"] .ps5-ctrl-focus::after {
-  animation: none !important;
-  opacity: 0.6;
 }
 
 .ps5-glass-light {
