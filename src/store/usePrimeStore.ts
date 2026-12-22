@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
+import { controllerBus } from "../input/controllerEngine";
 import { api, isTauriRuntime } from "../lib/tauri";
 import type {
   ActiveScreen,
@@ -383,6 +384,9 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
         settings.ambientMusicVolume,
         settings.bootSoundEnabled,
       );
+
+      // Immediately inform controllerEngine if native HID DualSense/DualShock is already connected on boot (prevents Web Gamepad double-fire!)
+      controllerBus.setNativeDualSenseActive(Boolean(controller.connected && controller.isDualsense));
 
       set({
         initialized: true,

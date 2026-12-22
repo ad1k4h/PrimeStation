@@ -1,9 +1,9 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { ArrowUp, Check, FileCode2, Folder, HardDrive } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
-import { useConsoleInput } from "../input/controllerEngine";
+import { controllerBus, useConsoleInput } from "../input/controllerEngine";
 import { api, isTauriRuntime } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import type { FsEntry } from "../types";
@@ -19,6 +19,20 @@ export const FileBrowserModal: React.FC = () => {
   const [entries, setEntries] = useState<FsEntry[]>([]);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [loading, setLoading] = useState(false);
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const rowRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const lastMouse = useRef({ x: -1, y: -1 });
+
+  useEffect(() => {
+    rowRefs.current[selectedIdx]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, [selectedIdx, entries]);
+
+  useEffect(() => {
+    return controllerBus.subscribeSticks((st) => {
+      if (!req || !listScrollRef.current) return;
+      if (Math.abs(st.ry) > 0.22) listScrollRef.current.scrollTop += st.ry * 20;
+    });
+  }, [req]);
 
   const loadDir = useCallback(
     async (path?: string) => {
@@ -172,7 +186,7 @@ export const FileBrowserModal: React.FC = () => {
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto no-scrollbar space-y-1.5 pr-1">
+            <div ref={listScrollRef} className="flex-1 overflow-y-auto no-scrollbar space-y-1.5 pr-1">
               {loading ? (
                 <div className="h-full flex items-center justify-center text-sm text-white/50">
                   {t.common.loading}
@@ -187,7 +201,18 @@ export const FileBrowserModal: React.FC = () => {
                   return (
                     <button
                       key={entry.path}
-                      onMouseEnter={() => setSelectedIdx(idx)}
+                      ref={(el) => {
+                        rowRefs.current[idx] = el;
+                      }}
+                      onMouseMove={(e) => {
+                        if (
+                          Math.abs(e.clientX - lastMouse.current.x) > 4 ||
+                          Math.abs(e.clientY - lastMouse.current.y) > 4
+                        ) {
+                          lastMouse.current = { x: e.clientX, y: e.clientY };
+                          if (selectedIdx !== idx) setSelectedIdx(idx);
+                        }
+                      }}
                       onClick={() => confirmEntry(entry)}
                       className={`w-full px-4 py-3 rounded-2xl flex items-center gap-3.5 text-left transition cursor-pointer ${
                         focused

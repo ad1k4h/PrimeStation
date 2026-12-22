@@ -98,6 +98,12 @@ export const TransmissionScreen: React.FC = () => {
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [actionMenuTorrent, setActionMenuTorrent] = useState<TorrentItem | null>(null);
   const [actionIdx, setActionIdx] = useState(0);
+  const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const lastMouse = useRef({ x: -1, y: -1 });
+
+  useEffect(() => {
+    rowRefs.current[selectedIdx]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, [selectedIdx, tabIdx]);
 
   // ISO Mount & Installer Modal State
   const [isoModalOpen, setIsoModalOpen] = useState(false);
@@ -720,7 +726,18 @@ export const TransmissionScreen: React.FC = () => {
             return (
               <div
                 key={item.id}
-                onMouseEnter={() => setSelectedIdx(idx)}
+                ref={(el) => {
+                  rowRefs.current[idx] = el;
+                }}
+                onMouseMove={(e) => {
+                  if (
+                    Math.abs(e.clientX - lastMouse.current.x) > 4 ||
+                    Math.abs(e.clientY - lastMouse.current.y) > 4
+                  ) {
+                    lastMouse.current = { x: e.clientX, y: e.clientY };
+                    if (selectedIdx !== idx) setSelectedIdx(idx);
+                  }
+                }}
                 onClick={() => {
                   ps5Audio.playSelect();
                   setActionIdx(0);

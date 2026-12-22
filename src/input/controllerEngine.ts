@@ -182,86 +182,123 @@ export function startGlobalControllerListeners(
 ): () => void {
   const cleanups: Array<() => void> = [];
 
-  // On-demand hold-to-repeat tracker for directional nav (ZERO idle CPU timers!)
-  const heldDirs = new Map<ConsoleAction, number>();
+  // Single-direction Steam Big Picture-style hold-to-repeat (ZERO stuck repeats, clears on blur/disconnect!)
+  type DirAction = "up" | "down" | "left" | "right";
+  let activeRepeatDir: DirAction | null = null;
+  let nextRepeatAt = 0;
   let repeatTimer: number | null = null;
 
-  const ensureRepeatTimer = () => {
-    if (repeatTimer !== null) return;
-    repeatTimer = window.setInterval(() => {
-      if (heldDirs.size === 0 || controllerBus.isInGameLowPower()) {
-        if (repeatTimer !== null) {
-          clearInterval(repeatTimer);
-          repeatTimer = null;
-        }
-        return;
-      }
-      const now = performance.now();
-      for (const [dir, nextAt] of heldDirs.entries()) {
-        if (now >= nextAt) {
-          controllerBus.emit(dir, 40);
-          heldDirs.set(dir, now + 105);
-        }
-      }
-    }, 30);
-  };
-
-  const startDirRepeat = (dir: ConsoleAction) => {
-    heldDirs.set(dir, performance.now() + 340);
-    ensureRepeatTimer();
-  };
-  const stopDirRepeat = (dir: ConsoleAction) => {
-    heldDirs.delete(dir);
-    if (heldDirs.size === 0 && repeatTimer !== null) {
+  const clearAllRepeats = () => {
+    activeRepeatDir = null;
+    nextRepeatAt = 0;
+    if (repeatTimer !== null) {
       clearInterval(repeatTimer);
       repeatTimer = null;
     }
   };
 
-  // 1. Native DualSense HID events from Rust
+  const ensureRepeatTimer = () => {
+    if (repeatTimer !== null) return;
+    repeatTimer = window.setInterval(() => {
+      if (!activeRepeatDir || controllerBus.isInGameLowPower()) {
+        clearAllRepeats();
+        return;
+      }
+      const now = performance.now();
+      if (now >= nextRepeatAt) {
+        controllerBus.emit(activeRepeatDir, 45);
+        nextRepeatAt = now + 115;
+      }
+    }, 24);
+  };
+
+  const startDirRepeat = (dir: DirAction) => {
+    activeRepeatDir = dir;
+    nextRepeatAt = performance.now() + 380;
+    ensureRepeatTimer();
+  };
+
+  const stopDirRepeat = (dir: DirAction) => {
+    if (activeRepeatDir === dir) {
+      clearAllRepeats();
+    }
+  };
+
+  // Steam Big Picture-style dominant-axis hysteresis Left Stick -> 4-way navigation
+  // Engage >= 0.62, release <= 0.36: instant 0ms first step on flick, 380ms hold delay, 120ms smooth repeat!
+  let stickNavDir: DirAction | null = null;
+  let stickNavNextAt = 0;
+
+  const processLeftStickNav = (lx: number, ly: number) => {
+    const absX = Math.abs(lx);
+    const absY = Math.abs(ly);
+    const mag = Math.max(absX, absY);
+
+    if (mag < 0.36) {
+      stickNavDir = null;
+      return;
+    }
+
+    let desired: DirAction | null = stickNavDir;
+    if (mag >= 0.62) {
+      if (absX >= absY) {
+        desired = lx < 0 ? "left" : "right";
+      } else {
+        desired = ly < 0 ? "up" : "down";
+      }
+    }
+
+    if (!desired) return;
+    const now = performance.now();
+    if (desired !== stickNavDir) {
+      stickNavDir = desired;
+      stickNavNextAt = now + 380;
+      controllerBus.emit(desired, 45);
+    } else if (now >= stickNavNextAt) {
+      stickNavNextAt = now + 120;
+      controllerBus.emit(desired, 45);
+    }
+  };
+
+  const onWindowBlur = () => {
+    clearAllRepeats();
+    stickNavDir = null;
+  };
+  const onVisChange = () => {
+    if (document.hidden) {
+      clearAllRepeats();
+      stickNavDir = null;
+    }
+  };
+  window.addEventListener("blur", onWindowBlur);
+  document.addEventListener("visibilitychange", onVisChange);
+
+  // 1. Native DualSense / DualShock HID events from Rust (async, zero-lag Bluetooth & USB)
   void safeListen<{ button: string; pressed: boolean }>("dualsense-button", (ev) => {
     const action = DUALSENSE_BUTTON_MAP[ev.button];
     if (!action) return;
+    const isDir = action === "up" || action === "down" || action === "left" || action === "right";
     if (ev.pressed) {
       controllerBus.emit(action, 55);
-      if (action === "up" || action === "down" || action === "left" || action === "right") {
-        startDirRepeat(action);
-      }
-    } else if (action === "up" || action === "down" || action === "left" || action === "right") {
+      if (isDir) startDirRepeat(action);
+    } else if (isDir) {
       stopDirRepeat(action);
     }
   }).then((unlisten) => cleanups.push(unlisten));
 
-  let lastStickDirTime = 0;
   void safeListen<AnalogStickPayload>("dualsense-sticks", (ev) => {
     controllerBus.emitSticks(ev);
-    const now = performance.now();
-    if (now - lastStickDirTime > 175) {
-      if (ev.lx < -0.62) {
-        controllerBus.emit("left", 140);
-        lastStickDirTime = now;
-      } else if (ev.lx > 0.62) {
-        controllerBus.emit("right", 140);
-        lastStickDirTime = now;
-      } else if (ev.ly < -0.62) {
-        controllerBus.emit("up", 140);
-        lastStickDirTime = now;
-      } else if (ev.ly > 0.62) {
-        controllerBus.emit("down", 140);
-        lastStickDirTime = now;
-      }
-    }
+    processLeftStickNav(ev.lx, ev.ly);
   }).then((unlisten) => cleanups.push(unlisten));
 
   void safeListen<TouchDeltaPayload>("dualsense-touch", (ev) => {
     controllerBus.emitTouch(ev);
   }).then((unlisten) => cleanups.push(unlisten));
 
-  // 2. Smart Web Gamepad API loop (throttles automatically in-game or when native DualSense HID is active so GPU/CPU stay at 0%!)
+  // 2. Smart Web Gamepad API loop (ONLY for non-Sony / non-HID gamepads; never double-fires with native DualSense HID!)
   const prevButtons = new Map<number, boolean>();
   let gpPsHeldSince: number | null = null;
   let gpPsLongFired = false;
-  let lastGpStickTime = 0;
   let rafId = 0;
   let idleTimeoutId: number | null = null;
   let stopped = false;
@@ -278,10 +315,20 @@ export function startGlobalControllerListeners(
     }
   };
 
+  const isSonyGamepadId = (id: string) => {
+    const lower = id.toLowerCase();
+    return (
+      lower.includes("054c") ||
+      lower.includes("dualsense") ||
+      lower.includes("dualshock") ||
+      lower.includes("wireless controller")
+    );
+  };
+
   const pollGamepads = () => {
     if (stopped) return;
 
-    // When native DualSense HID handles input, never burn 60-240Hz rAF frames polling Web Gamepad!
+    // When native DualSense/DS4 HID is active, NEVER poll Web Gamepad at 60–240Hz or double-fire events!
     if (controllerBus.isNativeDualSenseActive()) {
       scheduleNextPoll(450);
       return;
@@ -297,7 +344,7 @@ export function startGlobalControllerListeners(
     }
 
     if (lowPower) {
-      // In-game low-power Web Gamepad mode: check ONLY the PS/Guide button at ~8Hz so gameplay stays stutter-free
+      // In-game low-power Web Gamepad mode: check ONLY PS/Guide button at ~8Hz
       const btn = pad.buttons[16];
       const pressed = Boolean(btn && (btn.pressed || btn.value > 0.5));
       const wasPressed = prevButtons.get(16) ?? false;
@@ -316,72 +363,54 @@ export function startGlobalControllerListeners(
       return;
     }
 
-    if (pad) {
-      for (const [idxStr, action] of Object.entries(GAMEPAD_INDEX_MAP)) {
-        const idx = Number(idxStr);
-        const btn = pad.buttons[idx];
-        const pressed = Boolean(btn && (btn.pressed || btn.value > 0.5));
-        const wasPressed = prevButtons.get(idx) ?? false;
+    // If a Sony controller appears in Web Gamepad API while HID is initializing, still avoid duplicate stick drift
+    const deadzone = isSonyGamepadId(pad.id) ? 0.22 : 0.2;
 
-        if (action === "ps") {
-          if (pressed) {
-            if (gpPsHeldSince === null) gpPsHeldSince = performance.now();
-            if (!gpPsLongFired && performance.now() - gpPsHeldSince >= 500) {
-              gpPsLongFired = true;
-              controllerBus.emit("ps", 55);
-            }
-          } else if (wasPressed) {
-            if (!gpPsLongFired) {
-              controllerBus.emit("ps", 55);
-            }
-            gpPsHeldSince = null;
-            gpPsLongFired = false;
-          }
-          prevButtons.set(idx, pressed);
-          continue;
-        }
+    for (const [idxStr, action] of Object.entries(GAMEPAD_INDEX_MAP)) {
+      const idx = Number(idxStr);
+      const btn = pad.buttons[idx];
+      const pressed = Boolean(btn && (btn.pressed || btn.value > 0.5));
+      const wasPressed = prevButtons.get(idx) ?? false;
 
-        if (pressed && !wasPressed) {
-          controllerBus.emit(action, 55);
-          if (action === "up" || action === "down" || action === "left" || action === "right") {
-            startDirRepeat(action);
+      if (action === "ps") {
+        if (pressed) {
+          if (gpPsHeldSince === null) gpPsHeldSince = performance.now();
+          if (!gpPsLongFired && performance.now() - gpPsHeldSince >= 500) {
+            gpPsLongFired = true;
+            controllerBus.emit("ps", 55);
           }
-        } else if (!pressed && wasPressed) {
-          if (action === "up" || action === "down" || action === "left" || action === "right") {
-            stopDirRepeat(action);
+        } else if (wasPressed) {
+          if (!gpPsLongFired) {
+            controllerBus.emit("ps", 55);
           }
+          gpPsHeldSince = null;
+          gpPsLongFired = false;
         }
         prevButtons.set(idx, pressed);
+        continue;
       }
 
-      const lx = Math.abs(pad.axes[0] ?? 0) > 0.16 ? (pad.axes[0] ?? 0) : 0;
-      const ly = Math.abs(pad.axes[1] ?? 0) > 0.16 ? (pad.axes[1] ?? 0) : 0;
-      const rx = Math.abs(pad.axes[2] ?? 0) > 0.16 ? (pad.axes[2] ?? 0) : 0;
-      const ry = Math.abs(pad.axes[3] ?? 0) > 0.16 ? (pad.axes[3] ?? 0) : 0;
-      const l2 = pad.buttons[6]?.value ?? 0;
-      const r2 = pad.buttons[7]?.value ?? 0;
-
-      if (lx || ly || rx || ry || l2 > 0.15 || r2 > 0.15) {
-        controllerBus.emitSticks({ lx, ly, rx, ry, l2, r2 });
+      const isDir = action === "up" || action === "down" || action === "left" || action === "right";
+      if (pressed && !wasPressed) {
+        controllerBus.emit(action, 55);
+        if (isDir) startDirRepeat(action);
+      } else if (!pressed && wasPressed) {
+        if (isDir) stopDirRepeat(action);
       }
-
-      const now = performance.now();
-      if (now - lastGpStickTime > 180) {
-        if (lx < -0.62) {
-          controllerBus.emit("left", 140);
-          lastGpStickTime = now;
-        } else if (lx > 0.62) {
-          controllerBus.emit("right", 140);
-          lastGpStickTime = now;
-        } else if (ly < -0.62) {
-          controllerBus.emit("up", 140);
-          lastGpStickTime = now;
-        } else if (ly > 0.62) {
-          controllerBus.emit("down", 140);
-          lastGpStickTime = now;
-        }
-      }
+      prevButtons.set(idx, pressed);
     }
+
+    const lx = Math.abs(pad.axes[0] ?? 0) > deadzone ? (pad.axes[0] ?? 0) : 0;
+    const ly = Math.abs(pad.axes[1] ?? 0) > deadzone ? (pad.axes[1] ?? 0) : 0;
+    const rx = Math.abs(pad.axes[2] ?? 0) > deadzone ? (pad.axes[2] ?? 0) : 0;
+    const ry = Math.abs(pad.axes[3] ?? 0) > deadzone ? (pad.axes[3] ?? 0) : 0;
+    const l2 = (pad.buttons[6]?.value ?? 0) > 0.18 ? (pad.buttons[6]?.value ?? 0) : 0;
+    const r2 = (pad.buttons[7]?.value ?? 0) > 0.18 ? (pad.buttons[7]?.value ?? 0) : 0;
+
+    if (lx || ly || rx || ry || l2 || r2) {
+      controllerBus.emitSticks({ lx, ly, rx, ry, l2, r2 });
+    }
+    processLeftStickNav(lx, ly);
 
     scheduleNextPoll(0);
   };
@@ -391,6 +420,8 @@ export function startGlobalControllerListeners(
     onWebGamepadChanged?.(true, e.gamepad.id);
   };
   const onGpDisconnect = () => {
+    clearAllRepeats();
+    stickNavDir = null;
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     const still = Array.from(pads).find((p) => Boolean(p && p.connected));
     onWebGamepadChanged?.(Boolean(still), still?.id ?? "");
@@ -476,9 +507,11 @@ export function startGlobalControllerListeners(
 
   return () => {
     stopped = true;
-    if (repeatTimer) clearInterval(repeatTimer);
+    clearAllRepeats();
     if (idleTimeoutId) clearTimeout(idleTimeoutId);
     cancelAnimationFrame(rafId);
+    window.removeEventListener("blur", onWindowBlur);
+    document.removeEventListener("visibilitychange", onVisChange);
     window.removeEventListener("gamepadconnected", onGpConnect);
     window.removeEventListener("gamepaddisconnected", onGpDisconnect);
     window.removeEventListener("keydown", onKeyDown);

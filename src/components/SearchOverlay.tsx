@@ -1,9 +1,9 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { ArrowLeft, Download, Gamepad2, Globe, Keyboard, Search } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
-import { useConsoleInput } from "../input/controllerEngine";
+import { controllerBus, useConsoleInput } from "../input/controllerEngine";
 import { resolveAssetUrl } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import { BottomHintBar } from "./BottomHintBar";
@@ -23,6 +23,9 @@ export const SearchOverlay: React.FC = () => {
   const t = getTranslations(settings.language);
   const [query, setQuery] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(0);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const cardRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const lastMouse = useRef({ x: -1, y: -1 });
 
   const matchingGames = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -48,6 +51,19 @@ export const SearchOverlay: React.FC = () => {
     });
   }, [openVirtualKeyboard, t, query]);
 
+  useEffect(() => {
+    cardRefs.current[selectedIdx]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, [selectedIdx, query]);
+
+  useEffect(() => {
+    return controllerBus.subscribeSticks((st) => {
+      if (activeScreen !== "search" || controlCenterOpen || virtualKeyboard || !scrollRef.current) {
+        return;
+      }
+      if (Math.abs(st.ry) > 0.22) scrollRef.current.scrollTop += st.ry * 20;
+    });
+  }, [activeScreen, controlCenterOpen, virtualKeyboard]);
+
   useConsoleInput(
     10,
     activeScreen === "search" && !controlCenterOpen && !virtualKeyboard,
@@ -68,6 +84,12 @@ export const SearchOverlay: React.FC = () => {
         } else if (action === "left") {
           ps5Audio.playMove();
           setSelectedIdx((i) => Math.max(0, i - 1));
+        } else if (action === "down") {
+          ps5Audio.playMove();
+          setSelectedIdx((i) => Math.min(Math.max(0, matchingGames.length - 1), i + 5));
+        } else if (action === "up") {
+          ps5Audio.playMove();
+          setSelectedIdx((i) => Math.max(0, i - 5));
         } else if (action === "cross" && matchingGames[selectedIdx]) {
           void launchGame(matchingGames[selectedIdx].id);
         }
@@ -118,7 +140,7 @@ export const SearchOverlay: React.FC = () => {
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto no-scrollbar space-y-8">
+      <div ref={scrollRef} className="flex-1 overflow-y-auto no-scrollbar space-y-8 pb-20">
         {/* Quick System Shortcuts */}
         <div className="flex items-center gap-3 flex-wrap">
           {query.trim() && (
@@ -164,7 +186,18 @@ export const SearchOverlay: React.FC = () => {
                 return (
                   <button
                     key={g.id}
-                    onMouseEnter={() => setSelectedIdx(idx)}
+                    ref={(el) => {
+                      cardRefs.current[idx] = el;
+                    }}
+                    onMouseMove={(e) => {
+                      if (
+                        Math.abs(e.clientX - lastMouse.current.x) > 4 ||
+                        Math.abs(e.clientY - lastMouse.current.y) > 4
+                      ) {
+                        lastMouse.current = { x: e.clientX, y: e.clientY };
+                        if (selectedIdx !== idx) setSelectedIdx(idx);
+                      }
+                    }}
                     onClick={() => void launchGame(g.id)}
                     className={`relative aspect-[2/3] rounded-2xl overflow-hidden text-left transition cursor-pointer ${
                       focused ? "ps5-focus-ring scale-[1.03]" : "border border-white/12 opacity-85"

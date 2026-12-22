@@ -46,6 +46,7 @@ import {
   focusFirstIn,
   moveSpatialFocus,
   resetSpatialMemory,
+  setSpatialFocus,
 } from "../input/spatialNav";
 import { api, isTauriRuntime } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
@@ -421,11 +422,19 @@ export const SettingsScreen: React.FC = () => {
           })}
         </div>
 
-        {/* Right Detail Panel (100% Spatial Controller Navigable!) */}
+        {/* Right Detail Panel (100% Spatial Controller & Mouse Navigable!) */}
         <div
           ref={detailRef}
-          onClick={() => setPaneFocus("detail")}
-          className="col-span-8 ps5-glass rounded-[32px] p-8 overflow-y-auto no-scrollbar space-y-5"
+          onMouseDown={(e) => {
+            const target = (e.target as HTMLElement | null)?.closest(
+              'button:not([disabled]), input[type="range"]:not([disabled])',
+            ) as HTMLElement | null;
+            if (target && detailRef.current) {
+              setSpatialFocus(detailRef.current, target, undefined, false);
+            }
+            setPaneFocus("detail");
+          }}
+          className="col-span-8 ps5-glass rounded-[32px] p-8 pb-28 overflow-y-auto no-scrollbar space-y-5"
         >
           {activeCat === "general" && (
             <>
@@ -1469,14 +1478,15 @@ export const SettingsScreen: React.FC = () => {
                 </div>
 
                 <button
+                  type="button"
                   onClick={() => {
                     ps5Audio.playSelect();
                     void scanLibrary();
                   }}
-                  className="w-full py-3 rounded-2xl bg-sky-500/25 hover:bg-sky-500/35 border border-sky-400/40 text-sky-100 text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer"
+                  className="w-full py-3.5 rounded-2xl bg-sky-500/25 hover:bg-sky-500/40 border border-sky-400/45 text-sky-100 text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer transition"
                 >
                   <RefreshCw className={`w-4 h-4 ${isScanning ? "animate-spin" : ""}`} />
-                  {t.settings.scanNow}
+                  <span>{isScanning ? t.home.scanning : t.settings.scanNow}</span>
                 </button>
               </div>
 

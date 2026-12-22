@@ -30,11 +30,18 @@ export function resetSpatialMemory(container: HTMLElement | null) {
   clearSpatialFocus(container);
 }
 
-export function setSpatialFocus(container: HTMLElement, el: HTMLElement, list?: HTMLElement[]) {
+export function setSpatialFocus(
+  container: HTMLElement,
+  el: HTMLElement,
+  list?: HTMLElement[],
+  scroll = true,
+) {
   clearSpatialFocus(container);
   el.classList.add(FOCUS_CLASS);
   el.focus({ preventScroll: true });
-  el.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "nearest" });
+  if (scroll) {
+    el.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "nearest" });
+  }
   const items = list ?? getFocusables(container);
   const idx = items.indexOf(el);
   if (idx >= 0) {
@@ -140,40 +147,63 @@ export function moveSpatialFocus(
   let best: HTMLElement | null = null;
   let bestScore = Infinity;
 
+  // Bounding-box edge & overlap spatial navigation (Steam Big Picture / PS5 grade):
+  // Moving down/up from a right-aligned button onto a full-width button below it has 0 lateral gap,
+  // so full-width buttons (e.g. "Scan All Platforms & Folders") are NEVER skipped!
   for (const cand of list) {
     if (cand === current) continue;
     const r = cand.getBoundingClientRect();
     const cx = r.left + r.width / 2;
     const cy = r.top + r.height / 2;
-    const dx = cx - curCx;
-    const dy = cy - curCy;
 
-    let primary = 0;
-    let secondary = 0;
+    let score = Infinity;
 
     if (dir === "down") {
-      if (cy <= curCy + 6) continue;
-      if (r.top < curRect.bottom - Math.min(curRect.height, r.height) * 0.55) continue;
-      primary = dy;
-      secondary = Math.abs(dx);
+      if (cy <= curCy + 4) continue;
+      if (r.top < curRect.bottom - Math.min(curRect.height, r.height) * 0.45) continue;
+      const gapY = Math.max(0, r.top - curRect.bottom);
+      const overlapX = Math.max(0, Math.min(curRect.right, r.right) - Math.max(curRect.left, r.left));
+      if (overlapX > 0) {
+        score = gapY + Math.abs(cx - curCx) * 0.04;
+      } else {
+        const gapX = Math.min(Math.abs(r.left - curRect.right), Math.abs(curRect.left - r.right));
+        score = gapY + 80 + gapX * 2.2;
+      }
     } else if (dir === "up") {
-      if (cy >= curCy - 6) continue;
-      if (r.bottom > curRect.top + Math.min(curRect.height, r.height) * 0.55) continue;
-      primary = -dy;
-      secondary = Math.abs(dx);
+      if (cy >= curCy - 4) continue;
+      if (r.bottom > curRect.top + Math.min(curRect.height, r.height) * 0.45) continue;
+      const gapY = Math.max(0, curRect.top - r.bottom);
+      const overlapX = Math.max(0, Math.min(curRect.right, r.right) - Math.max(curRect.left, r.left));
+      if (overlapX > 0) {
+        score = gapY + Math.abs(cx - curCx) * 0.04;
+      } else {
+        const gapX = Math.min(Math.abs(r.left - curRect.right), Math.abs(curRect.left - r.right));
+        score = gapY + 80 + gapX * 2.2;
+      }
     } else if (dir === "right") {
-      if (cx <= curCx + 6) continue;
-      if (r.left < curRect.right - Math.min(curRect.width, r.width) * 0.55) continue;
-      primary = dx;
-      secondary = Math.abs(dy);
+      if (cx <= curCx + 4) continue;
+      if (r.left < curRect.right - Math.min(curRect.width, r.width) * 0.45) continue;
+      const gapX = Math.max(0, r.left - curRect.right);
+      const overlapY = Math.max(0, Math.min(curRect.bottom, r.bottom) - Math.max(curRect.top, r.top));
+      if (overlapY > 0) {
+        score = gapX + Math.abs(cy - curCy) * 0.04;
+      } else {
+        const gapY = Math.min(Math.abs(r.top - curRect.bottom), Math.abs(curRect.top - r.bottom));
+        score = gapX + 80 + gapY * 2.2;
+      }
     } else {
-      if (cx >= curCx - 6) continue;
-      if (r.right > curRect.left + Math.min(curRect.width, r.width) * 0.55) continue;
-      primary = -dx;
-      secondary = Math.abs(dy);
+      if (cx >= curCx - 4) continue;
+      if (r.right > curRect.left + Math.min(curRect.width, r.width) * 0.45) continue;
+      const gapX = Math.max(0, curRect.left - r.right);
+      const overlapY = Math.max(0, Math.min(curRect.bottom, r.bottom) - Math.max(curRect.top, r.top));
+      if (overlapY > 0) {
+        score = gapX + Math.abs(cy - curCy) * 0.04;
+      } else {
+        const gapY = Math.min(Math.abs(r.top - curRect.bottom), Math.abs(curRect.top - r.bottom));
+        score = gapX + 80 + gapY * 2.2;
+      }
     }
 
-    const score = primary + secondary * 2.35;
     if (score < bestScore) {
       bestScore = score;
       best = cand;

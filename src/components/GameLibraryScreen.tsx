@@ -1,9 +1,9 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { ArrowLeft, FolderPlus, Gamepad2, Power, RefreshCw, Star } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
-import { useConsoleInput } from "../input/controllerEngine";
+import { controllerBus, useConsoleInput } from "../input/controllerEngine";
 import { resolveAssetUrl } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import { BottomHintBar } from "./BottomHintBar";
@@ -34,6 +34,9 @@ export const GameLibraryScreen: React.FC = () => {
   const t = getTranslations(settings.language);
   const [filterIdx, setFilterIdx] = useState(0);
   const [focusedIdx, setFocusedIdx] = useState(0);
+  const gridScrollRef = useRef<HTMLDivElement | null>(null);
+  const cardRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const lastMousePos = useRef<{ x: number; y: number }>({ x: -1, y: -1 });
 
   const filterKey: FilterKey = FILTERS[filterIdx];
 
@@ -57,6 +60,24 @@ export const GameLibraryScreen: React.FC = () => {
     !gameOptionsGameId &&
     !virtualKeyboard &&
     !fileBrowser;
+
+  // Automatically scroll the focused game card smoothly into view whenever D-Pad / Stick moves!
+  useEffect(() => {
+    const el = cardRefs.current[clampedIdx];
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "nearest" });
+    }
+  }, [clampedIdx, filterIdx]);
+
+  // Right Stick smooth vertical scrolling across the Game Library grid
+  useEffect(() => {
+    return controllerBus.subscribeSticks((st) => {
+      if (!isActive || !gridScrollRef.current) return;
+      if (Math.abs(st.ry) > 0.22) {
+        gridScrollRef.current.scrollTop += st.ry * 22;
+      }
+    });
+  }, [isActive]);
 
   useConsoleInput(
     10,
@@ -212,7 +233,7 @@ export const GameLibraryScreen: React.FC = () => {
       </div>
 
       {/* Game Grid */}
-      <div className="flex-1 overflow-y-auto no-scrollbar pr-1">
+      <div ref={gridScrollRef} className="flex-1 overflow-y-auto no-scrollbar pr-1 pt-2">
         {filtered.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center ps5-glass rounded-3xl p-12">
             <Gamepad2 className="w-14 h-14 text-white/30 mb-4" />
@@ -220,7 +241,7 @@ export const GameLibraryScreen: React.FC = () => {
             <p className="text-sm text-white/60 mt-2 max-w-md">{t.library.emptyHint}</p>
           </div>
         ) : (
-          <div className="grid grid-cols-5 gap-5 pb-10">
+          <div className="grid grid-cols-5 gap-5 pb-24 px-1">
             {filtered.map((game, idx) => {
               const isFocused = idx === clampedIdx;
               const cover = resolveAssetUrl(game.coverPath) || resolveAssetUrl(game.heroPath);
@@ -228,7 +249,19 @@ export const GameLibraryScreen: React.FC = () => {
               return (
                 <button
                   key={game.id}
-                  onMouseEnter={() => setFocusedIdx(idx)}
+                  ref={(el) => {
+                    cardRefs.current[idx] = el;
+                  }}
+                  onMouseMove={(e) => {
+                    // Only switch focus on genuine mouse movement so scrolling cards under a stationary cursor never hijacks controller focus!
+                    if (
+                      Math.abs(e.clientX - lastMousePos.current.x) > 4 ||
+                      Math.abs(e.clientY - lastMousePos.current.y) > 4
+                    ) {
+                      lastMousePos.current = { x: e.clientX, y: e.clientY };
+                      if (clampedIdx !== idx) setFocusedIdx(idx);
+                    }
+                  }}
                   onClick={() => void launchGame(game.id)}
                   onContextMenu={(e) => {
                     e.preventDefault();
