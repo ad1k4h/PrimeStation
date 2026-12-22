@@ -1,0 +1,110 @@
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type {
+  AppSettings,
+  BrowserBookmark,
+  ControllerStatus,
+  FsEntry,
+  Game,
+  RunningGameInfo,
+  ScanSummary,
+  SystemInfo,
+  TransmissionState,
+  UpdateInfo,
+} from "../types";
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export function resolveAssetUrl(localPath: string | null | undefined): string | null {
+  if (!localPath) return null;
+  if (localPath.startsWith("http://") || localPath.startsWith("https://") || localPath.startsWith("data:")) {
+    return localPath;
+  }
+  if (isTauriRuntime()) {
+    return convertFileSrc(localPath);
+  }
+  return localPath;
+}
+
+export async function safeListen<T>(
+  event: string,
+  handler: (payload: T) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<T>(event, (e) => handler(e.payload));
+}
+
+export const api = {
+  getSettings: () => invoke<AppSettings>("get_settings"),
+  saveSettings: (settings: AppSettings) => invoke<AppSettings>("save_settings", { settings }),
+  setFullscreen: (fullscreen: boolean) => invoke<void>("set_fullscreen", { fullscreen }),
+  minimizeApp: () => invoke<void>("minimize_app"),
+  exitApp: () => invoke<void>("exit_app"),
+
+  getGames: () => invoke<Game[]>("get_games"),
+  scanLibrary: () => invoke<ScanSummary>("scan_library"),
+  loadShowcaseLibrary: () => invoke<Game[]>("load_showcase_library"),
+  addGameExecutable: (exePath: string, customTitle?: string) =>
+    invoke<Game>("add_game_executable", { exePath, customTitle: customTitle || null }),
+  refreshGameMetadata: (gameId: string, overrideQuery?: string) =>
+    invoke<Game>("refresh_game_metadata", { gameId, overrideQuery: overrideQuery || null }),
+  updateGame: (game: Game) => invoke<Game>("update_game", { game }),
+  removeGame: (gameId: string) => invoke<void>("remove_game", { gameId }),
+  launchGame: (gameId: string) => invoke<RunningGameInfo>("launch_game_cmd", { gameId }),
+  stopRunningGame: () => invoke<void>("stop_running_game_cmd"),
+  getRunningGame: () => invoke<RunningGameInfo | null>("get_running_game"),
+
+  getControllerStatus: () => invoke<ControllerStatus>("get_controller_status"),
+  setDualSenseLightbar: (hexColor: string) =>
+    invoke<void>("set_dualsense_lightbar", { hexColor }),
+  triggerDualSenseHaptic: (left: number, right: number, durationMs: number) =>
+    invoke<void>("trigger_dualsense_haptic", { left, right, durationMs }),
+
+  transmissionGetState: () => invoke<TransmissionState>("transmission_get_state"),
+  transmissionStartDaemon: () => invoke<boolean>("transmission_start_daemon"),
+  transmissionAddMagnet: (magnet: string, downloadDir?: string) =>
+    invoke<void>("transmission_add_magnet", { magnet, downloadDir: downloadDir || null }),
+  transmissionAddFile: (filePath: string, downloadDir?: string) =>
+    invoke<void>("transmission_add_file", { filePath, downloadDir: downloadDir || null }),
+  transmissionControl: (id: number, action: string, deleteLocalData = false) =>
+    invoke<void>("transmission_control", { id, action, deleteLocalData }),
+  transmissionSetOptions: (altSpeedEnabled?: boolean, downloadDir?: string) =>
+    invoke<void>("transmission_set_options", {
+      altSpeedEnabled: altSpeedEnabled ?? null,
+      downloadDir: downloadDir ?? null,
+    }),
+
+  browserOpen: (url: string, x: number, y: number, width: number, height: number) =>
+    invoke<string>("browser_open", { url, x, y, width, height }),
+  browserSetBounds: (x: number, y: number, width: number, height: number) =>
+    invoke<void>("browser_set_bounds", { x, y, width, height }),
+  browserSetVisible: (visible: boolean) => invoke<void>("browser_set_visible", { visible }),
+  browserGoBack: () => invoke<void>("browser_go_back"),
+  browserGoForward: () => invoke<void>("browser_go_forward"),
+  browserReload: () => invoke<void>("browser_reload"),
+  browserClose: () => invoke<void>("browser_close"),
+  browserControllerAction: (action: string, dx = 0, dy = 0, text?: string) =>
+    invoke<void>("browser_controller_action", { action, dx, dy, text: text ?? null }),
+
+  getBookmarks: () => invoke<BrowserBookmark[]>("get_bookmarks"),
+  saveBookmarks: (bookmarks: BrowserBookmark[]) =>
+    invoke<BrowserBookmark[]>("save_bookmarks", { bookmarks }),
+
+  getSystemInfo: () => invoke<SystemInfo>("get_system_info_cmd"),
+  systemPower: (action: "sleep" | "restart" | "shutdown") =>
+    invoke<void>("system_power_cmd", { action }),
+  listDirectory: (path?: string, extensionFilter?: string) =>
+    invoke<[string, FsEntry[]]>("list_directory_cmd", {
+      path: path || null,
+      extensionFilter: extensionFilter || null,
+    }),
+  revealPath: (path: string) => invoke<void>("reveal_path_cmd", { path }),
+
+  checkForUpdates: () => invoke<UpdateInfo>("check_for_updates"),
+  installUpdate: (downloadUrl: string, assetName: string) =>
+    invoke<string>("install_update", { downloadUrl, assetName }),
+};

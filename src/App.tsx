@@ -1,0 +1,207 @@
+import React, { useCallback, useEffect, useState } from "react";
+import { AnimatePresence } from "framer-motion";
+import { AmbientBackdrop } from "./components/AmbientBackdrop";
+import { BootSplash } from "./components/BootSplash";
+import { BrowserScreen } from "./components/BrowserScreen";
+import { ControlCenter } from "./components/ControlCenter";
+import { FileBrowserModal } from "./components/FileBrowserModal";
+import { GameLibraryScreen } from "./components/GameLibraryScreen";
+import { GameOptionsModal } from "./components/GameOptionsModal";
+import { HomeScreen } from "./components/HomeScreen";
+import { SearchOverlay } from "./components/SearchOverlay";
+import { SettingsScreen } from "./components/SettingsScreen";
+import { ToastContainer } from "./components/ToastContainer";
+import { TransmissionScreen } from "./components/TransmissionScreen";
+import { VirtualKeyboard } from "./components/VirtualKeyboard";
+import { getTranslations } from "./i18n";
+import {
+  controllerBus,
+  startGlobalControllerListeners,
+  useConsoleInput,
+} from "./input/controllerEngine";
+import { api, isTauriRuntime, safeListen } from "./lib/tauri";
+import { usePrimeStore } from "./store/usePrimeStore";
+import type { ControllerStatus, Game, RunningGameInfo } from "./types";
+
+export function App() {
+  const initialize = usePrimeStore((s) => s.initialize);
+  const initialized = usePrimeStore((s) => s.initialized);
+  const bootComplete = usePrimeStore((s) => s.bootComplete);
+  const setBootComplete = usePrimeStore((s) => s.setBootComplete);
+  const activeScreen = usePrimeStore((s) => s.activeScreen);
+  const runningGame = usePrimeStore((s) => s.runningGame);
+  const controlCenterOpen = usePrimeStore((s) => s.controlCenterOpen);
+  const setControlCenterOpen = usePrimeStore((s) => s.setControlCenterOpen);
+  const settings = usePrimeStore((s) => s.settings);
+
+  const [bgHero, setBgHero] = useState<string | null>(null);
+  const [bgAccent, setBgAccent] = useState<string>("#0070d1");
+
+  const handleBackgroundChange = useCallback((heroUrl: string | null, accent: string) => {
+    setBgHero(heroUrl);
+    setBgAccent(accent);
+  }, []);
+
+  // Boot PrimeStation store & backend sync
+  useEffect(() => {
+    void initialize();
+  }, [initialize]);
+
+  // Global DualSense HID + Web Gamepad API + Keyboard listeners + Tauri backend event streams
+  useEffect(() => {
+    const stopControllers = startGlobalControllerListeners((connected, name) => {
+      const store = usePrimeStore.getState();
+      if (!store.controller.isDualsense) {
+        store.setController({
+          connected,
+          name: connected ? name : "",
+          isDualsense: name.toLowerCase().includes("dualsense") || name.toLowerCase().includes("054c"),
+          connectionType: connected ? "gamepad" : "none",
+          batteryPercent: 100,
+          charging: false,
+          lightbarColor: "#0070d1",
+        });
+      }
+    });
+
+    const unlisteners: Array<() => void> = [];
+
+    void safeListen<Game[]>("games-updated", (list) => {
+      usePrimeStore.getState().setGames(list);
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<ControllerStatus>("dualsense-status", (status) => {
+      const prevConnected = usePrimeStore.getState().controller.connected;
+      controllerBus.setNativeDualSenseActive(status.connected);
+      usePrimeStore.getState().setController(status);
+      if (status.connected && !prevConnected) {
+        const t = getTranslations(usePrimeStore.getState().settings.language);
+        usePrimeStore.getState().pushToast({
+          title: t.toasts.controllerConnected,
+          subtitle: `${status.name} • ${status.batteryPercent}%`,
+          kind: "controller",
+        });
+      }
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<RunningGameInfo>("game-started", (info) => {
+      usePrimeStore.getState().setRunningGame(info);
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<string>("game-exited", () => {
+      usePrimeStore.getState().setRunningGame(null);
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<string>("browser-url-changed", (url) => {
+      usePrimeStore.getState().setBrowserCurrentUrl(url);
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<string>("browser-magnet", (magnet) => {
+      const st = usePrimeStore.getState();
+      const t = getTranslations(st.settings.language);
+      st.pushToast({
+        title: t.browser.magnetIntercepted,
+        subtitle: magnet.slice(0, 60),
+        kind: "download",
+      });
+      void st.addMagnetToTransmission(magnet);
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<string>("game-auto-imported", (gameTitle) => {
+      const st = usePrimeStore.getState();
+      const t = getTranslations(st.settings.language);
+      st.pushToast({
+        title: t.toasts.autoImported,
+        subtitle: gameTitle,
+        kind: "success",
+      });
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<number>("update-download-progress", (pct) => {
+      usePrimeStore.getState().setUpdateProgress(pct);
+    }).then((u) => unlisteners.push(u));
+
+    // Periodic background Transmission telemetry refresh (for top bar download badge & auto-import)
+    const txTimer = window.setInterval(() => {
+      if (!usePrimeStore.getState().runningGame) {
+        void usePrimeStore.getState().pollTransmission();
+      }
+    }, 6000);
+
+    // F11 quick fullscreen toggle
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "F11" && isTauriRuntime()) {
+        e.preventDefault();
+        const next = !usePrimeStore.getState().settings.startFullscreen;
+        void usePrimeStore.getState().updateSettings({ startFullscreen: next });
+        void api.setFullscreen(next);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+
+    return () => {
+      stopControllers();
+      unlisteners.forEach((u) => u());
+      clearInterval(txTimer);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, []);
+
+  // Global PS Button -> Toggle PS5 Control Center from ANY screen!
+  useConsoleInput(
+    55,
+    bootComplete,
+    useCallback(
+      (action) => {
+        if (action === "ps") {
+          setControlCenterOpen(!controlCenterOpen);
+          return true;
+        }
+        return false;
+      },
+      [controlCenterOpen, setControlCenterOpen],
+    ),
+  );
+
+  return (
+    <div className="relative w-screen h-screen overflow-hidden bg-[#05070e] text-white">
+      {/* Living PS5 Hero Art + Bokeh Ambient Canvas */}
+      <AmbientBackdrop
+        heroUrl={activeScreen === "home" ? bgHero : null}
+        accentColor={bgAccent}
+        dimmed={activeScreen !== "home" || controlCenterOpen}
+        paused={Boolean(runningGame) || activeScreen === "browser"}
+      />
+
+      {/* Cold Boot Splash Sequence */}
+      <AnimatePresence>
+        {initialized && !bootComplete && settings.showBootSplash && (
+          <BootSplash onFinish={() => setBootComplete(true)} />
+        )}
+      </AnimatePresence>
+
+      {/* Active Console Screen */}
+      {initialized && (
+        <AnimatePresence mode="wait">
+          {activeScreen === "home" && (
+            <HomeScreen key="screen-home" onBackgroundChange={handleBackgroundChange} />
+          )}
+          {activeScreen === "library" && <GameLibraryScreen key="screen-library" />}
+          {activeScreen === "browser" && <BrowserScreen key="screen-browser" />}
+          {activeScreen === "torrents" && <TransmissionScreen key="screen-torrents" />}
+          {activeScreen === "settings" && <SettingsScreen key="screen-settings" />}
+          {activeScreen === "search" && <SearchOverlay key="screen-search" />}
+        </AnimatePresence>
+      )}
+
+      {/* Overlays & Modals */}
+      <ControlCenter />
+      <GameOptionsModal />
+      <FileBrowserModal />
+      <VirtualKeyboard />
+      <ToastContainer />
+    </div>
+  );
+}
+
+export default App;

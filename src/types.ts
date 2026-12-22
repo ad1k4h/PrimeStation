@@ -1,0 +1,228 @@
+export type GameSource =
+  | "steam"
+  | "epic"
+  | "gog"
+  | "xbox"
+  | "ubisoft"
+  | "ea"
+  | "standalone";
+
+export interface Game {
+  id: string;
+  title: string;
+  sortTitle: string;
+  source: GameSource;
+  externalId: string | null;
+  executablePath: string | null;
+  installDir: string | null;
+  launchUri: string | null;
+  launchArgs: string;
+  runAsAdmin: boolean;
+  coverPath: string | null;
+  heroPath: string | null;
+  logoPath: string | null;
+  screenshots: string[];
+  descriptionEn: string;
+  descriptionHu: string;
+  shortDescriptionEn: string;
+  shortDescriptionHu: string;
+  developer: string;
+  publisher: string;
+  releaseDate: string;
+  genres: string[];
+  metacritic: number | null;
+  accentColor: string;
+  playtimeMinutes: number;
+  lastPlayed: string | null;
+  addedAt: string;
+  favorite: boolean;
+  hidden: boolean;
+  metadataFetched: boolean;
+}
+
+export interface DualSenseSettings {
+  enabled: boolean;
+  lightbarMode: "game_sync" | "ps5_blue" | "custom" | "off";
+  lightbarColor: string;
+  hapticsEnabled: boolean;
+  adaptiveTriggersEnabled: boolean;
+  touchpadMouseEnabled: boolean;
+}
+
+export interface TransmissionSettings {
+  autoStart: boolean;
+  rpcUrl: string;
+  username: string;
+  password: string;
+  downloadDir: string;
+  autoScanCompleted: boolean;
+}
+
+export interface AppSettings {
+  language: "en" | "hu";
+  userName: string;
+  avatarColor: string;
+  startFullscreen: boolean;
+  launchOnStartup: boolean;
+  showBootSplash: boolean;
+  uiSoundVolume: number;
+  ambientMusicEnabled: boolean;
+  ambientMusicVolume: number;
+  scanFolders: string[];
+  steamgriddbApiKey: string;
+  githubToken: string;
+  autoCheckUpdates: boolean;
+  dualsense: DualSenseSettings;
+  transmission: TransmissionSettings;
+  demoMode: boolean;
+}
+
+export interface ControllerStatus {
+  connected: boolean;
+  name: string;
+  isDualsense: boolean;
+  connectionType: string;
+  batteryPercent: number;
+  charging: boolean;
+  lightbarColor: string;
+}
+
+export interface TorrentFile {
+  name: string;
+  length: number;
+  bytesCompleted: number;
+}
+
+export interface TorrentItem {
+  id: number;
+  hashString: string;
+  name: string;
+  status: number;
+  percentDone: number;
+  totalSize: number;
+  downloadedEver: number;
+  uploadedEver: number;
+  rateDownload: number;
+  rateUpload: number;
+  eta: number;
+  peersConnected: number;
+  peersSendingToUs: number;
+  peersGettingFromUs: number;
+  uploadRatio: number;
+  downloadDir: string;
+  errorString: string;
+  addedDate: number;
+  files: TorrentFile[];
+}
+
+export interface TransmissionState {
+  connected: boolean;
+  daemonManaged: boolean;
+  daemonAvailable: boolean;
+  version: string;
+  downloadSpeed: number;
+  uploadSpeed: number;
+  activeCount: number;
+  pausedCount: number;
+  altSpeedEnabled: boolean;
+  downloadDir: string;
+  error: string | null;
+  torrents: TorrentItem[];
+}
+
+export interface BrowserBookmark {
+  id: string;
+  title: string;
+  url: string;
+  category: string;
+  accent: string;
+}
+
+export interface FsEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  size: number;
+}
+
+export interface DriveInfo {
+  name: string;
+  mountPoint: string;
+  availableGb: number;
+  totalGb: number;
+}
+
+export interface SystemInfo {
+  osName: string;
+  osVersion: string;
+  hostname: string;
+  cpuBrand: string;
+  totalMemoryGb: number;
+  usedMemoryGb: number;
+  drives: DriveInfo[];
+  appVersion: string;
+  platform: string;
+}
+
+export interface UpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  releaseName: string;
+  releaseNotes: string;
+  publishedAt: string;
+  downloadUrl: string | null;
+  assetName: string | null;
+  assetSize: number;
+  htmlUrl: string;
+}
+
+export interface ScanSummary {
+  totalGames: number;
+  newlyAdded: number;
+  steamCount: number;
+  epicCount: number;
+  gogCount: number;
+  xboxCount: number;
+  standaloneCount: number;
+}
+
+export interface RunningGameInfo {
+  gameId: string;
+  title: string;
+  pid: number | null;
+  startedAt: string;
+}
+
+export type ActiveScreen =
+  | "home"
+  | "library"
+  | "browser"
+  | "torrents"
+  | "settings"
+  | "search";
+
+export type HomeTab = "games" | "media";
+
+export interface ToastItem {
+  id: string;
+  title: string;
+  subtitle?: string;
+  kind: "info" | "success" | "warning" | "download" | "controller";
+}
+
+export interface VirtualKeyboardRequest {
+  title: string;
+  initialValue: string;
+  placeholder?: string;
+  mode?: "text" | "url" | "magnet";
+  onSubmit: (value: string) => void;
+}
+
+export interface FileBrowserRequest {
+  title: string;
+  mode: "folder" | "file";
+  extensionFilter?: string;
+  initialPath?: string;
+  onSelect: (path: string) => void;
+}

@@ -1,0 +1,205 @@
+import React, { useEffect, useState } from "react";
+import {
+  BatteryCharging,
+  Download,
+  Search,
+  Settings,
+  Wifi,
+  Zap,
+} from "lucide-react";
+import { ps5Audio } from "../audio/ps5Audio";
+import { getTranslations } from "../i18n";
+import { usePrimeStore } from "../store/usePrimeStore";
+import { DualSenseIcon, PSButtonGlyph } from "./PS5Icons";
+
+interface TopBarProps {
+  focusedZone?: "topbar" | "ribbon" | "hero" | "hub";
+  topBarIndex?: number;
+}
+
+export function formatSpeed(bytesPerSec: number): string {
+  if (bytesPerSec < 1024) return `${bytesPerSec} B/s`;
+  if (bytesPerSec < 1024 * 1024) return `${(bytesPerSec / 1024).toFixed(0)} KB/s`;
+  return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
+}
+
+export const TopBar: React.FC<TopBarProps> = ({ focusedZone, topBarIndex = 0 }) => {
+  const settings = usePrimeStore((s) => s.settings);
+  const homeTab = usePrimeStore((s) => s.homeTab);
+  const setHomeTab = usePrimeStore((s) => s.setHomeTab);
+  const activeScreen = usePrimeStore((s) => s.activeScreen);
+  const setActiveScreen = usePrimeStore((s) => s.setActiveScreen);
+  const setControlCenterOpen = usePrimeStore((s) => s.setControlCenterOpen);
+  const controller = usePrimeStore((s) => s.controller);
+  const transmission = usePrimeStore((s) => s.transmission);
+  const updateInfo = usePrimeStore((s) => s.updateInfo);
+
+  const t = getTranslations(settings.language);
+  const [clock, setClock] = useState("");
+
+  useEffect(() => {
+    const updateClock = () => {
+      const now = new Date();
+      setClock(
+        now.toLocaleTimeString(settings.language === "hu" ? "hu-HU" : "en-US", {
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: settings.language !== "hu",
+        }),
+      );
+    };
+    updateClock();
+    const id = window.setInterval(updateClock, 15000);
+    return () => clearInterval(id);
+  }, [settings.language]);
+
+  const isTopBarActive = focusedZone === "topbar";
+
+  return (
+    <header className="relative z-30 flex items-center justify-between px-10 pt-6 pb-3">
+      {/* Left: Authentic PS5 Games / Media Tab Switcher */}
+      <div className="flex items-center gap-7">
+        <div className="flex items-center gap-2 opacity-55">
+          <PSButtonGlyph button="l1" />
+        </div>
+        <button
+          onClick={() => {
+            setActiveScreen("home");
+            setHomeTab("games");
+          }}
+          className={`text-[22px] tracking-tight transition-all duration-200 cursor-pointer ${
+            activeScreen === "home" && homeTab === "games"
+              ? "text-white font-semibold scale-105"
+              : "text-white/45 font-light hover:text-white/80"
+          }`}
+        >
+          {t.tabs.games}
+        </button>
+        <button
+          onClick={() => {
+            setActiveScreen("home");
+            setHomeTab("media");
+          }}
+          className={`text-[22px] tracking-tight transition-all duration-200 cursor-pointer ${
+            activeScreen === "home" && homeTab === "media"
+              ? "text-white font-semibold scale-105"
+              : "text-white/45 font-light hover:text-white/80"
+          }`}
+        >
+          {t.tabs.media}
+        </button>
+        <div className="flex items-center gap-2 opacity-55">
+          <PSButtonGlyph button="r1" />
+        </div>
+      </div>
+
+      {/* Right: PS5 System Icons, Active Transmission Pill, DualSense Battery, Clock */}
+      <div className="flex items-center gap-4">
+        {/* Live Transmission Download Badge */}
+        {transmission.connected && transmission.activeCount > 0 && (
+          <button
+            onClick={() => {
+              ps5Audio.playSelect();
+              setActiveScreen("torrents");
+            }}
+            className="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-sky-500/20 border border-sky-400/35 text-sky-200 text-xs font-medium hover:bg-sky-500/30 transition cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5 animate-bounce" />
+            <span>{transmission.activeCount}</span>
+            {transmission.downloadSpeed > 0 && (
+              <span className="text-sky-300 font-semibold">
+                {formatSpeed(transmission.downloadSpeed)}
+              </span>
+            )}
+          </button>
+        )}
+
+        {/* Search Button */}
+        <button
+          onClick={() => {
+            ps5Audio.playSelect();
+            setActiveScreen("search");
+          }}
+          aria-label={t.common.search}
+          className={`w-10 h-10 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+            isTopBarActive && topBarIndex === 0
+              ? "bg-white text-slate-950 ps5-focus-ring scale-110"
+              : "bg-white/8 text-white/85 hover:bg-white/16"
+          }`}
+        >
+          <Search className="w-[18px] h-[18px]" />
+        </button>
+
+        {/* Settings Button (with blue dot when GitHub update available) */}
+        <button
+          onClick={() => {
+            ps5Audio.playSelect();
+            setActiveScreen("settings");
+          }}
+          aria-label={t.common.settings}
+          className={`relative w-10 h-10 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+            isTopBarActive && topBarIndex === 1
+              ? "bg-white text-slate-950 ps5-focus-ring scale-110"
+              : "bg-white/8 text-white/85 hover:bg-white/16"
+          }`}
+        >
+          <Settings className="w-[18px] h-[18px]" />
+          {updateInfo?.updateAvailable && (
+            <span className="absolute top-1.5 right-1.5 w-2.5 h-2.5 rounded-full bg-sky-400 ring-2 ring-[#05070e]" />
+          )}
+        </button>
+
+        {/* User Avatar Pill (opens Control Center) */}
+        <button
+          onClick={() => setControlCenterOpen(true)}
+          className={`flex items-center gap-2.5 pl-1.5 pr-3.5 py-1 rounded-full transition-all cursor-pointer ${
+            isTopBarActive && topBarIndex === 2
+              ? "bg-white text-slate-950 ps5-focus-ring scale-105"
+              : "bg-white/8 text-white/90 hover:bg-white/16"
+          }`}
+        >
+          <span
+            className="w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold text-white shadow-inner"
+            style={{ backgroundColor: settings.avatarColor }}
+          >
+            {settings.userName.slice(0, 1).toUpperCase()}
+          </span>
+          <span className="text-sm font-medium max-w-[110px] truncate">
+            {settings.userName}
+          </span>
+        </button>
+
+        <div className="h-5 w-px bg-white/15 mx-0.5" />
+
+        {/* DualSense Status & Battery */}
+        <div
+          onClick={() => setControlCenterOpen(true)}
+          title={controller.connected ? controller.name : t.controlCenter.controllerDisconnected}
+          className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs cursor-pointer transition ${
+            controller.connected
+              ? "bg-white/10 text-white"
+              : "text-white/35 hover:text-white/60"
+          }`}
+        >
+          <DualSenseIcon className="w-5 h-4" />
+          {controller.connected && (
+            <span className="flex items-center gap-1 font-medium tabular-nums">
+              {controller.charging ? (
+                <BatteryCharging className="w-3.5 h-3.5 text-emerald-400" />
+              ) : (
+                <Zap className="w-3 h-3 text-sky-300" />
+              )}
+              {controller.batteryPercent}%
+            </span>
+          )}
+        </div>
+
+        {/* Network + Crisp PS5 Clock */}
+        <Wifi className="w-4 h-4 text-white/75" />
+        <span className="text-[19px] font-light tracking-wide text-white/95 tabular-nums min-w-[74px] text-right">
+          {clock}
+        </span>
+      </div>
+    </header>
+  );
+};

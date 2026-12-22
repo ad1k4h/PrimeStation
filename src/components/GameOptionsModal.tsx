@@ -1,0 +1,252 @@
+import React, { useCallback, useMemo, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
+import {
+  Edit3,
+  FolderOpen,
+  Play,
+  RefreshCw,
+  Search,
+  Shield,
+  Star,
+  Terminal,
+  Trash2,
+} from "lucide-react";
+import { ps5Audio } from "../audio/ps5Audio";
+import { getTranslations } from "../i18n";
+import { useConsoleInput } from "../input/controllerEngine";
+import { api, isTauriRuntime } from "../lib/tauri";
+import { usePrimeStore } from "../store/usePrimeStore";
+
+export const GameOptionsModal: React.FC = () => {
+  const settings = usePrimeStore((s) => s.settings);
+  const games = usePrimeStore((s) => s.games);
+  const gameId = usePrimeStore((s) => s.gameOptionsGameId);
+  const setGameOptionsGameId = usePrimeStore((s) => s.setGameOptionsGameId);
+  const launchGame = usePrimeStore((s) => s.launchGame);
+  const refreshMetadata = usePrimeStore((s) => s.refreshMetadata);
+  const saveGameChanges = usePrimeStore((s) => s.saveGameChanges);
+  const deleteGame = usePrimeStore((s) => s.deleteGame);
+  const openVirtualKeyboard = usePrimeStore((s) => s.openVirtualKeyboard);
+  const virtualKeyboard = usePrimeStore((s) => s.virtualKeyboard);
+
+  const t = getTranslations(settings.language);
+  const game = useMemo(() => games.find((g) => g.id === gameId) ?? null, [games, gameId]);
+  const [selectedIdx, setSelectedIdx] = useState(0);
+
+  const items = useMemo(() => {
+    if (!game) return [];
+    return [
+      {
+        id: "play",
+        label: t.gameOptions.playGame,
+        icon: Play,
+        danger: false,
+        action: () => {
+          setGameOptionsGameId(null);
+          void launchGame(game.id);
+        },
+      },
+      {
+        id: "fav",
+        label: `${t.gameOptions.toggleFavorite} (${game.favorite ? t.common.on : t.common.off})`,
+        icon: Star,
+        danger: false,
+        action: () => {
+          void saveGameChanges({ ...game, favorite: !game.favorite });
+        },
+      },
+      {
+        id: "refresh",
+        label: t.gameOptions.refreshMetadata,
+        icon: RefreshCw,
+        danger: false,
+        action: () => {
+          setGameOptionsGameId(null);
+          void refreshMetadata(game.id);
+        },
+      },
+      {
+        id: "search-meta",
+        label: t.gameOptions.customMetadataSearch,
+        icon: Search,
+        danger: false,
+        action: () => {
+          openVirtualKeyboard({
+            title: t.gameOptions.customMetadataSearch,
+            initialValue: game.title,
+            onSubmit: (query) => {
+              setGameOptionsGameId(null);
+              void refreshMetadata(game.id, query);
+            },
+          });
+        },
+      },
+      {
+        id: "edit-title",
+        label: t.gameOptions.editTitle,
+        icon: Edit3,
+        danger: false,
+        action: () => {
+          openVirtualKeyboard({
+            title: t.gameOptions.editTitle,
+            initialValue: game.title,
+            onSubmit: (val) => {
+              if (val.trim()) {
+                void saveGameChanges({
+                  ...game,
+                  title: val.trim(),
+                  sortTitle: val.trim().toLowerCase(),
+                });
+              }
+            },
+          });
+        },
+      },
+      {
+        id: "launch-args",
+        label: `${t.gameOptions.editLaunchArgs}${game.launchArgs ? `: ${game.launchArgs}` : ""}`,
+        icon: Terminal,
+        danger: false,
+        action: () => {
+          openVirtualKeyboard({
+            title: t.gameOptions.editLaunchArgs,
+            initialValue: game.launchArgs,
+            onSubmit: (val) => {
+              void saveGameChanges({ ...game, launchArgs: val.trim() });
+            },
+          });
+        },
+      },
+      {
+        id: "admin",
+        label: `${t.gameOptions.runAsAdmin} (${game.runAsAdmin ? t.common.on : t.common.off})`,
+        icon: Shield,
+        danger: false,
+        action: () => {
+          void saveGameChanges({ ...game, runAsAdmin: !game.runAsAdmin });
+        },
+      },
+      ...(game.installDir
+        ? [
+            {
+              id: "folder",
+              label: t.gameOptions.openFolder,
+              icon: FolderOpen,
+              danger: false,
+              action: () => {
+                if (isTauriRuntime() && game.installDir) {
+                  void api.revealPath(game.installDir);
+                }
+                setGameOptionsGameId(null);
+              },
+            },
+          ]
+        : []),
+      {
+        id: "remove",
+        label: t.gameOptions.removeFromLibrary,
+        icon: Trash2,
+        danger: true,
+        action: () => {
+          void deleteGame(game.id);
+        },
+      },
+    ];
+  }, [
+    game,
+    t,
+    setGameOptionsGameId,
+    launchGame,
+    saveGameChanges,
+    refreshMetadata,
+    openVirtualKeyboard,
+    deleteGame,
+  ]);
+
+  useConsoleInput(
+    80,
+    Boolean(game) && !virtualKeyboard,
+    useCallback(
+      (action) => {
+        if (action === "circle" || action === "options") {
+          ps5Audio.playBack();
+          setGameOptionsGameId(null);
+          return true;
+        }
+        if (action === "up") {
+          ps5Audio.playMove();
+          setSelectedIdx((i) => (i - 1 + items.length) % items.length);
+        } else if (action === "down") {
+          ps5Audio.playMove();
+          setSelectedIdx((i) => (i + 1) % items.length);
+        } else if (action === "cross") {
+          ps5Audio.playSelect();
+          items[selectedIdx]?.action();
+        }
+        return true;
+      },
+      [items, selectedIdx, setGameOptionsGameId],
+    ),
+  );
+
+  return (
+    <AnimatePresence>
+      {game && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          onClick={() => setGameOptionsGameId(null)}
+          className="fixed inset-0 z-[110] bg-black/55 backdrop-blur-md flex justify-end"
+        >
+          <motion.div
+            initial={{ x: 420 }}
+            animate={{ x: 0 }}
+            exit={{ x: 420 }}
+            transition={{ type: "spring", stiffness: 340, damping: 32 }}
+            onClick={(e) => e.stopPropagation()}
+            className="w-[410px] h-full ps5-glass border-l border-white/15 p-8 flex flex-col"
+          >
+            <div className="mb-6">
+              <p className="text-xs uppercase tracking-[0.22em] text-sky-300 font-semibold">
+                {t.gameOptions.title}
+              </p>
+              <h2 className="text-2xl font-semibold text-white mt-1 line-clamp-2">
+                {game.title}
+              </h2>
+            </div>
+
+            <div className="flex-1 space-y-2 overflow-y-auto no-scrollbar">
+              {items.map((item, idx) => {
+                const Icon = item.icon;
+                const focused = idx === selectedIdx;
+                return (
+                  <button
+                    key={item.id}
+                    onMouseEnter={() => setSelectedIdx(idx)}
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      item.action();
+                    }}
+                    className={`w-full px-4 py-3.5 rounded-2xl flex items-center gap-3.5 text-left transition cursor-pointer ${
+                      focused
+                        ? item.danger
+                          ? "bg-rose-500 text-white ps5-focus-ring"
+                          : "bg-white text-slate-950 ps5-focus-ring font-semibold"
+                        : item.danger
+                          ? "bg-rose-500/10 text-rose-300 hover:bg-rose-500/20"
+                          : "bg-white/6 text-white/85 hover:bg-white/14"
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span className="text-sm truncate">{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+};

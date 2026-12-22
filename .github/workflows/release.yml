@@ -1,0 +1,118 @@
+name: Release Windows x64
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0). Leave empty to use package.json version."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "npm"
+
+      - name: Setup Rust (Windows x64 MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Bundle official Transmission daemon (Windows x64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          $destDir = Join-Path $PWD "src-tauri\resources\transmission"
+          New-Item -ItemType Directory -Force -Path $destDir | Out-Null
+          try {
+            $headers = @{ "User-Agent" = "PrimeStation-CI" }
+            $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/transmission/transmission/releases/latest" -Headers $headers
+            $asset = $rel.assets | Where-Object { $_.name -match "x64\.msi$" } | Select-Object -First 1
+            if ($asset) {
+              $msiPath = Join-Path $env:TEMP $asset.name
+              $extractDir = Join-Path $env:TEMP "tx-extract"
+              Write-Host "Downloading $($asset.name)..."
+              Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $msiPath
+              Start-Process msiexec.exe -ArgumentList "/a `"$msiPath`" /qn TARGETDIR=`"$extractDir`"" -Wait
+              $daemon = Get-ChildItem -Path $extractDir -Recurse -Filter "transmission-daemon.exe" | Select-Object -First 1
+              if ($daemon) {
+                $binDir = $daemon.DirectoryName
+                Copy-Item -Path (Join-Path $binDir "transmission-daemon.exe") -Destination $destDir -Force
+                Get-ChildItem -Path $binDir -Filter "*.dll" | ForEach-Object {
+                  Copy-Item -Path $_.FullName -Destination $destDir -Force
+                }
+                Write-Host "Bundled Transmission daemon from $binDir"
+                Get-ChildItem -Path $destDir
+              } else {
+                Write-Warning "transmission-daemon.exe not found inside extracted MSI."
+              }
+            } else {
+              Write-Warning "No x64 MSI asset found in latest Transmission release."
+            }
+          } catch {
+            Write-Warning "Could not bundle Transmission automatically: $_"
+          }
+
+      - name: Sync version from tag (if tag push)
+        id: meta
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $tag = $env:GITHUB_REF_NAME
+          } elseif ("${{ inputs.tag }}" -ne "") {
+            $tag = "${{ inputs.tag }}"
+          } else {
+            $pkg = Get-Content package.json | ConvertFrom-Json
+            $tag = "v$($pkg.version)"
+          }
+          $ver = $tag.TrimStart("v")
+          Write-Host "Release tag: $tag (version $ver)"
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+          # Keep tauri.conf.json, package.json, and Cargo.toml in sync with tag
+          $tauriConf = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          $tauriConf.version = $ver
+          $tauriConf | ConvertTo-Json -Depth 12 | Set-Content src-tauri/tauri.conf.json -Encoding UTF8
+
+          $cargo = Get-Content src-tauri/Cargo.toml -Raw
+          $cargo = $cargo -replace '(?m)^version = "[^"]+"', "version = `"$ver`""
+          Set-Content src-tauri/Cargo.toml $cargo -Encoding UTF8
+
+      - name: Build PrimeStation Windows x64 Installers (NSIS & MSI)
+        run: npx tauri build --target x86_64-pc-windows-msvc --bundles nsis,msi
+
+      - name: Upload Release Assets to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: PrimeStation ${{ steps.meta.outputs.tag }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          files: |
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi

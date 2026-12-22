@@ -1,0 +1,794 @@
+mod browser;
+mod dualsense;
+mod launcher;
+mod metadata;
+mod models;
+mod scanner;
+mod storage;
+mod system;
+mod transmission;
+mod updater;
+
+use crate::dualsense::{parse_hex_rgb, DualSenseCommand, DualSenseManager};
+use crate::launcher::LauncherState;
+use crate::models::{
+    AppSettings, BrowserBookmark, ControllerStatus, FsEntry, Game, RunningGameInfo, ScanSummary,
+    SystemInfo, TransmissionState, UpdateInfo,
+};
+use crate::storage::Storage;
+use crate::transmission::TransmissionManager;
+use chrono::Utc;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+pub struct AppState {
+    pub storage: Storage,
+    pub settings: Arc<Mutex<AppSettings>>,
+    pub games: Arc<Mutex<Vec<Game>>>,
+    pub bookmarks: Arc<Mutex<Vec<BrowserBookmark>>>,
+    pub dualsense: DualSenseManager,
+    pub transmission: TransmissionManager,
+    pub launcher: LauncherState,
+}
+
+#[tauri::command]
+fn get_settings(state: State<AppState>) -> AppSettings {
+    state.settings.lock().map(|s| s.clone()).unwrap_or_default()
+}
+
+#[tauri::command]
+fn save_settings(
+    app: AppHandle,
+    state: State<AppState>,
+    settings: AppSettings,
+) -> Result<AppSettings, String> {
+    let _ = system::set_windows_autostart(settings.launch_on_startup);
+    state
+        .dualsense
+        .send(DualSenseCommand::SetEnabled(settings.dualsense.enabled));
+    state.dualsense.send(DualSenseCommand::SetAdaptiveTriggers(
+        settings.dualsense.adaptive_triggers_enabled,
+    ));
+    if settings.dualsense.lightbar_mode == "off" {
+        state.dualsense.send(DualSenseCommand::SetLightbar(0, 0, 0));
+    } else if settings.dualsense.lightbar_mode == "ps5_blue" {
+        state
+            .dualsense
+            .send(DualSenseCommand::SetLightbar(0, 112, 209));
+    } else if settings.dualsense.lightbar_mode == "custom" {
+        let (r, g, b) = parse_hex_rgb(&settings.dualsense.lightbar_color);
+        state.dualsense.send(DualSenseCommand::SetLightbar(r, g, b));
+    }
+
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_fullscreen(settings.start_fullscreen);
+    }
+
+    state.storage.save_settings(&settings)?;
+    if let Ok(mut lock) = state.settings.lock() {
+        *lock = settings.clone();
+    }
+    Ok(settings)
+}
+
+#[tauri::command]
+fn set_fullscreen(app: AppHandle, fullscreen: bool) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("main") {
+        win.set_fullscreen(fullscreen).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn minimize_app(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_fullscreen(false);
+        win.minimize().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn exit_app(app: AppHandle, state: State<AppState>) {
+    state.transmission.shutdown_daemon();
+    app.exit(0);
+}
+
+#[tauri::command]
+fn get_games(state: State<AppState>) -> Vec<Game> {
+    state.games.lock().map(|g| g.clone()).unwrap_or_default()
+}
+
+#[tauri::command]
+async fn scan_library(app: AppHandle, state: State<'_, AppState>) -> Result<ScanSummary, String> {
+    let folders = state
+        .settings
+        .lock()
+        .map(|s| s.scan_folders.clone())
+        .unwrap_or_default();
+
+    let (summary, pending_ids) = {
+        let mut games = state.games.lock().map_err(|e| e.to_string())?;
+        let summary = scanner::scan_all_games(&mut games, &folders);
+        let _ = state.storage.save_games(&games);
+        let pending: Vec<String> = games
+            .iter()
+            .filter(|g| !g.metadata_fetched)
+            .map(|g| g.id.clone())
+            .collect();
+        (summary, pending)
+    };
+
+    let _ = app.emit("games-updated", get_games_vec(&state.games));
+
+    // Enrich newly discovered games in the background so UI responds instantaneously
+    if !pending_ids.is_empty() {
+        let games_arc = Arc::clone(&state.games);
+        let artwork_dir = state.storage.artwork_dir.clone();
+        let base_dir = state.storage.base_dir.clone();
+        let sgdb_key = state
+            .settings
+            .lock()
+            .map(|s| s.steamgriddb_api_key.clone())
+            .unwrap_or_default();
+        let app_clone = app.clone();
+
+        tauri::async_runtime::spawn(async move {
+            let storage = Storage::new(base_dir);
+            for gid in pending_ids {
+                let target_opt = games_arc
+                    .lock()
+                    .ok()
+                    .and_then(|list| list.iter().find(|g| g.id == gid).cloned());
+                if let Some(mut game) = target_opt {
+                    let _ = metadata::enrich_game_metadata(&mut game, &artwork_dir, &sgdb_key).await;
+                    if let Ok(mut list) = games_arc.lock() {
+                        if let Some(slot) = list.iter_mut().find(|g| g.id == gid) {
+                            *slot = game;
+                        }
+                        let _ = storage.save_games(&list);
+                        let _ = app_clone.emit("games-updated", list.clone());
+                    }
+                }
+            }
+        });
+    }
+
+    Ok(summary)
+}
+
+#[tauri::command]
+async fn load_showcase_library(app: AppHandle, state: State<'_, AppState>) -> Result<Vec<Game>, String> {
+    let showcase = metadata::build_showcase_games();
+    let ids: Vec<String>;
+    {
+        let mut games = state.games.lock().map_err(|e| e.to_string())?;
+        for item in showcase {
+            if !games.iter().any(|g| g.sort_title == item.sort_title) {
+                games.push(item);
+            }
+        }
+        ids = games
+            .iter()
+            .filter(|g| !g.metadata_fetched)
+            .map(|g| g.id.clone())
+            .collect();
+        let _ = state.storage.save_games(&games);
+    }
+
+    if let Ok(mut s) = state.settings.lock() {
+        s.demo_mode = true;
+        let _ = state.storage.save_settings(&s);
+    }
+
+    let current = get_games_vec(&state.games);
+    let _ = app.emit("games-updated", current.clone());
+
+    let games_arc = Arc::clone(&state.games);
+    let artwork_dir = state.storage.artwork_dir.clone();
+    let base_dir = state.storage.base_dir.clone();
+    let sgdb_key = state
+        .settings
+        .lock()
+        .map(|s| s.steamgriddb_api_key.clone())
+        .unwrap_or_default();
+    let app_clone = app.clone();
+
+    tauri::async_runtime::spawn(async move {
+        let storage = Storage::new(base_dir);
+        for gid in ids {
+            let target_opt = games_arc
+                .lock()
+                .ok()
+                .and_then(|list| list.iter().find(|g| g.id == gid).cloned());
+            if let Some(mut game) = target_opt {
+                let _ = metadata::enrich_game_metadata(&mut game, &artwork_dir, &sgdb_key).await;
+                if let Ok(mut list) = games_arc.lock() {
+                    if let Some(slot) = list.iter_mut().find(|g| g.id == gid) {
+                        *slot = game;
+                    }
+                    let _ = storage.save_games(&list);
+                    let _ = app_clone.emit("games-updated", list.clone());
+                }
+            }
+        }
+    });
+
+    Ok(current)
+}
+
+#[tauri::command]
+async fn add_game_executable(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    exe_path: String,
+    custom_title: Option<String>,
+) -> Result<Game, String> {
+    let mut game = scanner::create_game_from_executable(&PathBuf::from(&exe_path), custom_title);
+    let sgdb_key = state
+        .settings
+        .lock()
+        .map(|s| s.steamgriddb_api_key.clone())
+        .unwrap_or_default();
+
+    let _ = metadata::enrich_game_metadata(&mut game, &state.storage.artwork_dir, &sgdb_key).await;
+
+    {
+        let mut games = state.games.lock().map_err(|e| e.to_string())?;
+        games.insert(0, game.clone());
+        state.storage.save_games(&games)?;
+        let _ = app.emit("games-updated", games.clone());
+    }
+    Ok(game)
+}
+
+#[tauri::command]
+async fn refresh_game_metadata(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game_id: String,
+    override_query: Option<String>,
+) -> Result<Game, String> {
+    let mut game = {
+        let games = state.games.lock().map_err(|e| e.to_string())?;
+        games
+            .iter()
+            .find(|g| g.id == game_id)
+            .cloned()
+            .ok_or_else(|| "Game not found".to_string())?
+    };
+
+    if let Some(q) = override_query.filter(|s| !s.trim().is_empty()) {
+        game.title = q.trim().to_string();
+        game.sort_title = game.title.to_lowercase();
+    }
+    game.cover_path = None;
+    game.hero_path = None;
+    game.logo_path = None;
+    game.metadata_fetched = false;
+
+    let sgdb_key = state
+        .settings
+        .lock()
+        .map(|s| s.steamgriddb_api_key.clone())
+        .unwrap_or_default();
+
+    let _ = metadata::enrich_game_metadata(&mut game, &state.storage.artwork_dir, &sgdb_key).await;
+
+    {
+        let mut games = state.games.lock().map_err(|e| e.to_string())?;
+        if let Some(slot) = games.iter_mut().find(|g| g.id == game_id) {
+            *slot = game.clone();
+        }
+        state.storage.save_games(&games)?;
+        let _ = app.emit("games-updated", games.clone());
+    }
+
+    Ok(game)
+}
+
+#[tauri::command]
+fn update_game(app: AppHandle, state: State<AppState>, game: Game) -> Result<Game, String> {
+    let mut games = state.games.lock().map_err(|e| e.to_string())?;
+    if let Some(slot) = games.iter_mut().find(|g| g.id == game.id) {
+        *slot = game.clone();
+        state.storage.save_games(&games)?;
+        let _ = app.emit("games-updated", games.clone());
+        return Ok(game);
+    }
+    Err("Game not found".into())
+}
+
+#[tauri::command]
+fn remove_game(app: AppHandle, state: State<AppState>, game_id: String) -> Result<(), String> {
+    let mut games = state.games.lock().map_err(|e| e.to_string())?;
+    games.retain(|g| g.id != game_id);
+    state.storage.save_games(&games)?;
+    let _ = app.emit("games-updated", games.clone());
+    Ok(())
+}
+
+#[tauri::command]
+fn launch_game_cmd(
+    app: AppHandle,
+    state: State<AppState>,
+    game_id: String,
+) -> Result<RunningGameInfo, String> {
+    let game = {
+        let games = state.games.lock().map_err(|e| e.to_string())?;
+        games
+            .iter()
+            .find(|g| g.id == game_id)
+            .cloned()
+            .ok_or_else(|| "Game not found".to_string())?
+    };
+
+    // Tactile DualSense confirmation rumble on game launch
+    if state
+        .settings
+        .lock()
+        .map(|s| s.dualsense.haptics_enabled)
+        .unwrap_or(true)
+    {
+        state.dualsense.send(DualSenseCommand::TriggerHaptic {
+            left: 110,
+            right: 85,
+            duration_ms: 140,
+        });
+    }
+
+    let games_arc = Arc::clone(&state.games);
+    let base_dir = state.storage.base_dir.clone();
+    let app_for_save = app.clone();
+
+    launcher::launch_game(
+        &app,
+        &game,
+        Arc::clone(&state.launcher.running),
+        Box::new(move |gid, elapsed_mins| {
+            if let Ok(mut list) = games_arc.lock() {
+                if let Some(g) = list.iter_mut().find(|item| item.id == gid) {
+                    g.playtime_minutes += elapsed_mins;
+                    g.last_played = Some(Utc::now().to_rfc3339());
+                }
+                let storage = Storage::new(base_dir);
+                let _ = storage.save_games(&list);
+                let _ = app_for_save.emit("games-updated", list.clone());
+            }
+        }),
+    )
+}
+
+#[tauri::command]
+fn stop_running_game_cmd(app: AppHandle, state: State<AppState>) -> Result<(), String> {
+    launcher::stop_running_game(&app, Arc::clone(&state.launcher.running))
+}
+
+#[tauri::command]
+fn get_running_game(state: State<AppState>) -> Option<RunningGameInfo> {
+    state.launcher.get_running()
+}
+
+// =========================================================================
+// DUALSENSE COMMANDS
+// =========================================================================
+#[tauri::command]
+fn get_controller_status(state: State<AppState>) -> ControllerStatus {
+    state.dualsense.get_status()
+}
+
+#[tauri::command]
+fn set_dualsense_lightbar(state: State<AppState>, hex_color: String) {
+    let settings_mode = state
+        .settings
+        .lock()
+        .map(|s| (s.dualsense.lightbar_mode.clone(), s.dualsense.lightbar_color.clone()))
+        .unwrap_or_else(|_| ("game_sync".into(), "#0070d1".into()));
+
+    let target_hex = match settings_mode.0.as_str() {
+        "off" => "#000000".to_string(),
+        "ps5_blue" => "#0070d1".to_string(),
+        "custom" => settings_mode.1,
+        _ => hex_color,
+    };
+    let (r, g, b) = parse_hex_rgb(&target_hex);
+    state.dualsense.send(DualSenseCommand::SetLightbar(r, g, b));
+}
+
+#[tauri::command]
+fn trigger_dualsense_haptic(state: State<AppState>, left: u8, right: u8, duration_ms: u64) {
+    let enabled = state
+        .settings
+        .lock()
+        .map(|s| s.dualsense.haptics_enabled)
+        .unwrap_or(true);
+    if enabled {
+        state.dualsense.send(DualSenseCommand::TriggerHaptic {
+            left,
+            right,
+            duration_ms,
+        });
+    }
+}
+
+// =========================================================================
+// TRANSMISSION TORRENT COMMANDS
+// =========================================================================
+#[tauri::command]
+async fn transmission_get_state(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<TransmissionState, String> {
+    let tx_settings = state
+        .settings
+        .lock()
+        .map(|s| s.transmission.clone())
+        .unwrap_or_default();
+
+    let (tx_state, completed_dirs) = state.transmission.fetch_state(&app, &tx_settings).await;
+
+    // Auto-detect newly downloaded games (e.g. Pragmata.exe) as soon as a torrent finishes!
+    if tx_settings.auto_scan_completed && !completed_dirs.is_empty() {
+        let mut newly_found_ids = Vec::new();
+        if let Ok(mut games) = state.games.lock() {
+            for dir in completed_dirs {
+                let added = scanner::scan_single_folder_into(&mut games, &PathBuf::from(dir));
+                for g in added {
+                    newly_found_ids.push(g.id);
+                }
+            }
+            if !newly_found_ids.is_empty() {
+                let _ = state.storage.save_games(&games);
+                let _ = app.emit("games-updated", games.clone());
+            }
+        }
+
+        if !newly_found_ids.is_empty() {
+            let games_arc = Arc::clone(&state.games);
+            let artwork_dir = state.storage.artwork_dir.clone();
+            let base_dir = state.storage.base_dir.clone();
+            let sgdb_key = state
+                .settings
+                .lock()
+                .map(|s| s.steamgriddb_api_key.clone())
+                .unwrap_or_default();
+            let app_clone = app.clone();
+
+            tauri::async_runtime::spawn(async move {
+                let storage = Storage::new(base_dir);
+                for gid in newly_found_ids {
+                    let target_opt = games_arc
+                        .lock()
+                        .ok()
+                        .and_then(|list| list.iter().find(|g| g.id == gid).cloned());
+                    if let Some(mut game) = target_opt {
+                        let _ =
+                            metadata::enrich_game_metadata(&mut game, &artwork_dir, &sgdb_key).await;
+                        let title = game.title.clone();
+                        if let Ok(mut list) = games_arc.lock() {
+                            if let Some(slot) = list.iter_mut().find(|g| g.id == gid) {
+                                *slot = game;
+                            }
+                            let _ = storage.save_games(&list);
+                            let _ = app_clone.emit("games-updated", list.clone());
+                        }
+                        let _ = app_clone.emit("game-auto-imported", title);
+                    }
+                }
+            });
+        }
+    }
+
+    Ok(tx_state)
+}
+
+#[tauri::command]
+fn transmission_start_daemon(app: AppHandle, state: State<AppState>) -> Result<bool, String> {
+    let tx_settings = state
+        .settings
+        .lock()
+        .map(|s| s.transmission.clone())
+        .unwrap_or_default();
+    state.transmission.ensure_daemon_started(&app, &tx_settings)
+}
+
+#[tauri::command]
+async fn transmission_add_magnet(
+    state: State<'_, AppState>,
+    magnet: String,
+    download_dir: Option<String>,
+) -> Result<(), String> {
+    let tx_settings = state
+        .settings
+        .lock()
+        .map(|s| s.transmission.clone())
+        .unwrap_or_default();
+    state
+        .transmission
+        .add_magnet(&tx_settings, &magnet, download_dir)
+        .await?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn transmission_add_file(
+    state: State<'_, AppState>,
+    file_path: String,
+    download_dir: Option<String>,
+) -> Result<(), String> {
+    let tx_settings = state
+        .settings
+        .lock()
+        .map(|s| s.transmission.clone())
+        .unwrap_or_default();
+    state
+        .transmission
+        .add_torrent_file(&tx_settings, &PathBuf::from(file_path), download_dir)
+        .await?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn transmission_control(
+    state: State<'_, AppState>,
+    id: i64,
+    action: String,
+    delete_local_data: bool,
+) -> Result<(), String> {
+    let tx_settings = state
+        .settings
+        .lock()
+        .map(|s| s.transmission.clone())
+        .unwrap_or_default();
+    state
+        .transmission
+        .control_torrent(&tx_settings, id, &action, delete_local_data)
+        .await
+}
+
+#[tauri::command]
+async fn transmission_set_options(
+    state: State<'_, AppState>,
+    alt_speed_enabled: Option<bool>,
+    download_dir: Option<String>,
+) -> Result<(), String> {
+    let tx_settings = state
+        .settings
+        .lock()
+        .map(|s| s.transmission.clone())
+        .unwrap_or_default();
+    state
+        .transmission
+        .set_session_options(&tx_settings, alt_speed_enabled, download_dir)
+        .await
+}
+
+// =========================================================================
+// EMBEDDED NATIVE BROWSER COMMANDS
+// =========================================================================
+#[tauri::command]
+fn browser_open(
+    app: AppHandle,
+    url: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Result<String, String> {
+    browser::open_or_navigate(&app, &url, x, y, width, height)
+}
+
+#[tauri::command]
+fn browser_set_bounds(app: AppHandle, x: f64, y: f64, width: f64, height: f64) -> Result<(), String> {
+    browser::set_bounds(&app, x, y, width, height)
+}
+
+#[tauri::command]
+fn browser_set_visible(app: AppHandle, visible: bool) -> Result<(), String> {
+    browser::set_visible(&app, visible)
+}
+
+#[tauri::command]
+fn browser_go_back(app: AppHandle) -> Result<(), String> {
+    browser::go_back(&app)
+}
+
+#[tauri::command]
+fn browser_go_forward(app: AppHandle) -> Result<(), String> {
+    browser::go_forward(&app)
+}
+
+#[tauri::command]
+fn browser_reload(app: AppHandle) -> Result<(), String> {
+    browser::reload(&app)
+}
+
+#[tauri::command]
+fn browser_close(app: AppHandle) -> Result<(), String> {
+    browser::close(&app)
+}
+
+#[tauri::command]
+fn browser_controller_action(
+    app: AppHandle,
+    action: String,
+    dx: f64,
+    dy: f64,
+    text: Option<String>,
+) -> Result<(), String> {
+    browser::controller_action(&app, &action, dx, dy, text)
+}
+
+#[tauri::command]
+fn get_bookmarks(state: State<AppState>) -> Vec<BrowserBookmark> {
+    state.bookmarks.lock().map(|b| b.clone()).unwrap_or_default()
+}
+
+#[tauri::command]
+fn save_bookmarks(
+    state: State<AppState>,
+    bookmarks: Vec<BrowserBookmark>,
+) -> Result<Vec<BrowserBookmark>, String> {
+    state.storage.save_bookmarks(&bookmarks)?;
+    if let Ok(mut lock) = state.bookmarks.lock() {
+        *lock = bookmarks.clone();
+    }
+    Ok(bookmarks)
+}
+
+// =========================================================================
+// SYSTEM, FILESYSTEM BROWSER & GITHUB AUTO-UPDATER COMMANDS
+// =========================================================================
+#[tauri::command]
+fn get_system_info_cmd() -> SystemInfo {
+    system::get_system_info()
+}
+
+#[tauri::command]
+fn system_power_cmd(action: String) -> Result<(), String> {
+    system::system_power_action(&action)
+}
+
+#[tauri::command]
+fn list_directory_cmd(
+    path: Option<String>,
+    extension_filter: Option<String>,
+) -> Result<(String, Vec<FsEntry>), String> {
+    system::list_directory(path, extension_filter)
+}
+
+#[tauri::command]
+fn reveal_path_cmd(path: String) -> Result<(), String> {
+    system::reveal_in_file_manager(&path)
+}
+
+#[tauri::command]
+async fn check_for_updates(state: State<'_, AppState>) -> Result<UpdateInfo, String> {
+    let token = state
+        .settings
+        .lock()
+        .map(|s| s.github_token.clone())
+        .unwrap_or_default();
+    updater::check_github_update(&token).await
+}
+
+#[tauri::command]
+async fn install_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    download_url: String,
+    asset_name: String,
+) -> Result<String, String> {
+    let token = state
+        .settings
+        .lock()
+        .map(|s| s.github_token.clone())
+        .unwrap_or_default();
+    state.transmission.shutdown_daemon();
+    updater::download_and_install_update(&app, &download_url, &asset_name, &token).await
+}
+
+fn get_games_vec(games: &Arc<Mutex<Vec<Game>>>) -> Vec<Game> {
+    games.lock().map(|g| g.clone()).unwrap_or_default()
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let app_data = app
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| dirs::data_dir().unwrap_or_default().join("PrimeStation"));
+
+            let storage = Storage::new(app_data);
+            let settings = storage.load_settings();
+            let games = storage.load_games();
+            let bookmarks = storage.load_bookmarks();
+
+            let dualsense = DualSenseManager::start(app.handle().clone());
+            let transmission = TransmissionManager::new(storage.transmission_config_dir.clone());
+            let _ = transmission.ensure_daemon_started(app.handle(), &settings.transmission);
+
+            // Apply initial DualSense LED & Adaptive Trigger config
+            dualsense.send(DualSenseCommand::SetEnabled(settings.dualsense.enabled));
+            dualsense.send(DualSenseCommand::SetAdaptiveTriggers(
+                settings.dualsense.adaptive_triggers_enabled,
+            ));
+
+            // Launch directly into console fullscreen unless PRIMESTATION_WINDOWED=1
+            let force_windowed = std::env::var("PRIMESTATION_WINDOWED").is_ok();
+            if settings.start_fullscreen && !force_windowed {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.set_fullscreen(true);
+                }
+            }
+
+            app.manage(AppState {
+                storage,
+                settings: Arc::new(Mutex::new(settings)),
+                games: Arc::new(Mutex::new(games)),
+                bookmarks: Arc::new(Mutex::new(bookmarks)),
+                dualsense,
+                transmission,
+                launcher: LauncherState::new(),
+            });
+
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                if window.label() == "main" {
+                    if let Some(state) = window.try_state::<AppState>() {
+                        state.transmission.shutdown_daemon();
+                    }
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_settings,
+            save_settings,
+            set_fullscreen,
+            minimize_app,
+            exit_app,
+            get_games,
+            scan_library,
+            load_showcase_library,
+            add_game_executable,
+            refresh_game_metadata,
+            update_game,
+            remove_game,
+            launch_game_cmd,
+            stop_running_game_cmd,
+            get_running_game,
+            get_controller_status,
+            set_dualsense_lightbar,
+            trigger_dualsense_haptic,
+            transmission_get_state,
+            transmission_start_daemon,
+            transmission_add_magnet,
+            transmission_add_file,
+            transmission_control,
+            transmission_set_options,
+            browser_open,
+            browser_set_bounds,
+            browser_set_visible,
+            browser_go_back,
+            browser_go_forward,
+            browser_reload,
+            browser_close,
+            browser_controller_action,
+            get_bookmarks,
+            save_bookmarks,
+            get_system_info_cmd,
+            system_power_cmd,
+            list_directory_cmd,
+            reveal_path_cmd,
+            check_for_updates,
+            install_update,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running PrimeStation");
+}

@@ -1,0 +1,788 @@
+import React, { useCallback, useState } from "react";
+import { motion } from "framer-motion";
+import {
+  ArrowLeft,
+  Cpu,
+  Download,
+  FolderPlus,
+  Gamepad2,
+  Globe,
+  HardDrive,
+  Monitor,
+  RefreshCw,
+  Sparkles,
+  Trash2,
+  Volume2,
+} from "lucide-react";
+import { ps5Audio } from "../audio/ps5Audio";
+import { getTranslations } from "../i18n";
+import { useConsoleInput } from "../input/controllerEngine";
+import { api, isTauriRuntime } from "../lib/tauri";
+import { usePrimeStore } from "../store/usePrimeStore";
+import { BottomHintBar } from "./BottomHintBar";
+
+type CatKey =
+  | "general"
+  | "display"
+  | "library"
+  | "dualsense"
+  | "audio"
+  | "transmission"
+  | "system";
+
+const CATEGORIES: Array<{ key: CatKey; icon: React.ComponentType<{ className?: string }> }> = [
+  { key: "general", icon: Globe },
+  { key: "display", icon: Monitor },
+  { key: "library", icon: FolderPlus },
+  { key: "dualsense", icon: Gamepad2 },
+  { key: "audio", icon: Volume2 },
+  { key: "transmission", icon: Download },
+  { key: "system", icon: Cpu },
+];
+
+const AVATAR_COLORS = ["#0070d1", "#7c3aed", "#db2777", "#dc2626", "#ea580c", "#059669", "#0284c7"];
+
+export const SettingsScreen: React.FC = () => {
+  const settings = usePrimeStore((s) => s.settings);
+  const updateSettings = usePrimeStore((s) => s.updateSettings);
+  const setActiveScreen = usePrimeStore((s) => s.setActiveScreen);
+  const openVirtualKeyboard = usePrimeStore((s) => s.openVirtualKeyboard);
+  const openFileBrowser = usePrimeStore((s) => s.openFileBrowser);
+  const scanLibrary = usePrimeStore((s) => s.scanLibrary);
+  const loadShowcaseLibrary = usePrimeStore((s) => s.loadShowcaseLibrary);
+  const isScanning = usePrimeStore((s) => s.isScanning);
+  const controller = usePrimeStore((s) => s.controller);
+  const systemInfo = usePrimeStore((s) => s.systemInfo);
+  const updateInfo = usePrimeStore((s) => s.updateInfo);
+  const updateProgress = usePrimeStore((s) => s.updateProgress);
+  const checkForUpdates = usePrimeStore((s) => s.checkForUpdates);
+  const installUpdateNow = usePrimeStore((s) => s.installUpdateNow);
+  const activeScreen = usePrimeStore((s) => s.activeScreen);
+  const controlCenterOpen = usePrimeStore((s) => s.controlCenterOpen);
+  const virtualKeyboard = usePrimeStore((s) => s.virtualKeyboard);
+  const fileBrowser = usePrimeStore((s) => s.fileBrowser);
+
+  const t = getTranslations(settings.language);
+  const [catIdx, setCatIdx] = useState(0);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+
+  const activeCat = CATEGORIES[catIdx].key;
+
+  useConsoleInput(
+    10,
+    activeScreen === "settings" && !controlCenterOpen && !virtualKeyboard && !fileBrowser,
+    useCallback(
+      (action) => {
+        if (action === "circle") {
+          ps5Audio.playBack();
+          setActiveScreen("home");
+          return true;
+        }
+        if (action === "up" || action === "l1") {
+          ps5Audio.playMove();
+          setCatIdx((i) => (i - 1 + CATEGORIES.length) % CATEGORIES.length);
+          return true;
+        }
+        if (action === "down" || action === "r1") {
+          ps5Audio.playMove();
+          setCatIdx((i) => (i + 1) % CATEGORIES.length);
+          return true;
+        }
+        return true;
+      },
+      [setActiveScreen],
+    ),
+  );
+
+  const ToggleRow: React.FC<{
+    title: string;
+    desc?: string;
+    checked: boolean;
+    onToggle: () => void;
+  }> = ({ title, desc, checked, onToggle }) => (
+    <button
+      onClick={() => {
+        ps5Audio.playSelect();
+        onToggle();
+      }}
+      className="w-full p-5 rounded-2xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/10 flex items-center justify-between gap-6 text-left transition cursor-pointer"
+    >
+      <div>
+        <p className="text-base font-medium text-white">{title}</p>
+        {desc && <p className="text-xs text-white/55 mt-1 leading-relaxed">{desc}</p>}
+      </div>
+      <div
+        className={`w-13 h-7 rounded-full p-1 transition-colors shrink-0 ${
+          checked ? "bg-sky-500" : "bg-white/20"
+        }`}
+      >
+        <div
+          className={`w-5 h-5 rounded-full bg-white shadow transition-transform ${
+            checked ? "translate-x-6" : "translate-x-0"
+          }`}
+        />
+      </div>
+    </button>
+  );
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 18 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, y: 14 }}
+      className="relative z-20 flex flex-col h-full w-full px-10 pt-7 pb-16"
+    >
+      {/* Header */}
+      <div className="flex items-center gap-4 mb-7">
+        <button
+          onClick={() => {
+            ps5Audio.playBack();
+            setActiveScreen("home");
+          }}
+          className="w-11 h-11 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center transition cursor-pointer"
+        >
+          <ArrowLeft className="w-5 h-5" />
+        </button>
+        <h1 className="text-3xl font-semibold tracking-tight text-white">
+          {t.settings.title}
+        </h1>
+      </div>
+
+      {/* Authentic PS5 Two-Column Settings Layout */}
+      <div className="flex-1 grid grid-cols-12 gap-7 min-h-0">
+        {/* Left Navigation Column */}
+        <div className="col-span-4 space-y-2 overflow-y-auto no-scrollbar pr-1">
+          {CATEGORIES.map((cat, idx) => {
+            const Icon = cat.icon;
+            const active = idx === catIdx;
+            return (
+              <button
+                key={cat.key}
+                onClick={() => {
+                  ps5Audio.playMove();
+                  setCatIdx(idx);
+                }}
+                className={`w-full px-5 py-4 rounded-2xl flex items-center gap-3.5 text-left transition cursor-pointer ${
+                  active
+                    ? "bg-white text-slate-950 font-semibold ps5-focus-ring"
+                    : "bg-white/[0.05] text-white/78 hover:bg-white/[0.11] hover:text-white"
+                }`}
+              >
+                <Icon className="w-5 h-5 shrink-0" />
+                <span className="text-sm">{t.settings.categories[cat.key]}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Right Detail Panel */}
+        <div className="col-span-8 ps5-glass rounded-[32px] p-8 overflow-y-auto no-scrollbar space-y-5">
+          {activeCat === "general" && (
+            <>
+              <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+                <div>
+                  <p className="text-base font-medium text-white">{t.settings.language}</p>
+                  <p className="text-xs text-white/55 mt-1">{t.settings.languageDesc}</p>
+                </div>
+                <div className="flex gap-3 pt-1">
+                  {(
+                    [
+                      { code: "en", label: "English (Default)" },
+                      { code: "hu", label: "Magyar (Hungarian)" },
+                    ] as const
+                  ).map((lang) => (
+                    <button
+                      key={lang.code}
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        void updateSettings({ language: lang.code });
+                      }}
+                      className={`px-5 py-2.5 rounded-full text-sm font-semibold transition cursor-pointer ${
+                        settings.language === lang.code
+                          ? "bg-white text-slate-950 shadow-lg"
+                          : "bg-white/10 text-white/80 hover:bg-white/20"
+                      }`}
+                    >
+                      {lang.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <button
+                onClick={() =>
+                  openVirtualKeyboard({
+                    title: t.settings.profileName,
+                    initialValue: settings.userName,
+                    onSubmit: (val) => {
+                      if (val.trim()) void updateSettings({ userName: val.trim() });
+                    },
+                  })
+                }
+                className="w-full p-5 rounded-2xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/10 flex items-center justify-between text-left cursor-pointer"
+              >
+                <div>
+                  <p className="text-base font-medium text-white">{t.settings.profileName}</p>
+                  <p className="text-xs text-sky-300 mt-1">{settings.userName}</p>
+                </div>
+                <span className="px-4 py-1.5 rounded-full bg-white/10 text-xs font-medium">
+                  Edit
+                </span>
+              </button>
+
+              <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+                <p className="text-base font-medium text-white">{t.settings.avatarColor}</p>
+                <div className="flex gap-3">
+                  {AVATAR_COLORS.map((c) => (
+                    <button
+                      key={c}
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        void updateSettings({ avatarColor: c });
+                      }}
+                      className={`w-9 h-9 rounded-full transition cursor-pointer ${
+                        settings.avatarColor === c ? "ring-3 ring-white scale-110" : "opacity-75 hover:opacity-100"
+                      }`}
+                      style={{ backgroundColor: c }}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              <ToggleRow
+                title={t.settings.bootSplash}
+                desc={t.settings.bootSplashDesc}
+                checked={settings.showBootSplash}
+                onToggle={() => void updateSettings({ showBootSplash: !settings.showBootSplash })}
+              />
+            </>
+          )}
+
+          {activeCat === "display" && (
+            <>
+              <ToggleRow
+                title={t.settings.startFullscreen}
+                desc={t.settings.startFullscreenDesc}
+                checked={settings.startFullscreen}
+                onToggle={() => {
+                  const next = !settings.startFullscreen;
+                  void updateSettings({ startFullscreen: next });
+                  if (isTauriRuntime()) void api.setFullscreen(next);
+                }}
+              />
+
+              <ToggleRow
+                title={t.settings.launchOnStartup}
+                desc={t.settings.launchOnStartupDesc}
+                checked={settings.launchOnStartup}
+                onToggle={() =>
+                  void updateSettings({ launchOnStartup: !settings.launchOnStartup })
+                }
+              />
+
+              <div className="p-5 rounded-2xl bg-sky-500/12 border border-sky-400/30 flex items-center justify-between gap-4">
+                <div>
+                  <p className="text-base font-medium text-white">{t.settings.showcaseMode}</p>
+                  <p className="text-xs text-white/65 mt-1">{t.settings.showcaseModeDesc}</p>
+                </div>
+                <button
+                  onClick={() => {
+                    ps5Audio.playSelect();
+                    void loadShowcaseLibrary();
+                  }}
+                  className="px-5 py-2.5 rounded-full bg-white text-slate-950 text-sm font-semibold flex items-center gap-2 shrink-0 cursor-pointer"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  <span>{t.home.loadShowcase}</span>
+                </button>
+              </div>
+            </>
+          )}
+
+          {activeCat === "library" && (
+            <>
+              <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-4">
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <p className="text-base font-medium text-white">{t.settings.scanFolders}</p>
+                    <p className="text-xs text-white/55 mt-1">{t.settings.scanFoldersDesc}</p>
+                  </div>
+                  <button
+                    onClick={() =>
+                      openFileBrowser({
+                        title: t.settings.addFolder,
+                        mode: "folder",
+                        onSelect: (folder) => {
+                          if (!settings.scanFolders.includes(folder)) {
+                            void updateSettings({
+                              scanFolders: [...settings.scanFolders, folder],
+                            });
+                          }
+                        },
+                      })
+                    }
+                    className="px-4 py-2 rounded-full bg-white text-slate-950 text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    <FolderPlus className="w-4 h-4" />
+                    {t.settings.addFolder}
+                  </button>
+                </div>
+
+                <div className="space-y-2">
+                  {settings.scanFolders.map((folder) => (
+                    <div
+                      key={folder}
+                      className="px-4 py-2.5 rounded-xl bg-black/35 border border-white/10 flex items-center justify-between gap-3"
+                    >
+                      <span className="text-xs font-mono text-white/85 truncate">{folder}</span>
+                      <button
+                        onClick={() =>
+                          void updateSettings({
+                            scanFolders: settings.scanFolders.filter((f) => f !== folder),
+                          })
+                        }
+                        className="text-rose-300 hover:text-rose-200 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+
+                <button
+                  onClick={() => {
+                    ps5Audio.playSelect();
+                    void scanLibrary();
+                  }}
+                  className="w-full py-3 rounded-2xl bg-sky-500/25 hover:bg-sky-500/35 border border-sky-400/40 text-sky-100 text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <RefreshCw className={`w-4 h-4 ${isScanning ? "animate-spin" : ""}`} />
+                  {t.settings.scanNow}
+                </button>
+              </div>
+
+              <button
+                onClick={() =>
+                  openVirtualKeyboard({
+                    title: t.settings.sgdbKey,
+                    initialValue: settings.steamgriddbApiKey,
+                    onSubmit: (val) => void updateSettings({ steamgriddbApiKey: val.trim() }),
+                  })
+                }
+                className="w-full p-5 rounded-2xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/10 flex items-center justify-between text-left cursor-pointer"
+              >
+                <div className="pr-4">
+                  <p className="text-base font-medium text-white">{t.settings.sgdbKey}</p>
+                  <p className="text-xs text-white/55 mt-1">{t.settings.sgdbKeyDesc}</p>
+                </div>
+                <span className="px-4 py-1.5 rounded-full bg-white/10 text-xs font-mono shrink-0">
+                  {settings.steamgriddbApiKey ? "••••••••" : "Optional"}
+                </span>
+              </button>
+            </>
+          )}
+
+          {activeCat === "dualsense" && (
+            <>
+              <div className="p-5 rounded-2xl bg-sky-500/12 border border-sky-400/30 flex items-center justify-between">
+                <div>
+                  <p className="text-base font-semibold text-white">
+                    {controller.connected
+                      ? controller.name
+                      : t.controlCenter.controllerDisconnected}
+                  </p>
+                  <p className="text-xs text-white/65 mt-1">
+                    {controller.connected
+                      ? `${controller.connectionType.toUpperCase()} • ${t.controlCenter.battery}: ${controller.batteryPercent}%`
+                      : t.controlCenter.gamepadFallbackHint}
+                  </p>
+                </div>
+                <button
+                  onClick={() => {
+                    ps5Audio.playLaunch();
+                    if (isTauriRuntime()) void api.triggerDualSenseHaptic(180, 150, 260);
+                  }}
+                  className="px-5 py-2.5 rounded-full bg-white text-slate-950 text-xs font-semibold cursor-pointer"
+                >
+                  {t.controlCenter.testRumble}
+                </button>
+              </div>
+
+              <ToggleRow
+                title={t.settings.dualsenseEnable}
+                desc={t.settings.dualsenseEnableDesc}
+                checked={settings.dualsense.enabled}
+                onToggle={() =>
+                  void updateSettings({
+                    dualsense: { ...settings.dualsense, enabled: !settings.dualsense.enabled },
+                  })
+                }
+              />
+
+              <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+                <p className="text-base font-medium text-white">{t.settings.lightbarMode}</p>
+                <div className="flex flex-wrap gap-2">
+                  {(["game_sync", "ps5_blue", "custom", "off"] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        void updateSettings({
+                          dualsense: { ...settings.dualsense, lightbarMode: mode },
+                        });
+                      }}
+                      className={`px-4 py-2 rounded-full text-xs font-semibold transition cursor-pointer ${
+                        settings.dualsense.lightbarMode === mode
+                          ? "bg-white text-slate-950"
+                          : "bg-white/10 text-white/80 hover:bg-white/20"
+                      }`}
+                    >
+                      {t.settings.lightbarModes[mode]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <ToggleRow
+                title={t.settings.haptics}
+                checked={settings.dualsense.hapticsEnabled}
+                onToggle={() =>
+                  void updateSettings({
+                    dualsense: {
+                      ...settings.dualsense,
+                      hapticsEnabled: !settings.dualsense.hapticsEnabled,
+                    },
+                  })
+                }
+              />
+
+              <ToggleRow
+                title={t.settings.adaptiveTriggers}
+                checked={settings.dualsense.adaptiveTriggersEnabled}
+                onToggle={() =>
+                  void updateSettings({
+                    dualsense: {
+                      ...settings.dualsense,
+                      adaptiveTriggersEnabled: !settings.dualsense.adaptiveTriggersEnabled,
+                    },
+                  })
+                }
+              />
+
+              <ToggleRow
+                title={t.settings.touchpadMouse}
+                checked={settings.dualsense.touchpadMouseEnabled}
+                onToggle={() =>
+                  void updateSettings({
+                    dualsense: {
+                      ...settings.dualsense,
+                      touchpadMouseEnabled: !settings.dualsense.touchpadMouseEnabled,
+                    },
+                  })
+                }
+              />
+            </>
+          )}
+
+          {activeCat === "audio" && (
+            <>
+              <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+                <div className="flex justify-between">
+                  <span className="text-base font-medium text-white">
+                    {t.controlCenter.soundVolume}
+                  </span>
+                  <span className="text-sky-300 font-semibold">
+                    {Math.round(settings.uiSoundVolume * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(settings.uiSoundVolume * 100)}
+                  onChange={(e) => {
+                    void updateSettings({ uiSoundVolume: Number(e.target.value) / 100 });
+                    ps5Audio.playMove();
+                  }}
+                  className="w-full accent-sky-400"
+                />
+              </div>
+
+              <ToggleRow
+                title={t.controlCenter.ambientAudio}
+                checked={settings.ambientMusicEnabled}
+                onToggle={() =>
+                  void updateSettings({
+                    ambientMusicEnabled: !settings.ambientMusicEnabled,
+                  })
+                }
+              />
+
+              <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+                <div className="flex justify-between">
+                  <span className="text-base font-medium text-white">
+                    {t.controlCenter.ambientVolume}
+                  </span>
+                  <span className="text-sky-300 font-semibold">
+                    {Math.round(settings.ambientMusicVolume * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(settings.ambientMusicVolume * 100)}
+                  onChange={(e) =>
+                    void updateSettings({
+                      ambientMusicVolume: Number(e.target.value) / 100,
+                    })
+                  }
+                  className="w-full accent-sky-400"
+                />
+              </div>
+            </>
+          )}
+
+          {activeCat === "transmission" && (
+            <>
+              <ToggleRow
+                title={t.settings.autoStartDaemon}
+                checked={settings.transmission.autoStart}
+                onToggle={() =>
+                  void updateSettings({
+                    transmission: {
+                      ...settings.transmission,
+                      autoStart: !settings.transmission.autoStart,
+                    },
+                  })
+                }
+              />
+
+              <ToggleRow
+                title={t.settings.autoScanTorrents}
+                desc={t.settings.autoScanTorrentsDesc}
+                checked={settings.transmission.autoScanCompleted}
+                onToggle={() =>
+                  void updateSettings({
+                    transmission: {
+                      ...settings.transmission,
+                      autoScanCompleted: !settings.transmission.autoScanCompleted,
+                    },
+                  })
+                }
+              />
+
+              <button
+                onClick={() =>
+                  openFileBrowser({
+                    title: t.settings.downloadDir,
+                    mode: "folder",
+                    onSelect: (dir) => {
+                      void updateSettings({
+                        transmission: { ...settings.transmission, downloadDir: dir },
+                      });
+                      if (isTauriRuntime()) {
+                        void api.transmissionSetOptions(undefined, dir);
+                      }
+                    },
+                  })
+                }
+                className="w-full p-5 rounded-2xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/10 flex items-center justify-between gap-4 text-left cursor-pointer"
+              >
+                <div className="min-w-0">
+                  <p className="text-base font-medium text-white">{t.settings.downloadDir}</p>
+                  <p className="text-xs font-mono text-sky-300 truncate mt-1">
+                    {settings.transmission.downloadDir}
+                  </p>
+                </div>
+                <span className="px-4 py-1.5 rounded-full bg-white/10 text-xs font-medium shrink-0">
+                  Browse
+                </span>
+              </button>
+
+              <button
+                onClick={() =>
+                  openVirtualKeyboard({
+                    title: t.settings.rpcUrl,
+                    initialValue: settings.transmission.rpcUrl,
+                    mode: "url",
+                    onSubmit: (val) =>
+                      void updateSettings({
+                        transmission: { ...settings.transmission, rpcUrl: val.trim() },
+                      }),
+                  })
+                }
+                className="w-full p-5 rounded-2xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/10 flex items-center justify-between gap-4 text-left cursor-pointer"
+              >
+                <div className="min-w-0">
+                  <p className="text-base font-medium text-white">{t.settings.rpcUrl}</p>
+                  <p className="text-xs font-mono text-white/60 truncate mt-1">
+                    {settings.transmission.rpcUrl}
+                  </p>
+                </div>
+                <span className="px-4 py-1.5 rounded-full bg-white/10 text-xs font-medium shrink-0">
+                  Edit
+                </span>
+              </button>
+            </>
+          )}
+
+          {activeCat === "system" && (
+            <>
+              {/* GitHub Auto-Updater Card */}
+              <div className="p-6 rounded-2xl bg-gradient-to-br from-sky-500/18 to-indigo-950/50 border border-sky-400/35 space-y-4">
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <p className="text-lg font-semibold text-white">
+                      {t.settings.updatesTitle}
+                    </p>
+                    <p className="text-xs text-white/65 mt-0.5">
+                      {t.settings.currentVersion}:{" "}
+                      <span className="text-sky-300 font-semibold">
+                        v{systemInfo?.appVersion || "0.1.0"}
+                      </span>{" "}
+                      • github.com/ad1k4h/PrimeStation
+                    </p>
+                  </div>
+                  <button
+                    onClick={async () => {
+                      ps5Audio.playSelect();
+                      setCheckingUpdate(true);
+                      await checkForUpdates(false);
+                      setCheckingUpdate(false);
+                    }}
+                    className="px-5 py-2.5 rounded-full bg-white text-slate-950 text-xs font-semibold flex items-center gap-2 cursor-pointer shrink-0"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? "animate-spin" : ""}`} />
+                    {checkingUpdate ? t.settings.checking : t.settings.checkUpdates}
+                  </button>
+                </div>
+
+                {updateInfo && (
+                  <div className="p-4 rounded-xl bg-black/35 border border-white/10 space-y-3">
+                    {updateInfo.updateAvailable ? (
+                      <>
+                        <div className="flex items-center justify-between">
+                          <span className="text-sm font-semibold text-emerald-300">
+                            {t.settings.updateAvailable}: v{updateInfo.latestVersion}
+                          </span>
+                          <span className="text-xs text-white/55">{updateInfo.releaseName}</span>
+                        </div>
+                        {updateInfo.releaseNotes && (
+                          <p className="text-xs text-white/75 whitespace-pre-line line-clamp-4">
+                            {updateInfo.releaseNotes}
+                          </p>
+                        )}
+                        {updateProgress !== null ? (
+                          <div className="space-y-1.5">
+                            <div className="flex justify-between text-xs text-sky-300">
+                              <span>{t.settings.downloadingUpdate}</span>
+                              <span>{updateProgress}%</span>
+                            </div>
+                            <div className="h-2 rounded-full bg-white/10 overflow-hidden">
+                              <div
+                                className="h-full bg-sky-400 transition-all"
+                                style={{ width: `${updateProgress}%` }}
+                              />
+                            </div>
+                          </div>
+                        ) : (
+                          updateInfo.downloadUrl && (
+                            <button
+                              onClick={() => void installUpdateNow()}
+                              className="w-full py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-white text-sm font-semibold cursor-pointer"
+                            >
+                              {t.settings.downloadInstall}
+                            </button>
+                          )
+                        )}
+                      </>
+                    ) : (
+                      <p className="text-xs text-white/75">{t.settings.upToDate}</p>
+                    )}
+                  </div>
+                )}
+
+                <button
+                  onClick={() =>
+                    openVirtualKeyboard({
+                      title: t.settings.githubToken,
+                      initialValue: settings.githubToken,
+                      onSubmit: (val) => void updateSettings({ githubToken: val.trim() }),
+                    })
+                  }
+                  className="text-xs text-sky-300/80 hover:text-sky-200 underline cursor-pointer"
+                >
+                  {t.settings.githubToken} {settings.githubToken ? "(Configured)" : ""}
+                </button>
+              </div>
+
+              {/* Hardware & Storage Telemetry */}
+              {systemInfo && (
+                <div className="p-6 rounded-2xl bg-white/[0.06] border border-white/10 space-y-4">
+                  <p className="text-base font-semibold text-white">{t.settings.systemInfo}</p>
+                  <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div className="p-3 rounded-xl bg-black/30">
+                      <span className="text-white/50 block">OS</span>
+                      <span className="text-white font-medium mt-0.5 block">
+                        {systemInfo.osName} {systemInfo.osVersion}
+                      </span>
+                    </div>
+                    <div className="p-3 rounded-xl bg-black/30">
+                      <span className="text-white/50 block">RAM</span>
+                      <span className="text-white font-medium mt-0.5 block">
+                        {systemInfo.usedMemoryGb} / {systemInfo.totalMemoryGb} GB
+                      </span>
+                    </div>
+                    <div className="col-span-2 p-3 rounded-xl bg-black/30">
+                      <span className="text-white/50 block">CPU</span>
+                      <span className="text-white font-medium mt-0.5 block">
+                        {systemInfo.cpuBrand}
+                      </span>
+                    </div>
+                  </div>
+
+                  {systemInfo.drives.length > 0 && (
+                    <div className="space-y-2.5 pt-2">
+                      {systemInfo.drives.slice(0, 5).map((drv) => {
+                        const used = Math.max(0, drv.totalGb - drv.availableGb);
+                        const pct = drv.totalGb > 0 ? (used / drv.totalGb) * 100 : 0;
+                        return (
+                          <div key={drv.mountPoint} className="space-y-1">
+                            <div className="flex justify-between text-xs">
+                              <span className="flex items-center gap-1.5 text-white/85">
+                                <HardDrive className="w-3.5 h-3.5 text-sky-400" />
+                                {drv.name} ({drv.mountPoint})
+                              </span>
+                              <span className="text-white/60 tabular-nums">
+                                {drv.availableGb} GB free / {drv.totalGb} GB
+                              </span>
+                            </div>
+                            <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                              <div
+                                className="h-full rounded-full bg-sky-400"
+                                style={{ width: `${Math.min(100, pct)}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+
+      <BottomHintBar
+        hints={[
+          { button: "dpad", label: "Categories" },
+          { button: "cross", label: t.hints.select },
+          { button: "circle", label: t.hints.back },
+        ]}
+      />
+    </motion.div>
+  );
+};
