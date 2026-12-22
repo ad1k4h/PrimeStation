@@ -122,6 +122,8 @@ export interface AppearanceSettings {
   clock24h: boolean;
   enableCardSheen: boolean;
   enableFocusPulse: boolean;
+  allowNsfwWallpapers: boolean;
+  wallhavenApiKey: string;
 }
 
 export interface PerformanceSettings {
@@ -389,6 +391,8 @@ export interface SystemInfo {
 export interface UpdateInfo {
   currentVersion: string;
   latestVersion: string;
+  currentBuild?: string;
+  latestBuild?: string;
   updateAvailable: boolean;
   releaseName: string;
   releaseNotes: string;

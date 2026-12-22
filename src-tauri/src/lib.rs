@@ -826,10 +826,21 @@ fn save_bookmarks(
 // =========================================================================
 #[tauri::command]
 async fn fetch_dynamic_wallpapers_cmd(
+    state: State<'_, AppState>,
     category: String,
     page: u32,
 ) -> Result<Vec<OnlineWallpaper>, String> {
-    wallpapers::fetch_dynamic_wallpapers(&category, page).await
+    let (allow_nsfw, api_key) = state
+        .settings
+        .lock()
+        .map(|s| {
+            (
+                s.appearance.allow_nsfw_wallpapers,
+                s.appearance.wallhaven_api_key.clone(),
+            )
+        })
+        .unwrap_or((false, String::new()));
+    wallpapers::fetch_dynamic_wallpapers(&category, page, allow_nsfw, &api_key).await
 }
 
 #[tauri::command]

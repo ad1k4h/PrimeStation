@@ -720,20 +720,29 @@ export const SettingsScreen: React.FC = () => {
                   </button>
                 </div>
 
-                {/* Curated Online Wallpaper Categories */}
+                {/* Curated Online Wallpaper Categories (12 SFW + 3 Opt-In 18+ when enabled!) */}
                 <div className="flex flex-wrap gap-2">
-                  {(
-                    [
-                      { id: "gaming", labelEn: "🎮 Gaming 4K", labelHu: "🎮 Gaming 4K" },
-                      { id: "cute_pink", labelEn: "🎀 Cute & Pink", labelHu: "🎀 Csajos & Pink" },
-                      { id: "sakura", labelEn: "🌸 Sakura & Anime", labelHu: "🌸 Sakura & Anime" },
-                      { id: "winter_christmas", labelEn: "❄️ Winter & Christmas", labelHu: "❄️ Tél & Karácsony" },
-                      { id: "cyberpunk", labelEn: "🌆 Cyberpunk", labelHu: "🌆 Cyberpunk" },
-                      { id: "space", labelEn: "🌌 Space & Galaxy", labelHu: "🌌 Űr & Galaxis" },
-                      { id: "nature", labelEn: "🏔️ Nature 4K", labelHu: "🏔️ Természet 4K" },
-                      { id: "abstract", labelEn: "✨ Abstract Dark", labelHu: "✨ Absztrakt" },
-                    ] as const
-                  ).map((cat) => (
+                  {[
+                    { id: "gaming", labelEn: "🎮 Gaming 4K", labelHu: "🎮 Gaming 4K", mature: false },
+                    { id: "esports", labelEn: "🏆 Esports & RGB", labelHu: "🏆 Esport & RGB", mature: false },
+                    { id: "cute_pink", labelEn: "🎀 Cute & Pink", labelHu: "🎀 Csajos & Pink", mature: false },
+                    { id: "pastel_aesthetic", labelEn: "🦋 Pastel Dream", labelHu: "🦋 Pasztell Álom", mature: false },
+                    { id: "sakura", labelEn: "🌸 Sakura & Anime", labelHu: "🌸 Sakura & Anime", mature: false },
+                    { id: "winter_christmas", labelEn: "❄️ Winter & Christmas", labelHu: "❄️ Tél & Karácsony", mature: false },
+                    { id: "cyberpunk", labelEn: "🌆 Cyberpunk", labelHu: "🌆 Cyberpunk", mature: false },
+                    { id: "cars_supercars", labelEn: "🏎️ Supercars 4K", labelHu: "🏎️ Szuperautók 4K", mature: false },
+                    { id: "space", labelEn: "🌌 Space & Galaxy", labelHu: "🌌 Űr & Galaxis", mature: false },
+                    { id: "nature", labelEn: "🏔️ Nature 4K", labelHu: "🏔️ Természet 4K", mature: false },
+                    { id: "fantasy", labelEn: "🐉 Fantasy & Sci-Fi", labelHu: "🐉 Fantasy & Sci-Fi", mature: false },
+                    { id: "abstract", labelEn: "✨ Abstract Dark", labelHu: "✨ Absztrakt", mature: false },
+                    ...(settings.appearance.allowNsfwWallpapers
+                      ? [
+                          { id: "mature_anime", labelEn: "🔥 18+ Anime / Waifu", labelHu: "🔥 18+ Anime / Waifu", mature: true },
+                          { id: "mature_glamour", labelEn: "💋 18+ Glamour", labelHu: "💋 18+ Glamour", mature: true },
+                          { id: "mature_fantasy", labelEn: "🌙 18+ Dark Fantasy", labelHu: "🌙 18+ Dark Fantasy", mature: true },
+                        ]
+                      : []),
+                  ].map((cat) => (
                     <button
                       key={cat.id}
                       onClick={() => {
@@ -745,12 +754,70 @@ export const SettingsScreen: React.FC = () => {
                       className={`px-3.5 py-1.5 rounded-full text-xs font-semibold cursor-pointer transition ${
                         wpCategory === cat.id
                           ? "bg-white text-slate-950"
-                          : "bg-white/10 text-white/80 hover:bg-white/20"
+                          : cat.mature
+                            ? "bg-rose-500/20 text-rose-200 border border-rose-400/35 hover:bg-rose-500/35"
+                            : "bg-white/10 text-white/80 hover:bg-white/20"
                       }`}
                     >
                       {settings.language === "hu" ? cat.labelHu : cat.labelEn}
                     </button>
                   ))}
+                </div>
+
+                {/* Opt-In 18+ / NSFW Toggle (Strictly OFF by default!) */}
+                <div className="pt-2 border-t border-white/10 space-y-3">
+                  <ToggleRow
+                    title={t.settings.nsfwWallpapersTitle}
+                    desc={t.settings.nsfwWallpapersDesc}
+                    checked={Boolean(settings.appearance.allowNsfwWallpapers)}
+                    onToggle={async () => {
+                      const next = !settings.appearance.allowNsfwWallpapers;
+                      await updateSettings({
+                        appearance: {
+                          ...settings.appearance,
+                          allowNsfwWallpapers: next,
+                        },
+                      });
+                      const nextCat = !next && wpCategory.startsWith("mature_") ? "gaming" : wpCategory;
+                      setWpCategory(nextCat);
+                      setWpPage(1);
+                      void loadOnlineWallpapers(nextCat, 1);
+                    }}
+                  />
+
+                  {settings.appearance.allowNsfwWallpapers && (
+                    <button
+                      onClick={() =>
+                        openVirtualKeyboard({
+                          title: t.settings.wallhavenApiKey,
+                          initialValue: settings.appearance.wallhavenApiKey || "",
+                          placeholder: "wallhaven.cc API Key (optional)",
+                          onSubmit: async (val) => {
+                            await updateSettings({
+                              appearance: {
+                                ...settings.appearance,
+                                wallhavenApiKey: val.trim(),
+                              },
+                            });
+                            void loadOnlineWallpapers(wpCategory, 1);
+                          },
+                        })
+                      }
+                      className="w-full p-4 rounded-2xl bg-black/30 hover:bg-black/45 border border-rose-400/25 flex items-center justify-between text-left cursor-pointer transition"
+                    >
+                      <div className="pr-4">
+                        <p className="text-sm font-medium text-white">
+                          {t.settings.wallhavenApiKey}
+                        </p>
+                        <p className="text-xs text-white/55 mt-0.5 leading-relaxed">
+                          {t.settings.wallhavenApiKeyDesc}
+                        </p>
+                      </div>
+                      <span className="px-3.5 py-1.5 rounded-full bg-white/10 text-xs font-medium shrink-0">
+                        {settings.appearance.wallhavenApiKey ? "Configured ✓" : "Set Key"}
+                      </span>
+                    </button>
+                  )}
                 </div>
 
                 {/* 4K Thumbnail Grid */}
@@ -2942,18 +3009,29 @@ export const SettingsScreen: React.FC = () => {
                   </div>
                 )}
 
-                <button
-                  onClick={() =>
-                    openVirtualKeyboard({
-                      title: t.settings.githubToken,
-                      initialValue: settings.githubToken,
-                      onSubmit: (val) => void updateSettings({ githubToken: val.trim() }),
-                    })
-                  }
-                  className="text-xs text-sky-300/80 hover:text-sky-200 underline cursor-pointer"
-                >
-                  {t.settings.githubToken} {settings.githubToken ? "(Configured)" : ""}
-                </button>
+                <div className="p-4 rounded-xl bg-sky-500/10 border border-sky-400/25 space-y-2">
+                  <div className="flex items-center justify-between gap-3 flex-wrap">
+                    <p className="text-xs font-semibold text-sky-200">
+                      {t.settings.githubTokenGuideTitle}
+                    </p>
+                    <button
+                      onClick={() =>
+                        openVirtualKeyboard({
+                          title: t.settings.githubToken,
+                          initialValue: settings.githubToken,
+                          placeholder: "github_pat_...",
+                          onSubmit: (val) => void updateSettings({ githubToken: val.trim() }),
+                        })
+                      }
+                      className="px-4 py-1.5 rounded-full bg-white text-slate-950 text-xs font-semibold cursor-pointer hover:bg-sky-100 transition"
+                    >
+                      {t.settings.githubToken} {settings.githubToken ? "✓" : ""}
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-white/65 leading-relaxed">
+                    {t.settings.githubTokenGuideDesc}
+                  </p>
+                </div>
               </div>
 
               {systemInfo && (

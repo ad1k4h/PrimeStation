@@ -5,7 +5,7 @@
 ## Highlights
 
 - **2026 4K Dual-Act Cinematic Boot Intro (`ad1k4h` & `PrimeStation`)**: Crisp native 4K HiDPI vector & canvas startup sequence with **Act 1** (`ad1k4h Interactive Entertainment` molten-gold diamond + cathedral synth chord) and **Act 2** (OLED obsidian 3D isometric `PrimeStation` monolith + crystal bell arpeggio + `Engineered by Adam "ad1k4h" Kecskes`), replayable anytime from Settings.
-- **Full Audio, Themes, Seasonal FX & Live 4K Dynamic Wallpapers**: Independent toggles for menu SFX, boot audio, and ambient music; **14 curated console themes** (including **Sakura Rose Blossom**, **Cotton Candy Pastel**, **Velvet Berry Glam**, **Winter Holiday Frost**, **Spring Blossom**, **Autumn Amber**, **Sunset Synthwave**); **9 canvas effects** (`Auto Seasonal`, `Winter Snowfall`, `Sakura Petals`, `Autumn Leaves`, `Silk Waves`, `Aurora`, `Bokeh Stardust`, `Cyber Grid`); **Live 4K Wallhaven Online Wallpaper Gallery** with local offline caching; PS-style **slide-in corner notifications**; witty bilingual **time-of-day, seasonal & holiday greetings** (Christmas, Advent, St. Nicholas, New Year, Valentine's, Halloween).
+- **Full Audio, 22 Themes, Seasonal FX & Live 4K Dynamic Wallpapers**: Independent toggles for menu SFX, boot audio, and ambient music; **22 curated console themes** (including 6 girly/pastel/glam themes: **Sakura Rose Blossom**, **Cotton Candy Pastel**, **Velvet Berry Glam**, **Diamond Ice Rose**, **Peach Sunset Cream**, **Lavender Dream Mist**, plus **Christmas Hearth Gold**, **Winter Holiday Frost**, **Esports Volt Lime**, **Abyssal Deep Ocean**, **Magma Forge**, **Tokyo Rain Midnight**); **9 canvas effects** (`Auto Seasonal`, `Winter Snowfall`, `Sakura Petals`, `Autumn Leaves`, `Silk Waves`, `Aurora`, `Bokeh Stardust`, `Cyber Grid`); **Live 4K Wallhaven Online Wallpaper Gallery** (12 SFW categories + opt-in 18+ toggle strictly OFF by default) with local offline caching; PS-style **slide-in corner notifications**; witty bilingual **time-of-day, seasonal & holiday greetings**.
 - **Automatic Game Performance Mode & Strict In-Game Input Lockout**: While any game runs, PrimeStation strictly locks all controller & keyboard input (only **holding the PS Button ≥ 0.5s** summons the In-Game Overlay to return to PrimeStation or close the game), halts canvas/CSS/Framer Motion animations, disables GPU `backdrop-filter` blur, suspends Dashboard & telemetry polling, drops Windows process priority (`BELOW_NORMAL_PRIORITY_CLASS`) & trims RAM, and optionally auto-pauses PrimeTorrent — fully customizable in **Settings → Performance & Game Mode**.
 - **In-Game PS Button Overlay, Mouse Power/Exit Button & Running Apps Switcher**: Hold or tap the **PS Button** at any time — **even while playing a game** — OR click the dedicated **`⏻` Power / Exit** button in the top bar (available on Home, Settings, Library, Torrents, and bottom bar) with a mouse to immediately open the **Power & Exit Menu** (**Close PrimeStation**, **Minimize to Desktop**, **Standby / Sleep**, **Hibernate**, **Restart**, **Shut Down**) or view & close **Running Applications** with **OPTIONS**.
 - **Customizable Gaming & Esports News Portals**: Enable or disable Hungarian & international news portals (**Esport1**, **PC Guru**, **GameStar HU**, **IGN Hungary**, **Gamekapocs**, **GAMEPOD.hu**, **PC Gamer**, **IGN**, **VGC**, **DSOGaming**, **Eurogamer**, **GameSpot**) or add any custom RSS/Atom feed URL directly in **Settings → Gaming News Portals**, with live portal filter chips & a featured hero lead story on the Dashboard.
@@ -46,9 +46,16 @@ npm install
 PRIMESTATION_WINDOWED=1 npm run tauri:dev
 ```
 
-## Building & Releasing Windows x64 on GitHub
+## Building & Auto-Updating Windows x64 on GitHub
 
-Every push to `main` builds a Windows x64 NSIS installer artifact via `.github/workflows/ci.yml`. To publish an official GitHub Release:
+Every push to `main` builds a Windows x64 NSIS installer via `.github/workflows/ci.yml` and automatically updates the rolling `v1.0.0` GitHub Release. PrimeStation automatically checks for new builds/versions on launch, pops up the **Update Available** modal, downloads with a live progress bar, installs silently, and relaunches automatically.
+
+For private repositories, generate a **GitHub Fine-Grained Personal Access Token** (`GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens`):
+- **Repository access:** `Only select repositories` → `ad1k4h/PrimeStation`
+- **Repository permissions:** `Contents: Read-only` (plus automatic `Metadata: Read-only`)
+- Paste the token in **Settings → System → GitHub Token**.
+
+To publish a new versioned GitHub Release:
 
 ```bash
 git tag v1.0.0

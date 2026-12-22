@@ -421,6 +421,15 @@ export const hu: TranslationDict = {
     dynamicWallpapersLoading: "4K háttérképek betöltése...",
     dynamicWallpapersApplying: "4K háttérkép letöltése és beállítása...",
     dynamicWallpapersApplied: "4K háttérkép beállítva!",
+    nsfwWallpapersTitle: "18+ / NSFW háttérképek engedélyezése",
+    nsfwWallpapersDesc:
+      "Alapértelmezetten kikapcsolva (csak SFW). Bekapcsolva feloldja a 18+ kategóriákat a Wallhavenen. Teljes NSFW (purity=111) eléréshez opcionálisan adj meg egy ingyenes Wallhaven API kulcsot lent.",
+    wallhavenApiKey: "Wallhaven API kulcs (Opcionális teljes 18+ módhoz)",
+    wallhavenApiKeyDesc:
+      "Ingyenes kulcs a wallhaven.cc/settings/account oldalról — teljes NSFW (001) találatokhoz; kulcs nélkül a Sketchy (110) mód azonnal működik.",
+    githubTokenGuideTitle: "Szükséges GitHub Fine-Grained Token jogosultság (privát repóhoz)",
+    githubTokenGuideDesc:
+      "GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Only select repositories: ad1k4h/PrimeStation → Repository permissions: Contents = Read-only (Metadata automatikusan Read-only).",
     testNotificationBtn: "Értesítés becsúszás előnézete",
     gameLockedBanner: "Játék fut — A PrimeStation zárolva van",
     gameLockedHint:
@@ -559,6 +568,16 @@ export const hu: TranslationDict = {
     ecoModeAlways: "Állandó Takarékos (Eco) mód a teljes felületen",
     ecoModeAlwaysDesc:
       "A Dashboardon és a menükben is kikapcsolva tartja a nehéz háttéranimációkat és a GPU elmosást — ideális laptopra vagy gyengébb gépre.",
+  },
+
+  updaterModal: {
+    badge: "Új frissítés érhető el",
+    title: "PrimeStation frissítés készen áll",
+    newVersion: "Új verzió / Build",
+    installNow: "Telepítés és újraindítás",
+    later: "Később",
+    installingRestart: "Telepítés és automatikus újraindítás...",
+    doNotClose: "A PrimeStation röviden bezárul, csendesen frissít, majd automatikusan elindul az új verzióval.",
   },
 
   fileBrowser: {

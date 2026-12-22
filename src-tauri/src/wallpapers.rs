@@ -13,35 +13,71 @@ fn build_client() -> Client {
         .unwrap_or_else(|_| Client::new())
 }
 
-fn category_query(category: &str) -> (&'static str, &'static str) {
-    // Returns (search query, Wallhaven categories bitmask: General/Anime/People -> 100, 110, 010)
+fn category_query(category: &str) -> (&'static str, &'static str, bool) {
+    // Returns (search query, Wallhaven categories bitmask General/Anime/People, is_mature_category)
     match category {
-        "cyberpunk" => ("cyberpunk neon city 4k", "110"),
-        "cute_pink" => ("pink pastel aesthetic cute", "110"),
-        "sakura" => ("sakura cherry blossom anime pink", "110"),
-        "winter_christmas" => ("winter snow christmas night cozy", "100"),
-        "space" => ("space nebula galaxy stars", "100"),
-        "nature" => ("landscape mountains aurora 4k", "100"),
-        "abstract" => ("abstract dark minimal gradient", "100"),
-        _ => ("video games fantasy sci-fi", "110"),
+        "esports" => ("gaming setup neon esports rgb", "100", false),
+        "cyberpunk" => ("cyberpunk neon city 4k", "110", false),
+        "cute_pink" => ("pink pastel aesthetic cute", "110", false),
+        "pastel_aesthetic" => ("pastel dreamy sky clouds aesthetic", "110", false),
+        "sakura" => ("sakura cherry blossom anime pink", "110", false),
+        "winter_christmas" => ("winter snow christmas night cozy", "100", false),
+        "cars_supercars" => ("supercar sports car night neon 4k", "100", false),
+        "space" => ("space nebula galaxy stars", "100", false),
+        "nature" => ("landscape mountains aurora 4k", "100", false),
+        "fantasy" => ("dark fantasy sci-fi landscape art", "110", false),
+        "abstract" => ("abstract dark minimal gradient", "100", false),
+        // Opt-in 18+ / Mature Categories (ONLY unlocked when allow_nsfw_wallpapers == true!)
+        "mature_anime" => ("anime girl aesthetic art", "010", true),
+        "mature_glamour" => ("portrait glamour aesthetic night", "001", true),
+        "mature_fantasy" => ("fantasy woman dark art", "110", true),
+        _ => ("video games fantasy sci-fi", "110", false),
     }
 }
 
-/// Fetches live 4K / Full-HD SFW dynamic wallpapers from Wallhaven.cc (no API key required).
+/// Fetches live 4K / Full-HD dynamic wallpapers from Wallhaven.cc.
+/// Strictly SFW (purity=100) by default; only enables Sketchy/NSFW when `allow_nsfw` is explicitly true.
 pub async fn fetch_dynamic_wallpapers(
     category: &str,
     page: u32,
+    allow_nsfw: bool,
+    wallhaven_api_key: &str,
 ) -> Result<Vec<OnlineWallpaper>, String> {
     let client = build_client();
-    let (query, cats) = category_query(category);
+    let (query, cats, is_mature_cat) = category_query(category);
     let page_num = page.max(1);
+    let api_key = wallhaven_api_key.trim();
 
-    let url = format!(
-        "https://wallhaven.cc/api/v1/search?q={}&categories={}&purity=100&atleast=1920x1080&ratios=16x9,16x10,21x9&sorting=toplist&topRange=1y&page={}",
+    if is_mature_cat && !allow_nsfw {
+        return Err("Enable 18+ / NSFW wallpapers in Appearance Settings first.".into());
+    }
+
+    // Purity bits: 100 = SFW, 010 = Sketchy, 001 = NSFW (Wallhaven requires a free API key for 001 NSFW!)
+    let purity = if !allow_nsfw {
+        "100"
+    } else if is_mature_cat {
+        if !api_key.is_empty() {
+            "011"
+        } else {
+            "010"
+        }
+    } else if !api_key.is_empty() {
+        "111"
+    } else {
+        "110"
+    };
+
+    let mut url = format!(
+        "https://wallhaven.cc/api/v1/search?q={}&categories={}&purity={}&atleast=1920x1080&ratios=16x9,16x10,21x9&sorting=toplist&topRange=1y&page={}",
         urlencoding_minimal(query),
         cats,
+        purity,
         page_num
     );
+    if allow_nsfw && !api_key.is_empty() {
+        url.push_str("&apikey=");
+        url.push_str(&urlencoding_minimal(api_key));
+    }
 
     let resp = client
         .get(&url)

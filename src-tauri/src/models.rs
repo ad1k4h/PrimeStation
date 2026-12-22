@@ -218,6 +218,10 @@ pub struct AppearanceSettings {
     pub clock_24h: bool,
     pub enable_card_sheen: bool,
     pub enable_focus_pulse: bool,
+    /// Opt-in 18+ / NSFW wallpapers toggle (STRICTLY OFF by default!)
+    pub allow_nsfw_wallpapers: bool,
+    /// Optional free Wallhaven.cc API key for full 18+ purity=111 access when allow_nsfw_wallpapers is enabled
+    pub wallhaven_api_key: String,
 }
 
 impl Default for AppearanceSettings {
@@ -234,6 +238,8 @@ impl Default for AppearanceSettings {
             clock_24h: true,
             enable_card_sheen: false,
             enable_focus_pulse: false,
+            allow_nsfw_wallpapers: false,
+            wallhaven_api_key: String::new(),
         }
     }
 }
@@ -670,6 +676,10 @@ pub struct SystemInfo {
 pub struct UpdateInfo {
     pub current_version: String,
     pub latest_version: String,
+    #[serde(default)]
+    pub current_build: String,
+    #[serde(default)]
+    pub latest_build: String,
     pub update_available: bool,
     pub release_name: String,
     pub release_notes: String,

@@ -15,6 +15,7 @@ import { SettingsScreen } from "./components/SettingsScreen";
 import { ToastContainer } from "./components/ToastContainer";
 import { TorrentDestModal } from "./components/TorrentDestModal";
 import { TransmissionScreen } from "./components/TransmissionScreen";
+import { UpdateModal } from "./components/UpdateModal";
 import { VirtualKeyboard } from "./components/VirtualKeyboard";
 import { getTranslations } from "./i18n";
 import {
@@ -273,6 +274,14 @@ export function App() {
       }
     }, 8000);
 
+    // Periodic idle GitHub update check (every 30 min when autoCheckUpdates is enabled & no game is running)
+    const updTimer = window.setInterval(() => {
+      const st = usePrimeStore.getState();
+      if (!st.runningGame && st.settings.autoCheckUpdates && !st.updateModalOpen) {
+        void st.checkForUpdates(true);
+      }
+    }, 30 * 60 * 1000);
+
     // Prevent accidental WebView reload/back-navigation shortcuts (which could restart the console UI!) + F11 toggle
     const onKey = (e: KeyboardEvent) => {
       if (
@@ -301,6 +310,7 @@ export function App() {
       clearInterval(txTimer);
       clearInterval(telTimer);
       clearInterval(netTimer);
+      clearInterval(updTimer);
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("dragover", preventNav);
       window.removeEventListener("drop", preventNav);
@@ -360,6 +370,7 @@ export function App() {
 
       {/* Overlays & Modals */}
       <ControlCenter />
+      <UpdateModal />
       <AddGameModal />
       <TorrentDestModal />
       <DonateModal />

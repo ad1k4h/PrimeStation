@@ -1,4 +1,5 @@
 use crate::models::UpdateInfo;
+use chrono::DateTime;
 use futures_util::StreamExt;
 use reqwest::Client;
 use semver::Version;
@@ -10,66 +11,146 @@ use tauri::{AppHandle, Emitter};
 
 const REPO_OWNER: &str = "ad1k4h";
 const REPO_NAME: &str = "PrimeStation";
+const BUILD_SHA: &str = env!("PRIMESTATION_BUILD_SHA");
+const BUILD_EPOCH_STR: &str = env!("PRIMESTATION_BUILD_EPOCH");
+
+fn extract_build_sha(release: &Value) -> String {
+    if let Some(body) = release.get("body").and_then(|v| v.as_str()) {
+        if let Some(pos) = body.find("[build:") {
+            let rest = &body[pos + 7..];
+            if let Some(end) = rest.find(']') {
+                let sha = rest[..end].trim();
+                if !sha.is_empty() {
+                    return sha.chars().take(7).collect();
+                }
+            }
+        }
+    }
+    if let Some(commit) = release.get("target_commitish").and_then(|v| v.as_str()) {
+        if commit.len() >= 7 && commit.chars().all(|c| c.is_ascii_hexdigit()) {
+            return commit.chars().take(7).collect();
+        }
+    }
+    String::new()
+}
 
 pub async fn check_github_update(github_token: &str) -> Result<UpdateInfo, String> {
     let current_ver_str = env!("CARGO_PKG_VERSION").to_string();
-    let url = format!(
-        "https://api.github.com/repos/{}/{}/releases/latest",
-        REPO_OWNER, REPO_NAME
-    );
+    let current_build = BUILD_SHA.to_string();
+    let build_epoch: i64 = BUILD_EPOCH_STR.parse().unwrap_or(0);
+    let token = github_token.trim();
 
     let client = Client::builder()
-        .timeout(Duration::from_secs(12))
+        .timeout(Duration::from_secs(14))
         .user_agent("PrimeStation-Updater/1.0.0")
         .build()
         .map_err(|e| e.to_string())?;
 
+    // Try /releases/latest first, then fall back to /releases?per_page=5 (finds prereleases & rolling v1.0.0 builds too!)
+    let latest_url = format!(
+        "https://api.github.com/repos/{}/{}/releases/latest",
+        REPO_OWNER, REPO_NAME
+    );
     let mut req = client
-        .get(&url)
-        .header("Accept", "application/vnd.github+json");
-    if !github_token.trim().is_empty() {
-        req = req.bearer_auth(github_token.trim());
+        .get(&latest_url)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28");
+    if !token.is_empty() {
+        req = req.bearer_auth(token);
     }
 
     let resp = req.send().await.map_err(|e| format!("Network error: {}", e))?;
+    let status = resp.status().as_u16();
 
-    if resp.status().as_u16() == 404 {
-        return Ok(UpdateInfo {
-            current_version: current_ver_str.clone(),
-            latest_version: current_ver_str,
-            update_available: false,
-            release_name: "No published releases yet".into(),
-            release_notes: String::new(),
-            published_at: String::new(),
-            download_url: None,
-            asset_name: None,
-            asset_size: 0,
-            html_url: format!("https://github.com/{}/{}/releases", REPO_OWNER, REPO_NAME),
-        });
-    }
+    let release_json: Value = if status == 200 {
+        resp.json().await.map_err(|e| e.to_string())?
+    } else if status == 404 {
+        // Check /releases list (also handles private repos where token is missing -> clear guidance!)
+        let list_url = format!(
+            "https://api.github.com/repos/{}/{}/releases?per_page=5",
+            REPO_OWNER, REPO_NAME
+        );
+        let mut lreq = client
+            .get(&list_url)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28");
+        if !token.is_empty() {
+            lreq = lreq.bearer_auth(token);
+        }
+        let lresp = lreq.send().await.map_err(|e| format!("Network error: {}", e))?;
+        if lresp.status().as_u16() == 404 && token.is_empty() {
+            return Err(
+                "Repository is private or has no public releases. Add a GitHub Fine-Grained Token (Contents: Read-only) in Settings → System."
+                    .to_string(),
+            );
+        }
+        if !lresp.status().is_success() {
+            return Ok(UpdateInfo {
+                current_version: current_ver_str.clone(),
+                latest_version: current_ver_str,
+                current_build,
+                latest_build: String::new(),
+                update_available: false,
+                release_name: "No published releases yet".into(),
+                release_notes: String::new(),
+                published_at: String::new(),
+                download_url: None,
+                asset_name: None,
+                asset_size: 0,
+                html_url: format!("https://github.com/{}/{}/releases", REPO_OWNER, REPO_NAME),
+            });
+        }
+        let arr: Vec<Value> = lresp.json().await.unwrap_or_default();
+        let Some(first) = arr.into_iter().find(|r| {
+            !r.get("draft").and_then(|v| v.as_bool()).unwrap_or(false)
+        }) else {
+            return Ok(UpdateInfo {
+                current_version: current_ver_str.clone(),
+                latest_version: current_ver_str,
+                current_build,
+                latest_build: String::new(),
+                update_available: false,
+                release_name: "No published releases yet".into(),
+                release_notes: String::new(),
+                published_at: String::new(),
+                download_url: None,
+                asset_name: None,
+                asset_size: 0,
+                html_url: format!("https://github.com/{}/{}/releases", REPO_OWNER, REPO_NAME),
+            });
+        };
+        first
+    } else if status == 401 || status == 403 {
+        return Err(
+            "GitHub authentication failed (HTTP 401/403). Check your Fine-Grained PAT has 'Contents: Read-only' permission on ad1k4h/PrimeStation."
+                .to_string(),
+        );
+    } else {
+        return Err(format!("GitHub API returned HTTP {}", status));
+    };
 
-    if !resp.status().is_success() {
-        return Err(format!("GitHub API returned HTTP {}", resp.status()));
-    }
-
-    let json: Value = resp.json().await.map_err(|e| e.to_string())?;
-    let tag_name = json
+    let tag_name = release_json
         .get("tag_name")
         .and_then(|v| v.as_str())
         .unwrap_or(&current_ver_str)
         .trim_start_matches('v')
         .to_string();
 
-    let current_semver = Version::parse(&current_ver_str).unwrap_or_else(|_| Version::new(0, 1, 0));
-    let latest_semver = Version::parse(&tag_name).unwrap_or_else(|_| current_semver.clone());
-    let update_available = latest_semver > current_semver;
+    let latest_build = extract_build_sha(&release_json);
+    let published_at = release_json
+        .get("published_at")
+        .or_else(|| release_json.get("created_at"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
 
     // Select Windows x64 NSIS (.exe) installer preferentially, then MSI
     let mut download_url: Option<String> = None;
     let mut asset_name: Option<String> = None;
     let mut asset_size: u64 = 0;
+    let mut asset_updated_epoch: i64 = 0;
 
-    if let Some(assets) = json.get("assets").and_then(|v| v.as_array()) {
+    if let Some(assets) = release_json.get("assets").and_then(|v| v.as_array()) {
         let pick = assets
             .iter()
             .find(|a| {
@@ -92,41 +173,74 @@ pub async fn check_github_update(github_token: &str) -> Result<UpdateInfo, Strin
             });
 
         if let Some(asset) = pick {
-            download_url = asset
-                .get("browser_download_url")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
+            // CRITICAL FOR PRIVATE REPOS: browser_download_url returns 404 on private repos even with Bearer token!
+            // Using GitHub API asset URL (`asset["url"]`) with `Accept: application/octet-stream` works for BOTH private & public repos!
+            download_url = if !token.is_empty() {
+                asset
+                    .get("url")
+                    .or_else(|| asset.get("browser_download_url"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            } else {
+                asset
+                    .get("browser_download_url")
+                    .or_else(|| asset.get("url"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            };
             asset_name = asset
                 .get("name")
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
             asset_size = asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+            if let Some(upd) = asset.get("updated_at").and_then(|v| v.as_str()) {
+                if let Ok(dt) = DateTime::parse_from_rfc3339(upd) {
+                    asset_updated_epoch = dt.timestamp();
+                }
+            }
         }
     }
+
+    let release_epoch = DateTime::parse_from_rfc3339(&published_at)
+        .map(|dt| dt.timestamp())
+        .unwrap_or(0)
+        .max(asset_updated_epoch);
+
+    let current_semver = Version::parse(&current_ver_str).unwrap_or_else(|_| Version::new(1, 0, 0));
+    let latest_semver = Version::parse(&tag_name).unwrap_or_else(|_| current_semver.clone());
+
+    // Detect BOTH semantic version bumps (e.g. 1.0.1 > 1.0.0) AND newer rolling builds on the same tag (v1.0.0)!
+    let newer_rolling_build = latest_semver == current_semver
+        && download_url.is_some()
+        && !latest_build.is_empty()
+        && current_build != "dev"
+        && latest_build != current_build
+        && (release_epoch == 0 || release_epoch > build_epoch + 60);
+
+    let update_available =
+        (latest_semver > current_semver && download_url.is_some()) || newer_rolling_build;
 
     Ok(UpdateInfo {
         current_version: current_ver_str,
         latest_version: tag_name,
+        current_build,
+        latest_build,
         update_available,
-        release_name: json
+        release_name: release_json
             .get("name")
             .and_then(|v| v.as_str())
             .unwrap_or("PrimeStation Update")
             .to_string(),
-        release_notes: json
+        release_notes: release_json
             .get("body")
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string(),
-        published_at: json
-            .get("published_at")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string(),
+        published_at,
         download_url,
         asset_name,
         asset_size,
-        html_url: json
+        html_url: release_json
             .get("html_url")
             .and_then(|v| v.as_str())
             .unwrap_or("https://github.com/ad1k4h/PrimeStation/releases")
@@ -141,52 +255,143 @@ pub async fn download_and_install_update(
     github_token: &str,
 ) -> Result<String, String> {
     let client = Client::builder()
+        .timeout(Duration::from_secs(300))
         .user_agent("PrimeStation-Updater/1.0.0")
         .build()
         .map_err(|e| e.to_string())?;
 
+    let token = github_token.trim();
     let mut req = client.get(download_url);
-    if !github_token.trim().is_empty() {
-        req = req.bearer_auth(github_token.trim());
+    if download_url.contains("api.github.com/") {
+        req = req
+            .header("Accept", "application/octet-stream")
+            .header("X-GitHub-Api-Version", "2022-11-28");
+    }
+    if !token.is_empty() {
+        req = req.bearer_auth(token);
     }
 
+    let _ = app.emit("update-download-progress", 1u8);
     let resp = req.send().await.map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
-        return Err(format!("Download failed with HTTP {}", resp.status()));
+        return Err(format!(
+            "Download failed with HTTP {} (verify token has Contents: Read-only)",
+            resp.status()
+        ));
     }
 
     let total = resp.content_length().unwrap_or(0);
-    let temp_path = std::env::temp_dir().join(asset_name);
+    let safe_name = asset_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
+        .collect::<String>();
+    let final_name = if safe_name.is_empty() {
+        "PrimeStation_Update_Setup.exe".to_string()
+    } else {
+        safe_name
+    };
+    let temp_path = std::env::temp_dir().join(&final_name);
     let mut file = File::create(&temp_path).map_err(|e| e.to_string())?;
 
     let mut downloaded: u64 = 0;
     let mut stream = resp.bytes_stream();
-    let mut last_percent: u8 = 0;
+    let mut last_percent: u8 = 1;
 
     while let Some(chunk) = stream.next().await {
         let bytes = chunk.map_err(|e| e.to_string())?;
         file.write_all(&bytes).map_err(|e| e.to_string())?;
         downloaded += bytes.len() as u64;
         if total > 0 {
-            let pct = ((downloaded as f64 / total as f64) * 100.0).min(100.0) as u8;
+            let pct = ((downloaded as f64 / total as f64) * 98.0).clamp(1.0, 98.0) as u8;
             if pct != last_percent {
                 last_percent = pct;
                 let _ = app.emit("update-download-progress", pct);
             }
         }
     }
-    let _ = app.emit("update-download-progress", 100u8);
+    file.flush().map_err(|e| e.to_string())?;
     drop(file);
+    let _ = app.emit("update-download-progress", 100u8);
 
     #[cfg(target_os = "windows")]
     {
-        let mut cmd = std::process::Command::new(&temp_path);
-        // NSIS silent update + auto-relaunch on Windows
-        if asset_name.to_lowercase().ends_with(".exe") {
-            cmd.arg("/S");
-        }
-        cmd.spawn().map_err(|e| e.to_string())?;
-        app.exit(0);
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let current_pid = std::process::id();
+        let current_exe = std::env::current_exe()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let installer_str = temp_path.to_string_lossy().to_string();
+        let is_msi = final_name.to_lowercase().ends_with(".msi");
+
+        // Silent install + automatic relaunch script:
+        // 1. Waits for current PrimeStation process to exit cleanly
+        // 2. Runs NSIS (/S) or MSI (/qn) installer and waits for completion
+        // 3. Automatically relaunches the freshly updated PrimeStation.exe!
+        let esc = |s: &str| s.replace('\'', "''");
+        let install_step = if is_msi {
+            format!(
+                "Start-Process -FilePath 'msiexec.exe' -ArgumentList '/i','{}','/qn','/norestart' -Wait",
+                esc(&installer_str)
+            )
+        } else {
+            format!(
+                "Start-Process -FilePath '{}' -ArgumentList '/S' -Wait",
+                esc(&installer_str)
+            )
+        };
+
+        let script = format!(
+            r#"
+$ErrorActionPreference = 'SilentlyContinue'
+Wait-Process -Id {pid} -Timeout 12
+Start-Sleep -Milliseconds 700
+{install_step}
+Start-Sleep -Milliseconds 600
+$candidates = @(
+  '{cur_exe}',
+  (Join-Path $env:LOCALAPPDATA 'PrimeStation\PrimeStation.exe'),
+  (Join-Path $env:LOCALAPPDATA 'Programs\PrimeStation\PrimeStation.exe'),
+  (Join-Path $env:ProgramFiles 'PrimeStation\PrimeStation.exe')
+)
+foreach ($exe in $candidates) {{
+  if ($exe -and (Test-Path $exe)) {{
+    Start-Process -FilePath $exe
+    break
+  }}
+}}
+Remove-Item -LiteralPath '{inst}' -Force
+"#,
+            pid = current_pid,
+            install_step = install_step,
+            cur_exe = esc(&current_exe),
+            inst = esc(&installer_str),
+        );
+
+        let ps_path = std::env::temp_dir().join("primestation_apply_update.ps1");
+        let _ = std::fs::write(&ps_path, script);
+
+        std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-File",
+                &ps_path.to_string_lossy(),
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed to launch updater script: {}", e))?;
+
+        // Give the UI a moment to show 100%, then exit cleanly so NSIS can replace PrimeStation.exe!
+        let app_exit = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(450));
+            app_exit.exit(0);
+        });
     }
 
     Ok(temp_path.to_string_lossy().to_string())

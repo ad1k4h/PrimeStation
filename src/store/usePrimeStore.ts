@@ -100,6 +100,8 @@ const DEFAULT_SETTINGS: AppSettings = {
     clock24h: true,
     enableCardSheen: false,
     enableFocusPulse: false,
+    allowNsfwWallpapers: false,
+    wallhavenApiKey: "",
   },
   performance: {
     gameModeEnabled: true,
@@ -173,6 +175,7 @@ interface PrimeStore {
   pendingTorrentImport: PendingTorrentImport | null;
   updateInfo: UpdateInfo | null;
   updateProgress: number | null;
+  updateModalOpen: boolean;
 
   activeScreen: ActiveScreen;
   settingsInitialCategory: string | null;
@@ -234,6 +237,7 @@ interface PrimeStore {
   setController: (status: ControllerStatus) => void;
   setRunningGame: (info: RunningGameInfo | null) => void;
   setUpdateProgress: (pct: number | null) => void;
+  setUpdateModalOpen: (open: boolean) => void;
 
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   scanLibrary: () => Promise<void>;
@@ -295,6 +299,7 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   pendingTorrentImport: null,
   updateInfo: null,
   updateProgress: null,
+  updateModalOpen: false,
 
   activeScreen: "home",
   settingsInitialCategory: null,
@@ -670,6 +675,7 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     });
   },
   setUpdateProgress: (updateProgress) => set({ updateProgress }),
+  setUpdateModalOpen: (updateModalOpen) => set({ updateModalOpen }),
 
   updateSettings: async (patch) => {
     const prevLang = get().settings.language;
@@ -1162,9 +1168,11 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
       set({ updateInfo: info });
       const t = getTranslations(get().settings.language);
       if (info.updateAvailable) {
+        // Automatically open the Update Popup Modal so the user can install with 1 click!
+        set({ updateModalOpen: true });
         get().pushToast({
           title: t.toasts.updateReady,
-          subtitle: `v${info.latestVersion} — ${info.releaseName}`,
+          subtitle: `v${info.latestVersion}${info.latestBuild ? ` (${info.latestBuild})` : ""}`,
           kind: "info",
         });
       } else if (!silent) {

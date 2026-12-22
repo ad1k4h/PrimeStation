@@ -419,6 +419,15 @@ export const en = {
     dynamicWallpapersLoading: "Fetching 4K wallpapers...",
     dynamicWallpapersApplying: "Downloading & applying 4K wallpaper...",
     dynamicWallpapersApplied: "4K Wallpaper Applied!",
+    nsfwWallpapersTitle: "Allow 18+ / NSFW Wallpapers (Opt-In)",
+    nsfwWallpapersDesc:
+      "Off by default (strictly SFW). Enable to unlock 18+ mature wallpaper categories on Wallhaven. Add a free Wallhaven API key below for full NSFW (purity=111) access.",
+    wallhavenApiKey: "Wallhaven API Key (Optional for Full 18+)",
+    wallhavenApiKeyDesc:
+      "Optional free key from wallhaven.cc/settings/account — unlocks full NSFW (001) results; without a key, Sketchy (110) works automatically.",
+    githubTokenGuideTitle: "Required GitHub Fine-Grained Token Permissions (Private Repo)",
+    githubTokenGuideDesc:
+      "GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Only select repositories: ad1k4h/PrimeStation → Repository permissions: Contents = Read-only (+ Metadata Read-only).",
     testNotificationBtn: "Preview Slide-In Notification",
     gameLockedBanner: "Game Running — PrimeStation Locked",
     gameLockedHint:
@@ -557,6 +566,16 @@ export const en = {
     ecoModeAlways: "Always-On Eco Mode (Dashboard & Menus)",
     ecoModeAlwaysDesc:
       "Keeps heavy canvas animations and GPU glass blur disabled everywhere in PrimeStation — ideal for laptops, handhelds, or older GPUs.",
+  },
+
+  updaterModal: {
+    badge: "New Update Available",
+    title: "PrimeStation Update Ready",
+    newVersion: "Available Build",
+    installNow: "Install & Restart",
+    later: "Later",
+    installingRestart: "Installing update & restarting PrimeStation...",
+    doNotClose: "PrimeStation will close briefly, update automatically, and relaunch into the new version.",
   },
 
   fileBrowser: {
