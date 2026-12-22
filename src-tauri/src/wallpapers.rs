@@ -1,9 +1,28 @@
 use crate::models::OnlineWallpaper;
+use once_cell::sync::Lazy;
 use reqwest::Client;
 use serde_json::Value;
 use std::fs;
-use std::path::Path;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+use tokio::sync::Mutex as AsyncMutex;
+
+struct RateGuard {
+    last_request: Option<Instant>,
+    backoff_until: Option<Instant>,
+}
+
+/// Global self-throttling rate guard: guarantees minimum 3s spacing between Wallhaven API requests
+/// and automatic 90s cool-down on HTTP 429 so PrimeStation NEVER spams or triggers rate bans!
+static WALLHAVEN_RATE: Lazy<AsyncMutex<RateGuard>> = Lazy::new(|| {
+    AsyncMutex::new(RateGuard {
+        last_request: None,
+        backoff_until: None,
+    })
+});
+
+/// Single serialized thumbnail worker gate so thumbnails download gently 1-by-1 in the background (450ms apart)
+static THUMB_WORKER: Lazy<AsyncMutex<()>> = Lazy::new(|| AsyncMutex::new(()));
 
 fn build_client() -> Client {
     Client::builder()
@@ -14,7 +33,6 @@ fn build_client() -> Client {
 }
 
 fn category_query(category: &str) -> (&'static str, &'static str, bool) {
-    // Returns (search query, Wallhaven categories bitmask General/Anime/People, is_mature_category)
     match category {
         "esports" => ("gaming setup neon esports rgb", "100", false),
         "cyberpunk" => ("cyberpunk neon city 4k", "110", false),
@@ -27,7 +45,6 @@ fn category_query(category: &str) -> (&'static str, &'static str, bool) {
         "nature" => ("landscape mountains aurora 4k", "100", false),
         "fantasy" => ("dark fantasy sci-fi landscape art", "110", false),
         "abstract" => ("abstract dark minimal gradient", "100", false),
-        // Opt-in 18+ / Mature Categories (ONLY unlocked when allow_nsfw_wallpapers == true!)
         "mature_anime" => ("anime girl aesthetic art", "010", true),
         "mature_glamour" => ("portrait glamour aesthetic night", "001", true),
         "mature_fantasy" => ("fantasy woman dark art", "110", true),
@@ -35,15 +52,100 @@ fn category_query(category: &str) -> (&'static str, &'static str, bool) {
     }
 }
 
-/// Fetches live 4K / Full-HD dynamic wallpapers from Wallhaven.cc.
-/// Strictly SFW (purity=100) by default; only enables Sketchy/NSFW when `allow_nsfw` is explicitly true.
+fn cache_json_path(artwork_dir: &Path, category: &str, purity: &str, page: u32) -> PathBuf {
+    let dir = artwork_dir.join("wallpapers").join("catalog");
+    let _ = fs::create_dir_all(&dir);
+    let safe_cat: String = category
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    dir.join(format!("{}_{}_p{}.json", safe_cat, purity, page))
+}
+
+fn thumb_cache_path(artwork_dir: &Path, id: &str) -> PathBuf {
+    let dir = artwork_dir.join("wallpapers").join("thumbs");
+    let _ = fs::create_dir_all(&dir);
+    let safe_id: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(48)
+        .collect();
+    dir.join(format!("th_{}.jpg", safe_id))
+}
+
+fn read_cached_catalog(path: &Path, max_age_secs: u64) -> Option<Vec<OnlineWallpaper>> {
+    let meta = fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?;
+    let age = SystemTime::now().duration_since(modified).ok()?.as_secs();
+    if age > max_age_secs {
+        return None;
+    }
+    let raw = fs::read_to_string(path).ok()?;
+    let list: Vec<OnlineWallpaper> = serde_json::from_str(&raw).ok()?;
+    if list.is_empty() {
+        return None;
+    }
+    Some(list)
+}
+
+fn attach_local_thumbs(artwork_dir: &Path, mut list: Vec<OnlineWallpaper>) -> Vec<OnlineWallpaper> {
+    for wp in &mut list {
+        let local = thumb_cache_path(artwork_dir, &wp.id);
+        if local.exists() && fs::metadata(&local).map(|m| m.len() > 2_000).unwrap_or(false) {
+            wp.thumb_url = local.to_string_lossy().to_string();
+        }
+    }
+    list
+}
+
+/// Gently caches up to 6 wallpaper thumbnails 1-by-1 in the background (500ms spacing)
+/// so Wallhaven CDN never sees burst traffic or throws HTTP 429!
+fn spawn_gentle_thumb_prefetch(artwork_dir: PathBuf, items: Vec<(String, String)>) {
+    tauri::async_runtime::spawn(async move {
+        let _lock = THUMB_WORKER.lock().await;
+        let client = build_client();
+        for (id, url) in items.into_iter().take(6) {
+            if !url.starts_with("http") {
+                continue;
+            }
+            let target = thumb_cache_path(&artwork_dir, &id);
+            if target.exists() && fs::metadata(&target).map(|m| m.len() > 2_000).unwrap_or(false) {
+                continue;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            match client.get(&url).send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    if let Ok(bytes) = resp.bytes().await {
+                        if bytes.len() > 2_000 {
+                            let tmp = target.with_extension("tmp");
+                            if fs::write(&tmp, &bytes).is_ok() {
+                                if fs::rename(&tmp, &target).is_err() {
+                                    let _ = fs::write(&target, &bytes);
+                                    let _ = fs::remove_file(&tmp);
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(resp) if resp.status().as_u16() == 429 => {
+                    // Stop prefetching immediately on 429
+                    break;
+                }
+                _ => {}
+            }
+        }
+    });
+}
+
+/// Fetches live 4K / Full-HD dynamic wallpapers from Wallhaven.cc with strict self-throttling,
+/// 12-hour persistent disk caching, 90s 429 back-off, and gentle background thumbnail caching.
 pub async fn fetch_dynamic_wallpapers(
+    artwork_dir: &Path,
     category: &str,
     page: u32,
     allow_nsfw: bool,
     wallhaven_api_key: &str,
 ) -> Result<Vec<OnlineWallpaper>, String> {
-    let client = build_client();
     let (query, cats, is_mature_cat) = category_query(category);
     let page_num = page.max(1);
     let api_key = wallhaven_api_key.trim();
@@ -52,7 +154,6 @@ pub async fn fetch_dynamic_wallpapers(
         return Err("Enable 18+ / NSFW wallpapers in Appearance Settings first.".into());
     }
 
-    // Purity bits: 100 = SFW, 010 = Sketchy, 001 = NSFW (Wallhaven requires a free API key for 001 NSFW!)
     let purity = if !allow_nsfw {
         "100"
     } else if is_mature_cat {
@@ -67,6 +168,46 @@ pub async fn fetch_dynamic_wallpapers(
         "110"
     };
 
+    let cache_file = cache_json_path(artwork_dir, category, purity, page_num);
+
+    // 1. Instant hit from 12-hour local disk cache (0 network requests!)
+    if let Some(cached) = read_cached_catalog(&cache_file, 12 * 3600) {
+        let thumb_pairs: Vec<(String, String)> = cached
+            .iter()
+            .map(|w| (w.id.clone(), w.thumb_url.clone()))
+            .collect();
+        spawn_gentle_thumb_prefetch(artwork_dir.to_path_buf(), thumb_pairs);
+        return Ok(attach_local_thumbs(artwork_dir, cached));
+    }
+
+    // 2. Enforce strict global self-throttling (3.0s minimum spacing + 90s 429 backoff!)
+    {
+        let mut guard = WALLHAVEN_RATE.lock().await;
+        let now = Instant::now();
+        if let Some(until) = guard.backoff_until {
+            if now < until {
+                // If we have ANY older cached page on disk, serve it gracefully instead of erroring!
+                if let Some(stale) = read_cached_catalog(&cache_file, 30 * 86400) {
+                    return Ok(attach_local_thumbs(artwork_dir, stale));
+                }
+                let secs = until.saturating_duration_since(now).as_secs().max(1);
+                return Err(format!(
+                    "Wallhaven cooldown active ({}s remaining) — gentle rate-limiting prevents 429 errors.",
+                    secs
+                ));
+            }
+            guard.backoff_until = None;
+        }
+        if let Some(prev) = guard.last_request {
+            let min_gap = Duration::from_millis(3000);
+            if now.duration_since(prev) < min_gap {
+                let wait = min_gap - now.duration_since(prev);
+                tokio::time::sleep(wait).await;
+            }
+        }
+        guard.last_request = Some(Instant::now());
+    }
+
     let mut url = format!(
         "https://wallhaven.cc/api/v1/search?q={}&categories={}&purity={}&atleast=1920x1080&ratios=16x9,16x10,21x9&sorting=toplist&topRange=1y&page={}",
         urlencoding_minimal(query),
@@ -79,11 +220,22 @@ pub async fn fetch_dynamic_wallpapers(
         url.push_str(&urlencoding_minimal(api_key));
     }
 
+    let client = build_client();
     let resp = client
         .get(&url)
         .send()
         .await
         .map_err(|e| format!("Wallpaper service unreachable: {}", e))?;
+
+    if resp.status().as_u16() == 429 {
+        if let Ok(mut guard) = WALLHAVEN_RATE.try_lock() {
+            guard.backoff_until = Some(Instant::now() + Duration::from_secs(90));
+        }
+        if let Some(stale) = read_cached_catalog(&cache_file, 30 * 86400) {
+            return Ok(attach_local_thumbs(artwork_dir, stale));
+        }
+        return Err("Wallhaven rate limit (HTTP 429) — cooling down automatically for 90s.".into());
+    }
 
     if !resp.status().is_success() {
         return Err(format!("Wallpaper API HTTP {}", resp.status()));
@@ -101,7 +253,7 @@ pub async fn fetch_dynamic_wallpapers(
         .unwrap_or_default();
 
     let mut out = Vec::new();
-    for item in items {
+    for item in items.into_iter().take(6) {
         let Some(id) = item.get("id").and_then(|v| v.as_str()) else {
             continue;
         };
@@ -134,11 +286,20 @@ pub async fn fetch_dynamic_wallpapers(
         });
     }
 
-    Ok(out)
+    if !out.is_empty() {
+        if let Ok(serialized) = serde_json::to_string_pretty(&out) {
+            let _ = fs::write(&cache_file, serialized);
+        }
+        let thumb_pairs: Vec<(String, String)> = out
+            .iter()
+            .map(|w| (w.id.clone(), w.thumb_url.clone()))
+            .collect();
+        spawn_gentle_thumb_prefetch(artwork_dir.to_path_buf(), thumb_pairs);
+    }
+
+    Ok(attach_local_thumbs(artwork_dir, out))
 }
 
-/// Downloads a chosen online 4K wallpaper into PrimeStation's local cache directory so it renders
-/// instantaneously at native speed and continues working completely offline.
 pub async fn download_and_cache_wallpaper(
     artwork_dir: &Path,
     wallpaper_id: &str,

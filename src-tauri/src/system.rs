@@ -449,6 +449,8 @@ pub fn get_system_info() -> SystemInfo {
         used_memory_gb: (used_memory_gb * 10.0).round() / 10.0,
         drives,
         app_version: env!("CARGO_PKG_VERSION").to_string(),
+        build_number: env!("PRIMESTATION_BUILD_NUMBER").parse().unwrap_or(0),
+        build_sha: env!("PRIMESTATION_BUILD_SHA").to_string(),
         platform: std::env::consts::OS.to_string(),
     }
 }

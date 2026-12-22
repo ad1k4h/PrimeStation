@@ -385,12 +385,16 @@ export interface SystemInfo {
   usedMemoryGb: number;
   drives: DriveInfo[];
   appVersion: string;
+  buildNumber?: number;
+  buildSha?: string;
   platform: string;
 }
 
 export interface UpdateInfo {
   currentVersion: string;
   latestVersion: string;
+  currentBuildNumber?: number;
+  latestBuildNumber?: number;
   currentBuild?: string;
   latestBuild?: string;
   updateAvailable: boolean;

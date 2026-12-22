@@ -48,7 +48,7 @@ import {
   resetSpatialMemory,
   setSpatialFocus,
 } from "../input/spatialNav";
-import { api, isTauriRuntime } from "../lib/tauri";
+import { api, isTauriRuntime, resolveAssetUrl } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import type { OnlineWallpaper, WifiNetwork } from "../types";
 import { WALLPAPER_PRESETS } from "./AmbientBackdrop";
@@ -180,23 +180,41 @@ export const SettingsScreen: React.FC = () => {
   const [wpPage, setWpPage] = useState(1);
   const [onlineWallpapers, setOnlineWallpapers] = useState<OnlineWallpaper[]>([]);
   const [wpLoading, setWpLoading] = useState(false);
+  const [wpError, setWpError] = useState<string | null>(null);
+  const [wpCooldown, setWpCooldown] = useState(false);
   const [wpApplyingId, setWpApplyingId] = useState<string | null>(null);
+  const wpAutoLoadedRef = useRef(false);
+  const wpCacheRef = useRef<Map<string, OnlineWallpaper[]>>(new Map());
   const detailRef = useRef<HTMLDivElement | null>(null);
 
   const loadOnlineWallpapers = useCallback(
-    async (category: string, page: number) => {
+    async (category: string, page: number, allowNsfwOverride?: boolean) => {
       if (!isTauriRuntime()) return;
+      const nsfwFlag = allowNsfwOverride ?? Boolean(settings.appearance.allowNsfwWallpapers);
+      const cacheKey = `${category}:${nsfwFlag ? "1" : "0"}:p${page}`;
+      const memCached = wpCacheRef.current.get(cacheKey);
+      if (memCached && memCached.length > 0) {
+        setOnlineWallpapers(memCached);
+        setWpError(null);
+        return;
+      }
+
       setWpLoading(true);
+      setWpError(null);
+      setWpCooldown(true);
+      window.setTimeout(() => setWpCooldown(false), 2800);
       try {
         const list = await api.fetchDynamicWallpapers(category, page);
+        wpCacheRef.current.set(cacheKey, list);
         setOnlineWallpapers(list);
       } catch (e) {
-        pushToast({ title: "Wallpapers", subtitle: String(e), kind: "warning" });
+        // Show calm inline cooldown notice — NEVER retry in a loop or spam error toasts!
+        setWpError(String(e));
       } finally {
         setWpLoading(false);
       }
     },
-    [pushToast],
+    [settings.appearance.allowNsfwWallpapers],
   );
 
   useEffect(() => {
@@ -209,7 +227,7 @@ export const SettingsScreen: React.FC = () => {
 
   const activeCat = CATEGORIES[catIdx].key;
 
-  // Refresh live OS subsystems when entering their category
+  // Refresh live OS subsystems when entering their category (Appearance loads ONCE gently, NEVER in an infinite retry loop!)
   useEffect(() => {
     if (activeCat === "network") {
       void pollNetwork();
@@ -218,10 +236,11 @@ export const SettingsScreen: React.FC = () => {
       void pollBluetooth().finally(() => setBtLoading(false));
     } else if (activeCat === "audio") {
       void pollSystemAudio();
-    } else if (activeCat === "appearance" && onlineWallpapers.length === 0 && !wpLoading) {
+    } else if (activeCat === "appearance" && !wpAutoLoadedRef.current) {
+      wpAutoLoadedRef.current = true;
       void loadOnlineWallpapers(wpCategory, 1);
     }
-  }, [activeCat, pollNetwork, pollBluetooth, pollSystemAudio, onlineWallpapers.length, wpLoading, loadOnlineWallpapers, wpCategory]);
+  }, [activeCat, pollNetwork, pollBluetooth, pollSystemAudio, loadOnlineWallpapers, wpCategory]);
 
   // Reset detail scroll/focus memory ONLY when switching categories
   useEffect(() => {
@@ -707,13 +726,14 @@ export const SettingsScreen: React.FC = () => {
                     </p>
                   </div>
                   <button
+                    disabled={wpLoading || wpCooldown}
                     onClick={() => {
                       ps5Audio.playSelect();
                       const nextPage = wpPage + 1;
                       setWpPage(nextPage);
                       void loadOnlineWallpapers(wpCategory, nextPage);
                     }}
-                    className="px-4 py-2 rounded-full bg-white/12 hover:bg-white/22 text-white text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer transition"
+                    className="px-4 py-2 rounded-full bg-white/12 hover:bg-white/22 disabled:opacity-45 text-white text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer transition"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${wpLoading ? "animate-spin" : ""}`} />
                     <span>{t.settings.dynamicWallpapersLoad}</span>
@@ -781,7 +801,7 @@ export const SettingsScreen: React.FC = () => {
                       const nextCat = !next && wpCategory.startsWith("mature_") ? "gaming" : wpCategory;
                       setWpCategory(nextCat);
                       setWpPage(1);
-                      void loadOnlineWallpapers(nextCat, 1);
+                      void loadOnlineWallpapers(nextCat, 1, next);
                     }}
                   />
 
@@ -820,15 +840,21 @@ export const SettingsScreen: React.FC = () => {
                   )}
                 </div>
 
-                {/* 4K Thumbnail Grid */}
+                {/* 4K Thumbnail Grid (uses local cached thumbs when available; max 6 per page to prevent CDN 429!) */}
+                {wpError && (
+                  <p className="text-xs text-amber-200/90 bg-amber-500/12 border border-amber-400/25 rounded-xl px-4 py-2.5">
+                    {wpError}
+                  </p>
+                )}
                 {wpLoading ? (
                   <p className="text-xs text-white/55 py-4 text-center">
                     {t.settings.dynamicWallpapersLoading}
                   </p>
                 ) : onlineWallpapers.length > 0 ? (
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                    {onlineWallpapers.slice(0, 9).map((wp) => {
+                    {onlineWallpapers.slice(0, 6).map((wp) => {
                       const applying = wpApplyingId === wp.id;
+                      const thumbSrc = resolveAssetUrl(wp.thumbUrl) || wp.thumbUrl;
                       return (
                         <button
                           key={wp.id}
@@ -860,7 +886,7 @@ export const SettingsScreen: React.FC = () => {
                           className="group relative aspect-video rounded-2xl overflow-hidden border border-white/15 hover:border-white transition cursor-pointer bg-black/40"
                         >
                           <img
-                            src={wp.thumbUrl}
+                            src={thumbSrc}
                             alt={wp.resolution}
                             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                             loading="lazy"
@@ -2913,6 +2939,7 @@ export const SettingsScreen: React.FC = () => {
                       <h3 className="text-xl font-semibold text-white">PrimeStation</h3>
                       <span className="px-2.5 py-0.5 rounded-full bg-sky-500/25 border border-sky-400/40 text-xs font-semibold text-sky-200">
                         v{systemInfo?.appVersion || "1.0.0"}
+                        {systemInfo?.buildNumber ? ` • Build #${systemInfo.buildNumber}` : ""}
                       </span>
                     </div>
                     <p className="text-xs text-white/80 mt-1 font-medium">
@@ -2946,6 +2973,7 @@ export const SettingsScreen: React.FC = () => {
                       {t.settings.currentVersion}:{" "}
                       <span className="text-sky-300 font-semibold">
                         v{systemInfo?.appVersion || "1.0.0"}
+                        {systemInfo?.buildNumber ? ` (Build #${systemInfo.buildNumber})` : ""}
                       </span>{" "}
                       • github.com/ad1k4h/PrimeStation
                     </p>

@@ -2,7 +2,13 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn main() {
-    // Embed exact commit SHA & compile timestamp so rolling v1.0.0 releases auto-detect updates cleanly!
+    // Embed exact CI Build Number (GITHUB_RUN_NUMBER), commit SHA & compile timestamp
+    // so PrimeStation detects newer builds deterministically even while version stays v1.0.0!
+    let build_num: u64 = std::env::var("GITHUB_RUN_NUMBER")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+
     let sha = std::env::var("GITHUB_SHA")
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -22,8 +28,10 @@ fn main() {
         .map(|d| d.as_secs())
         .unwrap_or(0);
 
+    println!("cargo:rustc-env=PRIMESTATION_BUILD_NUMBER={}", build_num);
     println!("cargo:rustc-env=PRIMESTATION_BUILD_SHA={}", short_sha);
     println!("cargo:rustc-env=PRIMESTATION_BUILD_EPOCH={}", epoch);
+    println!("cargo:rerun-if-env-changed=GITHUB_RUN_NUMBER");
     println!("cargo:rerun-if-env-changed=GITHUB_SHA");
 
     tauri_build::build()

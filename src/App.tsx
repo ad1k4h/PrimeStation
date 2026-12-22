@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect } from "react";
 import { AnimatePresence, MotionConfig } from "framer-motion";
 import { AddGameModal } from "./components/AddGameModal";
 import { AmbientBackdrop } from "./components/AmbientBackdrop";
@@ -41,14 +41,6 @@ export function App() {
   const setControlCenterOpen = usePrimeStore((s) => s.setControlCenterOpen);
   const settings = usePrimeStore((s) => s.settings);
   const t = getTranslations(settings.language);
-
-  const [bgHero, setBgHero] = useState<string | null>(null);
-  const [bgAccent, setBgAccent] = useState<string>("#0070d1");
-
-  const handleBackgroundChange = useCallback((heroUrl: string | null, accent: string) => {
-    setBgHero(heroUrl);
-    setBgAccent(accent);
-  }, []);
 
   const handleBootFinish = useCallback(() => {
     setBootComplete(true);
@@ -340,10 +332,9 @@ export function App() {
   return (
     <MotionConfig reducedMotion={disableAnimations ? "always" : "user"}>
       <div className="relative w-screen h-screen overflow-hidden bg-[#05070e] text-white">
-        {/* Living Hero Art + Bokeh Ambient Canvas (completely halted during Game Performance Mode / Eco Mode!) */}
+        {/* Living Hero Art + Bokeh Ambient Canvas (subscribes directly to Zustand so tile nav NEVER re-renders App!) */}
         <AmbientBackdrop
-          heroUrl={activeScreen === "home" ? bgHero : null}
-          accentColor={bgAccent}
+          showHero={activeScreen === "home"}
           dimmed={activeScreen !== "home" || controlCenterOpen}
           paused={disableAnimations || Boolean(runningGame) || activeScreen === "browser"}
           ultraLight={disableAnimations}
@@ -357,9 +348,7 @@ export function App() {
       {/* Active Console Screen */}
       {initialized && (
         <AnimatePresence mode="wait">
-          {activeScreen === "home" && (
-            <HomeScreen key="screen-home" onBackgroundChange={handleBackgroundChange} />
-          )}
+          {activeScreen === "home" && <HomeScreen key="screen-home" />}
           {activeScreen === "library" && <GameLibraryScreen key="screen-library" />}
           {activeScreen === "browser" && <BrowserScreen key="screen-browser" />}
           {activeScreen === "torrents" && <TransmissionScreen key="screen-torrents" />}

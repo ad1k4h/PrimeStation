@@ -840,7 +840,8 @@ async fn fetch_dynamic_wallpapers_cmd(
             )
         })
         .unwrap_or((false, String::new()));
-    wallpapers::fetch_dynamic_wallpapers(&category, page, allow_nsfw, &api_key).await
+    let artwork_dir = state.storage.artwork_dir.clone();
+    wallpapers::fetch_dynamic_wallpapers(&artwork_dir, &category, page, allow_nsfw, &api_key).await
 }
 
 #[tauri::command]

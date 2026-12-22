@@ -179,6 +179,8 @@ interface PrimeStore {
 
   activeScreen: ActiveScreen;
   settingsInitialCategory: string | null;
+  backdropHero: string | null;
+  backdropAccent: string;
   homeTab: HomeTab;
   selectedRibbonIndex: number;
   selectedMediaIndex: number;
@@ -204,6 +206,7 @@ interface PrimeStore {
   setActiveScreen: (screen: ActiveScreen) => void;
   openSettingsCategory: (category: string) => void;
   clearSettingsInitialCategory: () => void;
+  setBackdrop: (heroUrl: string | null, accent: string) => void;
   setHomeTab: (tab: HomeTab) => void;
   setSelectedRibbonIndex: (idx: number) => void;
   setSelectedMediaIndex: (idx: number) => void;
@@ -303,6 +306,8 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
 
   activeScreen: "home",
   settingsInitialCategory: null,
+  backdropHero: null,
+  backdropAccent: "#0070d1",
   homeTab: "games",
   selectedRibbonIndex: 0, // Tile 0 = PS5 Dashboard!
   selectedMediaIndex: 0,
@@ -464,6 +469,12 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   },
 
   clearSettingsInitialCategory: () => set({ settingsInitialCategory: null }),
+
+  setBackdrop: (backdropHero, backdropAccent) => {
+    const prev = get();
+    if (prev.backdropHero === backdropHero && prev.backdropAccent === backdropAccent) return;
+    set({ backdropHero, backdropAccent });
+  },
 
   setHomeTab: (tab) => {
     if (get().homeTab !== tab) {

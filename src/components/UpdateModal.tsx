@@ -123,7 +123,11 @@ export const UpdateModal: React.FC = () => {
                 </p>
                 <p className="text-sm font-mono text-white/80">
                   v{updateInfo.currentVersion}
-                  {updateInfo.currentBuild ? ` (${updateInfo.currentBuild})` : ""}
+                  {updateInfo.currentBuildNumber
+                    ? ` • Build #${updateInfo.currentBuildNumber}`
+                    : updateInfo.currentBuild
+                      ? ` (${updateInfo.currentBuild})`
+                      : ""}
                 </p>
               </div>
               <span className="text-sky-400 font-bold text-lg">→</span>
@@ -133,7 +137,11 @@ export const UpdateModal: React.FC = () => {
                 </p>
                 <p className="text-sm font-mono font-semibold text-emerald-300">
                   v{updateInfo.latestVersion}
-                  {updateInfo.latestBuild ? ` (${updateInfo.latestBuild})` : ""}
+                  {updateInfo.latestBuildNumber
+                    ? ` • Build #${updateInfo.latestBuildNumber}`
+                    : updateInfo.latestBuild
+                      ? ` (${updateInfo.latestBuild})`
+                      : ""}
                 </p>
               </div>
             </div>

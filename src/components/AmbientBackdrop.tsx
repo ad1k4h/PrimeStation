@@ -5,8 +5,7 @@ import { resolveAssetUrl } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 
 interface AmbientBackdropProps {
-  heroUrl: string | null;
-  accentColor: string;
+  showHero?: boolean;
   dimmed?: boolean;
   paused?: boolean;
   ultraLight?: boolean;
@@ -303,13 +302,16 @@ export const WALLPAPER_PRESETS: WallpaperPresetDef[] = [
 ];
 
 export const AmbientBackdrop: React.FC<AmbientBackdropProps> = ({
-  heroUrl,
-  accentColor,
+  showHero = true,
   dimmed = false,
   paused = false,
   ultraLight = false,
 }) => {
   const appearance = usePrimeStore((s) => s.settings.appearance);
+  const backdropHero = usePrimeStore((s) => s.backdropHero);
+  const backdropAccent = usePrimeStore((s) => s.backdropAccent);
+  const heroUrl = showHero ? backdropHero : null;
+  const accentColor = backdropAccent || "#0070d1";
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const preset =

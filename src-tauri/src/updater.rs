@@ -11,8 +11,34 @@ use tauri::{AppHandle, Emitter};
 
 const REPO_OWNER: &str = "ad1k4h";
 const REPO_NAME: &str = "PrimeStation";
+const BUILD_NUMBER_STR: &str = env!("PRIMESTATION_BUILD_NUMBER");
 const BUILD_SHA: &str = env!("PRIMESTATION_BUILD_SHA");
 const BUILD_EPOCH_STR: &str = env!("PRIMESTATION_BUILD_EPOCH");
+
+fn extract_build_number(release: &Value) -> u64 {
+    if let Some(body) = release.get("body").and_then(|v| v.as_str()) {
+        if let Some(pos) = body.find("[build-num:") {
+            let rest = &body[pos + 11..];
+            if let Some(end) = rest.find(']') {
+                if let Ok(n) = rest[..end].trim().parse::<u64>() {
+                    return n;
+                }
+            }
+        }
+    }
+    if let Some(name) = release.get("name").and_then(|v| v.as_str()) {
+        if let Some(pos) = name.find("Build #") {
+            let digits: String = name[pos + 7..]
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if let Ok(n) = digits.parse::<u64>() {
+                return n;
+            }
+        }
+    }
+    0
+}
 
 fn extract_build_sha(release: &Value) -> String {
     if let Some(body) = release.get("body").and_then(|v| v.as_str()) {
@@ -36,6 +62,7 @@ fn extract_build_sha(release: &Value) -> String {
 
 pub async fn check_github_update(github_token: &str) -> Result<UpdateInfo, String> {
     let current_ver_str = env!("CARGO_PKG_VERSION").to_string();
+    let current_build_number: u64 = BUILD_NUMBER_STR.parse().unwrap_or(0);
     let current_build = BUILD_SHA.to_string();
     let build_epoch: i64 = BUILD_EPOCH_STR.parse().unwrap_or(0);
     let token = github_token.trim();
@@ -88,6 +115,8 @@ pub async fn check_github_update(github_token: &str) -> Result<UpdateInfo, Strin
             return Ok(UpdateInfo {
                 current_version: current_ver_str.clone(),
                 latest_version: current_ver_str,
+                current_build_number,
+                latest_build_number: current_build_number,
                 current_build,
                 latest_build: String::new(),
                 update_available: false,
@@ -107,6 +136,8 @@ pub async fn check_github_update(github_token: &str) -> Result<UpdateInfo, Strin
             return Ok(UpdateInfo {
                 current_version: current_ver_str.clone(),
                 latest_version: current_ver_str,
+                current_build_number,
+                latest_build_number: current_build_number,
                 current_build,
                 latest_build: String::new(),
                 update_available: false,
@@ -136,6 +167,7 @@ pub async fn check_github_update(github_token: &str) -> Result<UpdateInfo, Strin
         .trim_start_matches('v')
         .to_string();
 
+    let latest_build_number = extract_build_number(&release_json);
     let latest_build = extract_build_sha(&release_json);
     let published_at = release_json
         .get("published_at")
@@ -209,20 +241,32 @@ pub async fn check_github_update(github_token: &str) -> Result<UpdateInfo, Strin
     let current_semver = Version::parse(&current_ver_str).unwrap_or_else(|_| Version::new(1, 0, 0));
     let latest_semver = Version::parse(&tag_name).unwrap_or_else(|_| current_semver.clone());
 
-    // Detect BOTH semantic version bumps (e.g. 1.0.1 > 1.0.0) AND newer rolling builds on the same tag (v1.0.0)!
-    let newer_rolling_build = latest_semver == current_semver
+    // Detect updates deterministically via:
+    // 1. Semver version bump (e.g. 1.0.1 > 1.0.0)
+    // 2. Monotonic numeric CI Build Number (e.g. Build #21 > Build #20 on rolling v1.0.0)
+    // 3. Fallback commit SHA + newer timestamp if no numeric build tag present
+    let newer_build_number = latest_semver == current_semver
         && download_url.is_some()
+        && latest_build_number > 0
+        && latest_build_number > current_build_number;
+
+    let newer_rolling_sha = latest_semver == current_semver
+        && download_url.is_some()
+        && latest_build_number == 0
         && !latest_build.is_empty()
         && current_build != "dev"
         && latest_build != current_build
         && (release_epoch == 0 || release_epoch > build_epoch + 60);
 
-    let update_available =
-        (latest_semver > current_semver && download_url.is_some()) || newer_rolling_build;
+    let update_available = (latest_semver > current_semver && download_url.is_some())
+        || newer_build_number
+        || newer_rolling_sha;
 
     Ok(UpdateInfo {
         current_version: current_ver_str,
         latest_version: tag_name,
+        current_build_number,
+        latest_build_number,
         current_build,
         latest_build,
         update_available,

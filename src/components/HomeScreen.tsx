@@ -59,10 +59,9 @@ const BOOKMARK_ACCENTS = [
   "#6366f1",
 ];
 
-export const HomeScreen: React.FC<{
-  onBackgroundChange: (heroUrl: string | null, accent: string) => void;
-}> = ({ onBackgroundChange }) => {
+export const HomeScreen: React.FC = () => {
   const settings = usePrimeStore((s) => s.settings);
+  const setBackdrop = usePrimeStore((s) => s.setBackdrop);
   const games = usePrimeStore((s) => s.games);
   const bookmarks = usePrimeStore((s) => s.bookmarks);
   const homeTab = usePrimeStore((s) => s.homeTab);
@@ -180,27 +179,36 @@ export const HomeScreen: React.FC<{
     ps5Audio.setAmbientSuspended(Boolean(activeVideo) || muteForGame);
   }, [activeVideo, runningGame, settings.performance]);
 
-  // Sync dynamic PS5 Hero Artwork & DualSense/DualShock Lightbar color
+  // Debounced Hero Artwork & DualSense Lightbar sync:
+  // Keeps rapid D-Pad / Stick tile flicking at locked 60–144 FPS with ZERO Bluetooth HID write stalls!
   useEffect(() => {
+    let heroUrl: string | null = null;
+    let accent = "#0070d1";
     if (homeTab === "games") {
       if (activeGame) {
-        const heroUrl =
+        heroUrl =
           resolveAssetUrl(activeGame.heroPath) ||
           resolveAssetUrl(activeGame.coverPath) ||
           activeGame.screenshots[0] ||
           null;
-        const accent = activeGame.accentColor || "#0070d1";
-        onBackgroundChange(heroUrl, accent);
-        syncAccentToDualSense(accent);
-      } else {
-        onBackgroundChange(null, "#0070d1");
-        syncAccentToDualSense("#0070d1");
+        accent = activeGame.accentColor || "#0070d1";
       }
     } else if (activeMediaTile) {
-      onBackgroundChange(null, activeMediaTile.accent);
-      syncAccentToDualSense(activeMediaTile.accent);
+      accent = activeMediaTile.accent;
     }
-  }, [homeTab, activeGame, activeMediaTile, onBackgroundChange, syncAccentToDualSense]);
+
+    const bgTimer = window.setTimeout(() => {
+      setBackdrop(heroUrl, accent);
+    }, 95);
+    const ledTimer = window.setTimeout(() => {
+      syncAccentToDualSense(accent);
+    }, 600);
+
+    return () => {
+      clearTimeout(bgTimer);
+      clearTimeout(ledTimer);
+    };
+  }, [homeTab, activeGame, activeMediaTile, setBackdrop, syncAccentToDualSense]);
 
   // Smoothly scroll focused tile into iconic PS5 ribbon view
   useEffect(() => {

@@ -209,21 +209,21 @@ export function startGlobalControllerListeners(
   const ensureRepeatTimer = () => {
     if (repeatTimer !== null) return;
     repeatTimer = window.setInterval(() => {
-      if (!activeRepeatDir || controllerBus.isInGameLowPower()) {
+      if (!activeRepeatDir || controllerBus.isInGameLowPower() || controllerBus.isInGameInputLocked()) {
         clearAllRepeats();
         return;
       }
       const now = performance.now();
       if (now >= nextRepeatAt) {
-        controllerBus.emit(activeRepeatDir, 45);
-        nextRepeatAt = now + 115;
+        controllerBus.emit(activeRepeatDir, 22);
+        nextRepeatAt = now + 82;
       }
-    }, 24);
+    }, 16);
   };
 
   const startDirRepeat = (dir: DirAction) => {
     activeRepeatDir = dir;
-    nextRepeatAt = performance.now() + 380;
+    nextRepeatAt = performance.now() + 260;
     ensureRepeatTimer();
   };
 
@@ -243,13 +243,13 @@ export function startGlobalControllerListeners(
     const absY = Math.abs(ly);
     const mag = Math.max(absX, absY);
 
-    if (mag < 0.36) {
+    if (mag < 0.34) {
       stickNavDir = null;
       return;
     }
 
     let desired: DirAction | null = stickNavDir;
-    if (mag >= 0.62) {
+    if (mag >= 0.58) {
       if (absX >= absY) {
         desired = lx < 0 ? "left" : "right";
       } else {
@@ -261,11 +261,11 @@ export function startGlobalControllerListeners(
     const now = performance.now();
     if (desired !== stickNavDir) {
       stickNavDir = desired;
-      stickNavNextAt = now + 380;
-      controllerBus.emit(desired, 45);
+      stickNavNextAt = now + 275;
+      controllerBus.emit(desired, 22);
     } else if (now >= stickNavNextAt) {
-      stickNavNextAt = now + 120;
-      controllerBus.emit(desired, 45);
+      stickNavNextAt = now + 90;
+      controllerBus.emit(desired, 22);
     }
   };
 
@@ -289,7 +289,7 @@ export function startGlobalControllerListeners(
     if (!action) return;
     const isDir = action === "up" || action === "down" || action === "left" || action === "right";
     if (ev.pressed) {
-      controllerBus.emit(action, 55);
+      controllerBus.emit(action, 22);
       if (isDir) startDirRepeat(action);
     } else if (isDir) {
       stopDirRepeat(action);
@@ -404,7 +404,7 @@ export function startGlobalControllerListeners(
 
       const isDir = action === "up" || action === "down" || action === "left" || action === "right";
       if (pressed && !wasPressed) {
-        controllerBus.emit(action, 55);
+        controllerBus.emit(action, 22);
         if (isDir) startDirRepeat(action);
       } else if (!pressed && wasPressed) {
         if (isDir) stopDirRepeat(action);

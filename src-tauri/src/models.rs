@@ -668,6 +668,10 @@ pub struct SystemInfo {
     pub used_memory_gb: f64,
     pub drives: Vec<DriveInfo>,
     pub app_version: String,
+    #[serde(default)]
+    pub build_number: u64,
+    #[serde(default)]
+    pub build_sha: String,
     pub platform: String,
 }
 
@@ -676,6 +680,10 @@ pub struct SystemInfo {
 pub struct UpdateInfo {
     pub current_version: String,
     pub latest_version: String,
+    #[serde(default)]
+    pub current_build_number: u64,
+    #[serde(default)]
+    pub latest_build_number: u64,
     #[serde(default)]
     pub current_build: String,
     #[serde(default)]
