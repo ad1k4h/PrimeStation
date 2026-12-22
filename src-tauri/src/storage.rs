@@ -95,6 +95,7 @@ pub fn default_bookmarks() -> Vec<BrowserBookmark> {
             url: "https://www.youtube.com".into(),
             category: "media".into(),
             accent: "#ff0033".into(),
+            custom: false,
         },
         BrowserBookmark {
             id: "twitch".into(),
@@ -102,6 +103,7 @@ pub fn default_bookmarks() -> Vec<BrowserBookmark> {
             url: "https://www.twitch.tv".into(),
             category: "media".into(),
             accent: "#9146ff".into(),
+            custom: false,
         },
         BrowserBookmark {
             id: "netflix".into(),
@@ -109,6 +111,7 @@ pub fn default_bookmarks() -> Vec<BrowserBookmark> {
             url: "https://www.netflix.com".into(),
             category: "media".into(),
             accent: "#e50914".into(),
+            custom: false,
         },
         BrowserBookmark {
             id: "spotify".into(),
@@ -116,6 +119,7 @@ pub fn default_bookmarks() -> Vec<BrowserBookmark> {
             url: "https://open.spotify.com".into(),
             category: "media".into(),
             accent: "#1db954".into(),
+            custom: false,
         },
         BrowserBookmark {
             id: "steam-store".into(),
@@ -123,6 +127,7 @@ pub fn default_bookmarks() -> Vec<BrowserBookmark> {
             url: "https://store.steampowered.com".into(),
             category: "gaming".into(),
             accent: "#1b9bf0".into(),
+            custom: false,
         },
         BrowserBookmark {
             id: "google".into(),
@@ -130,6 +135,7 @@ pub fn default_bookmarks() -> Vec<BrowserBookmark> {
             url: "https://www.google.com".into(),
             category: "web".into(),
             accent: "#4285f4".into(),
+            custom: false,
         },
         BrowserBookmark {
             id: "protondb".into(),
@@ -137,6 +143,7 @@ pub fn default_bookmarks() -> Vec<BrowserBookmark> {
             url: "https://www.pcgamingwiki.com".into(),
             category: "gaming".into(),
             accent: "#00b4d8".into(),
+            custom: false,
         },
         BrowserBookmark {
             id: "github".into(),
@@ -144,6 +151,7 @@ pub fn default_bookmarks() -> Vec<BrowserBookmark> {
             url: "https://github.com/ad1k4h/PrimeStation".into(),
             category: "web".into(),
             accent: "#6e7681".into(),
+            custom: false,
         },
     ]
 }

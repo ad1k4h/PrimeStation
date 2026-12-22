@@ -1,18 +1,33 @@
-import React from "react";
+import React, { useState } from "react";
 
 interface BrandIconProps {
   idOrUrl: string;
   className?: string;
 }
 
+function extractDomain(raw: string): string | null {
+  try {
+    const normalized = raw.startsWith("http://") || raw.startsWith("https://")
+      ? raw
+      : raw.includes(".")
+        ? `https://${raw}`
+        : null;
+    if (!normalized) return null;
+    const u = new URL(normalized);
+    return u.hostname;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Crisp custom vector brand logos for all Media tiles, Browser Quick Dial cards,
- * PrimeBrowser, PrimeTorrent, and PayPal Donate.
+ * Crisp custom SVG brand logos for built-in services, PLUS automatic high-res
+ * website Favicon fetching (e.g. ncore.pro) with clean fallback for any custom bookmark!
  */
 export const BrandIcon: React.FC<BrandIconProps> = ({ idOrUrl, className = "w-10 h-10" }) => {
   const key = idOrUrl.toLowerCase();
+  const [faviconStep, setFaviconStep] = useState<0 | 1 | 2>(0);
 
-  // PrimeBrowser custom glowing console compass/globe
   if (key === "browser" || key === "prime-browser") {
     return (
       <svg viewBox="0 0 64 64" fill="none" className={className}>
@@ -30,7 +45,6 @@ export const BrandIcon: React.FC<BrandIconProps> = ({ idOrUrl, className = "w-10
     );
   }
 
-  // PrimeTorrent (Built-in PrimeStation BitTorrent) custom geometric swarm/bolt emblem
   if (key === "transmission" || key === "primetorrent" || key === "torrents") {
     return (
       <svg viewBox="0 0 64 64" fill="none" className={className}>
@@ -59,7 +73,6 @@ export const BrandIcon: React.FC<BrandIconProps> = ({ idOrUrl, className = "w-10
     );
   }
 
-  // YouTube
   if (key.includes("youtube") || key === "yt-tv" || key === "yt") {
     return (
       <svg viewBox="0 0 64 64" fill="none" className={className}>
@@ -69,7 +82,6 @@ export const BrandIcon: React.FC<BrandIconProps> = ({ idOrUrl, className = "w-10
     );
   }
 
-  // Twitch
   if (key.includes("twitch")) {
     return (
       <svg viewBox="0 0 64 64" fill="none" className={className}>
@@ -83,7 +95,6 @@ export const BrandIcon: React.FC<BrandIconProps> = ({ idOrUrl, className = "w-10
     );
   }
 
-  // Netflix
   if (key.includes("netflix")) {
     return (
       <svg viewBox="0 0 64 64" fill="none" className={className}>
@@ -94,34 +105,17 @@ export const BrandIcon: React.FC<BrandIconProps> = ({ idOrUrl, className = "w-10
     );
   }
 
-  // Spotify
   if (key.includes("spotify")) {
     return (
       <svg viewBox="0 0 64 64" fill="none" className={className}>
         <circle cx="32" cy="32" r="24" fill="#ffffff" />
-        <path
-          d="M20.5 25.5C28 23.2 38.5 23.8 45 27.5"
-          stroke="#15803d"
-          strokeWidth="4.2"
-          strokeLinecap="round"
-        />
-        <path
-          d="M22.2 33.4C28.5 31.6 37.1 32.1 42.6 35.2"
-          stroke="#15803d"
-          strokeWidth="3.6"
-          strokeLinecap="round"
-        />
-        <path
-          d="M24 40.8C29 39.4 35.8 39.8 40.3 42.3"
-          stroke="#15803d"
-          strokeWidth="3.1"
-          strokeLinecap="round"
-        />
+        <path d="M20.5 25.5C28 23.2 38.5 23.8 45 27.5" stroke="#15803d" strokeWidth="4.2" strokeLinecap="round" />
+        <path d="M22.2 33.4C28.5 31.6 37.1 32.1 42.6 35.2" stroke="#15803d" strokeWidth="3.6" strokeLinecap="round" />
+        <path d="M24 40.8C29 39.4 35.8 39.8 40.3 42.3" stroke="#15803d" strokeWidth="3.1" strokeLinecap="round" />
       </svg>
     );
   }
 
-  // Steam Store
   if (key.includes("steam")) {
     return (
       <svg viewBox="0 0 64 64" fill="none" className={className}>
@@ -135,55 +129,30 @@ export const BrandIcon: React.FC<BrandIconProps> = ({ idOrUrl, className = "w-10
     );
   }
 
-  // Google
-  if (key.includes("google")) {
+  if (key.includes("google.com") || key === "google") {
     return (
       <svg viewBox="0 0 64 64" fill="none" className={className}>
         <circle cx="32" cy="32" r="24" fill="#ffffff" />
-        <path
-          d="M46.4 32.4C46.4 31.2 46.3 30.1 46.1 29H32V35.4H40.1C39.7 37.4 38.5 39.1 36.8 40.2V44.4H42C45 41.6 46.4 37.5 46.4 32.4Z"
-          fill="#4285F4"
-        />
-        <path
-          d="M32 47C36.1 47 39.5 45.6 42 44.4L36.8 40.2C35.4 41.1 33.8 41.7 32 41.7C28.1 41.7 24.8 39.1 23.6 35.6H18.3V39.9C20.8 44.8 26 47 32 47Z"
-          fill="#34A853"
-        />
-        <path
-          d="M23.6 35.6C23.3 34.7 23.1 33.4 23.1 32C23.1 30.6 23.3 29.3 23.6 28.4V24.1H18.3C17.2 26.5 16.5 29.2 16.5 32C16.5 34.8 17.2 37.5 18.3 39.9L23.6 35.6Z"
-          fill="#FBBC05"
-        />
-        <path
-          d="M32 22.3C34.2 22.3 36.2 23.1 37.7 24.5L42.1 20.1C39.5 17.7 36.1 16.5 32 16.5C26 16.5 20.8 19.2 18.3 24.1L23.6 28.4C24.8 24.9 28.1 22.3 32 22.3Z"
-          fill="#EA4335"
-        />
+        <path d="M46.4 32.4C46.4 31.2 46.3 30.1 46.1 29H32V35.4H40.1C39.7 37.4 38.5 39.1 36.8 40.2V44.4H42C45 41.6 46.4 37.5 46.4 32.4Z" fill="#4285F4" />
+        <path d="M32 47C36.1 47 39.5 45.6 42 44.4L36.8 40.2C35.4 41.1 33.8 41.7 32 41.7C28.1 41.7 24.8 39.1 23.6 35.6H18.3V39.9C20.8 44.8 26 47 32 47Z" fill="#34A853" />
+        <path d="M23.6 35.6C23.3 34.7 23.1 33.4 23.1 32C23.1 30.6 23.3 29.3 23.6 28.4V24.1H18.3C17.2 26.5 16.5 29.2 16.5 32C16.5 34.8 17.2 37.5 18.3 39.9L23.6 35.6Z" fill="#FBBC05" />
+        <path d="M32 22.3C34.2 22.3 36.2 23.1 37.7 24.5L42.1 20.1C39.5 17.7 36.1 16.5 32 16.5C26 16.5 20.8 19.2 18.3 24.1L23.6 28.4C24.8 24.9 28.1 22.3 32 22.3Z" fill="#EA4335" />
       </svg>
     );
   }
 
-  // PCGamingWiki
   if (key.includes("pcgamingwiki") || key.includes("proton")) {
     return (
       <svg viewBox="0 0 64 64" fill="none" className={className}>
-        <path
-          d="M32 9L51 17V31.5C51 43.2 42.9 51.8 32 55.5C21.1 51.8 13 43.2 13 31.5V17L32 9Z"
-          stroke="#ffffff"
-          strokeWidth="3.6"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M23 33H30M26.5 29.5V36.5"
-          stroke="#ffffff"
-          strokeWidth="3"
-          strokeLinecap="round"
-        />
+        <path d="M32 9L51 17V31.5C51 43.2 42.9 51.8 32 55.5C21.1 51.8 13 43.2 13 31.5V17L32 9Z" stroke="#ffffff" strokeWidth="3.6" strokeLinejoin="round" />
+        <path d="M23 33H30M26.5 29.5V36.5" stroke="#ffffff" strokeWidth="3" strokeLinecap="round" />
         <circle cx="39" cy="31" r="2.2" fill="#38bdf8" />
         <circle cx="43" cy="35" r="2.2" fill="#ffffff" />
       </svg>
     );
   }
 
-  // GitHub
-  if (key.includes("github")) {
+  if (key.includes("github.com") || key === "github") {
     return (
       <svg viewBox="0 0 64 64" fill="none" className={className}>
         <path
@@ -196,24 +165,34 @@ export const BrandIcon: React.FC<BrandIconProps> = ({ idOrUrl, className = "w-10
     );
   }
 
-  // PayPal
   if (key.includes("paypal")) {
     return (
       <svg viewBox="0 0 64 64" fill="none" className={className}>
-        <path
-          d="M24.2 13H39.8C47.4 13 51.5 17.2 50 24.6C48.4 32.4 42.7 36.2 34.8 36.2H29.4L26.7 50H17.8L24.2 13Z"
-          fill="#ffffff"
-        />
-        <path
-          d="M29.5 21.5H42.2C47.8 21.5 51.2 24.8 50 30.8C48.7 37.2 43.9 40.5 37.3 40.5H32.5L30.2 52.5H22.8L29.5 21.5Z"
-          fill="#38bdf8"
-          opacity="0.88"
-        />
+        <path d="M24.2 13H39.8C47.4 13 51.5 17.2 50 24.6C48.4 32.4 42.7 36.2 34.8 36.2H29.4L26.7 50H17.8L24.2 13Z" fill="#ffffff" />
+        <path d="M29.5 21.5H42.2C47.8 21.5 51.2 24.8 50 30.8C48.7 37.2 43.9 40.5 37.3 40.5H32.5L30.2 52.5H22.8L29.5 21.5Z" fill="#38bdf8" opacity="0.88" />
       </svg>
     );
   }
 
-  // Fallback crisp globe icon for any custom user bookmark
+  // Real high-res website Favicon for custom bookmarks (e.g. ncore.pro!)
+  const domain = extractDomain(idOrUrl);
+  if (domain && faviconStep < 2) {
+    const src =
+      faviconStep === 0
+        ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128`
+        : `https://${domain}/favicon.ico`;
+    return (
+      <img
+        src={src}
+        alt={domain}
+        onError={() => setFaviconStep((s) => (s + 1) as 0 | 1 | 2)}
+        className={`${className} rounded-xl object-contain bg-white/10 p-1`}
+        draggable={false}
+      />
+    );
+  }
+
+  // Clean fallback globe if offline
   return (
     <svg viewBox="0 0 64 64" fill="none" className={className}>
       <circle cx="32" cy="32" r="21" stroke="#ffffff" strokeWidth="3.5" />

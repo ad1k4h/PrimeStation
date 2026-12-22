@@ -3,29 +3,34 @@ import { AnimatePresence, motion } from "framer-motion";
 import {
   ChevronDown,
   Clock,
+  Film,
   FolderPlus,
   Gamepad2,
   Grid2x2,
+  LayoutDashboard,
   MoreHorizontal,
   Play,
+  Plus,
   RefreshCw,
-  Sparkles,
   Square,
   Star,
+  Trash2,
+  X,
 } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
 import { useConsoleInput } from "../input/controllerEngine";
 import { resolveAssetUrl } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
-import type { Game } from "../types";
+import type { Game, GameVideo } from "../types";
 import { BottomHintBar } from "./BottomHintBar";
 import { BrandIcon } from "./BrandIcons";
+import { DashboardHub } from "./DashboardHub";
 import { SourceBadge } from "./PS5Icons";
 import { formatSpeed, TopBar } from "./TopBar";
-import { WidgetsDock } from "./WidgetsDock";
 
 type RibbonItem =
+  | { kind: "dashboard" }
   | { kind: "library" }
   | { kind: "game"; game: Game }
   | { kind: "add" };
@@ -35,9 +40,20 @@ type MediaTile = {
   title: string;
   subtitle: string;
   accent: string;
-  kind: "browser" | "transmission" | "webapp";
+  kind: "browser" | "transmission" | "webapp" | "add_bookmark";
   url?: string;
+  custom?: boolean;
 };
+
+const BOOKMARK_ACCENTS = [
+  "#0070d1",
+  "#10b981",
+  "#9146ff",
+  "#e11d48",
+  "#f59e0b",
+  "#06b6d4",
+  "#6366f1",
+];
 
 export const HomeScreen: React.FC<{
   onBackgroundChange: (heroUrl: string | null, accent: string) => void;
@@ -55,9 +71,11 @@ export const HomeScreen: React.FC<{
   const openBrowserWithUrl = usePrimeStore((s) => s.openBrowserWithUrl);
   const setGameOptionsGameId = usePrimeStore((s) => s.setGameOptionsGameId);
   const scanLibrary = usePrimeStore((s) => s.scanLibrary);
-  const loadShowcaseLibrary = usePrimeStore((s) => s.loadShowcaseLibrary);
   const openFileBrowser = usePrimeStore((s) => s.openFileBrowser);
+  const openVirtualKeyboard = usePrimeStore((s) => s.openVirtualKeyboard);
   const addGameFromExe = usePrimeStore((s) => s.addGameFromExe);
+  const addCustomBookmark = usePrimeStore((s) => s.addCustomBookmark);
+  const removeBookmark = usePrimeStore((s) => s.removeBookmark);
   const launchGame = usePrimeStore((s) => s.launchGame);
   const stopRunningGame = usePrimeStore((s) => s.stopRunningGame);
   const runningGame = usePrimeStore((s) => s.runningGame);
@@ -66,6 +84,7 @@ export const HomeScreen: React.FC<{
   const syncAccentToDualSense = usePrimeStore((s) => s.syncAccentToDualSense);
   const activeScreen = usePrimeStore((s) => s.activeScreen);
   const controlCenterOpen = usePrimeStore((s) => s.controlCenterOpen);
+  const donateModalOpen = usePrimeStore((s) => s.donateModalOpen);
   const gameOptionsGameId = usePrimeStore((s) => s.gameOptionsGameId);
   const virtualKeyboard = usePrimeStore((s) => s.virtualKeyboard);
   const fileBrowser = usePrimeStore((s) => s.fileBrowser);
@@ -73,13 +92,15 @@ export const HomeScreen: React.FC<{
   const t = getTranslations(settings.language);
   const visibleGames = useMemo(() => games.filter((g) => !g.hidden), [games]);
 
+  // Authentic PS5 Ribbon: Dashboard (Welcome Hub) -> Game Library -> Games -> + EXE
   const ribbonItems = useMemo<RibbonItem[]>(() => {
-    const items: RibbonItem[] = [{ kind: "library" }];
+    const items: RibbonItem[] = [{ kind: "dashboard" }, { kind: "library" }];
     visibleGames.forEach((g) => items.push({ kind: "game", game: g }));
     items.push({ kind: "add" });
     return items;
   }, [visibleGames]);
 
+  // Media Ribbon: PrimeBrowser -> PrimeTorrent -> Bookmarks (all, incl. ncore.pro) -> + Add Bookmark
   const mediaTiles = useMemo<MediaTile[]>(() => {
     const base: MediaTile[] = [
       {
@@ -93,11 +114,11 @@ export const HomeScreen: React.FC<{
         id: "transmission",
         title: t.media.transmissionTitle,
         subtitle: t.media.transmissionDesc,
-        accent: "#ef4444",
+        accent: "#e11d48",
         kind: "transmission",
       },
     ];
-    bookmarks.slice(0, 6).forEach((bm) => {
+    bookmarks.forEach((bm) => {
       base.push({
         id: bm.id,
         title: bm.title,
@@ -105,7 +126,15 @@ export const HomeScreen: React.FC<{
         accent: bm.accent || "#38bdf8",
         kind: "webapp",
         url: bm.url,
+        custom: bm.custom,
       });
+    });
+    base.push({
+      id: "add-bookmark",
+      title: t.media.addBookmarkTile,
+      subtitle: t.media.addBookmarkDesc,
+      accent: "#0ea5e9",
+      kind: "add_bookmark",
     });
     return base;
   }, [bookmarks, t]);
@@ -114,7 +143,16 @@ export const HomeScreen: React.FC<{
   const [topBarIndex, setTopBarIndex] = useState(0);
   const [heroBtnIndex, setHeroBtnIndex] = useState(0);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [activeVideo, setActiveVideo] = useState<GameVideo | null>(null);
+
+  // Add Media Bookmark Modal state
+  const [bookmarkModalOpen, setBookmarkModalOpen] = useState(false);
+  const [bmUrl, setBmUrl] = useState("");
+  const [bmTitle, setBmTitle] = useState("");
+  const [bmAccent, setBmAccent] = useState("#0070d1");
+
   const ribbonScrollRef = useRef<HTMLDivElement | null>(null);
+  const videoElRef = useRef<HTMLVideoElement | null>(null);
 
   const clampedGameIdx = Math.max(0, Math.min(selectedRibbonIndex, ribbonItems.length - 1));
   const activeRibbonItem = ribbonItems[clampedGameIdx] ?? ribbonItems[0];
@@ -123,7 +161,12 @@ export const HomeScreen: React.FC<{
   const clampedMediaIdx = Math.max(0, Math.min(selectedMediaIndex, mediaTiles.length - 1));
   const activeMediaTile = mediaTiles[clampedMediaIdx] ?? mediaTiles[0];
 
-  // Sync dynamic PS5 Hero Artwork & DualSense Lightbar color whenever focused tile changes
+  // Duck ambient music cleanly whenever a trailer video is playing
+  useEffect(() => {
+    ps5Audio.setAmbientSuspended(Boolean(activeVideo) || Boolean(runningGame));
+  }, [activeVideo, runningGame]);
+
+  // Sync dynamic PS5 Hero Artwork & DualSense/DualShock Lightbar color
   useEffect(() => {
     if (homeTab === "games") {
       if (activeGame) {
@@ -145,7 +188,7 @@ export const HomeScreen: React.FC<{
     }
   }, [homeTab, activeGame, activeMediaTile, onBackgroundChange, syncAccentToDualSense]);
 
-  // Smoothly scroll focused tile into iconic left-anchored PS5 view
+  // Smoothly scroll focused tile into iconic PS5 ribbon view
   useEffect(() => {
     const container = ribbonScrollRef.current;
     if (!container) return;
@@ -167,6 +210,21 @@ export const HomeScreen: React.FC<{
     });
   }, [openFileBrowser, t.home.addExe, addGameFromExe]);
 
+  const openAddBookmarkModal = useCallback(() => {
+    ps5Audio.playSelect();
+    setBmUrl("");
+    setBmTitle("");
+    setBmAccent("#0070d1");
+    setBookmarkModalOpen(true);
+  }, []);
+
+  const submitBookmark = useCallback(async () => {
+    if (!bmUrl.trim()) return;
+    ps5Audio.playSelect();
+    await addCustomBookmark(bmUrl, bmTitle, bmAccent);
+    setBookmarkModalOpen(false);
+  }, [bmUrl, bmTitle, bmAccent, addCustomBookmark]);
+
   const activateFocusedItem = useCallback(() => {
     ps5Audio.playSelect();
     if (homeTab === "media") {
@@ -175,25 +233,31 @@ export const HomeScreen: React.FC<{
         setActiveScreen("browser");
       } else if (activeMediaTile.kind === "transmission") {
         setActiveScreen("torrents");
+      } else if (activeMediaTile.kind === "add_bookmark") {
+        openAddBookmarkModal();
       } else if (activeMediaTile.url) {
         openBrowserWithUrl(activeMediaTile.url);
       }
       return;
     }
 
+    if (activeRibbonItem.kind === "dashboard") {
+      return;
+    }
     if (activeRibbonItem.kind === "library") {
       setActiveScreen("library");
       return;
     }
     if (activeRibbonItem.kind === "add") {
       if (heroBtnIndex === 1) handleOpenExePicker();
-      else if (heroBtnIndex === 2) void loadShowcaseLibrary();
       else void scanLibrary();
       return;
     }
     if (activeGame) {
       if (heroBtnIndex === 1) {
         setGameOptionsGameId(activeGame.id);
+      } else if (heroBtnIndex === 2 && activeGame.videos[0]) {
+        setActiveVideo(activeGame.videos[0]);
       } else if (runningGame?.gameId === activeGame.id) {
         void stopRunningGame();
       } else {
@@ -209,8 +273,8 @@ export const HomeScreen: React.FC<{
     runningGame,
     setActiveScreen,
     openBrowserWithUrl,
+    openAddBookmarkModal,
     handleOpenExePicker,
-    loadShowcaseLibrary,
     scanLibrary,
     setGameOptionsGameId,
     stopRunningGame,
@@ -220,16 +284,46 @@ export const HomeScreen: React.FC<{
   const isInputActive =
     activeScreen === "home" &&
     !controlCenterOpen &&
+    !donateModalOpen &&
     !gameOptionsGameId &&
     !virtualKeyboard &&
     !fileBrowser;
 
   const handleInput = useCallback(
     (action: string) => {
+      // Fullscreen Trailer Video Player controls
+      if (activeVideo) {
+        if (action === "circle") {
+          ps5Audio.playBack();
+          setActiveVideo(null);
+        } else if (action === "cross") {
+          const v = videoElRef.current;
+          if (v) {
+            if (v.paused) void v.play();
+            else v.pause();
+          }
+        } else if (action === "left" || action === "l1") {
+          if (videoElRef.current) videoElRef.current.currentTime = Math.max(0, videoElRef.current.currentTime - 10);
+        } else if (action === "right" || action === "r1") {
+          if (videoElRef.current) videoElRef.current.currentTime += 10;
+        }
+        return true;
+      }
+
       if (lightboxUrl) {
         if (action === "circle" || action === "cross") {
           ps5Audio.playBack();
           setLightboxUrl(null);
+        }
+        return true;
+      }
+
+      if (bookmarkModalOpen) {
+        if (action === "circle") {
+          ps5Audio.playBack();
+          setBookmarkModalOpen(false);
+        } else if (action === "r2") {
+          void submitBookmark();
         }
         return true;
       }
@@ -248,6 +342,13 @@ export const HomeScreen: React.FC<{
       if (action === "options" && homeTab === "games" && activeGame) {
         ps5Audio.playSelect();
         setGameOptionsGameId(activeGame.id);
+        return true;
+      }
+
+      if (action === "options" && homeTab === "media" && activeMediaTile?.custom) {
+        ps5Audio.playBack();
+        void removeBookmark(activeMediaTile.id);
+        setSelectedMediaIndex(Math.max(0, clampedMediaIdx - 1));
         return true;
       }
 
@@ -279,7 +380,8 @@ export const HomeScreen: React.FC<{
       }
 
       if (focusZone === "hero") {
-        const maxBtn = activeRibbonItem.kind === "add" ? 2 : activeGame ? 1 : 0;
+        const hasVideo = Boolean(activeGame?.videos?.length);
+        const maxBtn = activeRibbonItem.kind === "add" ? 1 : activeGame ? (hasVideo ? 2 : 1) : 0;
         if (action === "up") {
           ps5Audio.playMove();
           setFocusZone("ribbon");
@@ -322,19 +424,25 @@ export const HomeScreen: React.FC<{
         ps5Audio.playMove();
         setFocusZone("topbar");
       } else if (action === "down") {
-        ps5Audio.playMove();
-        setFocusZone("hero");
+        if (!(homeTab === "games" && activeRibbonItem.kind === "dashboard")) {
+          ps5Audio.playMove();
+          setFocusZone("hero");
+        }
       } else if (action === "cross") {
         activateFocusedItem();
       }
       return true;
     },
     [
+      activeVideo,
       lightboxUrl,
+      bookmarkModalOpen,
+      submitBookmark,
       focusZone,
       topBarIndex,
       homeTab,
       activeGame,
+      activeMediaTile,
       activeRibbonItem,
       clampedGameIdx,
       clampedMediaIdx,
@@ -343,6 +451,7 @@ export const HomeScreen: React.FC<{
       setHomeTab,
       setActiveScreen,
       setGameOptionsGameId,
+      removeBookmark,
       setSelectedRibbonIndex,
       setSelectedMediaIndex,
       activateFocusedItem,
@@ -368,31 +477,67 @@ export const HomeScreen: React.FC<{
     return g.descriptionEn || g.shortDescriptionEn || t.home.noDescription;
   };
 
+  const isDashboardActive = homeTab === "games" && activeRibbonItem.kind === "dashboard";
+
   return (
     <div className="relative z-10 flex flex-col h-full w-full overflow-hidden">
       <TopBar focusedZone={focusZone} topBarIndex={topBarIndex} />
 
-      {/* Main Scrollable Stage (glides cleanly between Home Hero and Game Hub) */}
       <div className="flex-1 relative overflow-hidden">
         <motion.div
-          animate={{ y: focusZone === "hub" ? "-74vh" : "0vh" }}
+          animate={{ y: focusZone === "hub" && activeGame ? "-76vh" : "0vh" }}
           transition={{ duration: 0.55, ease: [0.22, 1, 0.36, 1] }}
-          className="h-[180vh] w-full flex flex-col"
+          className={activeGame ? "h-[180vh] w-full flex flex-col" : "h-full w-full flex flex-col"}
         >
           {/* ============================================================== */}
-          {/* ABOVE THE FOLD: PS5 RIBBON + HERO STAGE */}
+          {/* ABOVE THE FOLD: PS5 RIBBON + DASHBOARD OR CLEAN HERO STAGE */}
           {/* ============================================================== */}
-          <div className="h-[88vh] flex flex-col justify-between px-10 pb-14">
+          <div
+            className={`${
+              activeGame ? "h-[88vh]" : "h-full"
+            } flex flex-col ${isDashboardActive ? "justify-start" : "justify-between"} px-10 pb-12 overflow-hidden`}
+          >
             {/* Horizontal PS5 Squircle Tile Ribbon */}
-            <div className="pt-3">
+            <div className="pt-2 shrink-0">
               <div
                 ref={ribbonScrollRef}
-                className="flex items-center gap-4 overflow-x-auto no-scrollbar py-5 px-2"
+                className="flex items-center gap-4 overflow-x-auto no-scrollbar py-4 px-2"
               >
                 {homeTab === "games"
                   ? ribbonItems.map((item, idx) => {
                       const isSelected = idx === clampedGameIdx;
                       const isRing = isSelected && focusZone === "ribbon";
+
+                      if (item.kind === "dashboard") {
+                        return (
+                          <button
+                            key="tile-dashboard"
+                            onClick={() => {
+                              ps5Audio.playMove();
+                              setSelectedRibbonIndex(idx);
+                              setFocusZone("ribbon");
+                            }}
+                            onMouseEnter={() => {
+                              if (clampedGameIdx !== idx) {
+                                ps5Audio.playMove();
+                                setSelectedRibbonIndex(idx);
+                              }
+                            }}
+                            className={`relative shrink-0 rounded-[20px] flex flex-col items-center justify-center gap-1.5 transition-all duration-300 cursor-pointer ${
+                              isSelected ? "w-[126px] h-[126px]" : "w-[96px] h-[96px] opacity-78 hover:opacity-100"
+                            } ${
+                              isRing
+                                ? "ps5-focus-ring bg-gradient-to-br from-[#0070d1] via-sky-600/80 to-indigo-950"
+                                : "bg-white/10 border border-white/15 backdrop-blur-md"
+                            }`}
+                          >
+                            <LayoutDashboard className={isSelected ? "w-10 h-10 text-white" : "w-8 h-8 text-white/85"} />
+                            <span className="text-[11px] font-semibold text-white/95">
+                              {t.dashboard.tileTitle}
+                            </span>
+                          </button>
+                        );
+                      }
 
                       if (item.kind === "library") {
                         return (
@@ -410,16 +555,16 @@ export const HomeScreen: React.FC<{
                                 setSelectedRibbonIndex(idx);
                               }
                             }}
-                            className={`relative shrink-0 rounded-[20px] flex flex-col items-center justify-center gap-2 transition-all duration-300 cursor-pointer ${
-                              isSelected ? "w-[126px] h-[126px]" : "w-[96px] h-[96px] opacity-75 hover:opacity-100"
+                            className={`relative shrink-0 rounded-[20px] flex flex-col items-center justify-center gap-1.5 transition-all duration-300 cursor-pointer ${
+                              isSelected ? "w-[126px] h-[126px]" : "w-[96px] h-[96px] opacity-78 hover:opacity-100"
                             } ${
                               isRing
-                                ? "ps5-focus-ring bg-gradient-to-br from-sky-500/45 to-indigo-900/80"
+                                ? "ps5-focus-ring bg-gradient-to-br from-sky-500/55 to-indigo-900/85"
                                 : "bg-white/10 border border-white/15 backdrop-blur-md"
                             }`}
                           >
-                            <Grid2x2 className={isSelected ? "w-10 h-10 text-white" : "w-8 h-8 text-white/80"} />
-                            <span className="text-[11px] font-medium text-white/90 px-2 truncate max-w-full">
+                            <Grid2x2 className={isSelected ? "w-10 h-10 text-white" : "w-8 h-8 text-white/85"} />
+                            <span className="text-[11px] font-semibold text-white/90">
                               {visibleGames.length}
                             </span>
                           </button>
@@ -442,15 +587,15 @@ export const HomeScreen: React.FC<{
                               }
                             }}
                             className={`relative shrink-0 rounded-[20px] flex flex-col items-center justify-center gap-1.5 transition-all duration-300 cursor-pointer ${
-                              isSelected ? "w-[126px] h-[126px]" : "w-[96px] h-[96px] opacity-75 hover:opacity-100"
+                              isSelected ? "w-[126px] h-[126px]" : "w-[96px] h-[96px] opacity-78 hover:opacity-100"
                             } ${
                               isRing
-                                ? "ps5-focus-ring bg-gradient-to-br from-emerald-500/40 to-sky-900/75"
+                                ? "ps5-focus-ring bg-gradient-to-br from-emerald-500/45 to-sky-900/75"
                                 : "bg-white/10 border border-white/15 backdrop-blur-md"
                             }`}
                           >
-                            <FolderPlus className={isSelected ? "w-10 h-10 text-white" : "w-8 h-8 text-white/80"} />
-                            <span className="text-[10px] font-semibold tracking-wider uppercase text-white/85">
+                            <FolderPlus className={isSelected ? "w-10 h-10 text-white" : "w-8 h-8 text-white/85"} />
+                            <span className="text-[10px] font-semibold tracking-wider uppercase text-white/90">
                               + EXE
                             </span>
                           </button>
@@ -480,7 +625,7 @@ export const HomeScreen: React.FC<{
                             }
                           }}
                           className={`relative shrink-0 rounded-[20px] overflow-hidden transition-all duration-300 cursor-pointer ${
-                            isSelected ? "w-[126px] h-[126px]" : "w-[96px] h-[96px] opacity-80 hover:opacity-100"
+                            isSelected ? "w-[126px] h-[126px]" : "w-[96px] h-[96px] opacity-82 hover:opacity-100"
                           } ${isRing ? "ps5-focus-ring" : "border border-white/15"}`}
                           style={{
                             background: `linear-gradient(145deg, ${g.accentColor}88, #0b1120)`,
@@ -517,6 +662,34 @@ export const HomeScreen: React.FC<{
                   : mediaTiles.map((tile, idx) => {
                       const isSelected = idx === clampedMediaIdx;
                       const isRing = isSelected && focusZone === "ribbon";
+
+                      if (tile.kind === "add_bookmark") {
+                        return (
+                          <button
+                            key={tile.id}
+                            onClick={openAddBookmarkModal}
+                            onMouseEnter={() => {
+                              if (clampedMediaIdx !== idx) {
+                                ps5Audio.playMove();
+                                setSelectedMediaIndex(idx);
+                              }
+                            }}
+                            className={`relative shrink-0 rounded-[20px] flex flex-col items-center justify-center gap-2 px-2 transition-all duration-300 cursor-pointer ${
+                              isSelected ? "w-[132px] h-[132px]" : "w-[104px] h-[104px] opacity-80 hover:opacity-100"
+                            } ${
+                              isRing
+                                ? "ps5-focus-ring bg-gradient-to-br from-sky-500/45 to-indigo-900/80"
+                                : "bg-white/10 border border-dashed border-white/25 backdrop-blur-md"
+                            }`}
+                          >
+                            <Plus className={isSelected ? "w-10 h-10 text-white" : "w-8 h-8 text-white/85"} />
+                            <span className="text-[11px] font-semibold text-white/95 text-center leading-tight">
+                              {tile.title}
+                            </span>
+                          </button>
+                        );
+                      }
+
                       const iconKey =
                         tile.kind === "browser"
                           ? "prime-browser"
@@ -563,35 +736,33 @@ export const HomeScreen: React.FC<{
                     })}
               </div>
 
-              {/* Active Game / Media Label + Live Customizable Hardware Telemetry Widgets */}
-              <div className="flex items-center justify-between gap-6 pl-2">
-                <div className="h-7 flex items-center gap-3 shrink-0">
-                  <span className="text-sm font-medium text-white/90 tracking-wide">
-                    {homeTab === "media"
-                      ? activeMediaTile?.title
+              {/* Active Tile Label directly under ribbon */}
+              <div className="h-6 pl-2 flex items-center gap-3">
+                <span className="text-sm font-medium text-white/90 tracking-wide">
+                  {homeTab === "media"
+                    ? activeMediaTile?.title
+                    : activeRibbonItem.kind === "dashboard"
+                      ? t.dashboard.tileTitle
                       : activeRibbonItem.kind === "library"
                         ? t.home.gameLibrary
                         : activeRibbonItem.kind === "add"
                           ? t.home.addGameTile
                           : activeGame?.title}
+                </span>
+                {isScanning && (
+                  <span className="inline-flex items-center gap-1.5 text-xs text-sky-300 animate-pulse">
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    {t.home.scanning}
                   </span>
-                  {isScanning && (
-                    <span className="inline-flex items-center gap-1.5 text-xs text-sky-300 animate-pulse">
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                      {t.home.scanning}
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              <div className="mt-2 pl-1">
-                <WidgetsDock />
+                )}
               </div>
             </div>
 
-            {/* Bottom Hero Content Stage */}
+            {/* Stage Content: PS5 Welcome Hub Dashboard OR Pure Clean Game/Media Hero */}
             <AnimatePresence mode="wait">
-              {homeTab === "media" && activeMediaTile ? (
+              {isDashboardActive ? (
+                <DashboardHub key="ps5-dashboard-hub" onOpenExePicker={handleOpenExePicker} />
+              ) : homeTab === "media" && activeMediaTile ? (
                 <motion.div
                   key={`media-${activeMediaTile.id}`}
                   initial={{ opacity: 0, y: 18 }}
@@ -604,7 +775,7 @@ export const HomeScreen: React.FC<{
                     <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-xs font-medium text-sky-200 mb-4">
                       {activeMediaTile.kind === "transmission"
                         ? transmission.connected
-                          ? `${t.media.connected} • ${transmission.version}`
+                          ? `${t.media.connected} • ${transmission.peerIdentity || transmission.version}`
                           : t.media.offline
                         : t.tabs.media}
                     </div>
@@ -615,7 +786,7 @@ export const HomeScreen: React.FC<{
                       {activeMediaTile.subtitle}
                     </p>
 
-                    <div className="mt-7 flex items-center gap-4">
+                    <div className="mt-7 flex items-center gap-3.5">
                       <button
                         onClick={activateFocusedItem}
                         className={`ps5-pill-btn h-13 px-9 rounded-full font-semibold text-base flex items-center gap-2.5 cursor-pointer ${
@@ -624,18 +795,41 @@ export const HomeScreen: React.FC<{
                             : "bg-white/92 text-slate-950 hover:bg-white"
                         }`}
                       >
-                        <Play className="w-4 h-4 fill-current" />
-                        {activeMediaTile.kind === "browser"
-                          ? t.media.openBrowser
-                          : activeMediaTile.kind === "transmission"
-                            ? t.media.openTransmission
-                            : t.media.launchApp}
+                        {activeMediaTile.kind === "add_bookmark" ? (
+                          <>
+                            <Plus className="w-5 h-5" />
+                            {t.media.addBookmarkTile}
+                          </>
+                        ) : (
+                          <>
+                            <Play className="w-4 h-4 fill-current" />
+                            {activeMediaTile.kind === "browser"
+                              ? t.media.openBrowser
+                              : activeMediaTile.kind === "transmission"
+                                ? t.media.openTransmission
+                                : t.media.launchApp}
+                          </>
+                        )}
                       </button>
+
+                      {activeMediaTile.custom && (
+                        <button
+                          onClick={() => {
+                            ps5Audio.playBack();
+                            void removeBookmark(activeMediaTile.id);
+                            setSelectedMediaIndex(Math.max(0, clampedMediaIdx - 1));
+                          }}
+                          className="h-13 px-6 rounded-full bg-rose-500/20 hover:bg-rose-500 border border-rose-400/35 text-rose-100 hover:text-white text-sm font-semibold flex items-center gap-2 transition cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                          <span>{t.media.deleteBookmark}</span>
+                        </button>
+                      )}
                     </div>
                   </div>
 
                   {activeMediaTile.kind === "transmission" && (
-                    <div className="ps5-glass rounded-3xl p-6 w-[330px] space-y-3">
+                    <div className="ps5-glass rounded-3xl p-6 w-[340px] space-y-3">
                       <div className="flex items-center justify-between text-sm">
                         <span className="text-white/60">{t.torrents.downloadSpeed}</span>
                         <span className="font-semibold text-sky-300 tabular-nums">
@@ -658,15 +852,15 @@ export const HomeScreen: React.FC<{
                   )}
                 </motion.div>
               ) : activeRibbonItem.kind === "game" && activeGame ? (
+                /* PURE, CLEAN PS5 GAME HERO STAGE (NO WIDGET CLUTTER!) */
                 <motion.div
                   key={`game-${activeGame.id}`}
                   initial={{ opacity: 0, y: 18 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -12 }}
                   transition={{ duration: 0.32 }}
-                  className="flex items-end justify-between gap-10 pb-2"
+                  className="flex items-end justify-between gap-10 pb-3"
                 >
-                  {/* Left: Game Logo, Description, PS5 Pill Play + Options */}
                   <div className="max-w-2xl">
                     <div className="flex items-center gap-3 mb-4">
                       <SourceBadge source={activeGame.source} />
@@ -678,13 +872,19 @@ export const HomeScreen: React.FC<{
                           MC {activeGame.metacritic}
                         </span>
                       )}
+                      {activeGame.videos?.length > 0 && (
+                        <span className="px-2 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/35 text-sky-200 text-xs font-medium flex items-center gap-1">
+                          <Film className="w-3 h-3" />
+                          {activeGame.videos.length}
+                        </span>
+                      )}
                     </div>
 
                     {resolveAssetUrl(activeGame.logoPath) ? (
                       <img
                         src={resolveAssetUrl(activeGame.logoPath)!}
                         alt={activeGame.title}
-                        className="max-h-28 max-w-[440px] object-contain object-left drop-shadow-[0_10px_28px_rgba(0,0,0,0.85)]"
+                        className="max-h-28 max-w-[450px] object-contain object-left drop-shadow-[0_10px_28px_rgba(0,0,0,0.85)]"
                         draggable={false}
                       />
                     ) : (
@@ -693,11 +893,11 @@ export const HomeScreen: React.FC<{
                       </h2>
                     )}
 
-                    <p className="mt-4 text-[15px] text-white/80 leading-relaxed line-clamp-2 max-w-xl">
+                    <p className="mt-4 text-[15px] text-white/82 leading-relaxed line-clamp-2 max-w-xl">
                       {localizedShortDesc(activeGame)}
                     </p>
 
-                    <div className="mt-7 flex items-center gap-4">
+                    <div className="mt-7 flex items-center gap-3.5 flex-wrap">
                       <button
                         onClick={() => {
                           if (runningGame?.gameId === activeGame.id) {
@@ -740,12 +940,29 @@ export const HomeScreen: React.FC<{
                         <MoreHorizontal className="w-5 h-5" />
                       </button>
 
+                      {activeGame.videos && activeGame.videos.length > 0 && (
+                        <button
+                          onClick={() => {
+                            ps5Audio.playSelect();
+                            setActiveVideo(activeGame.videos[0]);
+                          }}
+                          className={`ps5-pill-btn h-13 px-6 rounded-full font-semibold text-sm flex items-center gap-2 cursor-pointer ${
+                            focusZone === "hero" && heroBtnIndex === 2
+                              ? "bg-white text-slate-950 ps5-focus-ring scale-105"
+                              : "bg-white/14 text-white border border-white/20 hover:bg-white/24 backdrop-blur-md"
+                          }`}
+                        >
+                          <Film className="w-4 h-4" />
+                          <span>{t.home.watchTrailer}</span>
+                        </button>
+                      )}
+
                       <button
                         onClick={() => {
                           ps5Audio.playTab();
                           setFocusZone("hub");
                         }}
-                        className="ml-3 flex items-center gap-1.5 text-xs text-white/60 hover:text-white transition cursor-pointer"
+                        className="ml-2 flex items-center gap-1.5 text-xs text-white/60 hover:text-white transition cursor-pointer"
                       >
                         <ChevronDown className="w-4 h-4 animate-bounce" />
                         <span>{t.home.hubPrompt}</span>
@@ -789,36 +1006,28 @@ export const HomeScreen: React.FC<{
                   </div>
                 </motion.div>
               ) : (
-                /* Library / Empty Welcome / Add Game Hero */
+                /* Library or + EXE Utility Hero (NO Demo Button!) */
                 <motion.div
                   key={`util-${activeRibbonItem.kind}`}
                   initial={{ opacity: 0, y: 18 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -12 }}
                   transition={{ duration: 0.3 }}
-                  className="max-w-3xl pb-4"
+                  className="max-w-3xl pb-6"
                 >
-                  <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-sky-500/18 border border-sky-400/35 text-xs font-medium text-sky-200 mb-4">
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>PrimeStation Console OS</span>
-                  </div>
                   <h2 className="text-5xl font-semibold tracking-tight text-white">
-                    {visibleGames.length === 0
-                      ? t.home.welcomeTitle
-                      : activeRibbonItem.kind === "library"
-                        ? t.home.gameLibrary
-                        : t.home.addGameTile}
+                    {activeRibbonItem.kind === "library"
+                      ? t.home.gameLibrary
+                      : t.home.addGameTile}
                   </h2>
                   <p className="mt-3 text-base text-white/75 leading-relaxed max-w-2xl">
-                    {visibleGames.length === 0
-                      ? t.home.welcomeSubtitle
-                      : activeRibbonItem.kind === "library"
-                        ? t.home.gameLibraryDesc
-                        : t.home.addGameDesc}
+                    {activeRibbonItem.kind === "library"
+                      ? t.home.gameLibraryDesc
+                      : t.home.addGameDesc}
                   </p>
 
                   <div className="mt-7 flex flex-wrap items-center gap-3.5">
-                    {activeRibbonItem.kind === "library" && visibleGames.length > 0 ? (
+                    {activeRibbonItem.kind === "library" ? (
                       <button
                         onClick={() => {
                           ps5Audio.playSelect();
@@ -858,18 +1067,6 @@ export const HomeScreen: React.FC<{
                           <FolderPlus className="w-4 h-4" />
                           {t.home.addExe}
                         </button>
-
-                        <button
-                          onClick={() => void loadShowcaseLibrary()}
-                          className={`ps5-pill-btn h-13 px-7 rounded-full font-semibold text-sm flex items-center gap-2.5 cursor-pointer ${
-                            focusZone === "hero" && heroBtnIndex === 2
-                              ? "bg-white text-slate-950 ps5-focus-ring scale-105"
-                              : "bg-sky-500/20 text-sky-200 border border-sky-400/35 hover:bg-sky-500/30 backdrop-blur-md"
-                          }`}
-                        >
-                          <Sparkles className="w-4 h-4" />
-                          {t.home.loadShowcase}
-                        </button>
                       </>
                     )}
                   </div>
@@ -879,11 +1076,11 @@ export const HomeScreen: React.FC<{
           </div>
 
           {/* ============================================================== */}
-          {/* BELOW THE FOLD: PS5 GAME HUB (Details, Path, HD Screenshots) */}
+          {/* BELOW THE FOLD: PS5 GAME HUB (About + TRAILERS + SCREENSHOTS) */}
           {/* ============================================================== */}
           {homeTab === "games" && activeGame && (
             <div className="h-[88vh] px-10 pt-8 pb-16 overflow-y-auto no-scrollbar">
-              <div className="ps5-glass rounded-[32px] p-8 space-y-7 max-w-6xl">
+              <div className="ps5-glass rounded-[32px] p-8 space-y-8 max-w-6xl">
                 <div className="flex items-start justify-between gap-8">
                   <div className="space-y-3 flex-1">
                     <div className="flex items-center gap-3">
@@ -919,6 +1116,47 @@ export const HomeScreen: React.FC<{
                   </div>
                 </div>
 
+                {/* TRAILERS & VIDEOS SECTION */}
+                {activeGame.videos && activeGame.videos.length > 0 && (
+                  <div className="space-y-3">
+                    <h4 className="text-sm font-semibold uppercase tracking-widest text-sky-300 flex items-center gap-2">
+                      <Film className="w-4 h-4" />
+                      {t.home.trailers}
+                    </h4>
+                    <div className="grid grid-cols-3 gap-4">
+                      {activeGame.videos.map((vid, i) => (
+                        <button
+                          key={`${vid.url}-${i}`}
+                          onClick={() => {
+                            ps5Audio.playSelect();
+                            setActiveVideo(vid);
+                          }}
+                          className="group relative aspect-video rounded-2xl overflow-hidden border border-white/15 hover:border-sky-400/80 transition cursor-pointer text-left"
+                        >
+                          {vid.thumbnail ? (
+                            <img
+                              src={vid.thumbnail}
+                              alt={vid.title}
+                              className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
+                            />
+                          ) : (
+                            <div className="w-full h-full bg-slate-900" />
+                          )}
+                          <div className="absolute inset-0 bg-black/35 group-hover:bg-black/20 flex items-center justify-center transition">
+                            <span className="w-14 h-14 rounded-full bg-white/90 text-slate-950 flex items-center justify-center shadow-2xl group-hover:scale-110 transition">
+                              <Play className="w-6 h-6 fill-current ml-0.5" />
+                            </span>
+                          </div>
+                          <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/90 to-transparent">
+                            <p className="text-xs font-semibold text-white truncate">{vid.title}</p>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* HD SCREENSHOTS SECTION */}
                 {activeGame.screenshots.length > 0 && (
                   <div className="space-y-3">
                     <h4 className="text-sm font-semibold uppercase tracking-widest text-white/60">
@@ -950,6 +1188,45 @@ export const HomeScreen: React.FC<{
         </motion.div>
       </div>
 
+      {/* Full-Screen Trailer Video Player Overlay */}
+      <AnimatePresence>
+        {activeVideo && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setActiveVideo(null)}
+            className="fixed inset-0 z-[155] bg-black/92 backdrop-blur-2xl flex flex-col items-center justify-center p-8"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-5xl space-y-4"
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <Film className="w-5 h-5 text-sky-400" />
+                  <h3 className="text-lg font-semibold text-white">{activeVideo.title}</h3>
+                </div>
+                <button
+                  onClick={() => setActiveVideo(null)}
+                  className="w-10 h-10 rounded-full bg-white/12 hover:bg-white hover:text-slate-950 flex items-center justify-center transition cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <video
+                ref={videoElRef}
+                src={activeVideo.url}
+                poster={activeVideo.thumbnail}
+                controls
+                autoPlay
+                className="w-full aspect-video rounded-3xl border border-white/15 bg-black shadow-[0_24px_80px_rgba(0,0,0,0.9)]"
+              />
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Full-screen Screenshot Lightbox */}
       <AnimatePresence>
         {lightboxUrl && (
@@ -969,10 +1246,139 @@ export const HomeScreen: React.FC<{
         )}
       </AnimatePresence>
 
+      {/* Add Custom Media Bookmark Modal (with live Favicon preview, e.g. ncore.pro!) */}
+      <AnimatePresence>
+        {bookmarkModalOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setBookmarkModalOpen(false)}
+            className="fixed inset-0 z-[125] bg-black/70 backdrop-blur-xl flex items-center justify-center p-8"
+          >
+            <motion.div
+              initial={{ scale: 0.92, y: 20 }}
+              animate={{ scale: 1, y: 0 }}
+              exit={{ scale: 0.92, y: 20 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-xl ps5-glass rounded-[32px] p-8 space-y-5"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-2xl font-semibold text-white">
+                  {t.media.addBookmarkModalTitle}
+                </h3>
+                <div
+                  className="w-16 h-16 rounded-2xl flex items-center justify-center border border-white/20 shadow-lg"
+                  style={{ background: `linear-gradient(145deg, ${bmAccent}cc 0%, #0a1020 100%)` }}
+                >
+                  <BrandIcon idOrUrl={bmUrl || "web"} className="w-10 h-10" />
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                <div>
+                  <label className="text-xs text-white/60 block mb-1.5">
+                    {t.media.bookmarkUrlLabel}
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={bmUrl}
+                      onChange={(e) => setBmUrl(e.target.value)}
+                      placeholder="ncore.pro"
+                      className="flex-1 h-12 px-4 rounded-2xl bg-black/50 border border-white/20 text-sm text-white focus:outline-none focus:border-sky-400"
+                    />
+                    <button
+                      onClick={() =>
+                        openVirtualKeyboard({
+                          title: t.media.bookmarkUrlLabel,
+                          initialValue: bmUrl,
+                          placeholder: "ncore.pro",
+                          mode: "url",
+                          onSubmit: (v) => setBmUrl(v.trim()),
+                        })
+                      }
+                      className="px-4 rounded-2xl bg-white/12 hover:bg-white/22 text-xs font-semibold cursor-pointer"
+                    >
+                      {t.hints.keyboard}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-xs text-white/60 block mb-1.5">
+                    {t.media.bookmarkTitleLabel}
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={bmTitle}
+                      onChange={(e) => setBmTitle(e.target.value)}
+                      placeholder="nCore"
+                      className="flex-1 h-12 px-4 rounded-2xl bg-black/50 border border-white/20 text-sm text-white focus:outline-none focus:border-sky-400"
+                    />
+                    <button
+                      onClick={() =>
+                        openVirtualKeyboard({
+                          title: t.media.bookmarkTitleLabel,
+                          initialValue: bmTitle,
+                          placeholder: "nCore",
+                          onSubmit: (v) => setBmTitle(v.trim()),
+                        })
+                      }
+                      className="px-4 rounded-2xl bg-white/12 hover:bg-white/22 text-xs font-semibold cursor-pointer"
+                    >
+                      {t.hints.keyboard}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-xs text-white/60 block mb-2">
+                    {t.media.bookmarkAccentLabel}
+                  </label>
+                  <div className="flex gap-2.5">
+                    {BOOKMARK_ACCENTS.map((c) => (
+                      <button
+                        key={c}
+                        onClick={() => setBmAccent(c)}
+                        className={`w-8 h-8 rounded-full transition cursor-pointer ${
+                          bmAccent === c ? "ring-3 ring-white scale-110" : "opacity-70 hover:opacity-100"
+                        }`}
+                        style={{ backgroundColor: c }}
+                      />
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex gap-3 pt-2">
+                <button
+                  onClick={() => void submitBookmark()}
+                  disabled={!bmUrl.trim()}
+                  className="flex-1 h-12 rounded-2xl bg-white text-slate-950 font-semibold text-sm disabled:opacity-40 cursor-pointer"
+                >
+                  {t.media.saveBookmark}
+                </button>
+                <button
+                  onClick={() => setBookmarkModalOpen(false)}
+                  className="h-12 px-6 rounded-2xl bg-white/10 hover:bg-white/20 text-white text-sm font-semibold cursor-pointer"
+                >
+                  {t.common.cancel}
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       <BottomHintBar
         hints={[
           { button: "cross", label: activeGame ? t.common.play : t.hints.select },
           ...(activeGame ? [{ button: "options" as const, label: t.hints.options }] : []),
+          ...(homeTab === "media" && activeMediaTile?.custom
+            ? [{ button: "options" as const, label: t.media.deleteBookmark }]
+            : []),
           { button: "ps", label: t.hints.controlCenter },
         ]}
       />

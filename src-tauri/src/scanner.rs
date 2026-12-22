@@ -194,6 +194,7 @@ pub fn make_game_entry(
         hero_path: None,
         logo_path: None,
         screenshots: Vec::new(),
+        videos: Vec::new(),
         description_en: String::new(),
         description_hu: String::new(),
         short_description_en: String::new(),

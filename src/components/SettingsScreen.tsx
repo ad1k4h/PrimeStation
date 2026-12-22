@@ -13,7 +13,6 @@ import {
   Monitor,
   Play,
   RefreshCw,
-  Sparkles,
   Thermometer,
   Trash2,
   Volume2,
@@ -26,6 +25,7 @@ import { usePrimeStore } from "../store/usePrimeStore";
 import { BottomHintBar } from "./BottomHintBar";
 import { BrandIcon } from "./BrandIcons";
 import { PrimeLogo } from "./PS5Icons";
+import { ControllerBatteryBadge } from "./TopBar";
 
 type CatKey =
   | "general"
@@ -59,7 +59,8 @@ export const SettingsScreen: React.FC = () => {
   const openVirtualKeyboard = usePrimeStore((s) => s.openVirtualKeyboard);
   const openFileBrowser = usePrimeStore((s) => s.openFileBrowser);
   const scanLibrary = usePrimeStore((s) => s.scanLibrary);
-  const loadShowcaseLibrary = usePrimeStore((s) => s.loadShowcaseLibrary);
+  const clearAllGames = usePrimeStore((s) => s.clearAllGames);
+  const applyTorrentSettings = usePrimeStore((s) => s.applyTorrentSettings);
   const isScanning = usePrimeStore((s) => s.isScanning);
   const controller = usePrimeStore((s) => s.controller);
   const systemInfo = usePrimeStore((s) => s.systemInfo);
@@ -78,6 +79,8 @@ export const SettingsScreen: React.FC = () => {
   const t = getTranslations(settings.language);
   const [catIdx, setCatIdx] = useState(0);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [applyingTx, setApplyingTx] = useState(false);
 
   const activeCat = CATEGORIES[catIdx].key;
 
@@ -137,6 +140,12 @@ export const SettingsScreen: React.FC = () => {
       </div>
     </button>
   );
+
+  const formatSpeedLimit = (kbps: number) => {
+    if (kbps <= 0) return t.common.unlimited;
+    if (kbps >= 1024) return `${(kbps / 1024).toFixed(kbps % 1024 === 0 ? 0 : 1)} MB/s`;
+    return `${kbps} KB/s`;
+  };
 
   return (
     <motion.div
@@ -302,84 +311,87 @@ export const SettingsScreen: React.FC = () => {
                 <p className="text-xs text-white/60">{t.widgets.subtitle}</p>
               </div>
 
-              <ToggleRow
-                title={t.widgets.enableWidgets}
-                checked={settings.widgets.enabled}
-                onToggle={() =>
-                  void updateSettings({
-                    widgets: { ...settings.widgets, enabled: !settings.widgets.enabled },
-                  })
-                }
-              />
-
-              <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
-                <p className="text-base font-medium text-white">{t.widgets.style}</p>
-                <div className="flex gap-3">
-                  {(
-                    [
-                      { id: "cards", label: t.widgets.styleCards },
-                      { id: "compact", label: t.widgets.styleCompact },
-                    ] as const
-                  ).map((st) => (
-                    <button
-                      key={st.id}
-                      onClick={() => {
-                        ps5Audio.playSelect();
-                        void updateSettings({
-                          widgets: { ...settings.widgets, style: st.id },
-                        });
-                      }}
-                      className={`px-5 py-2.5 rounded-full text-sm font-semibold transition cursor-pointer ${
-                        settings.widgets.style === st.id
-                          ? "bg-white text-slate-950 shadow-lg"
-                          : "bg-white/10 text-white/80 hover:bg-white/20"
-                      }`}
-                    >
-                      {st.label}
-                    </button>
-                  ))}
-                </div>
+              <p className="text-xs uppercase tracking-[0.2em] text-sky-300 font-semibold pt-2">
+                {t.dashboard.topBarPinsSection}
+              </p>
+              <div className="space-y-2.5">
+                <ToggleRow
+                  title={t.dashboard.pinCpuTemp}
+                  checked={settings.widgets.topBarCpuTemp}
+                  onToggle={() =>
+                    void updateSettings({
+                      widgets: {
+                        ...settings.widgets,
+                        topBarCpuTemp: !settings.widgets.topBarCpuTemp,
+                      },
+                    })
+                  }
+                />
+                <ToggleRow
+                  title={t.dashboard.pinGpuTemp}
+                  checked={settings.widgets.topBarGpuTemp}
+                  onToggle={() =>
+                    void updateSettings({
+                      widgets: {
+                        ...settings.widgets,
+                        topBarGpuTemp: !settings.widgets.topBarGpuTemp,
+                      },
+                    })
+                  }
+                />
+                <ToggleRow
+                  title={t.dashboard.pinRam}
+                  checked={settings.widgets.topBarRam}
+                  onToggle={() =>
+                    void updateSettings({
+                      widgets: { ...settings.widgets, topBarRam: !settings.widgets.topBarRam },
+                    })
+                  }
+                />
+                <ToggleRow
+                  title={t.dashboard.pinTorrent}
+                  checked={settings.widgets.topBarTorrentSpeed}
+                  onToggle={() =>
+                    void updateSettings({
+                      widgets: {
+                        ...settings.widgets,
+                        topBarTorrentSpeed: !settings.widgets.topBarTorrentSpeed,
+                      },
+                    })
+                  }
+                />
               </div>
 
-              <div className="grid grid-cols-1 gap-3">
+              <p className="text-xs uppercase tracking-[0.2em] text-sky-300 font-semibold pt-3">
+                {t.dashboard.tilesSection}
+              </p>
+              <div className="space-y-2.5">
                 <ToggleRow
-                  title={t.widgets.cpu}
-                  checked={settings.widgets.showCpu}
+                  title={t.dashboard.performanceTile}
+                  checked={settings.widgets.showPerformance}
                   onToggle={() =>
                     void updateSettings({
-                      widgets: { ...settings.widgets, showCpu: !settings.widgets.showCpu },
+                      widgets: {
+                        ...settings.widgets,
+                        showPerformance: !settings.widgets.showPerformance,
+                      },
                     })
                   }
                 />
                 <ToggleRow
-                  title={t.widgets.gpu}
-                  checked={settings.widgets.showGpu}
-                  onToggle={() =>
-                    void updateSettings({
-                      widgets: { ...settings.widgets, showGpu: !settings.widgets.showGpu },
-                    })
-                  }
-                />
-                <ToggleRow
-                  title={t.widgets.ram}
-                  checked={settings.widgets.showRam}
-                  onToggle={() =>
-                    void updateSettings({
-                      widgets: { ...settings.widgets, showRam: !settings.widgets.showRam },
-                    })
-                  }
-                />
-                <ToggleRow
-                  title={t.widgets.storage}
+                  title={t.dashboard.storageTile}
                   checked={settings.widgets.showStorage}
                   onToggle={() =>
                     void updateSettings({
-                      widgets: { ...settings.widgets, showStorage: !settings.widgets.showStorage },
+                      widgets: {
+                        ...settings.widgets,
+                        showStorage: !settings.widgets.showStorage,
+                      },
                     })
                   }
                 />
                 <ToggleRow
-                  title={t.widgets.controller}
+                  title={t.dashboard.controllerTile}
                   checked={settings.widgets.showController}
                   onToggle={() =>
                     void updateSettings({
@@ -391,7 +403,7 @@ export const SettingsScreen: React.FC = () => {
                   }
                 />
                 <ToggleRow
-                  title={t.widgets.torrents}
+                  title={t.dashboard.torrentsTile}
                   checked={settings.widgets.showTorrents}
                   onToggle={() =>
                     void updateSettings({
@@ -403,17 +415,28 @@ export const SettingsScreen: React.FC = () => {
                   }
                 />
                 <ToggleRow
-                  title={t.widgets.uptime}
-                  checked={settings.widgets.showClock}
+                  title={t.dashboard.recentGamesTile}
+                  checked={settings.widgets.showRecentGames}
                   onToggle={() =>
                     void updateSettings({
-                      widgets: { ...settings.widgets, showClock: !settings.widgets.showClock },
+                      widgets: {
+                        ...settings.widgets,
+                        showRecentGames: !settings.widgets.showRecentGames,
+                      },
+                    })
+                  }
+                />
+                <ToggleRow
+                  title={t.dashboard.newsTile}
+                  checked={settings.widgets.showNews}
+                  onToggle={() =>
+                    void updateSettings({
+                      widgets: { ...settings.widgets, showNews: !settings.widgets.showNews },
                     })
                   }
                 />
               </div>
 
-              {/* Live Detected Thermal Sensors */}
               {telemetry && telemetry.sensors.length > 0 && (
                 <div className="p-5 rounded-2xl bg-black/30 border border-white/10 space-y-3">
                   <p className="text-xs uppercase tracking-widest text-sky-300 font-semibold flex items-center gap-2">
@@ -459,23 +482,6 @@ export const SettingsScreen: React.FC = () => {
                   void updateSettings({ launchOnStartup: !settings.launchOnStartup })
                 }
               />
-
-              <div className="p-5 rounded-2xl bg-sky-500/12 border border-sky-400/30 flex items-center justify-between gap-4">
-                <div>
-                  <p className="text-base font-medium text-white">{t.settings.showcaseMode}</p>
-                  <p className="text-xs text-white/65 mt-1">{t.settings.showcaseModeDesc}</p>
-                </div>
-                <button
-                  onClick={() => {
-                    ps5Audio.playSelect();
-                    void loadShowcaseLibrary();
-                  }}
-                  className="px-5 py-2.5 rounded-full bg-white text-slate-950 text-sm font-semibold flex items-center gap-2 shrink-0 cursor-pointer"
-                >
-                  <Sparkles className="w-4 h-4" />
-                  <span>{t.home.loadShowcase}</span>
-                </button>
-              </div>
             </>
           )}
 
@@ -582,30 +588,84 @@ export const SettingsScreen: React.FC = () => {
                   {settings.rawgApiKey ? "••••••••" : "Optional"}
                 </span>
               </button>
+
+              {/* Clear Entire Library */}
+              <div className="p-5 rounded-2xl bg-rose-500/10 border border-rose-400/25 flex items-center justify-between gap-4">
+                <div>
+                  <p className="text-base font-medium text-rose-100">{t.settings.clearLibrary}</p>
+                  <p className="text-xs text-rose-200/65 mt-1">{t.settings.clearLibraryDesc}</p>
+                </div>
+                {confirmClear ? (
+                  <div className="flex gap-2 shrink-0">
+                    <button
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        void clearAllGames();
+                        setConfirmClear(false);
+                      }}
+                      className="px-4 py-2 rounded-full bg-rose-500 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      {t.settings.clearLibraryConfirm}
+                    </button>
+                    <button
+                      onClick={() => setConfirmClear(false)}
+                      className="px-4 py-2 rounded-full bg-white/12 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      {t.common.cancel}
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    onClick={() => setConfirmClear(true)}
+                    className="px-5 py-2.5 rounded-full bg-rose-500/25 hover:bg-rose-500 text-rose-100 hover:text-white text-xs font-semibold flex items-center gap-2 shrink-0 cursor-pointer transition"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span>{t.common.delete}</span>
+                  </button>
+                )}
+              </div>
             </>
           )}
 
           {activeCat === "dualsense" && (
             <>
-              <div className="p-5 rounded-2xl bg-sky-500/12 border border-sky-400/30 flex items-center justify-between">
-                <div>
+              <div className="p-5 rounded-2xl bg-sky-500/12 border border-sky-400/30 flex items-center justify-between gap-4">
+                <div className="space-y-1.5">
                   <p className="text-base font-semibold text-white">
                     {controller.connected
                       ? controller.name
                       : t.controlCenter.controllerDisconnected}
                   </p>
-                  <p className="text-xs text-white/65 mt-1">
-                    {controller.connected
-                      ? `${controller.connectionType.toUpperCase()} • ${t.controlCenter.battery}: ${controller.batteryPercent}%`
-                      : t.controlCenter.gamepadFallbackHint}
-                  </p>
+                  {controller.connected ? (
+                    <div className="flex items-center gap-3 text-xs text-white/75">
+                      <span className="uppercase font-mono px-2 py-0.5 rounded bg-white/10">
+                        {controller.connectionType}
+                      </span>
+                      <ControllerBatteryBadge
+                        percent={controller.batteryPercent}
+                        charging={controller.charging}
+                        batteryState={controller.batteryState}
+                      />
+                      <span>
+                        {controller.charging
+                          ? controller.batteryState === "full"
+                            ? t.dashboard.batteryFull
+                            : t.controlCenter.charging
+                          : t.dashboard.onBattery}
+                      </span>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-white/60">
+                      {t.controlCenter.gamepadFallbackHint}
+                    </p>
+                  )}
                 </div>
                 <button
                   onClick={() => {
                     ps5Audio.playLaunch();
                     if (isTauriRuntime()) void api.triggerDualSenseHaptic(180, 150, 260);
                   }}
-                  className="px-5 py-2.5 rounded-full bg-white text-slate-950 text-xs font-semibold cursor-pointer"
+                  className="px-5 py-2.5 rounded-full bg-white text-slate-950 text-xs font-semibold cursor-pointer shrink-0"
                 >
                   {t.controlCenter.testRumble}
                 </button>
@@ -748,8 +808,9 @@ export const SettingsScreen: React.FC = () => {
 
           {activeCat === "transmission" && (
             <>
+              {/* Engine Mode + Peer Identity */}
               <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between flex-wrap gap-2">
                   <p className="text-base font-medium text-white">{t.settings.engineMode}</p>
                   <span className="text-xs font-mono text-sky-300">
                     {transmission.peerIdentity || "-PS1000- (PrimeStation 1.0.0)"}
@@ -782,6 +843,254 @@ export const SettingsScreen: React.FC = () => {
                 </div>
               </div>
 
+              {/* Download Folder Picker */}
+              <button
+                onClick={() =>
+                  openFileBrowser({
+                    title: t.settings.downloadDir,
+                    mode: "folder",
+                    onSelect: (dir) => {
+                      void updateSettings({
+                        transmission: { ...settings.transmission, downloadDir: dir },
+                      });
+                    },
+                  })
+                }
+                className="w-full p-5 rounded-2xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/10 flex items-center justify-between gap-4 text-left cursor-pointer"
+              >
+                <div className="min-w-0">
+                  <p className="text-base font-medium text-white">{t.settings.downloadDir}</p>
+                  <p className="text-xs font-mono text-sky-300 truncate mt-1">
+                    {settings.transmission.downloadDir}
+                  </p>
+                </div>
+                <span className="px-4 py-1.5 rounded-full bg-white text-slate-950 text-xs font-semibold shrink-0">
+                  Browse
+                </span>
+              </button>
+
+              {/* Built-in PrimeTorrent Advanced Connection & Speed Settings */}
+              {settings.transmission.engineMode === "builtin" && (
+                <>
+                  {/* Max Download Limit */}
+                  <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <p className="text-base font-medium text-white">
+                        {t.settings.maxDownloadLimit}
+                      </p>
+                      <span className="text-sm font-semibold text-sky-300 tabular-nums">
+                        {formatSpeedLimit(settings.transmission.maxDownloadKbps)}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {[0, 5120, 15360, 51200, 102400].map((v) => (
+                        <button
+                          key={v}
+                          onClick={() => {
+                            ps5Audio.playSelect();
+                            void updateSettings({
+                              transmission: { ...settings.transmission, maxDownloadKbps: v },
+                            });
+                          }}
+                          className={`px-3.5 py-1.5 rounded-full text-xs font-semibold cursor-pointer transition ${
+                            settings.transmission.maxDownloadKbps === v
+                              ? "bg-white text-slate-950"
+                              : "bg-white/10 text-white/80 hover:bg-white/20"
+                          }`}
+                        >
+                          {formatSpeedLimit(v)}
+                        </button>
+                      ))}
+                      <button
+                        onClick={() =>
+                          openVirtualKeyboard({
+                            title: `${t.settings.maxDownloadLimit} (KB/s, 0 = Unlimited)`,
+                            initialValue: String(settings.transmission.maxDownloadKbps),
+                            onSubmit: (raw) => {
+                              const n = Math.max(0, parseInt(raw, 10) || 0);
+                              void updateSettings({
+                                transmission: { ...settings.transmission, maxDownloadKbps: n },
+                              });
+                            },
+                          })
+                        }
+                        className="px-3.5 py-1.5 rounded-full text-xs font-semibold bg-sky-500/20 text-sky-200 cursor-pointer"
+                      >
+                        Custom KB/s
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Max Upload Limit */}
+                  <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <p className="text-base font-medium text-white">
+                        {t.settings.maxUploadLimit}
+                      </p>
+                      <span className="text-sm font-semibold text-emerald-300 tabular-nums">
+                        {formatSpeedLimit(settings.transmission.maxUploadKbps)}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {[0, 1024, 5120, 15360, 51200].map((v) => (
+                        <button
+                          key={v}
+                          onClick={() => {
+                            ps5Audio.playSelect();
+                            void updateSettings({
+                              transmission: { ...settings.transmission, maxUploadKbps: v },
+                            });
+                          }}
+                          className={`px-3.5 py-1.5 rounded-full text-xs font-semibold cursor-pointer transition ${
+                            settings.transmission.maxUploadKbps === v
+                              ? "bg-white text-slate-950"
+                              : "bg-white/10 text-white/80 hover:bg-white/20"
+                          }`}
+                        >
+                          {formatSpeedLimit(v)}
+                        </button>
+                      ))}
+                      <button
+                        onClick={() =>
+                          openVirtualKeyboard({
+                            title: `${t.settings.maxUploadLimit} (KB/s, 0 = Unlimited)`,
+                            initialValue: String(settings.transmission.maxUploadKbps),
+                            onSubmit: (raw) => {
+                              const n = Math.max(0, parseInt(raw, 10) || 0);
+                              void updateSettings({
+                                transmission: { ...settings.transmission, maxUploadKbps: n },
+                              });
+                            },
+                          })
+                        }
+                        className="px-3.5 py-1.5 rounded-full text-xs font-semibold bg-sky-500/20 text-sky-200 cursor-pointer"
+                      >
+                        Custom KB/s
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Max Peer Connections per Torrent */}
+                  <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <p className="text-base font-medium text-white">{t.settings.peerLimit}</p>
+                      <span className="text-sm font-semibold text-sky-300 tabular-nums">
+                        {settings.transmission.peerLimit} peers
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {[30, 50, 80, 150, 250].map((n) => (
+                        <button
+                          key={n}
+                          onClick={() => {
+                            ps5Audio.playSelect();
+                            void updateSettings({
+                              transmission: { ...settings.transmission, peerLimit: n },
+                            });
+                          }}
+                          className={`px-4 py-1.5 rounded-full text-xs font-semibold cursor-pointer transition ${
+                            settings.transmission.peerLimit === n
+                              ? "bg-white text-slate-950"
+                              : "bg-white/10 text-white/80 hover:bg-white/20"
+                          }`}
+                        >
+                          {n}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Incoming Listen Port */}
+                  <button
+                    onClick={() =>
+                      openVirtualKeyboard({
+                        title: t.settings.listenPort,
+                        initialValue: String(settings.transmission.listenPort),
+                        onSubmit: (raw) => {
+                          const p = Math.max(0, Math.min(65535, parseInt(raw, 10) || 6881));
+                          void updateSettings({
+                            transmission: { ...settings.transmission, listenPort: p },
+                          });
+                        },
+                      })
+                    }
+                    className="w-full p-5 rounded-2xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/10 flex items-center justify-between text-left cursor-pointer"
+                  >
+                    <div>
+                      <p className="text-base font-medium text-white">{t.settings.listenPort}</p>
+                      <p className="text-xs font-mono text-sky-300 mt-1">
+                        Port {settings.transmission.listenPort === 0 ? "Auto (Random)" : settings.transmission.listenPort}
+                      </p>
+                    </div>
+                    <span className="px-4 py-1.5 rounded-full bg-white/10 text-xs font-medium">
+                      Edit
+                    </span>
+                  </button>
+
+                  {/* Protocol Toggles */}
+                  <ToggleRow
+                    title={t.settings.enableDht}
+                    checked={settings.transmission.enableDht}
+                    onToggle={() =>
+                      void updateSettings({
+                        transmission: {
+                          ...settings.transmission,
+                          enableDht: !settings.transmission.enableDht,
+                        },
+                      })
+                    }
+                  />
+                  <ToggleRow
+                    title={t.settings.enableUpnp}
+                    checked={settings.transmission.enableUpnp}
+                    onToggle={() =>
+                      void updateSettings({
+                        transmission: {
+                          ...settings.transmission,
+                          enableUpnp: !settings.transmission.enableUpnp,
+                        },
+                      })
+                    }
+                  />
+                  <ToggleRow
+                    title={t.settings.enableUtp}
+                    checked={settings.transmission.enableUtp}
+                    onToggle={() =>
+                      void updateSettings({
+                        transmission: {
+                          ...settings.transmission,
+                          enableUtp: !settings.transmission.enableUtp,
+                        },
+                      })
+                    }
+                  />
+                  <ToggleRow
+                    title={t.settings.enableLsd}
+                    checked={settings.transmission.enableLsd}
+                    onToggle={() =>
+                      void updateSettings({
+                        transmission: {
+                          ...settings.transmission,
+                          enableLsd: !settings.transmission.enableLsd,
+                        },
+                      })
+                    }
+                  />
+                  <ToggleRow
+                    title={t.settings.ipv4Only}
+                    checked={settings.transmission.ipv4Only}
+                    onToggle={() =>
+                      void updateSettings({
+                        transmission: {
+                          ...settings.transmission,
+                          ipv4Only: !settings.transmission.ipv4Only,
+                        },
+                      })
+                    }
+                  />
+                </>
+              )}
+
               <ToggleRow
                 title={t.settings.autoScanTorrents}
                 desc={t.settings.autoScanTorrentsDesc}
@@ -795,34 +1104,6 @@ export const SettingsScreen: React.FC = () => {
                   })
                 }
               />
-
-              <button
-                onClick={() =>
-                  openFileBrowser({
-                    title: t.settings.downloadDir,
-                    mode: "folder",
-                    onSelect: (dir) => {
-                      void updateSettings({
-                        transmission: { ...settings.transmission, downloadDir: dir },
-                      });
-                      if (isTauriRuntime()) {
-                        void api.transmissionSetOptions(undefined, dir);
-                      }
-                    },
-                  })
-                }
-                className="w-full p-5 rounded-2xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/10 flex items-center justify-between gap-4 text-left cursor-pointer"
-              >
-                <div className="min-w-0">
-                  <p className="text-base font-medium text-white">{t.settings.downloadDir}</p>
-                  <p className="text-xs font-mono text-sky-300 truncate mt-1">
-                    {settings.transmission.downloadDir}
-                  </p>
-                </div>
-                <span className="px-4 py-1.5 rounded-full bg-white/10 text-xs font-medium shrink-0">
-                  Browse
-                </span>
-              </button>
 
               {settings.transmission.engineMode === "external_rpc" && (
                 <button
@@ -850,12 +1131,25 @@ export const SettingsScreen: React.FC = () => {
                   </span>
                 </button>
               )}
+
+              {/* Apply & Restart Built-in Engine Button */}
+              <button
+                onClick={async () => {
+                  ps5Audio.playSelect();
+                  setApplyingTx(true);
+                  await applyTorrentSettings();
+                  setApplyingTx(false);
+                }}
+                className="w-full py-3.5 rounded-2xl bg-sky-500 hover:bg-sky-400 text-white text-sm font-semibold flex items-center justify-center gap-2 shadow-lg cursor-pointer transition"
+              >
+                <RefreshCw className={`w-4 h-4 ${applyingTx ? "animate-spin" : ""}`} />
+                <span>{t.settings.applyTorrentSettings}</span>
+              </button>
             </>
           )}
 
           {activeCat === "system" && (
             <>
-              {/* PrimeStation Identity, Version v1.0.0, Copyright & PayPal Donate Hero Card */}
               <div className="p-6 rounded-2xl bg-gradient-to-br from-[#0070d1]/25 via-indigo-950/60 to-black/50 border border-sky-400/35 flex items-center justify-between gap-6">
                 <div className="flex items-center gap-4">
                   <div className="w-16 h-16 rounded-2xl bg-white/[0.08] border border-white/15 flex items-center justify-center shrink-0">
@@ -889,7 +1183,6 @@ export const SettingsScreen: React.FC = () => {
                 </button>
               </div>
 
-              {/* GitHub Auto-Updater Card */}
               <div className="p-6 rounded-2xl bg-white/[0.06] border border-white/12 space-y-4">
                 <div className="flex items-center justify-between gap-4">
                   <div>
@@ -977,7 +1270,6 @@ export const SettingsScreen: React.FC = () => {
                 </button>
               </div>
 
-              {/* Hardware & Storage Telemetry */}
               {systemInfo && (
                 <div className="p-6 rounded-2xl bg-white/[0.06] border border-white/10 space-y-4">
                   <p className="text-base font-semibold text-white">{t.settings.systemInfo}</p>

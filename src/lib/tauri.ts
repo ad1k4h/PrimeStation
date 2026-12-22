@@ -7,6 +7,7 @@ import type {
   FsEntry,
   Game,
   HardwareTelemetry,
+  NewsArticle,
   RunningGameInfo,
   ScanSummary,
   SystemInfo,
@@ -47,8 +48,8 @@ export const api = {
   exitApp: () => invoke<void>("exit_app"),
 
   getGames: () => invoke<Game[]>("get_games"),
+  clearAllGames: () => invoke<void>("clear_all_games"),
   scanLibrary: () => invoke<ScanSummary>("scan_library"),
-  loadShowcaseLibrary: () => invoke<Game[]>("load_showcase_library"),
   addGameExecutable: (exePath: string, customTitle?: string) =>
     invoke<Game>("add_game_executable", { exePath, customTitle: customTitle || null }),
   refreshGameMetadata: (gameId: string, overrideQuery?: string) =>
@@ -69,6 +70,7 @@ export const api = {
 
   transmissionGetState: () => invoke<TransmissionState>("transmission_get_state"),
   transmissionStartDaemon: () => invoke<boolean>("transmission_start_daemon"),
+  transmissionApplySettings: () => invoke<void>("transmission_apply_settings"),
   transmissionAddMagnet: (magnet: string, downloadDir?: string) =>
     invoke<void>("transmission_add_magnet", { magnet, downloadDir: downloadDir || null }),
   transmissionAddFile: (filePath: string, downloadDir?: string) =>
@@ -97,6 +99,7 @@ export const api = {
   saveBookmarks: (bookmarks: BrowserBookmark[]) =>
     invoke<BrowserBookmark[]>("save_bookmarks", { bookmarks }),
 
+  getGamingNews: (language: string) => invoke<NewsArticle[]>("get_gaming_news_cmd", { language }),
   getSystemInfo: () => invoke<SystemInfo>("get_system_info_cmd"),
   getTelemetry: () => invoke<HardwareTelemetry>("get_telemetry_cmd"),
   systemPower: (action: "sleep" | "restart" | "shutdown") =>

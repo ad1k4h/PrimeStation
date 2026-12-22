@@ -3,6 +3,7 @@ mod dualsense;
 mod launcher;
 mod metadata;
 mod models;
+mod news;
 mod scanner;
 mod storage;
 mod system;
@@ -12,7 +13,7 @@ mod updater;
 use crate::dualsense::{parse_hex_rgb, DualSenseCommand, DualSenseManager};
 use crate::launcher::LauncherState;
 use crate::models::{
-    AppSettings, BrowserBookmark, ControllerStatus, FsEntry, Game, HardwareTelemetry,
+    AppSettings, BrowserBookmark, ControllerStatus, FsEntry, Game, HardwareTelemetry, NewsArticle,
     RunningGameInfo, ScanSummary, SystemInfo, TransmissionState, UpdateInfo,
 };
 use crate::storage::Storage;
@@ -103,6 +104,19 @@ fn get_games(state: State<AppState>) -> Vec<Game> {
 }
 
 #[tauri::command]
+fn clear_all_games(app: AppHandle, state: State<AppState>) -> Result<(), String> {
+    let mut games = state.games.lock().map_err(|e| e.to_string())?;
+    games.clear();
+    state.storage.save_games(&games)?;
+    if let Ok(mut s) = state.settings.lock() {
+        s.demo_mode = false;
+        let _ = state.storage.save_settings(&s);
+    }
+    let _ = app.emit("games-updated", games.clone());
+    Ok(())
+}
+
+#[tauri::command]
 async fn scan_library(app: AppHandle, state: State<'_, AppState>) -> Result<ScanSummary, String> {
     let (folders, sgdb_key, rawg_key) = state
         .settings
@@ -167,71 +181,6 @@ async fn scan_library(app: AppHandle, state: State<'_, AppState>) -> Result<Scan
 }
 
 #[tauri::command]
-async fn load_showcase_library(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<Vec<Game>, String> {
-    let showcase = metadata::build_showcase_games();
-    let ids: Vec<String>;
-    {
-        let mut games = state.games.lock().map_err(|e| e.to_string())?;
-        for item in showcase {
-            if !games.iter().any(|g| g.sort_title == item.sort_title) {
-                games.push(item);
-            }
-        }
-        ids = games
-            .iter()
-            .filter(|g| !g.metadata_fetched)
-            .map(|g| g.id.clone())
-            .collect();
-        let _ = state.storage.save_games(&games);
-    }
-
-    if let Ok(mut s) = state.settings.lock() {
-        s.demo_mode = true;
-        let _ = state.storage.save_settings(&s);
-    }
-
-    let current = get_games_vec(&state.games);
-    let _ = app.emit("games-updated", current.clone());
-
-    let games_arc = Arc::clone(&state.games);
-    let artwork_dir = state.storage.artwork_dir.clone();
-    let base_dir = state.storage.base_dir.clone();
-    let (sgdb_key, rawg_key) = state
-        .settings
-        .lock()
-        .map(|s| (s.steamgriddb_api_key.clone(), s.rawg_api_key.clone()))
-        .unwrap_or_default();
-    let app_clone = app.clone();
-
-    tauri::async_runtime::spawn(async move {
-        let storage = Storage::new(base_dir);
-        for gid in ids {
-            let target_opt = games_arc
-                .lock()
-                .ok()
-                .and_then(|list| list.iter().find(|g| g.id == gid).cloned());
-            if let Some(mut game) = target_opt {
-                let _ =
-                    metadata::enrich_game_metadata(&mut game, &artwork_dir, &sgdb_key, &rawg_key)
-                        .await;
-                if let Ok(mut list) = games_arc.lock() {
-                    if let Some(slot) = list.iter_mut().find(|g| g.id == gid) {
-                        *slot = game;
-                    }
-                    let _ = storage.save_games(&list);
-                    let _ = app_clone.emit("games-updated", list.clone());
-                }
-            }
-        }
-    });
-
-    Ok(current)
-}
-
-#[tauri::command]
 async fn add_game_executable(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -285,6 +234,7 @@ async fn refresh_game_metadata(
     game.cover_path = None;
     game.hero_path = None;
     game.logo_path = None;
+    game.videos.clear();
     game.metadata_fetched = false;
 
     let (sgdb_key, rawg_key) = state
@@ -420,7 +370,7 @@ fn get_running_game(state: State<AppState>) -> Option<RunningGameInfo> {
 }
 
 // =========================================================================
-// DUALSENSE COMMANDS
+// DUALSENSE & DUALSHOCK 4 COMMANDS
 // =========================================================================
 #[tauri::command]
 fn get_controller_status(state: State<AppState>) -> ControllerStatus {
@@ -467,7 +417,7 @@ fn trigger_dualsense_haptic(state: State<AppState>, left: u8, right: u8, duratio
 }
 
 // =========================================================================
-// BUILT-IN PRIMESTATION TORRENT ENGINE COMMANDS
+// BUILT-IN PRIMETORRENT ENGINE COMMANDS
 // =========================================================================
 #[tauri::command]
 async fn transmission_get_state(
@@ -554,6 +504,16 @@ async fn transmission_start_daemon(state: State<'_, AppState>) -> Result<bool, S
 }
 
 #[tauri::command]
+async fn transmission_apply_settings(state: State<'_, AppState>) -> Result<(), String> {
+    let tx_settings = state
+        .settings
+        .lock()
+        .map(|s| s.transmission.clone())
+        .unwrap_or_default();
+    state.transmission.reconfigure_session(&tx_settings).await
+}
+
+#[tauri::command]
 async fn transmission_add_magnet(
     state: State<'_, AppState>,
     magnet: String,
@@ -623,7 +583,7 @@ async fn transmission_set_options(
 }
 
 // =========================================================================
-// EMBEDDED NATIVE BROWSER COMMANDS
+// EMBEDDED NATIVE BROWSER & BOOKMARK COMMANDS
 // =========================================================================
 #[tauri::command]
 fn browser_open(
@@ -702,8 +662,13 @@ fn save_bookmarks(
 }
 
 // =========================================================================
-// SYSTEM, TELEMETRY, FILESYSTEM & GITHUB UPDATER COMMANDS
+// GAMING NEWS, SYSTEM TELEMETRY, FILESYSTEM & UPDATER COMMANDS
 // =========================================================================
+#[tauri::command]
+async fn get_gaming_news_cmd(language: String) -> Vec<NewsArticle> {
+    news::fetch_gaming_news(&language).await
+}
+
 #[tauri::command]
 fn get_system_info_cmd() -> SystemInfo {
     system::get_system_info()
@@ -778,9 +743,22 @@ pub fn run() {
                 .unwrap_or_else(|_| dirs::data_dir().unwrap_or_default().join("PrimeStation"));
 
             let storage = Storage::new(app_data);
-            let settings = storage.load_settings();
-            let games = storage.load_games();
+            let mut settings = storage.load_settings();
+            let mut games = storage.load_games();
             let bookmarks = storage.load_bookmarks();
+
+            // Automatically clean out legacy demo/showcase entries if previously seeded
+            if settings.demo_mode {
+                games.retain(|g| {
+                    g.executable_path
+                        .as_deref()
+                        .map(|p| std::path::Path::new(p).exists())
+                        .unwrap_or(false)
+                });
+                settings.demo_mode = false;
+                let _ = storage.save_games(&games);
+                let _ = storage.save_settings(&settings);
+            }
 
             let dualsense = DualSenseManager::start(app.handle().clone());
             let transmission = TransmissionManager::new(storage.transmission_config_dir.clone());
@@ -827,8 +805,8 @@ pub fn run() {
             minimize_app,
             exit_app,
             get_games,
+            clear_all_games,
             scan_library,
-            load_showcase_library,
             add_game_executable,
             refresh_game_metadata,
             set_game_artwork_file,
@@ -842,6 +820,7 @@ pub fn run() {
             trigger_dualsense_haptic,
             transmission_get_state,
             transmission_start_daemon,
+            transmission_apply_settings,
             transmission_add_magnet,
             transmission_add_file,
             transmission_control,
@@ -856,6 +835,7 @@ pub fn run() {
             browser_controller_action,
             get_bookmarks,
             save_bookmarks,
+            get_gaming_news_cmd,
             get_system_info_cmd,
             get_telemetry_cmd,
             system_power_cmd,

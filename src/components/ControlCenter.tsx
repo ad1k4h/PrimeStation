@@ -2,13 +2,13 @@ import React, { useCallback, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Activity,
-  BatteryCharging,
   Bell,
   Download,
   Gamepad2,
   Globe,
   Heart,
   Home,
+  LayoutDashboard,
   Layers,
   Maximize2,
   Minimize2,
@@ -18,7 +18,6 @@ import {
   Settings,
   Square,
   Volume2,
-  Zap,
 } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
@@ -26,7 +25,7 @@ import { useConsoleInput } from "../input/controllerEngine";
 import { api, isTauriRuntime } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import { DualSenseIcon } from "./PS5Icons";
-import { formatSpeed } from "./TopBar";
+import { ControllerBatteryBadge, formatSpeed } from "./TopBar";
 
 type DockId =
   | "home"
@@ -76,11 +75,11 @@ export const ControlCenter: React.FC = () => {
 
   const dockItems: Array<{ id: DockId; label: string; icon: React.ComponentType<{ className?: string }>; badge?: number }> = [
     { id: "home", label: t.controlCenter.home, icon: Home },
+    { id: "widgets", label: t.controlCenter.dashboard, icon: LayoutDashboard },
     { id: "switcher", label: t.controlCenter.switcher, icon: Layers },
     { id: "notifications", label: t.controlCenter.notifications, icon: Bell, badge: notifications.length || undefined },
     { id: "downloads", label: t.controlCenter.downloads, icon: Download, badge: transmission.activeCount || undefined },
     { id: "browser", label: t.controlCenter.browser, icon: Globe },
-    { id: "widgets", label: t.controlCenter.widgets, icon: Activity },
     { id: "sound", label: t.controlCenter.sound, icon: Volume2 },
     { id: "controller", label: t.controlCenter.controller, icon: Gamepad2 },
     { id: "donate", label: t.controlCenter.donate, icon: Heart },
@@ -96,6 +95,13 @@ export const ControlCenter: React.FC = () => {
         setActiveScreen("home");
         return;
       }
+      if (id === "widgets") {
+        setOpen(false);
+        usePrimeStore.getState().setHomeTab("games");
+        usePrimeStore.getState().setSelectedRibbonIndex(0);
+        setActiveScreen("home");
+        return;
+      }
       if (id === "downloads") {
         setOpen(false);
         setActiveScreen("torrents");
@@ -104,12 +110,6 @@ export const ControlCenter: React.FC = () => {
       if (id === "browser") {
         setOpen(false);
         setActiveScreen("browser");
-        return;
-      }
-      if (id === "widgets") {
-        void updateSettings({
-          widgets: { ...settings.widgets, enabled: !settings.widgets.enabled },
-        });
         return;
       }
       if (id === "donate") {
@@ -123,7 +123,7 @@ export const ControlCenter: React.FC = () => {
       }
       setExpandedPanel((prev) => (prev === id ? null : id));
     },
-    [setOpen, setActiveScreen, setDonateModalOpen, updateSettings, settings.widgets],
+    [setOpen, setActiveScreen, setDonateModalOpen],
   );
 
   useConsoleInput(
@@ -386,13 +386,12 @@ export const ControlCenter: React.FC = () => {
                     </div>
 
                     {controller.connected && (
-                      <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 text-xs font-semibold">
-                        {controller.charging ? (
-                          <BatteryCharging className="w-4 h-4 text-emerald-400" />
-                        ) : (
-                          <Zap className="w-3.5 h-3.5 text-sky-300" />
-                        )}
-                        <span>{controller.batteryPercent}%</span>
+                      <div className="px-3 py-1.5 rounded-full bg-white/10">
+                        <ControllerBatteryBadge
+                          percent={controller.batteryPercent}
+                          charging={controller.charging}
+                          batteryState={controller.batteryState}
+                        />
                       </div>
                     )}
                   </div>
@@ -572,9 +571,15 @@ export const ControlCenter: React.FC = () => {
                 </div>
                 <div className="ps5-glass rounded-2xl px-4 py-2.5 flex items-center gap-3 text-xs">
                   <DualSenseIcon className="w-5 h-4 text-sky-300" />
-                  <span className="font-semibold text-white">
-                    {controller.connected ? `${controller.batteryPercent}%` : "Gamepad Ready"}
-                  </span>
+                  {controller.connected ? (
+                    <ControllerBatteryBadge
+                      percent={controller.batteryPercent}
+                      charging={controller.charging}
+                      batteryState={controller.batteryState}
+                    />
+                  ) : (
+                    <span className="font-semibold text-white/65">Gamepad Ready</span>
+                  )}
                 </div>
               </div>
             )}
@@ -592,7 +597,7 @@ export const ControlCenter: React.FC = () => {
             {dockItems.map((item, idx) => {
               const Icon = item.icon;
               const isFocused = idx === dockIdx;
-              const isExpanded = expandedPanel === item.id || (item.id === "widgets" && settings.widgets.enabled);
+              const isExpanded = expandedPanel === item.id;
               return (
                 <button
                   key={item.id}

@@ -14,6 +14,14 @@ pub enum GameSource {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct GameVideo {
+    pub title: String,
+    pub thumbnail: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Game {
     pub id: String,
     pub title: String,
@@ -23,32 +31,54 @@ pub struct Game {
     pub executable_path: Option<String>,
     pub install_dir: Option<String>,
     pub launch_uri: Option<String>,
+    #[serde(default)]
     pub launch_args: String,
+    #[serde(default)]
     pub run_as_admin: bool,
     pub cover_path: Option<String>,
     pub hero_path: Option<String>,
     pub logo_path: Option<String>,
+    #[serde(default)]
     pub screenshots: Vec<String>,
+    #[serde(default)]
+    pub videos: Vec<GameVideo>,
+    #[serde(default)]
     pub description_en: String,
+    #[serde(default)]
     pub description_hu: String,
+    #[serde(default)]
     pub short_description_en: String,
+    #[serde(default)]
     pub short_description_hu: String,
+    #[serde(default)]
     pub developer: String,
+    #[serde(default)]
     pub publisher: String,
+    #[serde(default)]
     pub release_date: String,
+    #[serde(default)]
     pub genres: Vec<String>,
     pub metacritic: Option<u32>,
+    #[serde(default = "default_accent")]
     pub accent_color: String,
+    #[serde(default)]
     pub playtime_minutes: u64,
     pub last_played: Option<String>,
     pub added_at: String,
+    #[serde(default)]
     pub favorite: bool,
+    #[serde(default)]
     pub hidden: bool,
+    #[serde(default)]
     pub metadata_fetched: bool,
 }
 
+fn default_accent() -> String {
+    "#0070d1".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct DualSenseSettings {
     pub enabled: bool,
     pub lightbar_mode: String, // "game_sync" | "ps5_blue" | "custom" | "off"
@@ -74,13 +104,24 @@ impl Default for DualSenseSettings {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TransmissionSettings {
-    pub engine_mode: String, // "builtin" (default native PrimeStation BitTorrent) | "external_rpc"
+    pub engine_mode: String, // "builtin" | "external_rpc"
     pub auto_start: bool,
     pub rpc_url: String,
     pub username: String,
     pub password: String,
     pub download_dir: String,
     pub auto_scan_completed: bool,
+    // Advanced Built-in PrimeTorrent Engine settings
+    pub max_download_kbps: u32,        // 0 = unlimited
+    pub max_upload_kbps: u32,          // 0 = unlimited
+    pub peer_limit: usize,             // max peer connections per torrent
+    pub listen_port: u16,              // 0 = random, default 6881
+    pub enable_dht: bool,
+    pub enable_upnp: bool,
+    pub enable_utp: bool,
+    pub enable_lsd: bool,
+    pub ipv4_only: bool,
+    pub concurrent_init_limit: usize,
 }
 
 impl Default for TransmissionSettings {
@@ -98,6 +139,16 @@ impl Default for TransmissionSettings {
             password: String::new(),
             download_dir: default_dl,
             auto_scan_completed: true,
+            max_download_kbps: 0,
+            max_upload_kbps: 0,
+            peer_limit: 80,
+            listen_port: 6881,
+            enable_dht: true,
+            enable_upnp: true,
+            enable_utp: true,
+            enable_lsd: true,
+            ipv4_only: false,
+            concurrent_init_limit: 4,
         }
     }
 }
@@ -105,29 +156,33 @@ impl Default for TransmissionSettings {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WidgetSettings {
-    pub enabled: bool,
-    pub style: String, // "cards" | "compact"
-    pub show_cpu: bool,
-    pub show_gpu: bool,
-    pub show_ram: bool,
+    // PS5 Welcome Hub / Dashboard tile widgets
+    pub show_performance: bool,
     pub show_storage: bool,
     pub show_controller: bool,
     pub show_torrents: bool,
-    pub show_clock: bool,
+    pub show_recent_games: bool,
+    pub show_news: bool,
+    // Top-right status bar pinned mini-widgets
+    pub top_bar_cpu_temp: bool,
+    pub top_bar_gpu_temp: bool,
+    pub top_bar_ram: bool,
+    pub top_bar_torrent_speed: bool,
 }
 
 impl Default for WidgetSettings {
     fn default() -> Self {
         Self {
-            enabled: true,
-            style: "cards".to_string(),
-            show_cpu: true,
-            show_gpu: true,
-            show_ram: true,
+            show_performance: true,
             show_storage: true,
             show_controller: true,
             show_torrents: true,
-            show_clock: false,
+            show_recent_games: true,
+            show_news: true,
+            top_bar_cpu_temp: true,
+            top_bar_gpu_temp: true,
+            top_bar_ram: false,
+            top_bar_torrent_speed: true,
         }
     }
 }
@@ -205,10 +260,12 @@ impl Default for AppSettings {
 pub struct ControllerStatus {
     pub connected: bool,
     pub name: String,
+    pub controller_type: String, // "dualsense" | "dualsense_edge" | "dualshock4" | "gamepad" | "none"
     pub is_dualsense: bool,
-    pub connection_type: String,
+    pub connection_type: String, // "usb" | "bluetooth" | "gamepad" | "none"
     pub battery_percent: u8,
     pub charging: bool,
+    pub battery_state: String, // "charging" | "full" | "discharging" | "unknown"
     pub lightbar_color: String,
 }
 
@@ -217,10 +274,12 @@ impl Default for ControllerStatus {
         Self {
             connected: false,
             name: String::new(),
+            controller_type: "none".to_string(),
             is_dualsense: false,
             connection_type: "none".to_string(),
-            battery_percent: 100,
+            battery_percent: 0,
             charging: false,
+            battery_state: "unknown".to_string(),
             lightbar_color: "#0070d1".to_string(),
         }
     }
@@ -267,7 +326,7 @@ pub struct TorrentItem {
     pub id: i64,
     pub hash_string: String,
     pub name: String,
-    pub status: i64, // 0=stopped, 1=check_wait, 2=checking, 3=dl_wait, 4=downloading, 5=seed_wait, 6=seeding
+    pub status: i64,
     pub percent_done: f64,
     pub total_size: u64,
     pub downloaded_ever: u64,
@@ -300,6 +359,9 @@ pub struct TransmissionState {
     pub paused_count: usize,
     pub alt_speed_enabled: bool,
     pub download_dir: String,
+    pub listen_port: u16,
+    pub dht_enabled: bool,
+    pub peer_limit: usize,
     pub error: Option<String>,
     pub torrents: Vec<TorrentItem>,
 }
@@ -312,6 +374,20 @@ pub struct BrowserBookmark {
     pub url: String,
     pub category: String,
     pub accent: String,
+    #[serde(default)]
+    pub custom: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewsArticle {
+    pub id: String,
+    pub title: String,
+    pub summary: String,
+    pub url: String,
+    pub image_url: Option<String>,
+    pub source: String,
+    pub published_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

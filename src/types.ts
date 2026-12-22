@@ -7,6 +7,12 @@ export type GameSource =
   | "ea"
   | "standalone";
 
+export interface GameVideo {
+  title: string;
+  thumbnail: string;
+  url: string;
+}
+
 export interface Game {
   id: string;
   title: string;
@@ -22,6 +28,7 @@ export interface Game {
   heroPath: string | null;
   logoPath: string | null;
   screenshots: string[];
+  videos: GameVideo[];
   descriptionEn: string;
   descriptionHu: string;
   shortDescriptionEn: string;
@@ -57,18 +64,29 @@ export interface TransmissionSettings {
   password: string;
   downloadDir: string;
   autoScanCompleted: boolean;
+  maxDownloadKbps: number;
+  maxUploadKbps: number;
+  peerLimit: number;
+  listenPort: number;
+  enableDht: boolean;
+  enableUpnp: boolean;
+  enableUtp: boolean;
+  enableLsd: boolean;
+  ipv4Only: boolean;
+  concurrentInitLimit: number;
 }
 
 export interface WidgetSettings {
-  enabled: boolean;
-  style: "cards" | "compact";
-  showCpu: boolean;
-  showGpu: boolean;
-  showRam: boolean;
+  showPerformance: boolean;
   showStorage: boolean;
   showController: boolean;
   showTorrents: boolean;
-  showClock: boolean;
+  showRecentGames: boolean;
+  showNews: boolean;
+  topBarCpuTemp: boolean;
+  topBarGpuTemp: boolean;
+  topBarRam: boolean;
+  topBarTorrentSpeed: boolean;
 }
 
 export interface AppSettings {
@@ -95,10 +113,12 @@ export interface AppSettings {
 export interface ControllerStatus {
   connected: boolean;
   name: string;
+  controllerType: "dualsense" | "dualsense_edge" | "dualshock4" | "gamepad" | "none" | string;
   isDualsense: boolean;
   connectionType: string;
   batteryPercent: number;
   charging: boolean;
+  batteryState: "charging" | "full" | "discharging" | "unknown" | string;
   lightbarColor: string;
 }
 
@@ -143,6 +163,9 @@ export interface TransmissionState {
   pausedCount: number;
   altSpeedEnabled: boolean;
   downloadDir: string;
+  listenPort: number;
+  dhtEnabled: boolean;
+  peerLimit: number;
   error: string | null;
   torrents: TorrentItem[];
 }
@@ -153,6 +176,17 @@ export interface BrowserBookmark {
   url: string;
   category: string;
   accent: string;
+  custom?: boolean;
+}
+
+export interface NewsArticle {
+  id: string;
+  title: string;
+  summary: string;
+  url: string;
+  imageUrl: string | null;
+  source: string;
+  publishedAt: string;
 }
 
 export interface FsEntry {

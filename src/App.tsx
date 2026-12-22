@@ -56,10 +56,12 @@ export function App() {
         store.setController({
           connected,
           name: connected ? name : "",
+          controllerType: connected ? "gamepad" : "none",
           isDualsense: name.toLowerCase().includes("dualsense") || name.toLowerCase().includes("054c"),
           connectionType: connected ? "gamepad" : "none",
           batteryPercent: 100,
           charging: false,
+          batteryState: "unknown",
           lightbarColor: "#0070d1",
         });
       }
@@ -132,7 +134,15 @@ export function App() {
     // Live hardware CPU/GPU temperature & RAM telemetry poller (2.5s)
     const telTimer = window.setInterval(() => {
       const st = usePrimeStore.getState();
-      if (!st.runningGame && (st.settings.widgets.enabled || st.activeScreen === "settings" || st.controlCenterOpen)) {
+      const w = st.settings.widgets;
+      const needsTelemetry =
+        w.showPerformance ||
+        w.topBarCpuTemp ||
+        w.topBarGpuTemp ||
+        w.topBarRam ||
+        st.activeScreen === "settings" ||
+        st.controlCenterOpen;
+      if (!st.runningGame && needsTelemetry) {
         void st.pollTelemetry();
       }
     }, 2500);

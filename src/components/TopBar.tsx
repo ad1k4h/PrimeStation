@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from "react";
 import {
-  BatteryCharging,
+  Cpu,
   Download,
+  Flame,
+  MemoryStick,
   Search,
   Settings,
   Wifi,
@@ -23,6 +25,47 @@ export function formatSpeed(bytesPerSec: number): string {
   return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
 }
 
+function tempColor(c: number): string {
+  if (c >= 82) return "text-rose-400";
+  if (c >= 68) return "text-amber-300";
+  return "text-emerald-300";
+}
+
+/** Authentic PlayStation 5 3-bar controller battery gauge + charging lightning indicator */
+export const ControllerBatteryBadge: React.FC<{
+  percent: number;
+  charging: boolean;
+  batteryState: string;
+}> = ({ percent, charging, batteryState }) => {
+  const bars = percent >= 75 ? 3 : percent >= 38 ? 2 : percent >= 12 ? 1 : 0;
+  const barColor =
+    charging || batteryState === "full"
+      ? "bg-emerald-400"
+      : percent <= 18
+        ? "bg-rose-400"
+        : "bg-white";
+
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <span className="relative inline-flex items-center gap-[2px] px-[3px] py-[2px] h-[15px] rounded-[4px] border border-white/55">
+        {[0, 1, 2].map((i) => (
+          <span
+            key={i}
+            className={`w-[4px] h-[8px] rounded-[1px] transition-colors ${
+              i < bars ? barColor : "bg-white/18"
+            }`}
+          />
+        ))}
+        <span className="w-[2px] h-[6px] rounded-r-[1px] bg-white/55 absolute -right-[3px]" />
+      </span>
+      {charging && <Zap className="w-3.5 h-3.5 text-emerald-400 fill-emerald-400 animate-pulse" />}
+      <span className="text-[11px] font-semibold tabular-nums text-white/90">
+        {batteryState === "full" ? "100%" : `${percent}%`}
+      </span>
+    </span>
+  );
+};
+
 export const TopBar: React.FC<TopBarProps> = ({ focusedZone, topBarIndex = 0 }) => {
   const settings = usePrimeStore((s) => s.settings);
   const homeTab = usePrimeStore((s) => s.homeTab);
@@ -32,9 +75,11 @@ export const TopBar: React.FC<TopBarProps> = ({ focusedZone, topBarIndex = 0 }) 
   const setControlCenterOpen = usePrimeStore((s) => s.setControlCenterOpen);
   const controller = usePrimeStore((s) => s.controller);
   const transmission = usePrimeStore((s) => s.transmission);
+  const telemetry = usePrimeStore((s) => s.telemetry);
   const updateInfo = usePrimeStore((s) => s.updateInfo);
 
   const t = getTranslations(settings.language);
+  const w = settings.widgets;
   const [clock, setClock] = useState("");
 
   useEffect(() => {
@@ -93,21 +138,49 @@ export const TopBar: React.FC<TopBarProps> = ({ focusedZone, topBarIndex = 0 }) 
         </div>
       </div>
 
-      {/* Right: PS5 System Icons, Active Transmission Pill, DualSense Battery, Clock */}
-      <div className="flex items-center gap-4">
-        {/* Live Transmission Download Badge */}
-        {transmission.connected && transmission.activeCount > 0 && (
+      {/* Right: Optional Pinned Mini-Widgets (Temp/RAM/Torrent) + PS5 System Bar */}
+      <div className="flex items-center gap-3">
+        {/* Pinned Top-Bar Hardware Mini-Widgets */}
+        {w.topBarCpuTemp && telemetry && (
+          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.08] border border-white/10 text-[11px] font-semibold tabular-nums backdrop-blur-md">
+            <Cpu className="w-3.5 h-3.5 text-sky-400" />
+            <span className={telemetry.cpuTempC != null ? tempColor(telemetry.cpuTempC) : "text-white/85"}>
+              {telemetry.cpuTempC != null
+                ? `${Math.round(telemetry.cpuTempC)}°C`
+                : `${Math.round(telemetry.cpuUsagePercent)}%`}
+            </span>
+          </div>
+        )}
+
+        {w.topBarGpuTemp && telemetry?.gpuTempC != null && (
+          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.08] border border-white/10 text-[11px] font-semibold tabular-nums backdrop-blur-md">
+            <Flame className="w-3.5 h-3.5 text-violet-400" />
+            <span className={tempColor(telemetry.gpuTempC)}>
+              {Math.round(telemetry.gpuTempC)}°C
+            </span>
+          </div>
+        )}
+
+        {w.topBarRam && telemetry && (
+          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.08] border border-white/10 text-[11px] font-semibold tabular-nums backdrop-blur-md text-white/85">
+            <MemoryStick className="w-3.5 h-3.5 text-emerald-400" />
+            <span>{Math.round(telemetry.ramPercent)}%</span>
+          </div>
+        )}
+
+        {/* Live PrimeTorrent Download Badge */}
+        {w.topBarTorrentSpeed && transmission.connected && transmission.activeCount > 0 && (
           <button
             onClick={() => {
               ps5Audio.playSelect();
               setActiveScreen("torrents");
             }}
-            className="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-sky-500/20 border border-sky-400/35 text-sky-200 text-xs font-medium hover:bg-sky-500/30 transition cursor-pointer"
+            className="flex items-center gap-2 px-3 py-1 rounded-full bg-sky-500/20 border border-sky-400/35 text-sky-200 text-xs font-medium hover:bg-sky-500/30 transition cursor-pointer"
           >
             <Download className="w-3.5 h-3.5 animate-bounce" />
             <span>{transmission.activeCount}</span>
             {transmission.downloadSpeed > 0 && (
-              <span className="text-sky-300 font-semibold">
+              <span className="text-sky-300 font-semibold tabular-nums">
                 {formatSpeed(transmission.downloadSpeed)}
               </span>
             )}
@@ -130,7 +203,7 @@ export const TopBar: React.FC<TopBarProps> = ({ focusedZone, topBarIndex = 0 }) 
           <Search className="w-[18px] h-[18px]" />
         </button>
 
-        {/* Settings Button (with blue dot when GitHub update available) */}
+        {/* Settings Button */}
         <button
           onClick={() => {
             ps5Audio.playSelect();
@@ -149,7 +222,7 @@ export const TopBar: React.FC<TopBarProps> = ({ focusedZone, topBarIndex = 0 }) 
           )}
         </button>
 
-        {/* User Avatar Pill (opens Control Center) */}
+        {/* User Avatar Pill */}
         <button
           onClick={() => setControlCenterOpen(true)}
           className={`flex items-center gap-2.5 pl-1.5 pr-3.5 py-1 rounded-full transition-all cursor-pointer ${
@@ -171,32 +244,33 @@ export const TopBar: React.FC<TopBarProps> = ({ focusedZone, topBarIndex = 0 }) 
 
         <div className="h-5 w-px bg-white/15 mx-0.5" />
 
-        {/* DualSense Status & Battery */}
-        <div
+        {/* DualSense & DualShock 4 Battery & Charging Indicator */}
+        <button
           onClick={() => setControlCenterOpen(true)}
-          title={controller.connected ? controller.name : t.controlCenter.controllerDisconnected}
-          className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs cursor-pointer transition ${
+          title={
             controller.connected
-              ? "bg-white/10 text-white"
-              : "text-white/35 hover:text-white/60"
+              ? `${controller.name} (${controller.connectionType.toUpperCase()}) • ${controller.batteryPercent}%${controller.charging ? ` (${t.controlCenter.charging})` : ""}`
+              : t.controlCenter.controllerDisconnected
+          }
+          className={`flex items-center gap-2 px-3 py-1.5 rounded-full text-xs cursor-pointer transition ${
+            controller.connected
+              ? "bg-white/10 border border-white/12 text-white hover:bg-white/18"
+              : "text-white/35 hover:text-white/65"
           }`}
         >
-          <DualSenseIcon className="w-5 h-4" />
+          <DualSenseIcon className="w-5 h-4 shrink-0" />
           {controller.connected && (
-            <span className="flex items-center gap-1 font-medium tabular-nums">
-              {controller.charging ? (
-                <BatteryCharging className="w-3.5 h-3.5 text-emerald-400" />
-              ) : (
-                <Zap className="w-3 h-3 text-sky-300" />
-              )}
-              {controller.batteryPercent}%
-            </span>
+            <ControllerBatteryBadge
+              percent={controller.batteryPercent}
+              charging={controller.charging}
+              batteryState={controller.batteryState}
+            />
           )}
-        </div>
+        </button>
 
         {/* Network + Crisp PS5 Clock */}
         <Wifi className="w-4 h-4 text-white/75" />
-        <span className="text-[19px] font-light tracking-wide text-white/95 tabular-nums min-w-[74px] text-right">
+        <span className="text-[19px] font-light tracking-wide text-white/95 tabular-nums min-w-[72px] text-right">
           {clock}
         </span>
       </div>

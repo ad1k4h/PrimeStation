@@ -11,6 +11,38 @@ use tauri::{AppHandle, Emitter};
 const SONY_VID: u16 = 0x054C;
 const DUALSENSE_PID: u16 = 0x0CE6;
 const DUALSENSE_EDGE_PID: u16 = 0x0DF2;
+const DUALSHOCK4_V1_PID: u16 = 0x05C4;
+const DUALSHOCK4_V2_PID: u16 = 0x09CC;
+const DUALSHOCK4_DONGLE_PID: u16 = 0x0BA0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ControllerKind {
+    DualSense,
+    DualSenseEdge,
+    DualShock4,
+}
+
+impl ControllerKind {
+    fn is_dualsense(self) -> bool {
+        matches!(self, Self::DualSense | Self::DualSenseEdge)
+    }
+
+    fn type_str(self) -> &'static str {
+        match self {
+            Self::DualSense => "dualsense",
+            Self::DualSenseEdge => "dualsense_edge",
+            Self::DualShock4 => "dualshock4",
+        }
+    }
+
+    fn display_name(self) -> &'static str {
+        match self {
+            Self::DualSense => "DualSense Wireless Controller",
+            Self::DualSenseEdge => "DualSense Edge Wireless Controller",
+            Self::DualShock4 => "DUALSHOCK 4 Wireless Controller",
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum DualSenseCommand {
@@ -32,9 +64,9 @@ impl DualSenseManager {
         let (cmd_tx, cmd_rx) = mpsc::channel::<DualSenseCommand>();
 
         thread::Builder::new()
-            .name("primestation-dualsense-hid".into())
+            .name("primestation-sony-hid".into())
             .spawn(move || {
-                run_dualsense_loop(app, status_clone, cmd_rx);
+                run_controller_loop(app, status_clone, cmd_rx);
             })
             .ok();
 
@@ -73,7 +105,7 @@ struct ButtonSnapshot {
     mute: bool,
 }
 
-fn parse_buttons(b0: u8, b1: u8, b2: u8) -> ButtonSnapshot {
+fn parse_buttons(b0: u8, b1: u8, b2: u8, is_ds4: bool) -> ButtonSnapshot {
     let hat = b0 & 0x0F;
     ButtonSnapshot {
         dpad_up: matches!(hat, 0 | 1 | 7),
@@ -94,7 +126,7 @@ fn parse_buttons(b0: u8, b1: u8, b2: u8) -> ButtonSnapshot {
         r3: (b1 & 0x80) != 0,
         ps: (b2 & 0x01) != 0,
         touchpad: (b2 & 0x02) != 0,
-        mute: (b2 & 0x04) != 0,
+        mute: !is_ds4 && (b2 & 0x04) != 0,
     }
 }
 
@@ -134,7 +166,7 @@ fn emit_button_diffs(app: &AppHandle, prev: ButtonSnapshot, curr: ButtonSnapshot
     }
 }
 
-fn send_output_report(
+fn send_dualsense_output(
     dev: &HidDevice,
     is_bt: bool,
     rgb: (u8, u8, u8),
@@ -142,18 +174,13 @@ fn send_output_report(
     adaptive_triggers: bool,
 ) {
     let mut payload = [0u8; 47];
-    // valid_flag0: bit0=rumble_compat, bit1=haptics_compat, bit2=right_trigger, bit3=left_trigger
     payload[0] = 0x03 | 0x04 | 0x08;
-    // valid_flag1: bit0=mic_led, bit2=lightbar_setup, bit4=player_led, bit5=lightbar_rgb
     payload[1] = 0x04 | 0x10 | 0x20;
-    // Motors: right (high-freq), left (low-freq)
     payload[2] = rumble.1;
     payload[3] = rumble.0;
 
-    // Right trigger (R2) at payload[10..21], Left trigger (L2) at payload[21..32]
     if adaptive_triggers {
-        // Subtle PS5 crisp tactile resistance snap point
-        payload[10] = 0x02; // Weapon / click section
+        payload[10] = 0x02;
         payload[11] = 0x22;
         payload[12] = 0x44;
         payload[13] = 0x60;
@@ -163,15 +190,13 @@ fn send_output_report(
         payload[23] = 0x44;
         payload[24] = 0x60;
     } else {
-        payload[10] = 0x05; // Off
-        payload[21] = 0x05; // Off
+        payload[10] = 0x05;
+        payload[21] = 0x05;
     }
 
-    // Lightbar brightness + Player 1 center LED
-    payload[38] = 0x02; // Fade lightbar in
-    payload[42] = 0x00; // Full brightness
-    payload[43] = 0x04; // Center player LED (Player 1)
-    // Lightbar RGB
+    payload[38] = 0x02;
+    payload[42] = 0x00;
+    payload[43] = 0x04;
     payload[44] = rgb.0;
     payload[45] = rgb.1;
     payload[46] = rgb.2;
@@ -196,40 +221,101 @@ fn send_output_report(
     }
 }
 
-fn open_dualsense(api: &mut HidApi) -> Option<(HidDevice, String, bool)> {
+fn send_ds4_output(dev: &HidDevice, is_bt: bool, rgb: (u8, u8, u8), rumble: (u8, u8)) {
+    if !is_bt {
+        let mut usb = [0u8; 32];
+        usb[0] = 0x05;
+        usb[1] = 0xFF; // enable rumble + LED + flash
+        usb[4] = rumble.1; // weak/right motor
+        usb[5] = rumble.0; // strong/left motor
+        usb[6] = rgb.0;
+        usb[7] = rgb.1;
+        usb[8] = rgb.2;
+        let _ = dev.write(&usb);
+    } else {
+        let mut bt = [0u8; 78];
+        bt[0] = 0x11;
+        bt[1] = 0xC0;
+        bt[3] = 0x07;
+        bt[6] = rumble.1;
+        bt[7] = rumble.0;
+        bt[8] = rgb.0;
+        bt[9] = rgb.1;
+        bt[10] = rgb.2;
+
+        let mut hasher = crc32fast::Hasher::new();
+        hasher.update(&[0xA2]);
+        hasher.update(&bt[0..74]);
+        let crc = hasher.finalize();
+        bt[74..78].copy_from_slice(&crc.to_le_bytes());
+        let _ = dev.write(&bt);
+    }
+}
+
+fn send_output(
+    dev: &HidDevice,
+    kind: ControllerKind,
+    is_bt: bool,
+    rgb: (u8, u8, u8),
+    rumble: (u8, u8),
+    adaptive_triggers: bool,
+) {
+    if kind.is_dualsense() {
+        send_dualsense_output(dev, is_bt, rgb, rumble, adaptive_triggers);
+    } else {
+        send_ds4_output(dev, is_bt, rgb, rumble);
+    }
+}
+
+fn classify_sony_pid(pid: u16) -> Option<ControllerKind> {
+    match pid {
+        DUALSENSE_PID => Some(ControllerKind::DualSense),
+        DUALSENSE_EDGE_PID => Some(ControllerKind::DualSenseEdge),
+        DUALSHOCK4_V1_PID | DUALSHOCK4_V2_PID | DUALSHOCK4_DONGLE_PID => {
+            Some(ControllerKind::DualShock4)
+        }
+        _ => None,
+    }
+}
+
+fn open_sony_controller(api: &mut HidApi) -> Option<(HidDevice, ControllerKind, bool)> {
     let _ = api.refresh_devices();
     for info in api.device_list() {
-        if info.vendor_id() == SONY_VID
-            && (info.product_id() == DUALSENSE_PID || info.product_id() == DUALSENSE_EDGE_PID)
-        {
-            if let Ok(dev) = info.open_device(api) {
-                let _ = dev.set_blocking_mode(false);
-                let name = if info.product_id() == DUALSENSE_EDGE_PID {
-                    "DualSense Edge Wireless Controller".to_string()
-                } else {
-                    "DualSense Wireless Controller".to_string()
-                };
-                // Reading Feature Report 0x05 wakes Bluetooth DualSense into full 0x31 report mode
+        if info.vendor_id() != SONY_VID {
+            continue;
+        }
+        let Some(kind) = classify_sony_pid(info.product_id()) else {
+            continue;
+        };
+        if let Ok(dev) = info.open_device(api) {
+            let _ = dev.set_blocking_mode(false);
+            let is_bt = info.interface_number() == -1;
+
+            if kind.is_dualsense() {
+                // Reading Feature Report 0x05 wakes Bluetooth DualSense into full 0x31 report mode (with battery!)
                 let mut feat = [0u8; 41];
                 feat[0] = 0x05;
                 let _ = dev.get_feature_report(&mut feat);
-
-                // Heuristic: interface_number == -1 on BT on macOS/Windows HID, or check first input report ID
-                let is_bt = info.interface_number() == -1;
-                return Some((dev, name, is_bt));
+            } else {
+                // Reading Feature Report 0x02 wakes Bluetooth DualShock 4 into full 0x11 report mode (with battery!)
+                let mut feat = [0u8; 37];
+                feat[0] = 0x02;
+                let _ = dev.get_feature_report(&mut feat);
             }
+
+            return Some((dev, kind, is_bt));
         }
     }
     None
 }
 
-fn run_dualsense_loop(
+fn run_controller_loop(
     app: AppHandle,
     status_arc: Arc<Mutex<ControllerStatus>>,
     cmd_rx: Receiver<DualSenseCommand>,
 ) {
     let mut enabled = true;
-    let mut lightbar_rgb: (u8, u8, u8) = (0, 112, 209); // Iconic PS5 Cobalt Blue
+    let mut lightbar_rgb: (u8, u8, u8) = (0, 112, 209);
     let mut adaptive_triggers = true;
     let mut active_rumble: Option<((u8, u8), Instant)> = None;
 
@@ -239,7 +325,6 @@ fn run_dualsense_loop(
     };
 
     loop {
-        // Drain pending commands while disconnected
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
                 DualSenseCommand::SetLightbar(r, g, b) => lightbar_rgb = (r, g, b),
@@ -254,35 +339,36 @@ fn run_dualsense_loop(
             continue;
         }
 
-        let Some((dev, name, mut is_bt)) = open_dualsense(&mut api) else {
+        let Some((dev, kind, mut is_bt)) = open_sony_controller(&mut api) else {
             thread::sleep(Duration::from_millis(1200));
             continue;
         };
 
         // Mark connected
-        {
-            if let Ok(mut st) = status_arc.lock() {
-                st.connected = true;
-                st.name = name.clone();
-                st.is_dualsense = true;
-                st.connection_type = if is_bt { "bluetooth" } else { "usb" }.to_string();
-                st.lightbar_color = format!(
-                    "#{:02x}{:02x}{:02x}",
-                    lightbar_rgb.0, lightbar_rgb.1, lightbar_rgb.2
-                );
-                let _ = app.emit("dualsense-status", st.clone());
-            }
+        if let Ok(mut st) = status_arc.lock() {
+            st.connected = true;
+            st.name = kind.display_name().to_string();
+            st.controller_type = kind.type_str().to_string();
+            st.is_dualsense = true;
+            st.connection_type = if is_bt { "bluetooth" } else { "usb" }.to_string();
+            st.battery_percent = 100;
+            st.charging = !is_bt;
+            st.battery_state = if is_bt { "discharging" } else { "charging" }.to_string();
+            st.lightbar_color = format!(
+                "#{:02x}{:02x}{:02x}",
+                lightbar_rgb.0, lightbar_rgb.1, lightbar_rgb.2
+            );
+            let _ = app.emit("dualsense-status", st.clone());
         }
 
-        // Send initial PS5 lightbar + center player LED
-        send_output_report(&dev, is_bt, lightbar_rgb, (0, 0), adaptive_triggers);
+        send_output(&dev, kind, is_bt, lightbar_rgb, (0, 0), adaptive_triggers);
 
         let mut buf = [0u8; 128];
         let mut prev_buttons = ButtonSnapshot::default();
         let mut prev_touch: Option<(u16, u16)> = None;
         let mut last_stick_emit = Instant::now();
         let mut last_battery: u8 = 255;
-        let mut last_charging: bool = false;
+        let mut last_state_str = String::new();
         let mut empty_reads: u32 = 0;
 
         loop {
@@ -323,7 +409,6 @@ fn run_dualsense_loop(
                 break;
             }
 
-            // Expire rumble pulse automatically
             if let Some((_, until)) = active_rumble {
                 if Instant::now() >= until {
                     active_rumble = None;
@@ -333,114 +418,218 @@ fn run_dualsense_loop(
 
             if needs_output_refresh {
                 let rumble = active_rumble.map(|(m, _)| m).unwrap_or((0, 0));
-                send_output_report(&dev, is_bt, lightbar_rgb, rumble, adaptive_triggers);
+                send_output(&dev, kind, is_bt, lightbar_rgb, rumble, adaptive_triggers);
             }
 
             match dev.read(&mut buf) {
-                Ok(n) if n >= 12 => {
+                Ok(n) if n >= 10 => {
                     empty_reads = 0;
                     let report_id = buf[0];
-                    let offset = if report_id == 0x31 && n >= 55 {
-                        if !is_bt {
-                            is_bt = true;
-                            if let Ok(mut st) = status_arc.lock() {
-                                st.connection_type = "bluetooth".to_string();
-                                let _ = app.emit("dualsense-status", st.clone());
-                            }
-                            send_output_report(&dev, true, lightbar_rgb, (0, 0), adaptive_triggers);
+
+                    let norm = |v: u8| -> f32 {
+                        let f = (v as f32 - 127.5) / 127.5;
+                        if f.abs() < 0.14 {
+                            0.0
+                        } else {
+                            f.clamp(-1.0, 1.0)
                         }
-                        1usize
-                    } else if report_id == 0x01 && n >= 12 {
-                        0usize
-                    } else {
-                        thread::sleep(Duration::from_millis(4));
-                        continue;
                     };
 
-                    // Parse buttons
-                    let curr_buttons =
-                        parse_buttons(buf[8 + offset], buf[9 + offset], buf[10 + offset]);
-                    emit_button_diffs(&app, prev_buttons, curr_buttons);
-                    prev_buttons = curr_buttons;
-
-                    // Parse analog sticks & triggers (throttled ~45Hz when moved)
-                    if last_stick_emit.elapsed() >= Duration::from_millis(22) {
-                        let norm = |v: u8| -> f32 {
-                            let f = (v as f32 - 127.5) / 127.5;
-                            if f.abs() < 0.14 {
-                                0.0
-                            } else {
-                                f.clamp(-1.0, 1.0)
+                    if kind.is_dualsense() {
+                        // ====================================================
+                        // DUALSENSE / DUALSENSE EDGE PARSING (USB 0x01 / BT 0x31)
+                        // ====================================================
+                        let offset = if report_id == 0x31 && n >= 55 {
+                            if !is_bt {
+                                is_bt = true;
+                                if let Ok(mut st) = status_arc.lock() {
+                                    st.connection_type = "bluetooth".to_string();
+                                    let _ = app.emit("dualsense-status", st.clone());
+                                }
+                                send_output(&dev, kind, true, lightbar_rgb, (0, 0), adaptive_triggers);
                             }
+                            1usize
+                        } else if report_id == 0x01 && n >= 12 {
+                            0usize
+                        } else {
+                            thread::sleep(Duration::from_millis(4));
+                            continue;
                         };
-                        let lx = norm(buf[1 + offset]);
-                        let ly = norm(buf[2 + offset]);
-                        let rx = norm(buf[3 + offset]);
-                        let ry = norm(buf[4 + offset]);
-                        let l2 = buf[5 + offset] as f32 / 255.0;
-                        let r2 = buf[6 + offset] as f32 / 255.0;
 
-                        if lx != 0.0 || ly != 0.0 || rx != 0.0 || ry != 0.0 || l2 > 0.15 || r2 > 0.15
-                        {
-                            let _ = app.emit(
-                                "dualsense-sticks",
-                                DualSenseStickEvent {
-                                    lx,
-                                    ly,
-                                    rx,
-                                    ry,
-                                    l2,
-                                    r2,
-                                },
-                            );
-                            last_stick_emit = Instant::now();
+                        let curr = parse_buttons(
+                            buf[8 + offset],
+                            buf[9 + offset],
+                            buf[10 + offset],
+                            false,
+                        );
+                        emit_button_diffs(&app, prev_buttons, curr);
+                        prev_buttons = curr;
+
+                        if last_stick_emit.elapsed() >= Duration::from_millis(22) {
+                            let lx = norm(buf[1 + offset]);
+                            let ly = norm(buf[2 + offset]);
+                            let rx = norm(buf[3 + offset]);
+                            let ry = norm(buf[4 + offset]);
+                            let l2 = buf[5 + offset] as f32 / 255.0;
+                            let r2 = buf[6 + offset] as f32 / 255.0;
+                            if lx != 0.0 || ly != 0.0 || rx != 0.0 || ry != 0.0 || l2 > 0.15 || r2 > 0.15 {
+                                let _ = app.emit(
+                                    "dualsense-sticks",
+                                    DualSenseStickEvent { lx, ly, rx, ry, l2, r2 },
+                                );
+                                last_stick_emit = Instant::now();
+                            }
                         }
-                    }
 
-                    // Parse Touchpad finger 0 (if full report)
-                    if n >= 38 + offset {
-                        let tp_active = (buf[33 + offset] & 0x80) == 0;
-                        if tp_active {
-                            let x = (buf[34 + offset] as u16)
-                                | (((buf[35 + offset] & 0x0F) as u16) << 8);
-                            let y = ((buf[35 + offset] >> 4) as u16)
-                                | ((buf[36 + offset] as u16) << 4);
-                            if let Some((px, py)) = prev_touch {
-                                let dx = x as f32 - px as f32;
-                                let dy = y as f32 - py as f32;
-                                if dx.abs() > 1.5 || dy.abs() > 1.5 {
-                                    let _ = app.emit(
-                                        "dualsense-touch",
-                                        DualSenseTouchEvent {
-                                            dx,
-                                            dy,
-                                            active: true,
-                                            clicked: curr_buttons.touchpad,
-                                        },
-                                    );
+                        if n >= 38 + offset {
+                            let tp_active = (buf[33 + offset] & 0x80) == 0;
+                            if tp_active {
+                                let x = (buf[34 + offset] as u16)
+                                    | (((buf[35 + offset] & 0x0F) as u16) << 8);
+                                let y = ((buf[35 + offset] >> 4) as u16)
+                                    | ((buf[36 + offset] as u16) << 4);
+                                if let Some((px, py)) = prev_touch {
+                                    let dx = x as f32 - px as f32;
+                                    let dy = y as f32 - py as f32;
+                                    if dx.abs() > 1.5 || dy.abs() > 1.5 {
+                                        let _ = app.emit(
+                                            "dualsense-touch",
+                                            DualSenseTouchEvent {
+                                                dx,
+                                                dy,
+                                                active: true,
+                                                clicked: curr.touchpad,
+                                            },
+                                        );
+                                    }
+                                }
+                                prev_touch = Some((x, y));
+                            } else {
+                                prev_touch = None;
+                            }
+                        }
+
+                        // DualSense Battery byte: 53 (USB) / 54 (BT)
+                        if n >= 54 + offset {
+                            let bat = buf[53 + offset];
+                            let level_raw = bat & 0x0F;
+                            let charge_status = (bat >> 4) & 0x0F;
+                            let (percent, charging, state_str) = match charge_status {
+                                0x0 => (((level_raw as u16 * 10 + 5).min(100)) as u8, false, "discharging"),
+                                0x1 => (((level_raw as u16 * 10 + 5).min(100)) as u8, true, "charging"),
+                                0x2 => (100u8, true, "full"),
+                                _ => (((level_raw as u16 * 10 + 5).min(100)) as u8, false, "discharging"),
+                            };
+                            if percent != last_battery || state_str != last_state_str {
+                                last_battery = percent;
+                                last_state_str = state_str.to_string();
+                                if let Ok(mut st) = status_arc.lock() {
+                                    st.battery_percent = percent;
+                                    st.charging = charging;
+                                    st.battery_state = state_str.to_string();
+                                    let _ = app.emit("dualsense-status", st.clone());
                                 }
                             }
-                            prev_touch = Some((x, y));
-                        } else {
-                            prev_touch = None;
                         }
-                    }
+                    } else {
+                        // ====================================================
+                        // DUALSHOCK 4 (PS4) PARSING (USB 0x01 / BT 0x11)
+                        // ====================================================
+                        let offset = if report_id == 0x11 && n >= 34 {
+                            if !is_bt {
+                                is_bt = true;
+                                if let Ok(mut st) = status_arc.lock() {
+                                    st.connection_type = "bluetooth".to_string();
+                                    let _ = app.emit("dualsense-status", st.clone());
+                                }
+                                send_output(&dev, kind, true, lightbar_rgb, (0, 0), false);
+                            }
+                            2usize
+                        } else if report_id == 0x01 && n >= 10 {
+                            0usize
+                        } else {
+                            thread::sleep(Duration::from_millis(4));
+                            continue;
+                        };
 
-                    // Parse Battery (byte 53 USB / byte 54 BT)
-                    if n >= 54 + offset {
-                        let bat_byte = buf[53 + offset];
-                        let level_raw = bat_byte & 0x0F;
-                        let charge_status = (bat_byte >> 4) & 0x0F;
-                        let percent = ((level_raw as u16 * 10 + 5).min(100)) as u8;
-                        let charging = charge_status == 1 || charge_status == 2;
+                        let curr = parse_buttons(
+                            buf[5 + offset],
+                            buf[6 + offset],
+                            buf[7 + offset],
+                            true,
+                        );
+                        emit_button_diffs(&app, prev_buttons, curr);
+                        prev_buttons = curr;
 
-                        if percent != last_battery || charging != last_charging {
-                            last_battery = percent;
-                            last_charging = charging;
-                            if let Ok(mut st) = status_arc.lock() {
-                                st.battery_percent = percent;
-                                st.charging = charging;
-                                let _ = app.emit("dualsense-status", st.clone());
+                        if last_stick_emit.elapsed() >= Duration::from_millis(22) {
+                            let lx = norm(buf[1 + offset]);
+                            let ly = norm(buf[2 + offset]);
+                            let rx = norm(buf[3 + offset]);
+                            let ry = norm(buf[4 + offset]);
+                            let l2 = buf[8 + offset] as f32 / 255.0;
+                            let r2 = buf[9 + offset] as f32 / 255.0;
+                            if lx != 0.0 || ly != 0.0 || rx != 0.0 || ry != 0.0 || l2 > 0.15 || r2 > 0.15 {
+                                let _ = app.emit(
+                                    "dualsense-sticks",
+                                    DualSenseStickEvent { lx, ly, rx, ry, l2, r2 },
+                                );
+                                last_stick_emit = Instant::now();
+                            }
+                        }
+
+                        // DS4 Touchpad point 0 at byte 35 (USB) / 37 (BT)
+                        if n >= 40 + offset {
+                            let tp_active = (buf[35 + offset] & 0x80) == 0;
+                            if tp_active {
+                                let x = (buf[36 + offset] as u16)
+                                    | (((buf[37 + offset] & 0x0F) as u16) << 8);
+                                let y = ((buf[37 + offset] >> 4) as u16)
+                                    | ((buf[38 + offset] as u16) << 4);
+                                if let Some((px, py)) = prev_touch {
+                                    let dx = x as f32 - px as f32;
+                                    let dy = y as f32 - py as f32;
+                                    if dx.abs() > 1.5 || dy.abs() > 1.5 {
+                                        let _ = app.emit(
+                                            "dualsense-touch",
+                                            DualSenseTouchEvent {
+                                                dx,
+                                                dy,
+                                                active: true,
+                                                clicked: curr.touchpad,
+                                            },
+                                        );
+                                    }
+                                }
+                                prev_touch = Some((x, y));
+                            } else {
+                                prev_touch = None;
+                            }
+                        }
+
+                        // DualShock 4 Battery byte: 30 (USB) / 32 (BT)
+                        if n >= 31 + offset {
+                            let bat = buf[30 + offset];
+                            let cable_connected = (bat & 0x10) != 0;
+                            let level_raw = bat & 0x0F;
+                            let (percent, charging, state_str) = if cable_connected {
+                                if level_raw >= 11 {
+                                    (100u8, true, "full")
+                                } else {
+                                    (((level_raw as u16 * 10).min(100)) as u8, true, "charging")
+                                }
+                            } else {
+                                (((level_raw as u16 * 10 + 5).min(100)) as u8, false, "discharging")
+                            };
+
+                            if percent != last_battery || state_str != last_state_str {
+                                last_battery = percent;
+                                last_state_str = state_str.to_string();
+                                if let Ok(mut st) = status_arc.lock() {
+                                    st.battery_percent = percent;
+                                    st.charging = charging;
+                                    st.battery_state = state_str.to_string();
+                                    let _ = app.emit("dualsense-status", st.clone());
+                                }
                             }
                         }
                     }
@@ -448,12 +637,9 @@ fn run_dualsense_loop(
                 Ok(_) => {
                     empty_reads += 1;
                     if empty_reads > 1200 {
-                        // Verify controller is still attached
                         let _ = api.refresh_devices();
                         let still_present = api.device_list().any(|d| {
-                            d.vendor_id() == SONY_VID
-                                && (d.product_id() == DUALSENSE_PID
-                                    || d.product_id() == DUALSENSE_EDGE_PID)
+                            d.vendor_id() == SONY_VID && classify_sony_pid(d.product_id()).is_some()
                         });
                         if !still_present {
                             break;
@@ -461,15 +647,12 @@ fn run_dualsense_loop(
                         empty_reads = 0;
                     }
                 }
-                Err(_) => {
-                    break;
-                }
+                Err(_) => break,
             }
 
             thread::sleep(Duration::from_millis(8));
         }
 
-        // Disconnected
         if let Ok(mut st) = status_arc.lock() {
             *st = ControllerStatus::default();
             let _ = app.emit("dualsense-status", st.clone());

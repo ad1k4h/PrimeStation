@@ -11,6 +11,7 @@ import type {
   Game,
   HardwareTelemetry,
   HomeTab,
+  NewsArticle,
   RunningGameInfo,
   SystemInfo,
   ToastItem,
@@ -50,17 +51,28 @@ const DEFAULT_SETTINGS: AppSettings = {
     password: "",
     downloadDir: "",
     autoScanCompleted: true,
+    maxDownloadKbps: 0,
+    maxUploadKbps: 0,
+    peerLimit: 80,
+    listenPort: 6881,
+    enableDht: true,
+    enableUpnp: true,
+    enableUtp: true,
+    enableLsd: true,
+    ipv4Only: false,
+    concurrentInitLimit: 4,
   },
   widgets: {
-    enabled: true,
-    style: "cards",
-    showCpu: true,
-    showGpu: true,
-    showRam: true,
+    showPerformance: true,
     showStorage: true,
     showController: true,
     showTorrents: true,
-    showClock: false,
+    showRecentGames: true,
+    showNews: true,
+    topBarCpuTemp: true,
+    topBarGpuTemp: true,
+    topBarRam: false,
+    topBarTorrentSpeed: true,
   },
   demoMode: false,
 };
@@ -68,10 +80,12 @@ const DEFAULT_SETTINGS: AppSettings = {
 const DEFAULT_CONTROLLER: ControllerStatus = {
   connected: false,
   name: "",
+  controllerType: "none",
   isDualsense: false,
   connectionType: "none",
-  batteryPercent: 100,
+  batteryPercent: 0,
   charging: false,
+  batteryState: "unknown",
   lightbarColor: "#0070d1",
 };
 
@@ -88,6 +102,9 @@ const DEFAULT_TRANSMISSION: TransmissionState = {
   pausedCount: 0,
   altSpeedEnabled: false,
   downloadDir: "",
+  listenPort: 6881,
+  dhtEnabled: true,
+  peerLimit: 80,
   error: null,
   torrents: [],
 };
@@ -98,6 +115,8 @@ interface PrimeStore {
   settings: AppSettings;
   games: Game[];
   bookmarks: BrowserBookmark[];
+  news: NewsArticle[];
+  newsLoading: boolean;
   controller: ControllerStatus;
   transmission: TransmissionState;
   systemInfo: SystemInfo | null;
@@ -148,7 +167,7 @@ interface PrimeStore {
 
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   scanLibrary: () => Promise<void>;
-  loadShowcaseLibrary: () => Promise<void>;
+  clearAllGames: () => Promise<void>;
   addGameFromExe: (exePath: string, title?: string) => Promise<void>;
   launchGame: (gameId: string) => Promise<void>;
   stopRunningGame: () => Promise<void>;
@@ -156,7 +175,11 @@ interface PrimeStore {
   setCustomArtwork: (gameId: string, slot: "cover" | "hero" | "logo", path: string) => Promise<void>;
   saveGameChanges: (game: Game) => Promise<void>;
   deleteGame: (gameId: string) => Promise<void>;
+  addCustomBookmark: (rawUrl: string, customTitle?: string, accent?: string) => Promise<void>;
+  removeBookmark: (bookmarkId: string) => Promise<void>;
+  fetchNews: () => Promise<void>;
   pollTransmission: () => Promise<void>;
+  applyTorrentSettings: () => Promise<void>;
   pollTelemetry: () => Promise<void>;
   addMagnetToTransmission: (magnet: string) => Promise<void>;
   checkForUpdates: (silent?: boolean) => Promise<void>;
@@ -170,6 +193,8 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   settings: DEFAULT_SETTINGS,
   games: [],
   bookmarks: [],
+  news: [],
+  newsLoading: false,
   controller: DEFAULT_CONTROLLER,
   transmission: DEFAULT_TRANSMISSION,
   systemInfo: null,
@@ -180,7 +205,7 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
 
   activeScreen: "home",
   homeTab: "games",
-  selectedRibbonIndex: 1,
+  selectedRibbonIndex: 0, // Tile 0 = PS5 Dashboard!
   selectedMediaIndex: 0,
   browserInitialUrl: null,
   browserCurrentUrl: "",
@@ -246,15 +271,17 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
         systemInfo,
         runningGame,
         telemetry,
-        selectedRibbonIndex: games.length > 0 ? 1 : 0,
+        selectedRibbonIndex: 0,
       });
 
       if (games.length === 0 && systemInfo.platform === "windows") {
         void get().scanLibrary();
       }
 
-      // Start/poll built-in PrimeStation BitTorrent engine automatically!
       void get().pollTransmission();
+      if (settings.widgets.showNews) {
+        void get().fetchNews();
+      }
 
       if (settings.autoCheckUpdates) {
         void get().checkForUpdates(true);
@@ -378,6 +405,7 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   setUpdateProgress: (updateProgress) => set({ updateProgress }),
 
   updateSettings: async (patch) => {
+    const prevLang = get().settings.language;
     const merged: AppSettings = {
       ...get().settings,
       ...patch,
@@ -408,6 +436,9 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
         console.error("saveSettings failed:", e);
       }
     }
+    if (patch.language && patch.language !== prevLang) {
+      void get().fetchNews();
+    }
   },
 
   scanLibrary: async () => {
@@ -417,7 +448,7 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
       const summary = await api.scanLibrary();
       const games = await api.getGames();
       const t = getTranslations(get().settings.language);
-      set({ games, isScanning: false, selectedRibbonIndex: games.length > 0 ? 1 : 0 });
+      set({ games, isScanning: false });
       get().pushToast({
         title: t.toasts.scanComplete,
         subtitle:
@@ -432,20 +463,17 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     }
   },
 
-  loadShowcaseLibrary: async () => {
-    if (!isTauriRuntime()) return;
-    set({ isScanning: true });
+  clearAllGames: async () => {
+    if (!isTauriRuntime()) {
+      set({ games: [], selectedRibbonIndex: 0 });
+      return;
+    }
     try {
-      const games = await api.loadShowcaseLibrary();
-      set({ games, isScanning: false, selectedRibbonIndex: 1 });
+      await api.clearAllGames();
       const t = getTranslations(get().settings.language);
-      get().pushToast({
-        title: t.toasts.scanComplete,
-        subtitle: `${games.length} titles ready — fetching HD art`,
-        kind: "success",
-      });
+      set({ games: [], selectedRibbonIndex: 0 });
+      get().pushToast({ title: t.toasts.libraryCleared, kind: "info" });
     } catch (e) {
-      set({ isScanning: false });
       get().pushToast({ title: "Error", subtitle: String(e), kind: "warning" });
     }
   },
@@ -457,7 +485,7 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
       const game = await api.addGameExecutable(exePath, title);
       const games = await api.getGames();
       const t = getTranslations(get().settings.language);
-      set({ games, isScanning: false, selectedRibbonIndex: 1, activeScreen: "home", homeTab: "games" });
+      set({ games, isScanning: false, selectedRibbonIndex: 2, activeScreen: "home", homeTab: "games" });
       get().pushToast({
         title: t.toasts.gameAdded,
         subtitle: game.title,
@@ -564,6 +592,63 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     }
   },
 
+  addCustomBookmark: async (rawUrl, customTitle, accent = "#0070d1") => {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return;
+    const url =
+      trimmed.startsWith("http://") || trimmed.startsWith("https://")
+        ? trimmed
+        : `https://${trimmed}`;
+
+    let fallbackTitle = trimmed.replace(/^https?:\/\/(www\.)?/, "").split("/")[0];
+    try {
+      const host = new URL(url).hostname.replace(/^www\./, "");
+      fallbackTitle = host;
+    } catch {
+      // keep fallbackTitle
+    }
+
+    const entry: BrowserBookmark = {
+      id: `custom-${Date.now()}`,
+      title: customTitle?.trim() || fallbackTitle,
+      url,
+      category: "media",
+      accent,
+      custom: true,
+    };
+
+    const next = [...get().bookmarks, entry];
+    set({ bookmarks: next });
+    if (isTauriRuntime()) {
+      await api.saveBookmarks(next);
+    }
+    const t = getTranslations(get().settings.language);
+    get().pushToast({
+      title: t.toasts.bookmarkAdded,
+      subtitle: entry.title,
+      kind: "success",
+    });
+  },
+
+  removeBookmark: async (bookmarkId) => {
+    const next = get().bookmarks.filter((b) => b.id !== bookmarkId);
+    set({ bookmarks: next });
+    if (isTauriRuntime()) {
+      await api.saveBookmarks(next);
+    }
+  },
+
+  fetchNews: async () => {
+    if (!isTauriRuntime()) return;
+    set({ newsLoading: true });
+    try {
+      const items = await api.getGamingNews(get().settings.language);
+      set({ news: items, newsLoading: false });
+    } catch {
+      set({ newsLoading: false });
+    }
+  },
+
   pollTransmission: async () => {
     if (!isTauriRuntime()) return;
     try {
@@ -571,6 +656,18 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
       set({ transmission: tx });
     } catch {
       // keep previous state silently
+    }
+  },
+
+  applyTorrentSettings: async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      await api.transmissionApplySettings();
+      await get().pollTransmission();
+      const t = getTranslations(get().settings.language);
+      get().pushToast({ title: t.toasts.torrentApplied, kind: "success" });
+    } catch (e) {
+      get().pushToast({ title: "PrimeTorrent", subtitle: String(e), kind: "warning" });
     }
   },
 

@@ -1,13 +1,16 @@
 use crate::models::{TorrentFile, TorrentItem, TransmissionSettings, TransmissionState};
 use base64::Engine;
 use librqbit::{
-    api::TorrentIdOrHash, generate_azereus_style, AddTorrent, AddTorrentOptions, Session,
-    SessionOptions, SessionPersistenceConfig, TorrentStatsState,
+    api::TorrentIdOrHash, generate_azereus_style, limits::LimitsConfig, AddTorrent,
+    AddTorrentOptions, DhtSessionConfig, ListenerMode, ListenerOptions, Session, SessionOptions,
+    SessionPersistenceConfig, TorrentStatsState,
 };
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -17,9 +20,6 @@ use tokio::sync::Mutex as AsyncMutex;
 const PEER_CLIENT_NAME: &str = "PrimeStation 1.0.0";
 const PEER_ID_PREFIX_LABEL: &str = "-PS1000- (PrimeStation 1.0.0)";
 
-/// Native built-in PrimeStation BitTorrent engine (powered by librqbit, pure Rust!)
-/// Announces itself to peers & trackers as "PrimeStation 1.0.0" with Peer ID "-PS1000-...".
-/// Also optionally supports connecting to an external Transmission RPC server when configured.
 pub struct TransmissionManager {
     session: AsyncMutex<Option<Arc<Session>>>,
     session_dir: PathBuf,
@@ -50,6 +50,71 @@ impl TransmissionManager {
         }
     }
 
+    fn build_session_options(&self, settings: &TransmissionSettings) -> SessionOptions {
+        let peer_id = generate_azereus_style(*b"PS", (1, 0, 0, 0));
+
+        let listen_addr: SocketAddr = if settings.ipv4_only {
+            (Ipv4Addr::UNSPECIFIED, settings.listen_port).into()
+        } else {
+            (Ipv6Addr::UNSPECIFIED, settings.listen_port).into()
+        };
+
+        let listener = ListenerOptions {
+            mode: if settings.enable_utp {
+                ListenerMode::TcpAndUtp
+            } else {
+                ListenerMode::TcpOnly
+            },
+            listen_addr,
+            enable_upnp_port_forwarding: settings.enable_upnp,
+            ipv4_only: settings.ipv4_only,
+            ..Default::default()
+        };
+
+        let alt_on = self.alt_speed_flag.lock().map(|g| *g).unwrap_or(false);
+        let dl_kbps = if alt_on && settings.max_download_kbps == 0 {
+            2048 // Default 2 MB/s turtle cap if user toggles Alt Speed with unlimited base
+        } else if alt_on {
+            (settings.max_download_kbps / 3).max(256)
+        } else {
+            settings.max_download_kbps
+        };
+        let ul_kbps = if alt_on && settings.max_upload_kbps == 0 {
+            512
+        } else if alt_on {
+            (settings.max_upload_kbps / 3).max(128)
+        } else {
+            settings.max_upload_kbps
+        };
+
+        let download_bps = NonZeroU32::new(dl_kbps.saturating_mul(1024));
+        let upload_bps = NonZeroU32::new(ul_kbps.saturating_mul(1024));
+
+        SessionOptions {
+            dht: if settings.enable_dht {
+                Some(DhtSessionConfig::default())
+            } else {
+                None
+            },
+            fastresume: true,
+            persistence: Some(SessionPersistenceConfig::Json {
+                folder: Some(self.session_dir.clone()),
+            }),
+            peer_id: Some(peer_id),
+            listen: Some(listener),
+            ratelimits: LimitsConfig {
+                download_bps,
+                upload_bps,
+            },
+            peer_limit: Some(settings.peer_limit.clamp(10, 500)),
+            concurrent_init_limit: Some(settings.concurrent_init_limit.clamp(1, 16)),
+            disable_local_service_discovery: !settings.enable_lsd,
+            ipv4_only: settings.ipv4_only,
+            client_name_and_version: Some(PEER_CLIENT_NAME.to_string()),
+            ..Default::default()
+        }
+    }
+
     pub async fn ensure_builtin_session(
         &self,
         settings: &TransmissionSettings,
@@ -63,25 +128,28 @@ impl TransmissionManager {
         let _ = fs::create_dir_all(&dl_dir);
         let _ = fs::create_dir_all(&self.session_dir);
 
-        // Identify in the BitTorrent swarm as PrimeStation 1.0.0 (-PS1000-...)!
-        let peer_id = generate_azereus_style(*b"PS", (1, 0, 0, 0));
-
-        let opts = SessionOptions {
-            fastresume: true,
-            persistence: Some(SessionPersistenceConfig::Json {
-                folder: Some(self.session_dir.clone()),
-            }),
-            peer_id: Some(peer_id),
-            client_name_and_version: Some(PEER_CLIENT_NAME.to_string()),
-            ..Default::default()
-        };
-
+        let opts = self.build_session_options(settings);
         let sess = Session::new_with_opts(dl_dir, opts)
             .await
             .map_err(|e| format!("Failed to start PrimeStation Torrent Engine: {}", e))?;
 
         *guard = Some(Arc::clone(&sess));
         Ok(sess)
+    }
+
+    /// Cleanly restarts the built-in session so updated ports, DHT, uTP, UPnP, peer limits,
+    /// speed limits, and download directory take effect immediately!
+    pub async fn reconfigure_session(&self, settings: &TransmissionSettings) -> Result<(), String> {
+        {
+            let mut guard = self.session.lock().await;
+            if let Some(old) = guard.take() {
+                old.stop().await;
+            }
+        }
+        if settings.engine_mode == "builtin" {
+            let _ = self.ensure_builtin_session(settings).await?;
+        }
+        Ok(())
     }
 
     pub fn shutdown_daemon(&self) {
@@ -122,6 +190,9 @@ impl TransmissionManager {
                         peer_identity: PEER_ID_PREFIX_LABEL.into(),
                         version: PEER_CLIENT_NAME.into(),
                         download_dir: settings.download_dir.clone(),
+                        listen_port: settings.listen_port,
+                        dht_enabled: settings.enable_dht,
+                        peer_limit: settings.peer_limit,
                         error: Some(err),
                         ..Default::default()
                     },
@@ -165,9 +236,9 @@ impl TransmissionManager {
                     }
                     TorrentStatsState::Live => {
                         if stats.finished {
-                            6 // Seeding
+                            6
                         } else {
-                            4 // Downloading
+                            4
                         }
                     }
                     TorrentStatsState::Error => 0,
@@ -265,6 +336,9 @@ impl TransmissionManager {
             paused_count,
             alt_speed_enabled: alt_speed,
             download_dir: settings.download_dir.clone(),
+            listen_port: settings.listen_port,
+            dht_enabled: settings.enable_dht,
+            peer_limit: settings.peer_limit,
             error: None,
             torrents,
         };
@@ -289,9 +363,15 @@ impl TransmissionManager {
         }
 
         let sess = self.ensure_builtin_session(settings).await?;
+        let target_dir = download_dir
+            .filter(|d| !d.trim().is_empty())
+            .or_else(|| Some(settings.download_dir.clone()));
+        if let Some(ref d) = target_dir {
+            let _ = fs::create_dir_all(d);
+        }
         let opts = AddTorrentOptions {
             overwrite: true,
-            output_folder: download_dir.filter(|d| !d.trim().is_empty()),
+            output_folder: target_dir,
             ..Default::default()
         };
         sess.add_torrent(AddTorrent::from_url(magnet_or_url.trim()), Some(opts))
@@ -320,9 +400,15 @@ impl TransmissionManager {
         }
 
         let sess = self.ensure_builtin_session(settings).await?;
+        let target_dir = download_dir
+            .filter(|d| !d.trim().is_empty())
+            .or_else(|| Some(settings.download_dir.clone()));
+        if let Some(ref d) = target_dir {
+            let _ = fs::create_dir_all(d);
+        }
         let opts = AddTorrentOptions {
             overwrite: true,
-            output_folder: download_dir.filter(|d| !d.trim().is_empty()),
+            output_folder: target_dir,
             ..Default::default()
         };
         sess.add_torrent(AddTorrent::from_bytes(bytes), Some(opts))
@@ -408,15 +494,22 @@ impl TransmissionManager {
             }
             self.rpc_call(settings, "session-set", Value::Object(args))
                 .await?;
-        } else if let Some(dir) = download_dir {
-            let _ = fs::create_dir_all(&dir);
+        } else {
+            if let Some(ref dir) = download_dir {
+                let _ = fs::create_dir_all(dir);
+            }
+            // Re-apply live rate limits cleanly
+            if alt_speed_enabled.is_some() {
+                let mut updated = settings.clone();
+                if let Some(dir) = download_dir {
+                    updated.download_dir = dir;
+                }
+                let _ = self.reconfigure_session(&updated).await;
+            }
         }
         Ok(())
     }
 
-    // =========================================================================
-    // OPTIONAL EXTERNAL TRANSMISSION RPC SUPPORT (NAS / Seedbox)
-    // =========================================================================
     async fn rpc_call(
         &self,
         settings: &TransmissionSettings,
@@ -604,6 +697,9 @@ impl TransmissionManager {
                     .and_then(|v| v.as_str())
                     .unwrap_or(&settings.download_dir)
                     .into(),
+                listen_port: settings.listen_port,
+                dht_enabled: settings.enable_dht,
+                peer_limit: settings.peer_limit,
                 error: None,
                 torrents,
             },

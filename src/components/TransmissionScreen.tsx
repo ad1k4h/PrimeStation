@@ -48,6 +48,8 @@ function formatEta(secs: number): string {
 
 export const TransmissionScreen: React.FC = () => {
   const settings = usePrimeStore((s) => s.settings);
+  const updateSettings = usePrimeStore((s) => s.updateSettings);
+  const applyTorrentSettings = usePrimeStore((s) => s.applyTorrentSettings);
   const transmission = usePrimeStore((s) => s.transmission);
   const pollTransmission = usePrimeStore((s) => s.pollTransmission);
   const addMagnetToTransmission = usePrimeStore((s) => s.addMagnetToTransmission);
@@ -326,6 +328,11 @@ export const TransmissionScreen: React.FC = () => {
                   {t.torrents.peerBadge}: {transmission.peerIdentity}
                 </span>
               )}
+              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-white/8 text-white/75 border border-white/12">
+                Port {transmission.listenPort || settings.transmission.listenPort} •{" "}
+                {transmission.dhtEnabled ? "DHT ON" : "DHT OFF"} • Max{" "}
+                {transmission.peerLimit || settings.transmission.peerLimit} peers
+              </span>
             </div>
             <p className="text-xs text-white/55 mt-0.5 flex items-center gap-2">
               <span>{t.torrents.subtitle}</span>
@@ -407,15 +414,29 @@ export const TransmissionScreen: React.FC = () => {
           </div>
           <Download className="w-6 h-6 text-white/55" />
         </div>
-        <div className="ps5-glass rounded-2xl p-4 flex items-center justify-between min-w-0">
+        <button
+          onClick={() =>
+            openFileBrowser({
+              title: t.torrents.changeFolder,
+              mode: "folder",
+              onSelect: async (dir) => {
+                await updateSettings({
+                  transmission: { ...settings.transmission, downloadDir: dir },
+                });
+                await applyTorrentSettings();
+              },
+            })
+          }
+          className="ps5-glass rounded-2xl p-4 flex items-center justify-between min-w-0 hover:border-sky-400/50 transition text-left cursor-pointer"
+        >
           <div className="min-w-0 pr-2">
-            <p className="text-xs text-white/55">{t.torrents.downloadDir}</p>
+            <p className="text-xs text-sky-300 font-medium">{t.torrents.downloadDir} (Edit)</p>
             <p className="text-xs font-mono text-white/85 truncate mt-1.5">
               {transmission.downloadDir || settings.transmission.downloadDir}
             </p>
           </div>
-          <HardDrive className="w-5 h-5 text-white/50 shrink-0" />
-        </div>
+          <HardDrive className="w-5 h-5 text-sky-300 shrink-0" />
+        </button>
       </div>
 
       {/* Filter Tabs */}

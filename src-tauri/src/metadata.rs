@@ -1,4 +1,4 @@
-use crate::models::{Game, GameSource};
+use crate::models::{Game, GameSource, GameVideo};
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::fs;
@@ -294,6 +294,38 @@ async fn enrich_from_steam(
                                 .filter_map(|s| s.get("path_full").and_then(|u| u.as_str()))
                                 .map(|u| u.to_string())
                                 .collect();
+                        }
+                        if let Some(movies) = data.get("movies").and_then(|v| v.as_array()) {
+                            let mut vids: Vec<GameVideo> = Vec::new();
+                            for m in movies.iter().take(4) {
+                                let title = m
+                                    .get("name")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("Trailer")
+                                    .to_string();
+                                let thumbnail = m
+                                    .get("thumbnail")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string();
+                                let stream_url = m
+                                    .pointer("/mp4/max")
+                                    .or_else(|| m.pointer("/mp4/480"))
+                                    .or_else(|| m.pointer("/webm/max"))
+                                    .or_else(|| m.pointer("/webm/480"))
+                                    .and_then(|v| v.as_str())
+                                    .map(|u| u.replace("http://", "https://"));
+                                if let Some(url) = stream_url {
+                                    vids.push(GameVideo {
+                                        title,
+                                        thumbnail: thumbnail.replace("http://", "https://"),
+                                        url,
+                                    });
+                                }
+                            }
+                            if !vids.is_empty() {
+                                game.videos = vids;
+                            }
                         }
                     }
                 }
@@ -925,66 +957,4 @@ fn extract_accent_color(path: &Path) -> Option<String> {
     let g = (best_g / weight_sum).clamp(45, 245) as u8;
     let b = (best_b / weight_sum).clamp(75, 255) as u8;
     Some(format!("#{:02x}{:02x}{:02x}", r, g, b))
-}
-
-pub fn build_showcase_games() -> Vec<Game> {
-    use crate::scanner::make_game_entry;
-    vec![
-        make_game_entry(
-            "Pragmata".into(),
-            GameSource::Standalone,
-            Some("3357650".into()),
-            Some("C:\\Games\\Pragmata\\Pragmata.exe".into()),
-            Some("C:\\Games\\Pragmata".into()),
-            None,
-        ),
-        make_game_entry(
-            "Alan Wake 2".into(),
-            GameSource::Epic,
-            None,
-            Some("C:\\Games\\Alan Wake 2\\AlanWake2.exe".into()),
-            Some("C:\\Games\\Alan Wake 2".into()),
-            None,
-        ),
-        make_game_entry(
-            "Cyberpunk 2077".into(),
-            GameSource::Steam,
-            Some("1091500".into()),
-            Some("C:\\Games\\Cyberpunk 2077\\bin\\x64\\Cyberpunk2077.exe".into()),
-            Some("C:\\Games\\Cyberpunk 2077".into()),
-            Some("steam://rungameid/1091500".into()),
-        ),
-        make_game_entry(
-            "Ghost of Tsushima DIRECTOR'S CUT".into(),
-            GameSource::Steam,
-            Some("2215430".into()),
-            Some("C:\\Games\\Ghost of Tsushima\\GhostOfTsushima.exe".into()),
-            Some("C:\\Games\\Ghost of Tsushima".into()),
-            Some("steam://rungameid/2215430".into()),
-        ),
-        make_game_entry(
-            "ELDEN RING".into(),
-            GameSource::Steam,
-            Some("1245620".into()),
-            Some("C:\\Games\\ELDEN RING\\Game\\eldenring.exe".into()),
-            Some("C:\\Games\\ELDEN RING".into()),
-            Some("steam://rungameid/1245620".into()),
-        ),
-        make_game_entry(
-            "God of War Ragnarök".into(),
-            GameSource::Standalone,
-            Some("2322010".into()),
-            Some("D:\\Games\\God of War Ragnarok\\GoWR.exe".into()),
-            Some("D:\\Games\\God of War Ragnarok".into()),
-            None,
-        ),
-        make_game_entry(
-            "Horizon Forbidden West™ Complete Edition".into(),
-            GameSource::Epic,
-            Some("2420110".into()),
-            Some("D:\\Games\\Horizon Forbidden West\\HorizonForbiddenWest.exe".into()),
-            Some("D:\\Games\\Horizon Forbidden West".into()),
-            None,
-        ),
-    ]
 }
