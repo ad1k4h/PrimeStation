@@ -412,6 +412,18 @@ export const en = {
     appearanceClock24h: "24-Hour Clock Format",
     appearanceCardSheen: "Subtle Card Gloss Highlight",
     appearanceFocusPulse: "Subtle Focus Ring Breathing",
+    dynamicWallpapersTitle: "Live 4K Dynamic Online Wallpapers (Wallhaven)",
+    dynamicWallpapersDesc:
+      "Browse & apply curated 4K gaming, cute pastel/pink, sakura, winter/Christmas, cyberpunk, and space wallpapers directly inside PrimeStation — cached locally for instant offline loading.",
+    dynamicWallpapersLoad: "Load / Next Page",
+    dynamicWallpapersLoading: "Fetching 4K wallpapers...",
+    dynamicWallpapersApplying: "Downloading & applying 4K wallpaper...",
+    dynamicWallpapersApplied: "4K Wallpaper Applied!",
+    testNotificationBtn: "Preview Slide-In Notification",
+    gameLockedBanner: "Game Running — PrimeStation Locked",
+    gameLockedHint:
+      "Hold the PS Button on your controller for 0.5s to open the In-Game Overlay or return to PrimeStation.",
+    openOverlayBtn: "Open In-Game Overlay",
     newsPortalsTitle: "Gaming & Esports News Portals",
     newsPortalsDesc: "Choose which gaming & esports portals appear in your Dashboard feed (Esport1, PC Guru, GameStar, IGN, PC Gamer, VGC, DSOGaming) or add any custom RSS URL.",
     newsPortalsHu: "Hungarian Gaming & Esports Portals",

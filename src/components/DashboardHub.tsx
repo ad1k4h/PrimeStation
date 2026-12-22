@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
+import { getSmartGreeting } from "../lib/greetings";
 import { api, isTauriRuntime, resolveAssetUrl } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import { DualSenseIcon } from "./PS5Icons";
@@ -148,17 +149,13 @@ export const DashboardHub: React.FC<{
       ? Math.min(100, (telemetry.gpuVramUsedMb / telemetry.gpuVramTotalMb) * 100)
       : null;
 
-  const greeting = (() => {
-    const hr = new Date().getHours();
-    if (settings.language === "hu") {
-      if (hr < 12) return "Jó reggelt";
-      if (hr < 18) return "Szép napot";
-      return "Jó estét";
-    }
-    if (hr < 12) return "Good morning";
-    if (hr < 18) return "Good afternoon";
-    return "Good evening";
-  })();
+  const [nowTick, setNowTick] = useState(() => new Date());
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTick(new Date()), 60_000);
+    return () => clearInterval(id);
+  }, []);
+
+  const smartGreeting = getSmartGreeting(settings.language, nowTick);
 
   const toggleWidget = (key: keyof typeof w) => {
     ps5Audio.playSelect();
@@ -217,11 +214,21 @@ export const DashboardHub: React.FC<{
     >
       {/* Dashboard Header Bar */}
       <div className="flex items-center justify-between gap-4 flex-wrap">
-        <div>
-          <h2 className="text-3xl font-semibold tracking-tight text-white">
-            {greeting}, <span className="text-sky-300">{settings.userName}</span>
-          </h2>
-          <p className="text-xs text-white/55 mt-1 flex items-center gap-3 flex-wrap">
+        <div className="space-y-1">
+          <div className="flex items-center gap-3 flex-wrap">
+            <h2 className="text-3xl font-semibold tracking-tight text-white">
+              {smartGreeting.headline},{" "}
+              <span className="text-sky-300">{settings.userName}</span>
+            </h2>
+            <span
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-xs font-semibold ${smartGreeting.badgeStyle}`}
+            >
+              <span>{smartGreeting.badgeEmoji}</span>
+              <span>{smartGreeting.badgeLabel}</span>
+            </span>
+          </div>
+          <p className="text-sm text-white/80 font-medium">{smartGreeting.quip}</p>
+          <p className="text-xs text-white/50 flex items-center gap-3 flex-wrap pt-0.5">
             <span>PrimeStation v1.0.0</span>
             {telemetry && (
               <span>

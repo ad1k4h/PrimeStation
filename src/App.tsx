@@ -33,9 +33,13 @@ export function App() {
   const setBootComplete = usePrimeStore((s) => s.setBootComplete);
   const activeScreen = usePrimeStore((s) => s.activeScreen);
   const runningGame = usePrimeStore((s) => s.runningGame);
+  const inGameUiUnlocked = usePrimeStore((s) => s.inGameUiUnlocked);
+  const returnToGame = usePrimeStore((s) => s.returnToGame);
+  const openInGameOverlay = usePrimeStore((s) => s.openInGameOverlay);
   const controlCenterOpen = usePrimeStore((s) => s.controlCenterOpen);
   const setControlCenterOpen = usePrimeStore((s) => s.setControlCenterOpen);
   const settings = usePrimeStore((s) => s.settings);
+  const t = getTranslations(settings.language);
 
   const [bgHero, setBgHero] = useState<string | null>(null);
   const [bgAccent, setBgAccent] = useState<string>("#0070d1");
@@ -50,7 +54,8 @@ export function App() {
   }, [setBootComplete]);
 
   const perf = settings.performance;
-  const inGameLowPower = Boolean(runningGame) && !controlCenterOpen && (perf?.gameModeEnabled ?? true);
+  const inGameLocked = Boolean(runningGame) && !controlCenterOpen && !inGameUiUnlocked;
+  const inGameLowPower = inGameLocked && (perf?.gameModeEnabled ?? true);
   const disableAnimations =
     (inGameLowPower && (perf?.pauseAnimationsInGame ?? true)) || Boolean(perf?.ecoModeAlways);
   const disableBlur =
@@ -72,15 +77,18 @@ export function App() {
     root.dataset.perfNoBlur = disableBlur ? "on" : "off";
   }, [settings.appearance, disableAnimations, disableBlur]);
 
-  // Synchronize controller engine & Rust DualSense/process priority throttling while a game is running
+  // STRICT In-Game Input Lockout + Rust DualSense/process priority synchronization:
+  // While a game is running and the user hasn't summoned the PS Long-Press Overlay or returned to PrimeStation,
+  // PrimeStation ignores ALL controller & keyboard input!
   useEffect(() => {
+    controllerBus.setInGameInputLocked(inGameLocked);
     controllerBus.setInGameLowPower(
       inGameLowPower && (perf?.reduceControllerPollingInGame ?? true),
     );
     if (isTauriRuntime() && runningGame) {
-      void api.setInGameOverlayActive(controlCenterOpen);
+      void api.setInGameOverlayActive(!inGameLocked);
     }
-  }, [inGameLowPower, controlCenterOpen, runningGame, perf]);
+  }, [inGameLocked, inGameLowPower, runningGame, perf]);
 
   // Boot PrimeStation store & backend sync
   useEffect(() => {
@@ -299,19 +307,23 @@ export function App() {
     };
   }, []);
 
-  // Global PS Button -> Toggle PS5 Control Center from ANY screen!
+  // Global PS Button -> Toggle Control Center (or In-Game Overlay when a game is running!)
   useConsoleInput(
     55,
     bootComplete,
     useCallback(
       (action) => {
         if (action === "ps") {
-          setControlCenterOpen(!controlCenterOpen);
+          if (runningGame && !controlCenterOpen) {
+            openInGameOverlay();
+          } else {
+            setControlCenterOpen(!controlCenterOpen);
+          }
           return true;
         }
         return false;
       },
-      [controlCenterOpen, setControlCenterOpen],
+      [runningGame, controlCenterOpen, openInGameOverlay, setControlCenterOpen],
     ),
   );
 
@@ -355,6 +367,50 @@ export function App() {
       <FileBrowserModal />
       <VirtualKeyboard />
       <ToastContainer />
+
+      {/* Strict In-Game Lock Shield: prevents accidental clicks on PrimeStation while a game is active */}
+      {inGameLocked && runningGame && (
+        <div className="fixed inset-0 z-[115] bg-[#04070f]/94 flex flex-col items-center justify-center p-8 text-center">
+          <div className="max-w-lg rounded-3xl bg-[#0b1120] border border-sky-400/30 p-8 space-y-5 shadow-2xl">
+            <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-300 text-xs font-semibold">
+              <span className="w-2 h-2 rounded-full bg-emerald-400" />
+              <span>{t.settings.gameLockedBanner}</span>
+            </div>
+            <h2 className="text-2xl font-semibold text-white">{runningGame.title}</h2>
+            <p className="text-sm text-white/65 leading-relaxed">{t.settings.gameLockedHint}</p>
+            <div className="flex items-center justify-center gap-3 pt-2 flex-wrap">
+              <button
+                onClick={() => void returnToGame()}
+                className="h-11 px-6 rounded-full bg-white text-slate-950 font-semibold text-sm hover:bg-sky-100 cursor-pointer"
+              >
+                {t.controlCenter.returnToGame}
+              </button>
+              <button
+                onClick={() => openInGameOverlay()}
+                className="h-11 px-5 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-white text-sm font-medium cursor-pointer"
+              >
+                {t.settings.openOverlayBtn}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Floating Quick-Return Pill when user explicitly returned to PrimeStation while a game runs in background */}
+      {Boolean(runningGame) && inGameUiUnlocked && !controlCenterOpen && runningGame && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[110] flex items-center gap-2.5 px-4 py-1.5 rounded-full bg-[#0a1224]/92 border border-emerald-400/40 shadow-xl">
+          <span className="w-2 h-2 rounded-full bg-emerald-400" />
+          <span className="text-xs font-semibold text-white max-w-[200px] truncate">
+            {runningGame.title}
+          </span>
+          <button
+            onClick={() => void returnToGame()}
+            className="px-3 py-1 rounded-full bg-white text-slate-950 text-[11px] font-bold hover:bg-sky-100 cursor-pointer transition"
+          >
+            {t.controlCenter.returnToGame}
+          </button>
+        </div>
+      )}
       </div>
     </MotionConfig>
   );

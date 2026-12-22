@@ -11,14 +11,16 @@ mod storage;
 mod system;
 mod transmission;
 mod updater;
+mod wallpapers;
 
 use crate::connectivity::NetworkMonitor;
 use crate::dualsense::{parse_hex_rgb, DualSenseCommand, DualSenseManager};
 use crate::launcher::LauncherState;
 use crate::models::{
     AppSettings, BluetoothState, BrowserBookmark, ControllerStatus, ExcludedGame, FsEntry, Game,
-    HardwareTelemetry, IsoMountInfo, NetworkStatus, NewsArticle, NewsPortalInfo, RunningGameInfo,
-    ScanSummary, SystemAudioState, SystemInfo, TransmissionState, UpdateInfo, WifiNetwork,
+    HardwareTelemetry, IsoMountInfo, NetworkStatus, NewsArticle, NewsPortalInfo, OnlineWallpaper,
+    RunningGameInfo, ScanSummary, SystemAudioState, SystemInfo, TransmissionState, UpdateInfo,
+    WifiNetwork,
 };
 use crate::storage::Storage;
 use crate::system::TelemetryMonitor;
@@ -415,6 +417,9 @@ fn launch_game_cmd(
         });
     }
 
+    // ALWAYS lock PrimeStation controller input while a game runs (ONLY long-press PS button summons overlay!)
+    state.dualsense.send(DualSenseCommand::SetGameLocked(true));
+
     // Engage Game Performance Mode optimizations on the backend
     if perf_settings.game_mode_enabled {
         if perf_settings.lower_process_priority_in_game {
@@ -445,9 +450,10 @@ fn launch_game_cmd(
         Arc::clone(&state.launcher.running),
         minimize_window,
         Box::new(move |gid, elapsed_mins| {
-            // Restore full performance immediately upon game exit
+            // Restore full performance & unlock PrimeStation input immediately upon game exit
             system::set_process_low_priority(false);
             if let Some(st) = app_for_save.try_state::<AppState>() {
+                st.dualsense.send(DualSenseCommand::SetGameLocked(false));
                 st.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
             }
             let (resume_tx, tx_cfg) = settings_for_exit
@@ -475,6 +481,7 @@ fn launch_game_cmd(
 
     if launch_res.is_err() {
         system::set_process_low_priority(false);
+        state.dualsense.send(DualSenseCommand::SetGameLocked(false));
         state.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
         if perf_settings.game_mode_enabled && perf_settings.pause_torrents_in_game {
             let tx_arc = Arc::clone(&state.transmission);
@@ -491,6 +498,7 @@ fn launch_game_cmd(
 fn stop_running_game_cmd(app: AppHandle, state: State<AppState>) -> Result<(), String> {
     let res = launcher::stop_running_game(&app, Arc::clone(&state.launcher.running));
     system::set_process_low_priority(false);
+    state.dualsense.send(DualSenseCommand::SetGameLocked(false));
     state.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
     let (resume_tx, tx_cfg) = state
         .settings
@@ -511,6 +519,7 @@ fn set_in_game_overlay_active(state: State<AppState>, active: bool) {
     let game_running = state.launcher.get_running().is_some();
     if !game_running {
         system::set_process_low_priority(false);
+        state.dualsense.send(DualSenseCommand::SetGameLocked(false));
         state.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
         return;
     }
@@ -519,20 +528,21 @@ fn set_in_game_overlay_active(state: State<AppState>, active: bool) {
         .lock()
         .map(|s| s.performance.clone())
         .unwrap_or_default();
-    if !perf.game_mode_enabled {
-        return;
-    }
     if active {
-        // User opened the overlay mid-game: restore responsive priority & full controller input
+        // User opened the overlay mid-game or explicitly returned to PrimeStation: unlock input & restore priority
         system::set_process_low_priority(false);
+        state.dualsense.send(DualSenseCommand::SetGameLocked(false));
         state.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
     } else {
-        // User returned to the game: re-engage low-overhead background throttling
-        if perf.lower_process_priority_in_game {
-            system::set_process_low_priority(true);
-        }
-        if perf.reduce_controller_polling_in_game {
-            state.dualsense.send(DualSenseCommand::SetInGameLowPower(true));
+        // User returned to the game: strictly lock PrimeStation input & re-engage throttling!
+        state.dualsense.send(DualSenseCommand::SetGameLocked(true));
+        if perf.game_mode_enabled {
+            if perf.lower_process_priority_in_game {
+                system::set_process_low_priority(true);
+            }
+            if perf.reduce_controller_polling_in_game {
+                state.dualsense.send(DualSenseCommand::SetInGameLowPower(true));
+            }
         }
     }
 }
@@ -815,6 +825,24 @@ fn save_bookmarks(
 // GAMING NEWS, SYSTEM TELEMETRY, FILESYSTEM & UPDATER COMMANDS
 // =========================================================================
 #[tauri::command]
+async fn fetch_dynamic_wallpapers_cmd(
+    category: String,
+    page: u32,
+) -> Result<Vec<OnlineWallpaper>, String> {
+    wallpapers::fetch_dynamic_wallpapers(&category, page).await
+}
+
+#[tauri::command]
+async fn apply_dynamic_wallpaper_cmd(
+    state: State<'_, AppState>,
+    wallpaper_id: String,
+    full_url: String,
+) -> Result<String, String> {
+    let artwork_dir = state.storage.artwork_dir.clone();
+    wallpapers::download_and_cache_wallpaper(&artwork_dir, &wallpaper_id, &full_url).await
+}
+
+#[tauri::command]
 fn get_news_portals_cmd() -> Vec<NewsPortalInfo> {
     news::builtin_news_portals()
 }
@@ -1075,6 +1103,8 @@ pub fn run() {
             browser_controller_action,
             get_bookmarks,
             save_bookmarks,
+            fetch_dynamic_wallpapers_cmd,
+            apply_dynamic_wallpaper_cmd,
             get_news_portals_cmd,
             get_gaming_news_cmd,
             get_system_info_cmd,

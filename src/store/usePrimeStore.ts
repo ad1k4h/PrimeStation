@@ -183,6 +183,7 @@ interface PrimeStore {
   browserCurrentUrl: string;
   controlCenterOpen: boolean;
   controlCenterSummonedInGame: boolean;
+  inGameUiUnlocked: boolean;
   controlCenterInitialPanel: "power" | null;
   donateModalOpen: boolean;
   addGameModalOpen: boolean;
@@ -216,6 +217,7 @@ interface PrimeStore {
   openPowerMenu: () => void;
   clearControlCenterInitialPanel: () => void;
   openInGameOverlay: () => void;
+  unlockPrimeStationInGame: () => void;
   setDonateModalOpen: (open: boolean) => void;
   openAddGameModal: (initialExe?: string | null) => void;
   closeAddGameModal: () => void;
@@ -303,6 +305,7 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   browserCurrentUrl: "",
   controlCenterOpen: false,
   controlCenterSummonedInGame: false,
+  inGameUiUnlocked: false,
   controlCenterInitialPanel: null,
   donateModalOpen: false,
   addGameModalOpen: false,
@@ -579,6 +582,15 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     });
   },
 
+  unlockPrimeStationInGame: () => {
+    ps5Audio.playSelect();
+    set({
+      inGameUiUnlocked: true,
+      controlCenterOpen: false,
+      controlCenterSummonedInGame: false,
+    });
+  },
+
   setDonateModalOpen: (open) => {
     if (get().activeScreen === "browser" && isTauriRuntime()) {
       void api.browserSetVisible(!open);
@@ -651,7 +663,11 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     const perf = get().settings.performance;
     const muteForGame = Boolean(runningGame) && (!perf.gameModeEnabled || perf.suspendAudioInGame);
     ps5Audio.setAmbientSuspended(muteForGame || get().activeScreen === "browser");
-    set({ runningGame });
+    set({
+      runningGame,
+      inGameUiUnlocked: false,
+      ...(runningGame ? { controlCenterOpen: false, controlCenterSummonedInGame: false } : {}),
+    });
   },
   setUpdateProgress: (updateProgress) => set({ updateProgress }),
 
@@ -778,7 +794,12 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     try {
       const info = await api.launchGame(gameId);
       const t = getTranslations(get().settings.language);
-      set({ runningGame: info });
+      set({
+        runningGame: info,
+        inGameUiUnlocked: false,
+        controlCenterOpen: false,
+        controlCenterSummonedInGame: false,
+      });
       get().pushToast({
         title: t.toasts.gameLaunched,
         subtitle: game.title,
@@ -795,9 +816,14 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   },
 
   returnToGame: async () => {
-    set({ controlCenterOpen: false, controlCenterSummonedInGame: false });
+    set({
+      controlCenterOpen: false,
+      controlCenterSummonedInGame: false,
+      inGameUiUnlocked: false,
+    });
     if (isTauriRuntime()) {
       try {
+        await api.setInGameOverlayActive(false);
         await api.returnToRunningGame();
       } catch (e) {
         console.error(e);
@@ -809,7 +835,11 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     if (!isTauriRuntime()) return;
     try {
       await api.stopRunningGame();
-      set({ runningGame: null, controlCenterSummonedInGame: false });
+      set({
+        runningGame: null,
+        inGameUiUnlocked: false,
+        controlCenterSummonedInGame: false,
+      });
     } catch (e) {
       console.error(e);
     }

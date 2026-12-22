@@ -140,10 +140,10 @@ input[type="range"].ps5-ctrl-focus {
   scrollbar-width: none;
 }
 
-/* Game Performance Mode / Eco Mode: zero CSS animation & GPU blur overhead while gaming */
-:root[data-perf-no-anim="on"] *,
-:root[data-perf-no-anim="on"] *::before,
-:root[data-perf-no-anim="on"] *::after {
+/* Game Performance Mode / Eco Mode: zero CSS animation & GPU blur overhead while gaming (keeps slide-in notifications smooth!) */
+:root[data-perf-no-anim="on"] *:not(.ps-toast-anim):not(.ps-toast-anim *),
+:root[data-perf-no-anim="on"] *:not(.ps-toast-anim)::before,
+:root[data-perf-no-anim="on"] *:not(.ps-toast-anim)::after {
   animation-duration: 0.001ms !important;
   animation-iteration-count: 1 !important;
   transition-duration: 0.001ms !important;

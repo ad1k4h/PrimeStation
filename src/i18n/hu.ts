@@ -414,6 +414,18 @@ export const hu: TranslationDict = {
     appearanceClock24h: "24 órás óra formátum",
     appearanceCardSheen: "Finom kártya kiemelés",
     appearanceFocusPulse: "Finom fókuszgyűrű lélegzés",
+    dynamicWallpapersTitle: "Élő 4K Dinamikus Online Háttérképek (Wallhaven)",
+    dynamicWallpapersDesc:
+      "Böngéssz és állíts be 4K gamer, csajos pasztell/pink, sakura, téli/karácsonyi, cyberpunk vagy űr háttérképeket egy kattintással — a PrimeStation elmenti helyben, így offline is azonnal betölt.",
+    dynamicWallpapersLoad: "Betöltés / Következő oldal",
+    dynamicWallpapersLoading: "4K háttérképek betöltése...",
+    dynamicWallpapersApplying: "4K háttérkép letöltése és beállítása...",
+    dynamicWallpapersApplied: "4K háttérkép beállítva!",
+    testNotificationBtn: "Értesítés becsúszás előnézete",
+    gameLockedBanner: "Játék fut — A PrimeStation zárolva van",
+    gameLockedHint:
+      "Tartsd nyomva a PS gombot 0,5 másodpercig a játékon belüli overlay megnyitásához vagy a PrimeStationbe való visszatéréshez.",
+    openOverlayBtn: "Overlay megnyitása",
     newsPortalsTitle: "Játék- és Esport Hírportálok",
     newsPortalsDesc: "Válaszd ki, melyik játék- és esport portálok jelenjenek meg a Dashboardon (Esport1, PC Guru, GameStar, IGN Hungary, Gamekapocs, GAMEPOD, PC Gamer stb.), vagy adj hozzá saját RSS forrást.",
     newsPortalsHu: "Magyar Játék- és Esport portálok",

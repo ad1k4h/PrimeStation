@@ -12,6 +12,7 @@ import type {
   NetworkStatus,
   NewsArticle,
   NewsPortalInfo,
+  OnlineWallpaper,
   RunningGameInfo,
   ScanSummary,
   SystemAudioState,
@@ -117,6 +118,11 @@ export const api = {
   getBookmarks: () => invoke<BrowserBookmark[]>("get_bookmarks"),
   saveBookmarks: (bookmarks: BrowserBookmark[]) =>
     invoke<BrowserBookmark[]>("save_bookmarks", { bookmarks }),
+
+  fetchDynamicWallpapers: (category: string, page = 1) =>
+    invoke<OnlineWallpaper[]>("fetch_dynamic_wallpapers_cmd", { category, page }),
+  applyDynamicWallpaper: (wallpaperId: string, fullUrl: string) =>
+    invoke<string>("apply_dynamic_wallpaper_cmd", { wallpaperId, fullUrl }),
 
   getNewsPortals: () => invoke<NewsPortalInfo[]>("get_news_portals_cmd"),
   getGamingNews: (language: string) => invoke<NewsArticle[]>("get_gaming_news_cmd", { language }),

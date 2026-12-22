@@ -50,7 +50,7 @@ import {
 } from "../input/spatialNav";
 import { api, isTauriRuntime } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
-import type { WifiNetwork } from "../types";
+import type { OnlineWallpaper, WifiNetwork } from "../types";
 import { WALLPAPER_PRESETS } from "./AmbientBackdrop";
 import { BottomHintBar } from "./BottomHintBar";
 import { BrandIcon } from "./BrandIcons";
@@ -176,7 +176,28 @@ export const SettingsScreen: React.FC = () => {
   const [scanningWifi, setScanningWifi] = useState(false);
   const [btLoading, setBtLoading] = useState(false);
   const [btForgetConfirmId, setBtForgetConfirmId] = useState<string | null>(null);
+  const [wpCategory, setWpCategory] = useState<string>("gaming");
+  const [wpPage, setWpPage] = useState(1);
+  const [onlineWallpapers, setOnlineWallpapers] = useState<OnlineWallpaper[]>([]);
+  const [wpLoading, setWpLoading] = useState(false);
+  const [wpApplyingId, setWpApplyingId] = useState<string | null>(null);
   const detailRef = useRef<HTMLDivElement | null>(null);
+
+  const loadOnlineWallpapers = useCallback(
+    async (category: string, page: number) => {
+      if (!isTauriRuntime()) return;
+      setWpLoading(true);
+      try {
+        const list = await api.fetchDynamicWallpapers(category, page);
+        setOnlineWallpapers(list);
+      } catch (e) {
+        pushToast({ title: "Wallpapers", subtitle: String(e), kind: "warning" });
+      } finally {
+        setWpLoading(false);
+      }
+    },
+    [pushToast],
+  );
 
   useEffect(() => {
     if (settingsInitialCategory) {
@@ -197,8 +218,10 @@ export const SettingsScreen: React.FC = () => {
       void pollBluetooth().finally(() => setBtLoading(false));
     } else if (activeCat === "audio") {
       void pollSystemAudio();
+    } else if (activeCat === "appearance" && onlineWallpapers.length === 0 && !wpLoading) {
+      void loadOnlineWallpapers(wpCategory, 1);
     }
-  }, [activeCat, pollNetwork, pollBluetooth, pollSystemAudio]);
+  }, [activeCat, pollNetwork, pollBluetooth, pollSystemAudio, onlineWallpapers.length, wpLoading, loadOnlineWallpapers, wpCategory]);
 
   // Reset detail scroll/focus memory ONLY when switching categories
   useEffect(() => {
@@ -515,16 +538,34 @@ export const SettingsScreen: React.FC = () => {
                 onToggle={() => void updateSettings({ showBootSplash: !settings.showBootSplash })}
               />
 
-              <button
-                onClick={() => {
-                  setActiveScreen("home");
-                  replayBootSplash();
-                }}
-                className="w-full py-3.5 rounded-2xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/35 text-sky-100 text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer transition"
-              >
-                <Play className="w-4 h-4 fill-current" />
-                <span>{t.settings.replayBoot}</span>
-              </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  onClick={() => {
+                    setActiveScreen("home");
+                    replayBootSplash();
+                  }}
+                  className="w-full py-3.5 rounded-2xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/35 text-sky-100 text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer transition"
+                >
+                  <Play className="w-4 h-4 fill-current" />
+                  <span>{t.settings.replayBoot}</span>
+                </button>
+                <button
+                  onClick={() => {
+                    pushToast({
+                      title: "PrimeStation v1.0.0",
+                      subtitle:
+                        settings.language === "hu"
+                          ? "Konzol értesítés sikeresen megjelenítve!"
+                          : "Console slide-in notification preview!",
+                      kind: "success",
+                    });
+                  }}
+                  className="w-full py-3.5 rounded-2xl bg-white/10 hover:bg-white/20 border border-white/15 text-white text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer transition"
+                >
+                  <Sparkles className="w-4 h-4 text-sky-300" />
+                  <span>{t.settings.testNotificationBtn}</span>
+                </button>
+              </div>
             </>
           )}
 
@@ -588,7 +629,11 @@ export const SettingsScreen: React.FC = () => {
                         onClick={() => {
                           ps5Audio.playSelect();
                           void updateSettings({
-                            appearance: { ...settings.appearance, wallpaperPreset: wp.id },
+                            appearance: {
+                              ...settings.appearance,
+                              wallpaperPreset: wp.id,
+                              ...(wp.accentDefault ? { accentColor: wp.accentDefault } : {}),
+                            },
                           });
                         }}
                         className={`relative h-24 rounded-2xl p-3 flex flex-col justify-end text-left overflow-hidden transition cursor-pointer ${
@@ -612,17 +657,21 @@ export const SettingsScreen: React.FC = () => {
                 </div>
               </div>
 
-              {/* Background Animation Effect */}
+              {/* Background Animation Effect (including Auto-Seasonal, Snowfall, Sakura Petals & Autumn Leaves!) */}
               <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
                 <p className="text-base font-medium text-white">{t.settings.appearanceAnimStyle}</p>
                 <div className="flex flex-wrap gap-2">
                   {(
                     [
+                      { id: "auto_seasonal", label: settings.language === "hu" ? "✨ Automatikus Évszak" : "✨ Auto Seasonal" },
                       { id: "silk_waves", label: "Prime Silk Waves" },
+                      { id: "winter_snow", label: settings.language === "hu" ? "❄️ Téli Hóesés" : "❄️ Winter Snow" },
+                      { id: "sakura_petals", label: settings.language === "hu" ? "🌸 Sakura Szirmok" : "🌸 Sakura Petals" },
+                      { id: "autumn_leaves", label: settings.language === "hu" ? "🍂 Őszi Falevelek" : "🍂 Autumn Leaves" },
                       { id: "aurora", label: "Aurora Borealis" },
                       { id: "stardust", label: "Bokeh Stardust" },
                       { id: "grid_pulse", label: "Cyber Grid" },
-                      { id: "none", label: "Static (Off)" },
+                      { id: "none", label: settings.language === "hu" ? "Statikus (Ki)" : "Static (Off)" },
                     ] as const
                   ).map((st) => (
                     <button
@@ -643,6 +692,122 @@ export const SettingsScreen: React.FC = () => {
                     </button>
                   ))}
                 </div>
+              </div>
+
+              {/* Live 4K Dynamic Online Wallpapers Gallery (Wallhaven SFW 4K) */}
+              <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-4">
+                <div className="flex items-start justify-between gap-3 flex-wrap">
+                  <div className="max-w-xl">
+                    <p className="text-base font-semibold text-white flex items-center gap-2">
+                      <Globe className="w-4 h-4 text-pink-400" />
+                      <span>{t.settings.dynamicWallpapersTitle}</span>
+                    </p>
+                    <p className="text-xs text-white/60 mt-1 leading-relaxed">
+                      {t.settings.dynamicWallpapersDesc}
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      const nextPage = wpPage + 1;
+                      setWpPage(nextPage);
+                      void loadOnlineWallpapers(wpCategory, nextPage);
+                    }}
+                    className="px-4 py-2 rounded-full bg-white/12 hover:bg-white/22 text-white text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer transition"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${wpLoading ? "animate-spin" : ""}`} />
+                    <span>{t.settings.dynamicWallpapersLoad}</span>
+                  </button>
+                </div>
+
+                {/* Curated Online Wallpaper Categories */}
+                <div className="flex flex-wrap gap-2">
+                  {(
+                    [
+                      { id: "gaming", labelEn: "🎮 Gaming 4K", labelHu: "🎮 Gaming 4K" },
+                      { id: "cute_pink", labelEn: "🎀 Cute & Pink", labelHu: "🎀 Csajos & Pink" },
+                      { id: "sakura", labelEn: "🌸 Sakura & Anime", labelHu: "🌸 Sakura & Anime" },
+                      { id: "winter_christmas", labelEn: "❄️ Winter & Christmas", labelHu: "❄️ Tél & Karácsony" },
+                      { id: "cyberpunk", labelEn: "🌆 Cyberpunk", labelHu: "🌆 Cyberpunk" },
+                      { id: "space", labelEn: "🌌 Space & Galaxy", labelHu: "🌌 Űr & Galaxis" },
+                      { id: "nature", labelEn: "🏔️ Nature 4K", labelHu: "🏔️ Természet 4K" },
+                      { id: "abstract", labelEn: "✨ Abstract Dark", labelHu: "✨ Absztrakt" },
+                    ] as const
+                  ).map((cat) => (
+                    <button
+                      key={cat.id}
+                      onClick={() => {
+                        ps5Audio.playTab();
+                        setWpCategory(cat.id);
+                        setWpPage(1);
+                        void loadOnlineWallpapers(cat.id, 1);
+                      }}
+                      className={`px-3.5 py-1.5 rounded-full text-xs font-semibold cursor-pointer transition ${
+                        wpCategory === cat.id
+                          ? "bg-white text-slate-950"
+                          : "bg-white/10 text-white/80 hover:bg-white/20"
+                      }`}
+                    >
+                      {settings.language === "hu" ? cat.labelHu : cat.labelEn}
+                    </button>
+                  ))}
+                </div>
+
+                {/* 4K Thumbnail Grid */}
+                {wpLoading ? (
+                  <p className="text-xs text-white/55 py-4 text-center">
+                    {t.settings.dynamicWallpapersLoading}
+                  </p>
+                ) : onlineWallpapers.length > 0 ? (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                    {onlineWallpapers.slice(0, 9).map((wp) => {
+                      const applying = wpApplyingId === wp.id;
+                      return (
+                        <button
+                          key={wp.id}
+                          onClick={async () => {
+                            if (!isTauriRuntime() || wpApplyingId) return;
+                            ps5Audio.playSelect();
+                            setWpApplyingId(wp.id);
+                            try {
+                              const localPath = await api.applyDynamicWallpaper(wp.id, wp.fullUrl);
+                              await updateSettings({
+                                appearance: {
+                                  ...settings.appearance,
+                                  wallpaperPreset: "custom",
+                                  customWallpaperPath: localPath,
+                                  accentColor: wp.accent || settings.appearance.accentColor,
+                                },
+                              });
+                              pushToast({
+                                title: t.settings.dynamicWallpapersApplied,
+                                subtitle: wp.resolution,
+                                kind: "success",
+                              });
+                            } catch (e) {
+                              pushToast({ title: "Wallpaper", subtitle: String(e), kind: "warning" });
+                            } finally {
+                              setWpApplyingId(null);
+                            }
+                          }}
+                          className="group relative aspect-video rounded-2xl overflow-hidden border border-white/15 hover:border-white transition cursor-pointer bg-black/40"
+                        >
+                          <img
+                            src={wp.thumbUrl}
+                            alt={wp.resolution}
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                            loading="lazy"
+                            draggable={false}
+                          />
+                          <div className="absolute inset-x-0 bottom-0 px-2.5 py-1.5 bg-gradient-to-t from-black/85 to-transparent flex items-center justify-between text-[10px] font-semibold text-white">
+                            <span>{wp.resolution}</span>
+                            {applying && <RefreshCw className="w-3 h-3 animate-spin text-sky-300" />}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
               </div>
 
               {/* Animation Speed + Particle Density + Glass Blur */}

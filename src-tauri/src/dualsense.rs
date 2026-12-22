@@ -52,6 +52,9 @@ pub enum DualSenseCommand {
     SetEnabled(bool),
     /// Suppresses high-frequency UI HID IPC wakeups while playing a game (keeps PS long-press overlay working!)
     SetInGameLowPower(bool),
+    /// Strict in-game input lockout: blocks ALL controller input to PrimeStation (including short PS tap)
+    /// while a game runs — ONLY holding PS Button >= 500ms opens the in-game overlay!
+    SetGameLocked(bool),
 }
 
 pub struct DualSenseManager {
@@ -543,6 +546,7 @@ fn run_controller_loop(
 ) {
     let mut enabled = true;
     let mut in_game_low_power = false;
+    let mut game_locked = false;
     let mut lightbar_rgb: (u8, u8, u8) = (0, 112, 209);
     let mut adaptive_triggers = true;
     let mut active_rumble: Option<((u8, u8), Instant)> = None;
@@ -559,6 +563,7 @@ fn run_controller_loop(
                 DualSenseCommand::SetAdaptiveTriggers(v) => adaptive_triggers = v,
                 DualSenseCommand::SetEnabled(v) => enabled = v,
                 DualSenseCommand::SetInGameLowPower(v) => in_game_low_power = v,
+                DualSenseCommand::SetGameLocked(v) => game_locked = v,
                 DualSenseCommand::TriggerHaptic { .. } => {}
             }
         }
@@ -646,7 +651,28 @@ fn run_controller_loop(
                         if in_game_low_power != v {
                             in_game_low_power = v;
                             if v {
-                                // Release any held UI buttons cleanly when entering low-power in-game mode
+                                emit_button_diffs(&app, prev_buttons, ButtonSnapshot::default());
+                                if sticks_were_active {
+                                    sticks_were_active = false;
+                                    let _ = app.emit(
+                                        "dualsense-sticks",
+                                        DualSenseStickEvent {
+                                            lx: 0.0,
+                                            ly: 0.0,
+                                            rx: 0.0,
+                                            ry: 0.0,
+                                            l2: 0.0,
+                                            r2: 0.0,
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    DualSenseCommand::SetGameLocked(v) => {
+                        if game_locked != v {
+                            game_locked = v;
+                            if v {
                                 emit_button_diffs(&app, prev_buttons, ButtonSnapshot::default());
                                 if sticks_were_active {
                                     sticks_were_active = false;
@@ -685,6 +711,7 @@ fn run_controller_loop(
                 if !ps_long_fired && started.elapsed() >= Duration::from_millis(500) {
                     ps_long_fired = true;
                     in_game_low_power = false;
+                    game_locked = false;
                     active_rumble = Some(((95, 95), Instant::now() + Duration::from_millis(95)));
                     pending_output = true;
                     if let Some(win) = app.get_webview_window("main") {
@@ -696,7 +723,7 @@ fn run_controller_loop(
                     let _ = app.emit("ps-long-overlay", true);
                 }
             } else if ps_pressed_since.is_some() {
-                if !ps_long_fired {
+                if !ps_long_fired && !game_locked {
                     let minimized = app
                         .get_webview_window("main")
                         .and_then(|w| w.is_minimized().ok())
@@ -728,7 +755,8 @@ fn run_controller_loop(
 
             // TRUE ASYNC EVENT-DRIVEN KERNEL WAIT: blocks in OS kernel with 0% CPU until the exact
             // microsecond a Bluetooth/USB HID packet arrives (or times out every 12ms / 24ms for commands & PS hold).
-            let wait_ms = if in_game_low_power { 24 } else { 12 };
+            let suppressed = in_game_low_power || game_locked;
+            let wait_ms = if suppressed { 24 } else { 12 };
             match dev.read_timeout(&mut buf, wait_ms) {
                 Ok(mut n) if n >= 10 => {
                     idle_timeouts = 0;
@@ -779,14 +807,14 @@ fn run_controller_loop(
                         }
                     }
 
-                    // 1. Instant zero-latency button edge diffs
-                    if !in_game_low_power {
+                    // 1. Instant zero-latency button edge diffs (STRICTLY suppressed when a game is running & locked!)
+                    if !suppressed {
                         emit_button_diffs(&app, prev_buttons, parsed.buttons);
                     }
                     prev_buttons = parsed.buttons;
 
                     // 2. Clean deadzoned analog sticks (30ms rate-limit + guaranteed neutral zero packet!)
-                    if !in_game_low_power && last_stick_emit.elapsed() >= Duration::from_millis(30) {
+                    if !suppressed && last_stick_emit.elapsed() >= Duration::from_millis(30) {
                         let norm = |v: u8| -> f32 {
                             let f = (v as f32 - 127.5) / 127.5;
                             if f.abs() < 0.20 {
@@ -822,7 +850,7 @@ fn run_controller_loop(
                     }
 
                     // 3. Touchpad deltas (60Hz cap, only when actively touched)
-                    if !in_game_low_power {
+                    if !suppressed {
                         if let Some((x, y)) = parsed.touch {
                             if let Some((px, py)) = prev_touch {
                                 if last_touch_emit.elapsed() >= Duration::from_millis(16) {

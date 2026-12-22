@@ -145,6 +145,15 @@ export interface CustomNewsFeed {
   accent: string;
 }
 
+export interface OnlineWallpaper {
+  id: string;
+  thumbUrl: string;
+  fullUrl: string;
+  resolution: string;
+  accent: string;
+  category: string;
+}
+
 export interface NewsPortalInfo {
   id: string;
   name: string;

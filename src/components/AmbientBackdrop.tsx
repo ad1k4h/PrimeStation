@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from "react";
 import { AnimatePresence, motion } from "framer-motion";
+import { getCurrentSeason } from "../lib/greetings";
 import { resolveAssetUrl } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 
@@ -15,6 +16,8 @@ export interface WallpaperPresetDef {
   id: string;
   nameEn: string;
   nameHu: string;
+  tag?: string;
+  accentDefault?: string;
   gradient: string;
   ribbonColors: [string, string, string];
   particleWarm: string;
@@ -27,6 +30,7 @@ export const WALLPAPER_PRESETS: WallpaperPresetDef[] = [
     id: "ps5_cobalt",
     nameEn: "Prime Classic Cobalt",
     nameHu: "Prime Klasszikus Kobalt",
+    accentDefault: "#0070d1",
     gradient:
       "radial-gradient(ellipse 92% 72% at 74% 24%, rgba(0,112,209,0.42) 0%, transparent 62%), radial-gradient(ellipse 80% 62% at 18% 82%, rgba(30,58,138,0.46) 0%, transparent 60%), linear-gradient(155deg, #050914 0%, #0c162d 46%, #03050c 100%)",
     ribbonColors: ["rgba(56,189,248,0.08)", "rgba(255,220,165,0.05)", "rgba(125,211,252,0.06)"],
@@ -38,6 +42,7 @@ export const WALLPAPER_PRESETS: WallpaperPresetDef[] = [
     id: "ps5_gold",
     nameEn: "Prime Heritage Gold",
     nameHu: "Prime Arany Kiadás",
+    accentDefault: "#f59e0b",
     gradient:
       "radial-gradient(ellipse 88% 68% at 75% 22%, rgba(245,180,65,0.36) 0%, transparent 62%), radial-gradient(ellipse 75% 60% at 18% 82%, rgba(120,75,22,0.38) 0%, transparent 60%), linear-gradient(155deg, #0b0906 0%, #1a140b 48%, #060504 100%)",
     ribbonColors: ["rgba(251,191,36,0.085)", "rgba(255,240,200,0.05)", "rgba(217,119,6,0.06)"],
@@ -46,9 +51,100 @@ export const WALLPAPER_PRESETS: WallpaperPresetDef[] = [
     preview: "linear-gradient(135deg, #d97706 0%, #261a0a 65%, #090705 100%)",
   },
   {
+    id: "sakura_rose",
+    nameEn: "🌸 Sakura Rose Blossom",
+    nameHu: "🌸 Sakura Rózsaszirom",
+    tag: "Girly",
+    accentDefault: "#f472b6",
+    gradient:
+      "radial-gradient(ellipse 90% 68% at 76% 20%, rgba(244,114,182,0.44) 0%, transparent 60%), radial-gradient(ellipse 82% 65% at 18% 82%, rgba(192,132,252,0.38) 0%, transparent 60%), linear-gradient(155deg, #160916 0%, #28102b 48%, #0e0612 100%)",
+    ribbonColors: ["rgba(244,114,182,0.10)", "rgba(251,207,232,0.07)", "rgba(192,132,252,0.07)"],
+    particleWarm: "251, 207, 232",
+    particleCool: "244, 114, 182",
+    preview: "linear-gradient(135deg, #f472b6 0%, #701a75 55%, #1e0922 100%)",
+  },
+  {
+    id: "cotton_candy",
+    nameEn: "🎀 Cotton Candy Pastel",
+    nameHu: "🎀 Vattacukor Pasztell",
+    tag: "Girly",
+    accentDefault: "#e879f9",
+    gradient:
+      "radial-gradient(ellipse 88% 68% at 78% 18%, rgba(232,121,249,0.38) 0%, transparent 60%), radial-gradient(ellipse 85% 65% at 22% 84%, rgba(56,189,248,0.34) 0%, transparent 60%), radial-gradient(ellipse 65% 50% at 50% 45%, rgba(249,168,212,0.22) 0%, transparent 60%), linear-gradient(155deg, #130b20 0%, #221236 48%, #0c0d1f 100%)",
+    ribbonColors: ["rgba(249,168,212,0.10)", "rgba(125,211,252,0.08)", "rgba(216,180,254,0.08)"],
+    particleWarm: "253, 213, 236",
+    particleCool: "165, 243, 252",
+    preview: "linear-gradient(135deg, #f9a8d4 0%, #a855f7 52%, #38bdf8 100%)",
+  },
+  {
+    id: "velvet_berry",
+    nameEn: "💖 Velvet Berry Glam",
+    nameHu: "💖 Bársony Bogyó Glam",
+    tag: "Girly",
+    accentDefault: "#ec4899",
+    gradient:
+      "radial-gradient(ellipse 88% 65% at 74% 22%, rgba(236,72,153,0.44) 0%, transparent 60%), radial-gradient(ellipse 78% 60% at 20% 82%, rgba(251,146,60,0.26) 0%, transparent 60%), linear-gradient(155deg, #180614 0%, #2f0b24 48%, #0c040b 100%)",
+    ribbonColors: ["rgba(236,72,153,0.10)", "rgba(253,186,116,0.06)", "rgba(244,63,94,0.07)"],
+    particleWarm: "254, 215, 170",
+    particleCool: "249, 168, 212",
+    preview: "linear-gradient(135deg, #ec4899 0%, #831843 58%, #1a0613 100%)",
+  },
+  {
+    id: "winter_frost",
+    nameEn: "❄️ Winter Holiday Frost",
+    nameHu: "❄️ Téli Ünnepi Zúzmara",
+    tag: "Seasonal",
+    accentDefault: "#38bdf8",
+    gradient:
+      "radial-gradient(ellipse 90% 68% at 75% 18%, rgba(125,211,252,0.38) 0%, transparent 62%), radial-gradient(ellipse 75% 58% at 18% 82%, rgba(225,29,72,0.22) 0%, transparent 58%), linear-gradient(155deg, #050d1a 0%, #0d1f38 48%, #040812 100%)",
+    ribbonColors: ["rgba(186,230,253,0.095)", "rgba(255,255,255,0.06)", "rgba(251,113,133,0.05)"],
+    particleWarm: "255, 241, 242",
+    particleCool: "224, 242, 254",
+    preview: "linear-gradient(135deg, #7dd3fc 0%, #1e3a5f 55%, #3b0a18 100%)",
+  },
+  {
+    id: "sunset_synth",
+    nameEn: "🌅 Sunset Synthwave",
+    nameHu: "🌅 Naplemente Synthwave",
+    accentDefault: "#fb7185",
+    gradient:
+      "radial-gradient(ellipse 85% 65% at 75% 22%, rgba(251,113,133,0.42) 0%, transparent 60%), radial-gradient(ellipse 80% 60% at 22% 82%, rgba(99,102,241,0.42) 0%, transparent 60%), linear-gradient(155deg, #14081e 0%, #24103a 48%, #070615 100%)",
+    ribbonColors: ["rgba(251,146,60,0.09)", "rgba(244,114,182,0.08)", "rgba(56,189,248,0.07)"],
+    particleWarm: "253, 186, 116",
+    particleCool: "165, 180, 252",
+    preview: "linear-gradient(135deg, #fb923c 0%, #db2777 50%, #312e81 100%)",
+  },
+  {
+    id: "spring_meadow",
+    nameEn: "🌿 Spring Blossom Glow",
+    nameHu: "🌿 Tavaszi Virágzás",
+    tag: "Seasonal",
+    accentDefault: "#34d399",
+    gradient:
+      "radial-gradient(ellipse 88% 66% at 74% 20%, rgba(52,211,153,0.34) 0%, transparent 60%), radial-gradient(ellipse 78% 60% at 20% 82%, rgba(244,114,182,0.28) 0%, transparent 60%), linear-gradient(155deg, #051311 0%, #0d2621 48%, #070d12 100%)",
+    ribbonColors: ["rgba(110,231,183,0.085)", "rgba(251,207,232,0.06)", "rgba(56,189,248,0.05)"],
+    particleWarm: "251, 207, 232",
+    particleCool: "167, 243, 208",
+    preview: "linear-gradient(135deg, #34d399 0%, #065f46 55%, #4a1533 100%)",
+  },
+  {
+    id: "autumn_amber",
+    nameEn: "🍂 Autumn Amber Drift",
+    nameHu: "🍂 Őszi Borostyán",
+    tag: "Seasonal",
+    accentDefault: "#f97316",
+    gradient:
+      "radial-gradient(ellipse 88% 68% at 74% 22%, rgba(249,115,22,0.38) 0%, transparent 60%), radial-gradient(ellipse 78% 62% at 20% 82%, rgba(185,28,28,0.34) 0%, transparent 60%), linear-gradient(155deg, #140905 0%, #271208 48%, #090504 100%)",
+    ribbonColors: ["rgba(251,146,60,0.09)", "rgba(252,211,77,0.06)", "rgba(239,68,68,0.06)"],
+    particleWarm: "253, 186, 116",
+    particleCool: "252, 165, 165",
+    preview: "linear-gradient(135deg, #f97316 0%, #7c2d12 58%, #1c0805 100%)",
+  },
+  {
     id: "cyber_neon",
     nameEn: "Cyber Neon Wave",
     nameHu: "Cyber Neon Hullám",
+    accentDefault: "#ec4899",
     gradient:
       "radial-gradient(ellipse 85% 65% at 78% 20%, rgba(236,72,153,0.38) 0%, transparent 60%), radial-gradient(ellipse 80% 60% at 22% 80%, rgba(6,182,212,0.36) 0%, transparent 60%), linear-gradient(155deg, #0b0518 0%, #160a2c 48%, #050712 100%)",
     ribbonColors: ["rgba(236,72,153,0.085)", "rgba(34,211,238,0.07)", "rgba(168,85,247,0.065)"],
@@ -60,6 +156,7 @@ export const WALLPAPER_PRESETS: WallpaperPresetDef[] = [
     id: "aurora_emerald",
     nameEn: "Northern Aurora",
     nameHu: "Északi Fény (Aurora)",
+    accentDefault: "#10b981",
     gradient:
       "radial-gradient(ellipse 90% 65% at 68% 18%, rgba(16,185,129,0.38) 0%, transparent 62%), radial-gradient(ellipse 80% 60% at 20% 80%, rgba(56,189,248,0.32) 0%, transparent 62%), linear-gradient(155deg, #031110 0%, #071f24 48%, #03070c 100%)",
     ribbonColors: ["rgba(16,185,129,0.095)", "rgba(56,189,248,0.07)", "rgba(139,92,246,0.055)"],
@@ -71,6 +168,7 @@ export const WALLPAPER_PRESETS: WallpaperPresetDef[] = [
     id: "crimson_eclipse",
     nameEn: "Crimson Eclipse",
     nameHu: "Karmazsin Napfogyatkozás",
+    accentDefault: "#e11d48",
     gradient:
       "radial-gradient(ellipse 85% 65% at 75% 24%, rgba(225,29,72,0.4) 0%, transparent 60%), radial-gradient(ellipse 75% 60% at 18% 82%, rgba(234,88,12,0.32) 0%, transparent 60%), linear-gradient(155deg, #120509 0%, #200a10 48%, #070406 100%)",
     ribbonColors: ["rgba(244,63,94,0.09)", "rgba(251,146,60,0.06)", "rgba(190,18,60,0.06)"],
@@ -82,6 +180,7 @@ export const WALLPAPER_PRESETS: WallpaperPresetDef[] = [
     id: "cosmic_nebula",
     nameEn: "Deep Space Nebula",
     nameHu: "Kozmikus Köd",
+    accentDefault: "#a855f7",
     gradient:
       "radial-gradient(ellipse 88% 70% at 70% 24%, rgba(124,58,237,0.42) 0%, transparent 62%), radial-gradient(ellipse 80% 62% at 22% 78%, rgba(59,130,246,0.36) 0%, transparent 62%), linear-gradient(155deg, #080514 0%, #140d2e 48%, #04050c 100%)",
     ribbonColors: ["rgba(167,139,250,0.085)", "rgba(96,165,250,0.065)", "rgba(232,121,249,0.055)"],
@@ -93,6 +192,7 @@ export const WALLPAPER_PRESETS: WallpaperPresetDef[] = [
     id: "obsidian_minimal",
     nameEn: "Pure Obsidian OLED",
     nameHu: "Tiszta Obszidián OLED",
+    accentDefault: "#e2e8f0",
     gradient:
       "radial-gradient(ellipse 70% 55% at 75% 20%, rgba(148,163,184,0.12) 0%, transparent 60%), linear-gradient(160deg, #020306 0%, #070a10 52%, #000000 100%)",
     ribbonColors: ["rgba(148,163,184,0.04)", "rgba(255,255,255,0.025)", "rgba(100,116,139,0.03)"],
@@ -120,7 +220,16 @@ export const AmbientBackdrop: React.FC<AmbientBackdropProps> = ({
       : null;
 
   const effectiveImageUrl = heroUrl || customWallpaperUrl;
-  const animStyle = appearance?.animationStyle || "silk_waves";
+  const rawAnimStyle = appearance?.animationStyle || "silk_waves";
+  const animStyle = (() => {
+    if (rawAnimStyle !== "auto_seasonal") return rawAnimStyle;
+    const s = getCurrentSeason();
+    if (s === "winter") return "winter_snow";
+    if (s === "spring") return "sakura_petals";
+    if (s === "autumn") return "autumn_leaves";
+    return "stardust";
+  })();
+
   const speedMult =
     appearance?.animationSpeed === "low"
       ? 0.45
@@ -136,7 +245,7 @@ export const AmbientBackdrop: React.FC<AmbientBackdropProps> = ({
           ? 96
           : 58;
 
-  // Dynamic Animated Canvas Engine (Silk Waves / Aurora / Stardust / Grid Pulse / Off)
+  // Dynamic Animated Canvas Engine (Silk Waves / Aurora / Stardust / Winter Snow / Sakura Petals / Autumn Leaves / Cyber Grid)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || paused || ultraLight || animStyle === "none") {
@@ -159,17 +268,25 @@ export const AmbientBackdrop: React.FC<AmbientBackdropProps> = ({
     };
     window.addEventListener("resize", onResize);
 
+    const isFallingMode =
+      animStyle === "winter_snow" ||
+      animStyle === "sakura_petals" ||
+      animStyle === "autumn_leaves";
+
     const particles = Array.from({ length: particleCount }, (_, i) => {
-      const depth = i % 3 === 0 ? 1.5 : i % 3 === 1 ? 1.0 : 0.6;
+      const depth = i % 3 === 0 ? 1.5 : i % 3 === 1 ? 1.0 : 0.65;
       return {
         x: Math.random() * width,
         y: Math.random() * height,
-        r: (0.8 + Math.random() * 2.5) * depth,
-        vx: (Math.random() - 0.5) * 0.24 * depth * speedMult,
-        vy: (-0.07 - Math.random() * 0.26) * depth * speedMult,
+        r: (isFallingMode ? 1.8 + Math.random() * 3.4 : 0.8 + Math.random() * 2.5) * depth,
+        vx: (isFallingMode ? 0.15 + Math.random() * 0.35 : (Math.random() - 0.5) * 0.24) * depth * speedMult,
+        vy: (isFallingMode ? 0.35 + Math.random() * 0.65 : -0.07 - Math.random() * 0.26) * depth * speedMult,
         phase: Math.random() * Math.PI * 2,
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 0.025 * speedMult,
         warm: i % 3 === 0,
         bokeh: i % 6 === 0,
+        tintIdx: i % 3,
       };
     });
 
@@ -248,35 +365,81 @@ export const AmbientBackdrop: React.FC<AmbientBackdropProps> = ({
         }
       }
 
-      // Multi-depth glowing bokeh & stardust particles
+      // Particles: Snowflakes / Sakura Petals / Autumn Leaves / Ambient Bokeh Stardust
       for (const p of particles) {
-        p.x += p.vx + Math.sin(t * 0.00042 + p.phase) * 0.16;
+        p.x += p.vx + Math.sin(t * 0.0006 + p.phase) * (isFallingMode ? 0.38 : 0.16);
         p.y += p.vy;
-        if (p.y < -30) {
+        p.rot += p.vrot;
+
+        if (isFallingMode) {
+          if (p.y > height + 30) {
+            p.y = -25;
+            p.x = Math.random() * width;
+          }
+        } else if (p.y < -30) {
           p.y = height + 30;
           p.x = Math.random() * width;
         }
         if (p.x < -30) p.x = width + 30;
         if (p.x > width + 30) p.x = -30;
 
-        const twinkle = 0.5 + 0.5 * Math.sin(t * 0.0013 + p.phase);
-        const alpha = p.bokeh ? 0.05 + 0.1 * twinkle : 0.14 + 0.32 * twinkle;
-        const radius = p.bokeh ? p.r * 3.8 : p.r;
-        const rgb = p.warm ? preset.particleWarm : preset.particleCool;
-
-        if (p.bokeh) {
-          const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, radius);
-          g.addColorStop(0, `rgba(${rgb}, ${alpha.toFixed(3)})`);
-          g.addColorStop(1, "rgba(0,0,0,0)");
+        if (animStyle === "winter_snow") {
+          const alpha = 0.25 + 0.45 * (0.5 + 0.5 * Math.sin(t * 0.001 + p.phase));
+          const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r * 1.4);
+          g.addColorStop(0, `rgba(240, 249, 255, ${alpha.toFixed(3)})`);
+          g.addColorStop(1, "rgba(186, 230, 253, 0)");
           ctx.fillStyle = g;
           ctx.beginPath();
-          ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+          ctx.arc(p.x, p.y, p.r * 1.4, 0, Math.PI * 2);
           ctx.fill();
-        } else {
+        } else if (animStyle === "sakura_petals") {
+          ctx.save();
+          ctx.translate(p.x, p.y);
+          ctx.rotate(p.rot);
+          ctx.fillStyle =
+            p.tintIdx === 0
+              ? "rgba(251, 207, 232, 0.58)"
+              : p.tintIdx === 1
+                ? "rgba(244, 114, 182, 0.48)"
+                : "rgba(255, 228, 230, 0.52)";
           ctx.beginPath();
-          ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
-          ctx.fillStyle = `rgba(${rgb}, ${alpha.toFixed(3)})`;
+          ctx.ellipse(0, 0, p.r * 1.5, p.r * 0.78, 0, 0, Math.PI * 2);
           ctx.fill();
+          ctx.restore();
+        } else if (animStyle === "autumn_leaves") {
+          ctx.save();
+          ctx.translate(p.x, p.y);
+          ctx.rotate(p.rot);
+          ctx.fillStyle =
+            p.tintIdx === 0
+              ? "rgba(251, 146, 60, 0.52)"
+              : p.tintIdx === 1
+                ? "rgba(245, 158, 11, 0.48)"
+                : "rgba(239, 68, 68, 0.44)";
+          ctx.beginPath();
+          ctx.ellipse(0, 0, p.r * 1.7, p.r * 0.85, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        } else {
+          const twinkle = 0.5 + 0.5 * Math.sin(t * 0.0013 + p.phase);
+          const alpha = p.bokeh ? 0.05 + 0.1 * twinkle : 0.14 + 0.32 * twinkle;
+          const radius = p.bokeh ? p.r * 3.8 : p.r;
+          const rgb = p.warm ? preset.particleWarm : preset.particleCool;
+
+          if (p.bokeh) {
+            const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, radius);
+            g.addColorStop(0, `rgba(${rgb}, ${alpha.toFixed(3)})`);
+            g.addColorStop(1, "rgba(0,0,0,0)");
+            ctx.fillStyle = g;
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+            ctx.fill();
+          } else {
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+            ctx.fillStyle = `rgba(${rgb}, ${alpha.toFixed(3)})`;
+            ctx.fill();
+          }
         }
       }
       rafId = requestAnimationFrame(render);
@@ -291,7 +454,6 @@ export const AmbientBackdrop: React.FC<AmbientBackdropProps> = ({
 
   const effectiveAccent = heroUrl ? accentColor : appearance?.accentColor || accentColor;
 
-  // Ultra-low-overhead static backdrop while a game runs or Eco Mode is active (zero canvas/GPU shader work)
   if (ultraLight) {
     return <div className="fixed inset-0 z-0 overflow-hidden pointer-events-none bg-[#05070e]" />;
   }
@@ -322,7 +484,7 @@ export const AmbientBackdrop: React.FC<AmbientBackdropProps> = ({
         )}
       </AnimatePresence>
 
-      {/* Steady Dynamic Accent Color Glow Wash (no repetitive flashing) */}
+      {/* Steady Dynamic Accent Color Glow Wash */}
       <div
         className="absolute inset-0 transition-colors duration-700"
         style={{
@@ -330,7 +492,7 @@ export const AmbientBackdrop: React.FC<AmbientBackdropProps> = ({
         }}
       />
 
-      {/* Cinematic PS5 multi-directional contrast gradients */}
+      {/* Cinematic contrast gradients */}
       <div
         className="absolute inset-0"
         style={{

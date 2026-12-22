@@ -294,6 +294,17 @@ pub struct CustomNewsFeed {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct OnlineWallpaper {
+    pub id: String,
+    pub thumb_url: String,
+    pub full_url: String,
+    pub resolution: String,
+    pub accent: String,
+    pub category: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NewsPortalInfo {
     pub id: String,
     pub name: String,

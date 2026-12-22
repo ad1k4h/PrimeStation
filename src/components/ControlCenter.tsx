@@ -113,6 +113,7 @@ export const ControlCenter: React.FC = () => {
   const closeBrowserApp = usePrimeStore((s) => s.closeBrowserApp);
   const stopRunningInstaller = usePrimeStore((s) => s.stopRunningInstaller);
   const returnToGame = usePrimeStore((s) => s.returnToGame);
+  const unlockPrimeStationInGame = usePrimeStore((s) => s.unlockPrimeStationInGame);
   const stopRunningGame = usePrimeStore((s) => s.stopRunningGame);
   const pushToast = usePrimeStore((s) => s.pushToast);
   const notifications = usePrimeStore((s) => s.notifications);
@@ -272,13 +273,15 @@ export const ControlCenter: React.FC = () => {
       ps5Audio.playSelect();
       if (id === "home") {
         setExpandedPanel(null);
-        setOpen(false);
+        if (runningGame) unlockPrimeStationInGame();
+        else setOpen(false);
         setActiveScreen("home");
         return;
       }
       if (id === "widgets") {
         setExpandedPanel(null);
-        setOpen(false);
+        if (runningGame) unlockPrimeStationInGame();
+        else setOpen(false);
         usePrimeStore.getState().setHomeTab("games");
         usePrimeStore.getState().setSelectedRibbonIndex(0);
         setActiveScreen("home");
@@ -286,18 +289,21 @@ export const ControlCenter: React.FC = () => {
       }
       if (id === "downloads") {
         setExpandedPanel(null);
-        setOpen(false);
+        if (runningGame) unlockPrimeStationInGame();
+        else setOpen(false);
         setActiveScreen("torrents");
         return;
       }
       if (id === "donate") {
         setExpandedPanel(null);
+        if (runningGame) unlockPrimeStationInGame();
         setDonateModalOpen(true);
         return;
       }
       if (id === "settings") {
         setExpandedPanel(null);
-        setOpen(false);
+        if (runningGame) unlockPrimeStationInGame();
+        else setOpen(false);
         setActiveScreen("settings");
         return;
       }
@@ -512,9 +518,8 @@ export const ControlCenter: React.FC = () => {
                   {runningGame && (
                     <button
                       onClick={() => {
-                        ps5Audio.playSelect();
                         setExpandedPanel(null);
-                        setOpen(false);
+                        unlockPrimeStationInGame();
                         setActiveScreen("home");
                       }}
                       className="h-14 px-4 rounded-2xl bg-white/10 hover:bg-white hover:text-slate-950 border border-white/15 text-xs font-semibold flex items-center gap-2 shrink-0 transition cursor-pointer"

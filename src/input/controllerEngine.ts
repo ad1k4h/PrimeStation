@@ -53,6 +53,7 @@ class ControllerBus {
   private lastEmitTime: Record<string, number> = {};
   private nativeDualSenseActive = false;
   private inGameLowPower = false;
+  private inGameInputLocked = false;
 
   public setNativeDualSenseActive(active: boolean) {
     this.nativeDualSenseActive = active;
@@ -68,6 +69,14 @@ class ControllerBus {
 
   public isInGameLowPower(): boolean {
     return this.inGameLowPower;
+  }
+
+  public setInGameInputLocked(locked: boolean) {
+    this.inGameInputLocked = locked;
+  }
+
+  public isInGameInputLocked(): boolean {
+    return this.inGameInputLocked;
   }
 
   public subscribe(priority: number, handler: ActionHandler): () => void {
@@ -275,6 +284,7 @@ export function startGlobalControllerListeners(
 
   // 1. Native DualSense / DualShock HID events from Rust (async, zero-lag Bluetooth & USB)
   void safeListen<{ button: string; pressed: boolean }>("dualsense-button", (ev) => {
+    if (controllerBus.isInGameInputLocked()) return;
     const action = DUALSENSE_BUTTON_MAP[ev.button];
     if (!action) return;
     const isDir = action === "up" || action === "down" || action === "left" || action === "right";
@@ -287,11 +297,13 @@ export function startGlobalControllerListeners(
   }).then((unlisten) => cleanups.push(unlisten));
 
   void safeListen<AnalogStickPayload>("dualsense-sticks", (ev) => {
+    if (controllerBus.isInGameInputLocked()) return;
     controllerBus.emitSticks(ev);
     processLeftStickNav(ev.lx, ev.ly);
   }).then((unlisten) => cleanups.push(unlisten));
 
   void safeListen<TouchDeltaPayload>("dualsense-touch", (ev) => {
+    if (controllerBus.isInGameInputLocked()) return;
     controllerBus.emitTouch(ev);
   }).then((unlisten) => cleanups.push(unlisten));
 
@@ -334,7 +346,7 @@ export function startGlobalControllerListeners(
       return;
     }
 
-    const lowPower = controllerBus.isInGameLowPower();
+    const lowPower = controllerBus.isInGameLowPower() || controllerBus.isInGameInputLocked();
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     const pad = Array.from(pads).find((p): p is Gamepad => Boolean(p && p.connected));
 
@@ -429,10 +441,17 @@ export function startGlobalControllerListeners(
   window.addEventListener("gamepadconnected", onGpConnect);
   window.addEventListener("gamepaddisconnected", onGpDisconnect);
 
-  // 3. Keyboard navigation (handy on Mac/PC dev and accessibility)
+  // 3. Keyboard navigation (handy on Mac/PC dev and accessibility; strictly locked while a game runs!)
   const onKeyDown = (e: KeyboardEvent) => {
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA") return;
+    if (controllerBus.isInGameInputLocked()) {
+      if (e.key === "F1") {
+        e.preventDefault();
+        controllerBus.emit("ps", 55);
+      }
+      return;
+    }
 
     let action: ConsoleAction | null = null;
     switch (e.key) {
