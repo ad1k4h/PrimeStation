@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Activity,
@@ -6,6 +6,7 @@ import {
   Bell,
   Bookmark,
   CheckCircle2,
+  Disc3,
   Download,
   Gamepad2,
   Globe,
@@ -18,6 +19,7 @@ import {
   Maximize2,
   Minimize2,
   Moon,
+  MoreHorizontal,
   Network,
   Play,
   Power,
@@ -28,6 +30,7 @@ import {
   VolumeX,
   Wifi,
   WifiOff,
+  X,
 } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
@@ -36,21 +39,22 @@ import {
   activateSpatialFocus,
   clearSpatialFocus,
   focusFirstIn,
+  getCurrentSpatialFocus,
   moveSpatialFocus,
 } from "../input/spatialNav";
-import { api, isTauriRuntime } from "../lib/tauri";
+import { api, isTauriRuntime, resolveAssetUrl } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import { BrandIcon } from "./BrandIcons";
-import { DualSenseIcon } from "./PS5Icons";
+import { DualSenseIcon, PSButtonGlyph } from "./PS5Icons";
 import { ControllerBatteryBadge, formatSpeed } from "./TopBar";
 
 type DockId =
   | "home"
   | "widgets"
-  | "bookmarks"
   | "switcher"
-  | "notifications"
+  | "bookmarks"
   | "downloads"
+  | "notifications"
   | "sound"
   | "controller"
   | "donate"
@@ -58,6 +62,15 @@ type DockId =
   | "power";
 
 type PowerActionType = "standby" | "hibernate" | "restart" | "shutdown";
+
+interface RunningAppCard {
+  id: string;
+  kind: "game" | "browser" | "installer";
+  title: string;
+  subtitle: string;
+  coverUrl?: string | null;
+  faviconUrl?: string;
+}
 
 const LIGHTBAR_SWATCHES = [
   "#0070d1",
@@ -80,6 +93,7 @@ export const ControlCenter: React.FC = () => {
   const openSettingsCategory = usePrimeStore((s) => s.openSettingsCategory);
   const openBrowserWithUrl = usePrimeStore((s) => s.openBrowserWithUrl);
   const setDonateModalOpen = usePrimeStore((s) => s.setDonateModalOpen);
+  const games = usePrimeStore((s) => s.games);
   const bookmarks = usePrimeStore((s) => s.bookmarks);
   const controller = usePrimeStore((s) => s.controller);
   const transmission = usePrimeStore((s) => s.transmission);
@@ -90,38 +104,89 @@ export const ControlCenter: React.FC = () => {
   const setSystemVolume = usePrimeStore((s) => s.setSystemVolume);
   const setSystemMuted = usePrimeStore((s) => s.setSystemMuted);
   const runningGame = usePrimeStore((s) => s.runningGame);
+  const runningInstaller = usePrimeStore((s) => s.runningInstaller);
+  const browserRunning = usePrimeStore((s) => s.browserRunning);
+  const browserCurrentUrl = usePrimeStore((s) => s.browserCurrentUrl);
+  const closeBrowserApp = usePrimeStore((s) => s.closeBrowserApp);
+  const stopRunningInstaller = usePrimeStore((s) => s.stopRunningInstaller);
   const returnToGame = usePrimeStore((s) => s.returnToGame);
   const stopRunningGame = usePrimeStore((s) => s.stopRunningGame);
+  const pushToast = usePrimeStore((s) => s.pushToast);
   const notifications = usePrimeStore((s) => s.notifications);
   const clearNotifications = usePrimeStore((s) => s.clearNotifications);
   const virtualKeyboard = usePrimeStore((s) => s.virtualKeyboard);
   const fileBrowser = usePrimeStore((s) => s.fileBrowser);
   const addGameModalOpen = usePrimeStore((s) => s.addGameModalOpen);
+  const pendingTorrentImport = usePrimeStore((s) => s.pendingTorrentImport);
 
   const t = getTranslations(settings.language);
   const [dockIdx, setDockIdx] = useState(0);
   const [focusArea, setFocusArea] = useState<"dock" | "panel">("dock");
   const [expandedPanel, setExpandedPanel] = useState<DockId | null>(null);
   const [powerConfirm, setPowerConfirm] = useState<PowerActionType | null>(null);
+  const [appMenuTarget, setAppMenuTarget] = useState<RunningAppCard | null>(null);
+  const [appMenuIdx, setAppMenuIdx] = useState(0);
+
   const panelRef = useRef<HTMLDivElement | null>(null);
+
+  // Build authentic PS5 list of all live apps spawned by PrimeStation!
+  const runningApps = useMemo<RunningAppCard[]>(() => {
+    const list: RunningAppCard[] = [];
+    if (runningGame) {
+      const matched = games.find((g) => g.id === runningGame.gameId);
+      list.push({
+        id: `game:${runningGame.gameId}`,
+        kind: "game",
+        title: runningGame.title,
+        subtitle: t.common.playing,
+        coverUrl: resolveAssetUrl(matched?.coverPath) || resolveAssetUrl(matched?.heroPath),
+      });
+    }
+    if (browserRunning) {
+      let host = t.browser.title;
+      try {
+        if (browserCurrentUrl) host = new URL(browserCurrentUrl).hostname.replace(/^www\./, "");
+      } catch {
+        // keep default
+      }
+      list.push({
+        id: "app:browser",
+        kind: "browser",
+        title: t.browser.title,
+        subtitle: host,
+        faviconUrl: browserCurrentUrl || "prime-browser",
+      });
+    }
+    if (runningInstaller) {
+      list.push({
+        id: `installer:${runningInstaller.gameId}`,
+        kind: "installer",
+        title: runningInstaller.title,
+        subtitle: "ISO Installer",
+      });
+    }
+    return list;
+  }, [runningGame, games, browserRunning, browserCurrentUrl, runningInstaller, t]);
 
   useEffect(() => {
     if (open) {
-      setFocusArea("dock");
+      setFocusArea(runningApps.length > 0 ? "panel" : "dock");
+      setAppMenuTarget(null);
       void pollSystemAudio();
     } else {
       clearSpatialFocus(panelRef.current);
+      setAppMenuTarget(null);
     }
   }, [open, pollSystemAudio]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || appMenuTarget) return;
     if (focusArea === "panel") {
       window.setTimeout(() => focusFirstIn(panelRef.current), 45);
     } else {
       clearSpatialFocus(panelRef.current);
     }
-  }, [open, focusArea, expandedPanel, powerConfirm]);
+  }, [open, focusArea, expandedPanel, powerConfirm, appMenuTarget]);
 
   const dockItems: Array<{
     id: DockId;
@@ -131,10 +196,10 @@ export const ControlCenter: React.FC = () => {
   }> = [
     { id: "home", label: t.controlCenter.home, icon: Home },
     { id: "widgets", label: t.controlCenter.dashboard, icon: LayoutDashboard },
+    { id: "switcher", label: t.controlCenter.switcher, icon: Layers, badge: runningApps.length || undefined },
     { id: "bookmarks", label: t.controlCenter.browser, icon: Globe },
     { id: "downloads", label: t.controlCenter.downloads, icon: Download, badge: transmission.activeCount || undefined },
     { id: "notifications", label: t.controlCenter.notifications, icon: Bell, badge: notifications.length || undefined },
-    { id: "switcher", label: t.controlCenter.switcher, icon: Layers },
     { id: "sound", label: t.controlCenter.sound, icon: Volume2 },
     { id: "controller", label: t.controlCenter.controller, icon: Gamepad2 },
     { id: "donate", label: t.controlCenter.donate, icon: Heart },
@@ -145,12 +210,48 @@ export const ControlCenter: React.FC = () => {
   const handleDismissOverlay = useCallback(() => {
     setExpandedPanel(null);
     setPowerConfirm(null);
+    setAppMenuTarget(null);
     if (summonedInGame && runningGame) {
       void returnToGame();
     } else {
       setOpen(false);
     }
   }, [summonedInGame, runningGame, returnToGame, setOpen]);
+
+  const resumeRunningApp = useCallback(
+    (app: RunningAppCard) => {
+      ps5Audio.playSelect();
+      setAppMenuTarget(null);
+      setExpandedPanel(null);
+      if (app.kind === "game") {
+        void returnToGame();
+      } else if (app.kind === "browser") {
+        setOpen(false);
+        setActiveScreen("browser");
+      } else {
+        setOpen(false);
+      }
+    },
+    [returnToGame, setOpen, setActiveScreen],
+  );
+
+  const closeRunningApp = useCallback(
+    async (app: RunningAppCard) => {
+      ps5Audio.playBack();
+      setAppMenuTarget(null);
+      if (app.kind === "game") {
+        await stopRunningGame();
+        pushToast({ title: t.toasts.appClosed, subtitle: app.title, kind: "info" });
+      } else if (app.kind === "browser") {
+        await closeBrowserApp();
+        pushToast({ title: t.browser.browserClosed, kind: "info" });
+      } else if (app.kind === "installer") {
+        await stopRunningInstaller();
+        pushToast({ title: t.toasts.appClosed, subtitle: app.title, kind: "info" });
+      }
+    },
+    [stopRunningGame, closeBrowserApp, stopRunningInstaller, pushToast, t],
+  );
 
   const activateDock = useCallback(
     (id: DockId) => {
@@ -197,12 +298,41 @@ export const ControlCenter: React.FC = () => {
 
   useConsoleInput(
     60,
-    open && !virtualKeyboard && !fileBrowser && !addGameModalOpen,
+    open && !virtualKeyboard && !fileBrowser && !addGameModalOpen && !pendingTorrentImport,
     useCallback(
       (action) => {
         if (action === "ps") {
           handleDismissOverlay();
           return true;
+        }
+
+        // Authentic PS5 App Options Submenu (OPTIONS on a running app -> Close Application!)
+        if (appMenuTarget) {
+          if (action === "circle" || action === "options") {
+            ps5Audio.playBack();
+            setAppMenuTarget(null);
+          } else if (action === "up" || action === "down") {
+            ps5Audio.playMove();
+            setAppMenuIdx((i) => (i === 0 ? 1 : 0));
+          } else if (action === "cross") {
+            if (appMenuIdx === 0) resumeRunningApp(appMenuTarget);
+            else void closeRunningApp(appMenuTarget);
+          }
+          return true;
+        }
+
+        // OPTIONS pressed on any running app card (or when running apps exist) -> open Close App menu!
+        if (action === "options" && runningApps.length > 0) {
+          const focusedEl = getCurrentSpatialFocus(panelRef.current);
+          const focusedAppId = focusedEl?.getAttribute("data-running-app-id");
+          const matched =
+            runningApps.find((a) => a.id === focusedAppId) ?? runningApps[0];
+          if (matched) {
+            ps5Audio.playSelect();
+            setAppMenuIdx(1); // Highlight "Close Application" immediately like PS5!
+            setAppMenuTarget(matched);
+            return true;
+          }
         }
 
         if (focusArea === "panel") {
@@ -258,7 +388,20 @@ export const ControlCenter: React.FC = () => {
         }
         return true;
       },
-      [focusArea, powerConfirm, expandedPanel, dockItems, dockIdx, handleDismissOverlay, activateDock],
+      [
+        appMenuTarget,
+        appMenuIdx,
+        runningApps,
+        resumeRunningApp,
+        closeRunningApp,
+        focusArea,
+        powerConfirm,
+        expandedPanel,
+        dockItems,
+        dockIdx,
+        handleDismissOverlay,
+        activateDock,
+      ],
     ),
   );
 
@@ -278,7 +421,7 @@ export const ControlCenter: React.FC = () => {
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           onClick={handleDismissOverlay}
-          className="fixed inset-0 z-[100] bg-gradient-to-t from-black/88 via-black/62 to-black/30 backdrop-blur-xl flex flex-col justify-end items-center pb-7 px-8"
+          className="fixed inset-0 z-[100] bg-gradient-to-t from-black/90 via-black/65 to-black/32 backdrop-blur-xl flex flex-col justify-end items-center pb-7 px-8"
         >
           {/* Bottom Slide-Up Overlay Sheet Container */}
           <motion.div
@@ -290,61 +433,209 @@ export const ControlCenter: React.FC = () => {
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-5xl mb-5 flex flex-col items-center gap-3.5"
           >
-            {/* 1. RUNNING GAME IN-GAME ACTION BAR */}
-            {runningGame && (
-              <div className="w-full ps5-glass rounded-3xl px-6 py-4 border border-emerald-400/30 flex items-center justify-between gap-4 flex-wrap">
-                <div className="flex items-center gap-3.5 min-w-0">
-                  <span className="w-3 h-3 rounded-full bg-emerald-400 animate-pulse shrink-0" />
-                  <div className="min-w-0">
-                    <p className="text-[11px] uppercase tracking-[0.2em] text-emerald-300 font-semibold">
-                      {t.common.playing}
-                    </p>
-                    <p className="text-lg font-semibold text-white truncate">{runningGame.title}</p>
-                  </div>
+            {/* 1. AUTHENTIC PS5 RUNNING APPLICATIONS BAR (Game, PrimeBrowser, ISO Installer) */}
+            {runningApps.length > 0 && expandedPanel !== "switcher" && (
+              <div className="w-full ps5-glass rounded-3xl px-5 py-4 border border-sky-400/25 space-y-2.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="uppercase tracking-[0.2em] text-sky-300 font-semibold flex items-center gap-2">
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                    {t.controlCenter.runningApps} ({runningApps.length})
+                  </span>
+                  <span className="text-white/55 flex items-center gap-1.5">
+                    <PSButtonGlyph button="options" />
+                    <span>{t.controlCenter.pressOptionsToClose}</span>
+                  </span>
                 </div>
 
-                <div className="flex items-center gap-2.5 flex-wrap">
-                  <button
-                    onClick={() => {
-                      ps5Audio.playSelect();
-                      void returnToGame();
-                    }}
-                    className="h-11 px-5 rounded-full bg-white hover:bg-sky-100 text-slate-950 text-sm font-semibold flex items-center gap-2 transition cursor-pointer shadow-lg"
-                  >
-                    <Play className="w-4 h-4 fill-current" />
-                    <span>{t.controlCenter.returnToGame}</span>
-                  </button>
+                <div className="flex items-center gap-3 overflow-x-auto no-scrollbar py-0.5">
+                  {runningApps.map((app) => (
+                    <div
+                      key={app.id}
+                      className="flex items-center gap-2 rounded-2xl bg-white/[0.08] border border-white/14 p-2 pr-2.5 shrink-0 min-w-[260px] max-w-[340px]"
+                    >
+                      <button
+                        data-running-app-id={app.id}
+                        onClick={() => resumeRunningApp(app)}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          setAppMenuIdx(1);
+                          setAppMenuTarget(app);
+                        }}
+                        className="flex items-center gap-3 flex-1 min-w-0 text-left rounded-xl p-1 hover:bg-white/10 transition cursor-pointer"
+                      >
+                        <div className="w-12 h-12 rounded-xl overflow-hidden bg-sky-500/20 border border-white/15 flex items-center justify-center shrink-0">
+                          {app.coverUrl ? (
+                            <img src={app.coverUrl} alt={app.title} className="w-full h-full object-cover" />
+                          ) : app.kind === "browser" ? (
+                            <BrandIcon idOrUrl={app.faviconUrl || "prime-browser"} className="w-7 h-7" />
+                          ) : app.kind === "installer" ? (
+                            <Disc3 className="w-6 h-6 text-indigo-300 animate-spin" />
+                          ) : (
+                            <Gamepad2 className="w-6 h-6 text-sky-300" />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-semibold text-white truncate">{app.title}</p>
+                          <p className="text-[11px] text-emerald-300 truncate">{app.subtitle}</p>
+                        </div>
+                      </button>
 
-                  <button
-                    onClick={() => {
-                      ps5Audio.playSelect();
-                      setExpandedPanel(null);
-                      setOpen(false);
-                      setActiveScreen("home");
-                    }}
-                    className="h-11 px-5 rounded-full bg-white/12 hover:bg-white/22 border border-white/15 text-white text-sm font-medium flex items-center gap-2 transition cursor-pointer"
-                  >
-                    <Home className="w-4 h-4" />
-                    <span>{t.controlCenter.returnToPrimeStation}</span>
-                  </button>
+                      <button
+                        data-running-app-id={app.id}
+                        onClick={() => {
+                          ps5Audio.playSelect();
+                          setAppMenuIdx(1);
+                          setAppMenuTarget(app);
+                        }}
+                        title={t.controlCenter.closeApp}
+                        className="w-9 h-9 rounded-xl bg-white/10 hover:bg-rose-500 text-white/80 hover:text-white flex items-center justify-center transition cursor-pointer shrink-0"
+                      >
+                        <MoreHorizontal className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ))}
 
-                  <button
-                    onClick={() => {
-                      ps5Audio.playSelect();
-                      void stopRunningGame();
-                      setOpen(false);
-                    }}
-                    className="h-11 px-5 rounded-full bg-rose-500/85 hover:bg-rose-500 text-white text-sm font-semibold flex items-center gap-2 transition cursor-pointer"
-                  >
-                    <Square className="w-3.5 h-3.5 fill-current" />
-                    <span>{t.common.stopGame}</span>
-                  </button>
+                  {runningGame && (
+                    <button
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        setExpandedPanel(null);
+                        setOpen(false);
+                        setActiveScreen("home");
+                      }}
+                      className="h-14 px-4 rounded-2xl bg-white/10 hover:bg-white hover:text-slate-950 border border-white/15 text-xs font-semibold flex items-center gap-2 shrink-0 transition cursor-pointer"
+                    >
+                      <Home className="w-4 h-4" />
+                      <span>{t.controlCenter.returnToPrimeStation}</span>
+                    </button>
+                  )}
                 </div>
               </div>
             )}
 
             {/* 2. EXPANDED PANEL FOR SELECTED DOCK ICON */}
             <AnimatePresence mode="wait">
+              {expandedPanel === "switcher" && (
+                <motion.div
+                  key="panel-switcher"
+                  initial={{ opacity: 0, y: 20, scale: 0.96 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 12, scale: 0.96 }}
+                  className="w-full max-w-3xl ps5-glass rounded-3xl p-6 space-y-4"
+                >
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-lg font-semibold text-white flex items-center gap-2">
+                      <Layers className="w-5 h-5 text-sky-400" />
+                      <span>{t.controlCenter.runningApps}</span>
+                    </h3>
+                    <span className="text-xs text-white/55 flex items-center gap-1.5">
+                      <PSButtonGlyph button="options" />
+                      <span>{t.controlCenter.pressOptionsToClose}</span>
+                    </span>
+                  </div>
+
+                  {runningApps.length === 0 ? (
+                    <p className="text-sm text-white/50 text-center py-4">
+                      {t.controlCenter.noRunningApps}
+                    </p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {runningApps.map((app) => (
+                        <div
+                          key={app.id}
+                          className="p-3.5 rounded-2xl bg-white/[0.07] border border-white/12 flex items-center justify-between gap-4"
+                        >
+                          <button
+                            data-running-app-id={app.id}
+                            onClick={() => resumeRunningApp(app)}
+                            className="flex items-center gap-3.5 flex-1 min-w-0 text-left rounded-xl p-1 cursor-pointer"
+                          >
+                            <div className="w-12 h-12 rounded-xl overflow-hidden bg-sky-500/20 border border-white/15 flex items-center justify-center shrink-0">
+                              {app.coverUrl ? (
+                                <img src={app.coverUrl} alt={app.title} className="w-full h-full object-cover" />
+                              ) : app.kind === "browser" ? (
+                                <BrandIcon idOrUrl={app.faviconUrl || "prime-browser"} className="w-7 h-7" />
+                              ) : (
+                                <Gamepad2 className="w-6 h-6 text-sky-300" />
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-base font-semibold text-white truncate">{app.title}</p>
+                              <p className="text-xs text-emerald-300 truncate">{app.subtitle}</p>
+                            </div>
+                          </button>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              data-running-app-id={app.id}
+                              onClick={() => resumeRunningApp(app)}
+                              className="h-9 px-4 rounded-full bg-white text-slate-950 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Play className="w-3.5 h-3.5 fill-current" />
+                              <span>{t.controlCenter.switchToApp}</span>
+                            </button>
+                            <button
+                              data-running-app-id={app.id}
+                              onClick={() => void closeRunningApp(app)}
+                              className="h-9 px-4 rounded-full bg-rose-500/25 hover:bg-rose-500 border border-rose-400/40 text-rose-100 hover:text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition"
+                            >
+                              <Square className="w-3 h-3 fill-current" />
+                              <span>{t.controlCenter.closeApp}</span>
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Quick Screen Switcher Shortcuts */}
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5 pt-2 border-t border-white/10">
+                    {[
+                      { label: t.controlCenter.home, screen: "home" as const, icon: Home },
+                      { label: t.library.title, screen: "library" as const, icon: Layers },
+                      { label: t.browser.title, screen: "browser" as const, icon: Globe },
+                      { label: t.torrents.title, screen: "torrents" as const, icon: Download },
+                      { label: t.common.settings, screen: "settings" as const, icon: Settings },
+                    ].map((entry) => {
+                      const Icon = entry.icon;
+                      return (
+                        <button
+                          key={entry.screen}
+                          onClick={() => {
+                            ps5Audio.playSelect();
+                            setExpandedPanel(null);
+                            setActiveScreen(entry.screen);
+                          }}
+                          className="p-3 rounded-2xl bg-white/8 hover:bg-white hover:text-slate-950 transition flex flex-col items-center gap-1.5 cursor-pointer"
+                        >
+                          <Icon className="w-5 h-5" />
+                          <span className="text-[11px] font-medium truncate max-w-full">
+                            {entry.label}
+                          </span>
+                        </button>
+                      );
+                    })}
+                    <button
+                      onClick={() => {
+                        const next = !settings.startFullscreen;
+                        void updateSettings({ startFullscreen: next });
+                        if (isTauriRuntime()) void api.setFullscreen(next);
+                      }}
+                      className="p-3 rounded-2xl bg-white/8 hover:bg-white hover:text-slate-950 transition flex flex-col items-center gap-1.5 cursor-pointer"
+                    >
+                      {settings.startFullscreen ? (
+                        <Minimize2 className="w-5 h-5" />
+                      ) : (
+                        <Maximize2 className="w-5 h-5" />
+                      )}
+                      <span className="text-[11px] font-medium truncate max-w-full">
+                        {t.controlCenter.toggleFullscreen}
+                      </span>
+                    </button>
+                  </div>
+                </motion.div>
+              )}
+
               {expandedPanel === "bookmarks" && (
                 <motion.div
                   key="panel-bookmarks"
@@ -360,18 +651,29 @@ export const ControlCenter: React.FC = () => {
                         {t.controlCenter.quickBookmarks}
                       </h3>
                     </div>
-                    <button
-                      onClick={() => {
-                        ps5Audio.playSelect();
-                        setExpandedPanel(null);
-                        setOpen(false);
-                        setActiveScreen("browser");
-                      }}
-                      className="px-4 py-2 rounded-full bg-white text-slate-950 text-xs font-semibold flex items-center gap-2 cursor-pointer hover:bg-sky-100 transition"
-                    >
-                      <Globe className="w-4 h-4" />
-                      <span>{t.media.openBrowser}</span>
-                    </button>
+                    <div className="flex items-center gap-2">
+                      {browserRunning && (
+                        <button
+                          onClick={() => void closeBrowserApp()}
+                          className="px-3.5 py-2 rounded-full bg-rose-500/20 hover:bg-rose-500 border border-rose-400/35 text-rose-100 hover:text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition"
+                        >
+                          <Power className="w-3.5 h-3.5" />
+                          <span>{t.browser.closeBrowser}</span>
+                        </button>
+                      )}
+                      <button
+                        onClick={() => {
+                          ps5Audio.playSelect();
+                          setExpandedPanel(null);
+                          setOpen(false);
+                          setActiveScreen("browser");
+                        }}
+                        className="px-4 py-2 rounded-full bg-white text-slate-950 text-xs font-semibold flex items-center gap-2 cursor-pointer hover:bg-sky-100 transition"
+                      >
+                        <Globe className="w-4 h-4" />
+                        <span>{t.media.openBrowser}</span>
+                      </button>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-3 sm:grid-cols-4 gap-3 max-h-[260px] overflow-y-auto no-scrollbar">
@@ -386,7 +688,9 @@ export const ControlCenter: React.FC = () => {
                       >
                         <div
                           className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border border-white/15"
-                          style={{ background: `linear-gradient(145deg, ${bm.accent || "#0070d1"}cc, #0a1020)` }}
+                          style={{
+                            background: `linear-gradient(145deg, ${bm.accent || "#0070d1"}cc, #0a1020)`,
+                          }}
                         >
                           <BrandIcon idOrUrl={bm.url || bm.id} className="w-6 h-6" />
                         </div>
@@ -399,55 +703,6 @@ export const ControlCenter: React.FC = () => {
                       </button>
                     ))}
                   </div>
-                </motion.div>
-              )}
-
-              {expandedPanel === "switcher" && (
-                <motion.div
-                  key="panel-switcher"
-                  initial={{ opacity: 0, y: 20, scale: 0.96 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: 12, scale: 0.96 }}
-                  className="w-full max-w-2xl ps5-glass rounded-3xl p-6 grid grid-cols-3 gap-3"
-                >
-                  {[
-                    { label: t.controlCenter.home, screen: "home" as const, icon: Home },
-                    { label: t.library.title, screen: "library" as const, icon: Layers },
-                    { label: t.browser.title, screen: "browser" as const, icon: Globe },
-                    { label: t.torrents.title, screen: "torrents" as const, icon: Download },
-                    { label: t.common.settings, screen: "settings" as const, icon: Settings },
-                  ].map((entry) => {
-                    const Icon = entry.icon;
-                    return (
-                      <button
-                        key={entry.screen}
-                        onClick={() => {
-                          ps5Audio.playSelect();
-                          setExpandedPanel(null);
-                          setActiveScreen(entry.screen);
-                        }}
-                        className="p-4 rounded-2xl bg-white/8 hover:bg-white hover:text-slate-950 transition flex flex-col items-center gap-2 cursor-pointer"
-                      >
-                        <Icon className="w-6 h-6" />
-                        <span className="text-sm font-medium">{entry.label}</span>
-                      </button>
-                    );
-                  })}
-                  <button
-                    onClick={() => {
-                      const next = !settings.startFullscreen;
-                      void updateSettings({ startFullscreen: next });
-                      if (isTauriRuntime()) void api.setFullscreen(next);
-                    }}
-                    className="p-4 rounded-2xl bg-white/8 hover:bg-white hover:text-slate-950 transition flex flex-col items-center gap-2 cursor-pointer"
-                  >
-                    {settings.startFullscreen ? (
-                      <Minimize2 className="w-6 h-6" />
-                    ) : (
-                      <Maximize2 className="w-6 h-6" />
-                    )}
-                    <span className="text-sm font-medium">{t.controlCenter.toggleFullscreen}</span>
-                  </button>
                 </motion.div>
               )}
 
@@ -505,7 +760,6 @@ export const ControlCenter: React.FC = () => {
                   exit={{ opacity: 0, y: 12, scale: 0.96 }}
                   className="w-full max-w-xl ps5-glass rounded-3xl p-6 space-y-5"
                 >
-                  {/* Real System Master Volume & Mute */}
                   {systemAudio && (
                     <div className="pb-4 border-b border-white/10 space-y-3">
                       <div className="flex items-center justify-between gap-3">
@@ -750,7 +1004,6 @@ export const ControlCenter: React.FC = () => {
                     </div>
                   ) : (
                     <>
-                      {/* 4 Native Windows PC Power States: Standby, Hibernate, Restart, Shut Down */}
                       <div className="grid grid-cols-2 gap-2.5">
                         <button
                           onClick={() => setPowerConfirm("standby")}
@@ -813,7 +1066,6 @@ export const ControlCenter: React.FC = () => {
             {/* 3. DEFAULT OVERLAY OVERVIEW: RECENT NOTIFICATIONS + QUICK BROWSER/BOOKMARKS + TELEMETRY */}
             {!expandedPanel && (
               <div className="w-full space-y-3">
-                {/* Live Recent Notifications Strip inside Overlay */}
                 {notifications.length > 0 && (
                   <div className="ps5-glass rounded-3xl px-5 py-3.5 flex items-center justify-between gap-4">
                     <div className="flex items-center gap-3 min-w-0 flex-1 overflow-x-auto no-scrollbar">
@@ -849,7 +1101,6 @@ export const ControlCenter: React.FC = () => {
                   </div>
                 )}
 
-                {/* Quick Browser & Bookmarks Strip (e.g. PrimeBrowser + nCore + YouTube...) */}
                 <div className="ps5-glass rounded-3xl px-5 py-3.5 flex items-center gap-2.5 overflow-x-auto no-scrollbar">
                   <button
                     onClick={() => {
@@ -875,7 +1126,6 @@ export const ControlCenter: React.FC = () => {
                   ))}
                 </div>
 
-                {/* Quick Telemetry Pill Row */}
                 <div className="flex items-center gap-3 flex-wrap justify-center">
                   {telemetry && (
                     <div className="ps5-glass rounded-2xl px-4 py-2 flex items-center gap-3 text-xs tabular-nums">
@@ -1004,6 +1254,74 @@ export const ControlCenter: React.FC = () => {
           <p className="mt-0.5 text-[11px] text-white/40 tracking-wide">
             {t.controlCenter.holdPsHint} • PrimeStation v1.0.0 • PrimeStation 2027 © Adam &quot;ad1k4h&quot; Kecskes
           </p>
+
+          {/* Authentic PS5 Floating OPTIONS Context Menu for Closing a Running Application */}
+          <AnimatePresence>
+            {appMenuTarget && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setAppMenuTarget(null);
+                }}
+                className="fixed inset-0 z-[120] bg-black/55 backdrop-blur-md flex items-center justify-center p-6"
+              >
+                <motion.div
+                  initial={{ scale: 0.9, y: 16 }}
+                  animate={{ scale: 1, y: 0 }}
+                  exit={{ scale: 0.9, y: 16 }}
+                  onClick={(e) => e.stopPropagation()}
+                  className="w-full max-w-sm ps5-glass rounded-3xl p-6 space-y-4 border border-white/20 shadow-[0_24px_80px_rgba(0,0,0,0.9)]"
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-[11px] uppercase tracking-[0.2em] text-sky-300 font-semibold">
+                        {t.common.options}
+                      </p>
+                      <h3 className="text-lg font-semibold text-white truncate mt-0.5">
+                        {appMenuTarget.title}
+                      </h3>
+                    </div>
+                    <button
+                      onClick={() => setAppMenuTarget(null)}
+                      className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="space-y-2">
+                    <button
+                      onMouseEnter={() => setAppMenuIdx(0)}
+                      onClick={() => resumeRunningApp(appMenuTarget)}
+                      className={`w-full px-4 py-3.5 rounded-2xl flex items-center gap-3 text-sm font-semibold transition cursor-pointer ${
+                        appMenuIdx === 0
+                          ? "bg-white text-slate-950 ps5-focus-ring"
+                          : "bg-white/8 text-white/85 hover:bg-white/15"
+                      }`}
+                    >
+                      <Play className="w-4 h-4 fill-current" />
+                      <span>{t.controlCenter.switchToApp}</span>
+                    </button>
+                    <button
+                      onMouseEnter={() => setAppMenuIdx(1)}
+                      onClick={() => void closeRunningApp(appMenuTarget)}
+                      className={`w-full px-4 py-3.5 rounded-2xl flex items-center gap-3 text-sm font-semibold transition cursor-pointer ${
+                        appMenuIdx === 1
+                          ? "bg-rose-500 text-white ps5-focus-ring"
+                          : "bg-rose-500/18 text-rose-200 hover:bg-rose-500/30"
+                      }`}
+                    >
+                      <Power className="w-4 h-4" />
+                      <span>{t.controlCenter.closeApp}</span>
+                    </button>
+                  </div>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </motion.div>
       )}
     </AnimatePresence>

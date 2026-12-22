@@ -72,6 +72,7 @@ export interface TransmissionSettings {
   username: string;
   password: string;
   downloadDir: string;
+  downloadDirs: string[];
   autoScanCompleted: boolean;
   maxDownloadKbps: number;
   maxUploadKbps: number;
@@ -100,6 +101,33 @@ export interface WidgetSettings {
   topBarTorrentSpeed: boolean;
 }
 
+export interface AppearanceSettings {
+  wallpaperPreset:
+    | "ps5_cobalt"
+    | "ps5_gold"
+    | "cyber_neon"
+    | "aurora_emerald"
+    | "crimson_eclipse"
+    | "cosmic_nebula"
+    | "obsidian_minimal"
+    | "custom"
+    | string;
+  customWallpaperPath: string | null;
+  animationStyle: "silk_waves" | "stardust" | "aurora" | "grid_pulse" | "none" | string;
+  animationSpeed: "low" | "normal" | "high" | string;
+  particleDensity: "off" | "low" | "medium" | "high" | string;
+  glassBlur: "subtle" | "standard" | "frosted" | string;
+  accentColor: string;
+  enableCardSheen: boolean;
+  enableFocusPulse: boolean;
+}
+
+export interface PendingTorrentImport {
+  kind: "magnet" | "file";
+  value: string;
+  label: string;
+}
+
 export interface AppSettings {
   language: "en" | "hu";
   userName: string;
@@ -119,6 +147,7 @@ export interface AppSettings {
   dualsense: DualSenseSettings;
   transmission: TransmissionSettings;
   widgets: WidgetSettings;
+  appearance: AppearanceSettings;
   demoMode: boolean;
 }
 
@@ -274,6 +303,7 @@ export interface NetworkStatus {
 export interface BluetoothDevice {
   id: string;
   name: string;
+  macAddress: string | null;
   connected: boolean;
   paired: boolean;
   deviceType: "controller" | "audio" | "input" | "device" | string;

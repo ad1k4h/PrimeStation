@@ -13,6 +13,7 @@ import { HomeScreen } from "./components/HomeScreen";
 import { SearchOverlay } from "./components/SearchOverlay";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { ToastContainer } from "./components/ToastContainer";
+import { TorrentDestModal } from "./components/TorrentDestModal";
 import { TransmissionScreen } from "./components/TransmissionScreen";
 import { VirtualKeyboard } from "./components/VirtualKeyboard";
 import { getTranslations } from "./i18n";
@@ -43,6 +44,20 @@ export function App() {
     setBgHero(heroUrl);
     setBgAccent(accent);
   }, []);
+
+  // Apply live Appearance settings (glass blur, focus pulse, card sheen, accent) globally to CSS root
+  useEffect(() => {
+    const ap = settings.appearance;
+    if (!ap) return;
+    const root = document.documentElement;
+    root.style.setProperty("--ps-accent", ap.accentColor || "#0070d1");
+    root.style.setProperty(
+      "--ps-glass-blur",
+      ap.glassBlur === "subtle" ? "14px" : ap.glassBlur === "frosted" ? "44px" : "30px",
+    );
+    root.dataset.cardSheen = ap.enableCardSheen ? "on" : "off";
+    root.dataset.focusPulse = ap.enableFocusPulse ? "on" : "off";
+  }, [settings.appearance]);
 
   // Boot PrimeStation store & backend sync
   useEffect(() => {
@@ -100,6 +115,14 @@ export function App() {
       usePrimeStore.getState().setBrowserCurrentUrl(url);
     }).then((u) => unlisteners.push(u));
 
+    void safeListen<string>("browser-opened", () => {
+      usePrimeStore.getState().setBrowserRunning(true);
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<boolean>("browser-closed", () => {
+      usePrimeStore.getState().setBrowserRunning(false);
+    }).then((u) => unlisteners.push(u));
+
     void safeListen<string>("browser-magnet", (magnet) => {
       const st = usePrimeStore.getState();
       const t = getTranslations(st.settings.language);
@@ -108,7 +131,11 @@ export function App() {
         subtitle: magnet.slice(0, 60),
         kind: "download",
       });
-      void st.addMagnetToTransmission(magnet);
+      st.requestTorrentImport({
+        kind: "magnet",
+        value: magnet,
+        label: magnet.slice(0, 80),
+      });
     }).then((u) => unlisteners.push(u));
 
     void safeListen<string>("game-auto-imported", (gameTitle) => {
@@ -139,6 +166,7 @@ export function App() {
     void safeListen<RunningGameInfo>("iso-installer-started", (info) => {
       const st = usePrimeStore.getState();
       const t = getTranslations(st.settings.language);
+      st.setRunningInstaller(info);
       st.pushToast({
         title: t.toasts.installerStarted,
         subtitle: info.title,
@@ -146,15 +174,18 @@ export function App() {
       });
     }).then((u) => unlisteners.push(u));
 
-    void safeListen<string>("iso-installer-finished", () => {
+    void safeListen<string>("iso-installer-finished", (isoPath) => {
       const st = usePrimeStore.getState();
-      const t = getTranslations(st.settings.language);
-      st.pushToast({
-        title: t.toasts.installerFinished,
-        subtitle: t.toasts.installerFinishedSub,
-        kind: "success",
-      });
-      st.openAddGameModal();
+      st.setRunningInstaller(null);
+      if (isoPath) {
+        const t = getTranslations(st.settings.language);
+        st.pushToast({
+          title: t.toasts.installerFinished,
+          subtitle: t.toasts.installerFinishedSub,
+          kind: "success",
+        });
+        st.openAddGameModal();
+      }
     }).then((u) => unlisteners.push(u));
 
     void safeListen<number>("update-download-progress", (pct) => {
@@ -261,6 +292,7 @@ export function App() {
       {/* Overlays & Modals */}
       <ControlCenter />
       <AddGameModal />
+      <TorrentDestModal />
       <DonateModal />
       <GameOptionsModal />
       <FileBrowserModal />

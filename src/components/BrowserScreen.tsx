@@ -8,6 +8,7 @@ import {
   Home,
   Keyboard,
   LayoutGrid,
+  Power,
   RotateCw,
   Search,
 } from "lucide-react";
@@ -28,19 +29,26 @@ export const BrowserScreen: React.FC = () => {
   const browserInitialUrl = usePrimeStore((s) => s.browserInitialUrl);
   const browserCurrentUrl = usePrimeStore((s) => s.browserCurrentUrl);
   const setBrowserCurrentUrl = usePrimeStore((s) => s.setBrowserCurrentUrl);
+  const setBrowserRunning = usePrimeStore((s) => s.setBrowserRunning);
+  const closeBrowserApp = usePrimeStore((s) => s.closeBrowserApp);
   const openVirtualKeyboard = usePrimeStore((s) => s.openVirtualKeyboard);
   const controlCenterOpen = usePrimeStore((s) => s.controlCenterOpen);
+  const pendingTorrentImport = usePrimeStore((s) => s.pendingTorrentImport);
   const virtualKeyboard = usePrimeStore((s) => s.virtualKeyboard);
   const fileBrowser = usePrimeStore((s) => s.fileBrowser);
 
   const t = getTranslations(settings.language);
   const viewportRef = useRef<HTMLDivElement | null>(null);
 
-  const [showQuickDial, setShowQuickDial] = useState(!browserInitialUrl);
+  const [showQuickDial, setShowQuickDial] = useState(!browserInitialUrl && !browserCurrentUrl);
   const [dialIndex, setDialIndex] = useState(0);
   const [urlInput, setUrlInput] = useState(browserCurrentUrl || browserInitialUrl || "");
 
-  const overlaysBlocking = controlCenterOpen || Boolean(virtualKeyboard) || Boolean(fileBrowser);
+  const overlaysBlocking =
+    controlCenterOpen ||
+    Boolean(pendingTorrentImport) ||
+    Boolean(virtualKeyboard) ||
+    Boolean(fileBrowser);
 
   const getViewportRect = useCallback(() => {
     const rect = viewportRef.current?.getBoundingClientRect();
@@ -59,6 +67,7 @@ export const BrowserScreen: React.FC = () => {
       setShowQuickDial(false);
       setUrlInput(rawUrl);
       setBrowserCurrentUrl(rawUrl);
+      setBrowserRunning(true);
       if (isTauriRuntime()) {
         const rect = getViewportRect();
         try {
@@ -76,7 +85,7 @@ export const BrowserScreen: React.FC = () => {
         }
       }
     },
-    [getViewportRect, setBrowserCurrentUrl],
+    [getViewportRect, setBrowserCurrentUrl, setBrowserRunning],
   );
 
   // Sync URL displayed in bar when Rust reports external page navigation
@@ -364,6 +373,16 @@ export const BrowserScreen: React.FC = () => {
         >
           <LayoutGrid className="w-4 h-4" />
           <span>{t.browser.quickDial}</span>
+        </button>
+
+        {/* Permanently Close Browser (Destroys WebView & Silences Audio Immediately!) */}
+        <button
+          onClick={() => void closeBrowserApp()}
+          title={t.browser.closeBrowser}
+          className="h-10 px-4 rounded-full bg-rose-500/20 hover:bg-rose-500 border border-rose-400/40 text-rose-200 hover:text-white text-xs font-semibold flex items-center gap-2 transition cursor-pointer shrink-0"
+        >
+          <Power className="w-4 h-4" />
+          <span>{t.browser.closeBrowser}</span>
         </button>
       </div>
 

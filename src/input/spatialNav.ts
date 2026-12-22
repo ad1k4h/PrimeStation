@@ -4,6 +4,9 @@ const FOCUS_CLASS = "ps5-ctrl-focus";
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]):not([data-ctrl-skip="true"]), input[type="range"]:not([disabled]), [data-focusable="true"]';
 
+// Remembers the last focused element index per container so React re-renders NEVER jump focus back to item #0!
+const lastIndexByContainer = new WeakMap<HTMLElement, number>();
+
 export function getFocusables(container: HTMLElement): HTMLElement[] {
   const nodes = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
   return nodes.filter((el) => {
@@ -21,24 +24,47 @@ export function clearSpatialFocus(root?: HTMLElement | null) {
   target.querySelectorAll(`.${FOCUS_CLASS}`).forEach((el) => el.classList.remove(FOCUS_CLASS));
 }
 
-export function setSpatialFocus(container: HTMLElement, el: HTMLElement) {
+export function resetSpatialMemory(container: HTMLElement | null) {
+  if (!container) return;
+  lastIndexByContainer.delete(container);
+  clearSpatialFocus(container);
+}
+
+export function setSpatialFocus(container: HTMLElement, el: HTMLElement, list?: HTMLElement[]) {
   clearSpatialFocus(container);
   el.classList.add(FOCUS_CLASS);
   el.focus({ preventScroll: true });
   el.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "nearest" });
+  const items = list ?? getFocusables(container);
+  const idx = items.indexOf(el);
+  if (idx >= 0) {
+    lastIndexByContainer.set(container, idx);
+  }
 }
 
-export function focusFirstIn(container: HTMLElement | null): HTMLElement | null {
+export function focusFirstIn(container: HTMLElement | null, preferRemembered = false): HTMLElement | null {
   if (!container) return null;
   const list = getFocusables(container);
   if (list.length === 0) return null;
+
   const existing = container.querySelector<HTMLElement>(`.${FOCUS_CLASS}`);
   if (existing && list.includes(existing)) {
     existing.focus({ preventScroll: true });
-    existing.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "nearest" });
+    const idx = list.indexOf(existing);
+    if (idx >= 0) lastIndexByContainer.set(container, idx);
     return existing;
   }
-  setSpatialFocus(container, list[0]);
+
+  if (preferRemembered) {
+    const remembered = lastIndexByContainer.get(container);
+    if (remembered !== undefined) {
+      const clamped = Math.max(0, Math.min(remembered, list.length - 1));
+      setSpatialFocus(container, list[clamped], list);
+      return list[clamped];
+    }
+  }
+
+  setSpatialFocus(container, list[0], list);
   return list[0];
 }
 
@@ -70,8 +96,7 @@ function stepRangeInput(input: HTMLInputElement, deltaSteps: number): boolean {
 
 /**
  * Authentic PS5 geometric spatial focus movement inside any container.
- * Returns "moved" when focus advanced or scrolled, or "edge" when the user hit the boundary
- * (allowing parent screens to cleanly return focus to Ribbon / Left Column / TopBar).
+ * Returns "moved" when focus advanced or scrolled, or "edge" when the user hit the boundary.
  */
 export function moveSpatialFocus(
   container: HTMLElement | null,
@@ -81,11 +106,19 @@ export function moveSpatialFocus(
   const list = getFocusables(container);
   if (list.length === 0) return "edge";
 
-  const current = container.querySelector<HTMLElement>(`.${FOCUS_CLASS}`);
+  let current = container.querySelector<HTMLElement>(`.${FOCUS_CLASS}`);
   if (!current || !list.includes(current)) {
-    setSpatialFocus(container, list[0]);
-    ps5Audio.playMove();
-    return "moved";
+    // Restore remembered index instead of jumping blindly back to index 0!
+    const remembered = lastIndexByContainer.get(container);
+    if (remembered !== undefined) {
+      const clamped = Math.max(0, Math.min(remembered, list.length - 1));
+      current = list[clamped];
+      current.classList.add(FOCUS_CLASS);
+    } else {
+      setSpatialFocus(container, list[0], list);
+      ps5Audio.playMove();
+      return "moved";
+    }
   }
 
   // If focused on a range slider, Left/Right smoothly slides the value!
@@ -96,7 +129,6 @@ export function moveSpatialFocus(
         ps5Audio.playMove();
         return "moved";
       }
-      // At min=0 pressing left lets user exit right pane in Settings
       return dir === "left" ? "edge" : "moved";
     }
   }
@@ -121,7 +153,6 @@ export function moveSpatialFocus(
 
     if (dir === "down") {
       if (cy <= curCy + 6) continue;
-      // Avoid jumping to same row items with slight vertical offset
       if (r.top < curRect.bottom - Math.min(curRect.height, r.height) * 0.55) continue;
       primary = dy;
       secondary = Math.abs(dx);
@@ -142,7 +173,6 @@ export function moveSpatialFocus(
       secondary = Math.abs(dy);
     }
 
-    // Weight cross-axis distance heavier so vertical moves stay neatly in columns & horizontal stays in rows
     const score = primary + secondary * 2.35;
     if (score < bestScore) {
       bestScore = score;
@@ -151,12 +181,11 @@ export function moveSpatialFocus(
   }
 
   if (best) {
-    setSpatialFocus(container, best);
+    setSpatialFocus(container, best, list);
     ps5Audio.playMove();
     return "moved";
   }
 
-  // Fallback: if user is pressing down/up and container can still scroll, scroll smoothly!
   if (dir === "down" && container.scrollTop + container.clientHeight < container.scrollHeight - 8) {
     container.scrollBy({ top: 220, behavior: "smooth" });
     return "moved";
@@ -171,11 +200,43 @@ export function moveSpatialFocus(
 
 export function activateSpatialFocus(container: HTMLElement | null): boolean {
   if (!container) return false;
-  const current = container.querySelector<HTMLElement>(`.${FOCUS_CLASS}`) ?? getFocusables(container)[0];
+  const list = getFocusables(container);
+  let current = container.querySelector<HTMLElement>(`.${FOCUS_CLASS}`);
+  if (!current || !list.includes(current)) {
+    const remembered = lastIndexByContainer.get(container);
+    if (remembered !== undefined && list.length > 0) {
+      current = list[Math.max(0, Math.min(remembered, list.length - 1))];
+    } else {
+      current = list[0] ?? null;
+    }
+  }
   if (!current) return false;
+
+  const idx = list.indexOf(current);
+  if (idx >= 0) {
+    lastIndexByContainer.set(container, idx);
+  }
+
   if (current.tagName === "INPUT" && (current as HTMLInputElement).type === "range") {
     return true;
   }
+
   current.click();
+
+  // After React updates from the click, re-apply focus ring at the exact same element/index so focus stays put!
+  window.requestAnimationFrame(() => {
+    if (!container.isConnected) return;
+    if (current && container.contains(current)) {
+      current.classList.add(FOCUS_CLASS);
+      current.focus({ preventScroll: true });
+    } else {
+      const nextList = getFocusables(container);
+      const savedIdx = lastIndexByContainer.get(container);
+      if (savedIdx !== undefined && nextList.length > 0) {
+        const clamped = Math.max(0, Math.min(savedIdx, nextList.length - 1));
+        setSpatialFocus(container, nextList[clamped], nextList);
+      }
+    }
+  });
   return true;
 }

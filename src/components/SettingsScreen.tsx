@@ -15,16 +15,20 @@ import {
   HardDrive,
   Headphones,
   Heart,
+  Image,
   Keyboard,
   Lock,
   Monitor,
   Network,
+  Palette,
   Play,
   Plus,
   RefreshCw,
   RotateCcw,
+  Sparkles,
   Thermometer,
   Trash2,
+  Unlink,
   Volume2,
   VolumeX,
   Wifi,
@@ -38,10 +42,12 @@ import {
   clearSpatialFocus,
   focusFirstIn,
   moveSpatialFocus,
+  resetSpatialMemory,
 } from "../input/spatialNav";
 import { api, isTauriRuntime } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import type { WifiNetwork } from "../types";
+import { WALLPAPER_PRESETS } from "./AmbientBackdrop";
 import { BottomHintBar } from "./BottomHintBar";
 import { BrandIcon } from "./BrandIcons";
 import { PrimeLogo } from "./PS5Icons";
@@ -49,6 +55,7 @@ import { ControllerBatteryBadge } from "./TopBar";
 
 type CatKey =
   | "general"
+  | "appearance"
   | "widgets"
   | "display"
   | "library"
@@ -61,6 +68,7 @@ type CatKey =
 
 const CATEGORIES: Array<{ key: CatKey; icon: React.ComponentType<{ className?: string }> }> = [
   { key: "general", icon: Globe },
+  { key: "appearance", icon: Palette },
   { key: "widgets", icon: Activity },
   { key: "display", icon: Monitor },
   { key: "library", icon: FolderPlus },
@@ -73,6 +81,39 @@ const CATEGORIES: Array<{ key: CatKey; icon: React.ComponentType<{ className?: s
 ];
 
 const AVATAR_COLORS = ["#0070d1", "#7c3aed", "#db2777", "#dc2626", "#ea580c", "#059669", "#0284c7"];
+const ACCENT_COLORS = ["#0070d1", "#38bdf8", "#a855f7", "#ec4899", "#e11d48", "#f59e0b", "#10b981", "#e2e8f0"];
+
+/** Hoisted outside SettingsScreen so toggling NEVER unmounts/remounts the button & preserves controller focus! */
+const ToggleRow: React.FC<{
+  title: string;
+  desc?: string;
+  checked: boolean;
+  onToggle: () => void;
+}> = ({ title, desc, checked, onToggle }) => (
+  <button
+    onClick={() => {
+      ps5Audio.playSelect();
+      onToggle();
+    }}
+    className="w-full p-5 rounded-2xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/10 flex items-center justify-between gap-6 text-left transition cursor-pointer"
+  >
+    <div>
+      <p className="text-base font-medium text-white">{title}</p>
+      {desc && <p className="text-xs text-white/55 mt-1 leading-relaxed">{desc}</p>}
+    </div>
+    <div
+      className={`w-13 h-7 rounded-full p-1 transition-colors shrink-0 ${
+        checked ? "bg-sky-500" : "bg-white/20"
+      }`}
+    >
+      <div
+        className={`w-5 h-5 rounded-full bg-white shadow transition-transform ${
+          checked ? "translate-x-6" : "translate-x-0"
+        }`}
+      />
+    </div>
+  </button>
+);
 
 export const SettingsScreen: React.FC = () => {
   const settings = usePrimeStore((s) => s.settings);
@@ -96,6 +137,8 @@ export const SettingsScreen: React.FC = () => {
   const pollNetwork = usePrimeStore((s) => s.pollNetwork);
   const bluetoothState = usePrimeStore((s) => s.bluetoothState);
   const pollBluetooth = usePrimeStore((s) => s.pollBluetooth);
+  const disconnectBluetooth = usePrimeStore((s) => s.disconnectBluetooth);
+  const removeBluetooth = usePrimeStore((s) => s.removeBluetooth);
   const systemAudio = usePrimeStore((s) => s.systemAudio);
   const pollSystemAudio = usePrimeStore((s) => s.pollSystemAudio);
   const setSystemVolume = usePrimeStore((s) => s.setSystemVolume);
@@ -122,6 +165,7 @@ export const SettingsScreen: React.FC = () => {
   const [wifiList, setWifiList] = useState<WifiNetwork[]>([]);
   const [scanningWifi, setScanningWifi] = useState(false);
   const [btLoading, setBtLoading] = useState(false);
+  const [btForgetConfirmId, setBtForgetConfirmId] = useState<string | null>(null);
   const detailRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -146,10 +190,17 @@ export const SettingsScreen: React.FC = () => {
     }
   }, [activeCat, pollNetwork, pollBluetooth, pollSystemAudio]);
 
+  // Reset detail scroll/focus memory ONLY when switching categories
+  useEffect(() => {
+    resetSpatialMemory(detailRef.current);
+    setBtForgetConfirmId(null);
+    if (detailRef.current) detailRef.current.scrollTop = 0;
+  }, [activeCat]);
+
   // Sync spatial focus when entering/leaving the right detail panel
   useEffect(() => {
     if (paneFocus === "detail") {
-      focusFirstIn(detailRef.current);
+      focusFirstIn(detailRef.current, true);
     } else {
       clearSpatialFocus(detailRef.current);
     }
@@ -277,37 +328,6 @@ export const SettingsScreen: React.FC = () => {
       },
       [paneFocus, setActiveScreen],
     ),
-  );
-
-  const ToggleRow: React.FC<{
-    title: string;
-    desc?: string;
-    checked: boolean;
-    onToggle: () => void;
-  }> = ({ title, desc, checked, onToggle }) => (
-    <button
-      onClick={() => {
-        ps5Audio.playSelect();
-        onToggle();
-      }}
-      className="w-full p-5 rounded-2xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/10 flex items-center justify-between gap-6 text-left transition cursor-pointer"
-    >
-      <div>
-        <p className="text-base font-medium text-white">{title}</p>
-        {desc && <p className="text-xs text-white/55 mt-1 leading-relaxed">{desc}</p>}
-      </div>
-      <div
-        className={`w-13 h-7 rounded-full p-1 transition-colors shrink-0 ${
-          checked ? "bg-sky-500" : "bg-white/20"
-        }`}
-      >
-        <div
-          className={`w-5 h-5 rounded-full bg-white shadow transition-transform ${
-            checked ? "translate-x-6" : "translate-x-0"
-          }`}
-        />
-      </div>
-    </button>
   );
 
   const formatSpeedLimit = (kbps: number) => {
@@ -477,6 +497,250 @@ export const SettingsScreen: React.FC = () => {
                 <Play className="w-4 h-4 fill-current" />
                 <span>{t.settings.replayBoot}</span>
               </button>
+            </>
+          )}
+
+          {activeCat === "appearance" && (
+            <>
+              {/* Built-in Animated Wallpaper & Theme Presets */}
+              <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-4">
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <p className="text-base font-semibold text-white flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-sky-400" />
+                    <span>{t.settings.appearanceTitle}</span>
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() =>
+                        openFileBrowser({
+                          title: t.settings.appearanceCustomWallpaper,
+                          mode: "file",
+                          extensionFilter: "jpg,jpeg,png,webp",
+                          onSelect: (imgPath) => {
+                            void updateSettings({
+                              appearance: {
+                                ...settings.appearance,
+                                wallpaperPreset: "custom",
+                                customWallpaperPath: imgPath,
+                              },
+                            });
+                          },
+                        })
+                      }
+                      className="px-3.5 py-1.5 rounded-full bg-white text-slate-950 text-xs font-semibold flex items-center gap-1.5 cursor-pointer hover:bg-sky-100 transition"
+                    >
+                      <Image className="w-3.5 h-3.5" />
+                      <span>{t.settings.appearanceCustomWallpaper}</span>
+                    </button>
+                    {settings.appearance.wallpaperPreset === "custom" && (
+                      <button
+                        onClick={() =>
+                          void updateSettings({
+                            appearance: {
+                              ...settings.appearance,
+                              wallpaperPreset: "ps5_cobalt",
+                              customWallpaperPath: null,
+                            },
+                          })
+                        }
+                        className="px-3 py-1.5 rounded-full bg-rose-500/20 text-rose-200 text-xs font-semibold cursor-pointer"
+                      >
+                        {t.settings.appearanceClearCustom}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  {WALLPAPER_PRESETS.map((wp) => {
+                    const active = settings.appearance.wallpaperPreset === wp.id;
+                    return (
+                      <button
+                        key={wp.id}
+                        onClick={() => {
+                          ps5Audio.playSelect();
+                          void updateSettings({
+                            appearance: { ...settings.appearance, wallpaperPreset: wp.id },
+                          });
+                        }}
+                        className={`relative h-24 rounded-2xl p-3 flex flex-col justify-end text-left overflow-hidden transition cursor-pointer ${
+                          active
+                            ? "ring-2 ring-white shadow-lg scale-[1.02]"
+                            : "border border-white/15 opacity-82 hover:opacity-100"
+                        }`}
+                        style={{ background: wp.preview }}
+                      >
+                        <span className="text-xs font-semibold text-white drop-shadow">
+                          {settings.language === "hu" ? wp.nameHu : wp.nameEn}
+                        </span>
+                        {active && (
+                          <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-white text-slate-950 text-[10px] font-bold">
+                            ✓
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Background Animation Effect */}
+              <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+                <p className="text-base font-medium text-white">{t.settings.appearanceAnimStyle}</p>
+                <div className="flex flex-wrap gap-2">
+                  {(
+                    [
+                      { id: "silk_waves", label: "PS5 Silk Waves" },
+                      { id: "aurora", label: "Aurora Borealis" },
+                      { id: "stardust", label: "Bokeh Stardust" },
+                      { id: "grid_pulse", label: "Cyber Grid" },
+                      { id: "none", label: "Static (Off)" },
+                    ] as const
+                  ).map((st) => (
+                    <button
+                      key={st.id}
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        void updateSettings({
+                          appearance: { ...settings.appearance, animationStyle: st.id },
+                        });
+                      }}
+                      className={`px-4 py-2 rounded-full text-xs font-semibold transition cursor-pointer ${
+                        settings.appearance.animationStyle === st.id
+                          ? "bg-white text-slate-950"
+                          : "bg-white/10 text-white/80 hover:bg-white/20"
+                      }`}
+                    >
+                      {st.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Animation Speed + Particle Density + Glass Blur */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+                  <p className="text-sm font-medium text-white">{t.settings.appearanceAnimSpeed}</p>
+                  <div className="flex flex-wrap gap-2">
+                    {(["low", "normal", "high"] as const).map((sp) => (
+                      <button
+                        key={sp}
+                        onClick={() => {
+                          ps5Audio.playSelect();
+                          void updateSettings({
+                            appearance: { ...settings.appearance, animationSpeed: sp },
+                          });
+                        }}
+                        className={`px-3.5 py-1.5 rounded-full text-xs font-semibold capitalize cursor-pointer transition ${
+                          settings.appearance.animationSpeed === sp
+                            ? "bg-white text-slate-950"
+                            : "bg-white/10 text-white/80 hover:bg-white/20"
+                        }`}
+                      >
+                        {sp}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+                  <p className="text-sm font-medium text-white">{t.settings.appearanceParticles}</p>
+                  <div className="flex flex-wrap gap-2">
+                    {(["off", "low", "medium", "high"] as const).map((den) => (
+                      <button
+                        key={den}
+                        onClick={() => {
+                          ps5Audio.playSelect();
+                          void updateSettings({
+                            appearance: { ...settings.appearance, particleDensity: den },
+                          });
+                        }}
+                        className={`px-3 py-1.5 rounded-full text-xs font-semibold capitalize cursor-pointer transition ${
+                          settings.appearance.particleDensity === den
+                            ? "bg-white text-slate-950"
+                            : "bg-white/10 text-white/80 hover:bg-white/20"
+                        }`}
+                      >
+                        {den}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+                  <p className="text-sm font-medium text-white">{t.settings.appearanceGlassBlur}</p>
+                  <div className="flex flex-wrap gap-2">
+                    {(["subtle", "standard", "frosted"] as const).map((bl) => (
+                      <button
+                        key={bl}
+                        onClick={() => {
+                          ps5Audio.playSelect();
+                          void updateSettings({
+                            appearance: { ...settings.appearance, glassBlur: bl },
+                          });
+                        }}
+                        className={`px-3 py-1.5 rounded-full text-xs font-semibold capitalize cursor-pointer transition ${
+                          settings.appearance.glassBlur === bl
+                            ? "bg-white text-slate-950"
+                            : "bg-white/10 text-white/80 hover:bg-white/20"
+                        }`}
+                      >
+                        {bl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Console Accent Color */}
+              <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+                <p className="text-base font-medium text-white">{t.settings.appearanceAccent}</p>
+                <div className="flex items-center gap-3 flex-wrap">
+                  {ACCENT_COLORS.map((hex) => (
+                    <button
+                      key={hex}
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        void updateSettings({
+                          appearance: { ...settings.appearance, accentColor: hex },
+                        });
+                      }}
+                      className={`w-9 h-9 rounded-full transition cursor-pointer ${
+                        settings.appearance.accentColor === hex
+                          ? "ring-3 ring-white scale-110"
+                          : "opacity-75 hover:opacity-100"
+                      }`}
+                      style={{ backgroundColor: hex }}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              <ToggleRow
+                title={t.settings.appearanceCardSheen}
+                checked={settings.appearance.enableCardSheen}
+                onToggle={() =>
+                  void updateSettings({
+                    appearance: {
+                      ...settings.appearance,
+                      enableCardSheen: !settings.appearance.enableCardSheen,
+                    },
+                  })
+                }
+              />
+
+              <ToggleRow
+                title={t.settings.appearanceFocusPulse}
+                checked={settings.appearance.enableFocusPulse}
+                onToggle={() =>
+                  void updateSettings({
+                    appearance: {
+                      ...settings.appearance,
+                      enableFocusPulse: !settings.appearance.enableFocusPulse,
+                    },
+                  })
+                }
+              />
             </>
           )}
 
@@ -1105,15 +1369,62 @@ export const SettingsScreen: React.FC = () => {
                             </p>
                           </div>
                         </div>
-                        <span
-                          className={`px-3 py-1 rounded-full text-[11px] font-semibold shrink-0 ${
-                            dev.connected
-                              ? "bg-emerald-500/20 text-emerald-300 border border-emerald-400/35"
-                              : "bg-white/10 text-white/60"
-                          }`}
-                        >
-                          {dev.connected ? t.settings.bluetoothConnected : t.settings.bluetoothPaired}
-                        </span>
+                        <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+                          <span
+                            className={`px-3 py-1 rounded-full text-[11px] font-semibold ${
+                              dev.connected
+                                ? "bg-emerald-500/20 text-emerald-300 border border-emerald-400/35"
+                                : "bg-white/10 text-white/60"
+                            }`}
+                          >
+                            {dev.connected ? t.settings.bluetoothConnected : t.settings.bluetoothPaired}
+                          </span>
+
+                          {dev.connected && (
+                            <button
+                              onClick={() => {
+                                ps5Audio.playSelect();
+                                void disconnectBluetooth(dev.id, dev.macAddress);
+                              }}
+                              className="h-8 px-3 rounded-full bg-amber-500/20 hover:bg-amber-400 hover:text-slate-950 border border-amber-400/35 text-amber-200 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
+                            >
+                              <Unlink className="w-3.5 h-3.5" />
+                              <span>{t.settings.bluetoothDisconnect}</span>
+                            </button>
+                          )}
+
+                          {btForgetConfirmId === dev.id ? (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                onClick={() => {
+                                  ps5Audio.playBack();
+                                  setBtForgetConfirmId(null);
+                                  void removeBluetooth(dev.id, dev.macAddress);
+                                }}
+                                className="h-8 px-3 rounded-full bg-rose-500 text-white text-xs font-semibold cursor-pointer"
+                              >
+                                {t.settings.bluetoothForgetConfirm}
+                              </button>
+                              <button
+                                onClick={() => setBtForgetConfirmId(null)}
+                                className="h-8 px-3 rounded-full bg-white/12 text-white text-xs font-semibold cursor-pointer"
+                              >
+                                {t.common.cancel}
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              onClick={() => {
+                                ps5Audio.playSelect();
+                                setBtForgetConfirmId(dev.id);
+                              }}
+                              className="h-8 px-3 rounded-full bg-rose-500/18 hover:bg-rose-500 border border-rose-400/35 text-rose-200 hover:text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>{t.settings.bluetoothForget}</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     );
                   })
@@ -1415,31 +1726,107 @@ export const SettingsScreen: React.FC = () => {
                 </div>
               </div>
 
-              {/* Download Folder Picker */}
-              <button
-                onClick={() =>
-                  openFileBrowser({
-                    title: t.settings.downloadDir,
-                    mode: "folder",
-                    onSelect: (dir) => {
-                      void updateSettings({
-                        transmission: { ...settings.transmission, downloadDir: dir },
-                      });
-                    },
-                  })
-                }
-                className="w-full p-5 rounded-2xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/10 flex items-center justify-between gap-4 text-left cursor-pointer"
-              >
-                <div className="min-w-0">
-                  <p className="text-base font-medium text-white">{t.settings.downloadDir}</p>
-                  <p className="text-xs font-mono text-sky-300 truncate mt-1">
-                    {settings.transmission.downloadDir}
-                  </p>
+              {/* Multiple Saved Download Folders (pick target drive/folder on torrent import!) */}
+              <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-4">
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <p className="text-base font-medium text-white">
+                      {t.settings.downloadDirsTitle}
+                    </p>
+                    <p className="text-xs text-white/55 mt-1">{t.settings.downloadDirsDesc}</p>
+                  </div>
+                  <button
+                    onClick={() =>
+                      openFileBrowser({
+                        title: t.settings.addDownloadDir,
+                        mode: "folder",
+                        onSelect: (dir) => {
+                          const existing = settings.transmission.downloadDirs ?? [];
+                          const nextDirs = Array.from(
+                            new Set([settings.transmission.downloadDir, ...existing, dir].filter(Boolean)),
+                          );
+                          void updateSettings({
+                            transmission: {
+                              ...settings.transmission,
+                              downloadDir: settings.transmission.downloadDir || dir,
+                              downloadDirs: nextDirs,
+                            },
+                          });
+                        },
+                      })
+                    }
+                    className="px-4 py-2 rounded-full bg-white text-slate-950 text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    <FolderPlus className="w-4 h-4" />
+                    <span>{t.settings.addDownloadDir}</span>
+                  </button>
                 </div>
-                <span className="px-4 py-1.5 rounded-full bg-white text-slate-950 text-xs font-semibold shrink-0">
-                  Browse
-                </span>
-              </button>
+
+                <div className="space-y-2">
+                  {Array.from(
+                    new Set(
+                      [
+                        settings.transmission.downloadDir,
+                        ...(settings.transmission.downloadDirs ?? []),
+                      ].filter(Boolean),
+                    ),
+                  ).map((dir) => {
+                    const isDef = dir === settings.transmission.downloadDir;
+                    return (
+                      <div
+                        key={dir}
+                        className="px-4 py-3 rounded-xl bg-black/35 border border-white/10 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0 flex items-center gap-2">
+                          <HardDrive className="w-4 h-4 text-sky-400 shrink-0" />
+                          <span className="text-xs font-mono text-white/90 truncate">{dir}</span>
+                          {isDef && (
+                            <span className="px-2 py-0.5 rounded-full bg-sky-500/25 text-sky-200 text-[10px] font-bold shrink-0">
+                              {t.torrents.defaultFolderBadge}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {!isDef && (
+                            <button
+                              onClick={() => {
+                                ps5Audio.playSelect();
+                                void updateSettings({
+                                  transmission: { ...settings.transmission, downloadDir: dir },
+                                });
+                              }}
+                              className="px-3 py-1 rounded-full bg-white/12 hover:bg-white hover:text-slate-950 text-[11px] font-semibold transition cursor-pointer"
+                            >
+                              {t.settings.setAsDefault}
+                            </button>
+                          )}
+                          <button
+                            onClick={() => {
+                              ps5Audio.playBack();
+                              const remaining = (settings.transmission.downloadDirs ?? []).filter(
+                                (d) => d !== dir,
+                              );
+                              const nextDef = isDef
+                                ? remaining[0] || settings.transmission.downloadDir
+                                : settings.transmission.downloadDir;
+                              void updateSettings({
+                                transmission: {
+                                  ...settings.transmission,
+                                  downloadDir: nextDef,
+                                  downloadDirs: remaining.length ? remaining : [nextDef],
+                                },
+                              });
+                            }}
+                            className="p-1.5 rounded-lg text-rose-300 hover:bg-rose-500/20 cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
 
               {/* Built-in PrimeTorrent Advanced Connection & Speed Settings */}
               {settings.transmission.engineMode === "builtin" && (

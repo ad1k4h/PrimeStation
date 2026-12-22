@@ -2,8 +2,31 @@ use crate::models::{IsoMountInfo, RunningGameInfo};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use tauri::{AppHandle, Emitter, Manager};
+
+static RUNNING_INSTALLER_PID: AtomicU32 = AtomicU32::new(0);
+
+pub fn stop_running_installer(app: &AppHandle) -> Result<(), String> {
+    let pid = RUNNING_INSTALLER_PID.swap(0, Ordering::SeqCst);
+    if pid > 0 {
+        #[cfg(target_os = "windows")]
+        {
+            let _ = Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .output();
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = Command::new("kill")
+                .args(["-9", &pid.to_string()])
+                .output();
+        }
+    }
+    let _ = app.emit("iso-installer-finished", String::new());
+    Ok(())
+}
 
 /// Mounts an .iso image using native Windows PowerShell Mount-DiskImage (or macOS hdiutil),
 /// detects installer executables (setup.exe, install.exe, etc.), and returns mount info.
@@ -96,12 +119,15 @@ pub fn launch_iso_installer(app: &AppHandle, installer_path: &str, iso_path: &st
         .unwrap_or("Setup")
         .to_string();
 
+    let pid = child.id();
+    RUNNING_INSTALLER_PID.store(pid, Ordering::SeqCst);
+
     let _ = app.emit(
         "iso-installer-started",
         RunningGameInfo {
             game_id: iso_owned.clone(),
             title: installer_name.clone(),
-            pid: Some(child.id()),
+            pid: Some(pid),
             started_at: chrono::Utc::now().to_rfc3339(),
         },
     );
@@ -109,6 +135,7 @@ pub fn launch_iso_installer(app: &AppHandle, installer_path: &str, iso_path: &st
     thread::spawn(move || {
         let mut c = child;
         let _ = c.wait();
+        RUNNING_INSTALLER_PID.store(0, Ordering::SeqCst);
         let _ = app_clone.emit("iso-installer-finished", iso_owned);
         if let Some(win) = app_clone.get_webview_window("main") {
             let _ = win.unminimize();

@@ -86,6 +86,7 @@ export const api = {
   unmountIso: (isoPath: string) => invoke<void>("unmount_iso_cmd", { isoPath }),
   launchIsoInstaller: (installerPath: string, isoPath: string) =>
     invoke<void>("launch_iso_installer_cmd", { installerPath, isoPath }),
+  stopRunningInstaller: () => invoke<void>("stop_running_installer_cmd"),
   transmissionAddMagnet: (magnet: string, downloadDir?: string) =>
     invoke<void>("transmission_add_magnet", { magnet, downloadDir: downloadDir || null }),
   transmissionAddFile: (filePath: string, downloadDir?: string) =>
@@ -123,6 +124,10 @@ export const api = {
     invoke<void>("connect_wifi_cmd", { ssid, password }),
   disconnectWifi: () => invoke<void>("disconnect_wifi_cmd"),
   getBluetoothState: () => invoke<BluetoothState>("get_bluetooth_state_cmd"),
+  bluetoothDisconnect: (deviceId: string, macAddress?: string | null) =>
+    invoke<void>("bluetooth_disconnect_cmd", { deviceId, macAddress: macAddress ?? null }),
+  bluetoothRemove: (deviceId: string, macAddress?: string | null) =>
+    invoke<void>("bluetooth_remove_cmd", { deviceId, macAddress: macAddress ?? null }),
   getSystemAudio: () => invoke<SystemAudioState>("get_system_audio_cmd"),
   setSystemVolume: (percent: number) => invoke<void>("set_system_volume_cmd", { percent }),
   setSystemMuted: (muted: boolean) => invoke<void>("set_system_muted_cmd", { muted }),

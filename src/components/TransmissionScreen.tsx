@@ -77,7 +77,8 @@ export const TransmissionScreen: React.FC = () => {
   const moveTorrentQueue = usePrimeStore((s) => s.moveTorrentQueue);
   const transmission = usePrimeStore((s) => s.transmission);
   const pollTransmission = usePrimeStore((s) => s.pollTransmission);
-  const addMagnetToTransmission = usePrimeStore((s) => s.addMagnetToTransmission);
+  const requestTorrentImport = usePrimeStore((s) => s.requestTorrentImport);
+  const pendingTorrentImport = usePrimeStore((s) => s.pendingTorrentImport);
   const setActiveScreen = usePrimeStore((s) => s.setActiveScreen);
   const openSettingsCategory = usePrimeStore((s) => s.openSettingsCategory);
   const openVirtualKeyboard = usePrimeStore((s) => s.openVirtualKeyboard);
@@ -229,11 +230,15 @@ export const TransmissionScreen: React.FC = () => {
       mode: "magnet",
       onSubmit: (magnet) => {
         if (magnet.trim()) {
-          void addMagnetToTransmission(magnet.trim());
+          requestTorrentImport({
+            kind: "magnet",
+            value: magnet.trim(),
+            label: magnet.trim().slice(0, 80),
+          });
         }
       },
     });
-  }, [openVirtualKeyboard, t.torrents.addMagnet, addMagnetToTransmission]);
+  }, [openVirtualKeyboard, t.torrents.addMagnet, requestTorrentImport]);
 
   const handleAddFile = useCallback(() => {
     ps5Audio.playSelect();
@@ -241,18 +246,15 @@ export const TransmissionScreen: React.FC = () => {
       title: t.torrents.addFile,
       mode: "file",
       extensionFilter: "torrent",
-      onSelect: async (path) => {
-        if (!isTauriRuntime()) return;
-        try {
-          await api.transmissionAddFile(path, settings.transmission.downloadDir);
-          pushToast({ title: t.toasts.torrentAdded, subtitle: path, kind: "download" });
-          void pollTransmission();
-        } catch (e) {
-          pushToast({ title: "PrimeTorrent", subtitle: String(e), kind: "warning" });
-        }
+      onSelect: (path) => {
+        requestTorrentImport({
+          kind: "file",
+          value: path,
+          label: path.split(/[\\/]/).pop() || path,
+        });
       },
     });
-  }, [openFileBrowser, t, settings.transmission.downloadDir, pushToast, pollTransmission]);
+  }, [openFileBrowser, t.torrents.addFile, requestTorrentImport]);
 
   const handleStartDaemon = useCallback(async () => {
     if (!isTauriRuntime()) return;
@@ -356,6 +358,7 @@ export const TransmissionScreen: React.FC = () => {
     activeScreen === "torrents" &&
     !controlCenterOpen &&
     !addGameModalOpen &&
+    !pendingTorrentImport &&
     !virtualKeyboard &&
     !fileBrowser;
 
@@ -599,8 +602,11 @@ export const TransmissionScreen: React.FC = () => {
               title: t.torrents.changeFolder,
               mode: "folder",
               onSelect: async (dir) => {
+                const nextDirs = Array.from(
+                  new Set([dir, ...(settings.transmission.downloadDirs ?? []), settings.transmission.downloadDir].filter(Boolean)),
+                );
                 await updateSettings({
-                  transmission: { ...settings.transmission, downloadDir: dir },
+                  transmission: { ...settings.transmission, downloadDir: dir, downloadDirs: nextDirs },
                 });
                 await applyTorrentSettings();
               },

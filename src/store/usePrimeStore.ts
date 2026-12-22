@@ -14,6 +14,7 @@ import type {
   HomeTab,
   NetworkStatus,
   NewsArticle,
+  PendingTorrentImport,
   RunningGameInfo,
   SystemAudioState,
   SystemInfo,
@@ -54,6 +55,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     username: "",
     password: "",
     downloadDir: "",
+    downloadDirs: [],
     autoScanCompleted: false,
     maxDownloadKbps: 0,
     maxUploadKbps: 0,
@@ -79,6 +81,17 @@ const DEFAULT_SETTINGS: AppSettings = {
     topBarGpuTemp: true,
     topBarRam: false,
     topBarTorrentSpeed: true,
+  },
+  appearance: {
+    wallpaperPreset: "ps5_cobalt",
+    customWallpaperPath: null,
+    animationStyle: "silk_waves",
+    animationSpeed: "normal",
+    particleDensity: "medium",
+    glassBlur: "standard",
+    accentColor: "#0070d1",
+    enableCardSheen: true,
+    enableFocusPulse: true,
   },
   demoMode: false,
 };
@@ -133,6 +146,9 @@ interface PrimeStore {
   bluetoothState: BluetoothState | null;
   systemAudio: SystemAudioState | null;
   runningGame: RunningGameInfo | null;
+  runningInstaller: RunningGameInfo | null;
+  browserRunning: boolean;
+  pendingTorrentImport: PendingTorrentImport | null;
   updateInfo: UpdateInfo | null;
   updateProgress: number | null;
 
@@ -166,6 +182,13 @@ interface PrimeStore {
   setSelectedMediaIndex: (idx: number) => void;
   openBrowserWithUrl: (url: string) => void;
   setBrowserCurrentUrl: (url: string) => void;
+  setBrowserRunning: (running: boolean) => void;
+  closeBrowserApp: () => Promise<void>;
+  setRunningInstaller: (info: RunningGameInfo | null) => void;
+  stopRunningInstaller: () => Promise<void>;
+  requestTorrentImport: (req: PendingTorrentImport) => void;
+  closeTorrentImportModal: () => void;
+  confirmTorrentImport: (downloadDir: string) => Promise<void>;
   setControlCenterOpen: (open: boolean) => void;
   openInGameOverlay: () => void;
   setDonateModalOpen: (open: boolean) => void;
@@ -207,10 +230,13 @@ interface PrimeStore {
   pollTelemetry: () => Promise<void>;
   pollNetwork: () => Promise<void>;
   pollBluetooth: () => Promise<void>;
+  disconnectBluetooth: (deviceId: string, macAddress?: string | null) => Promise<void>;
+  removeBluetooth: (deviceId: string, macAddress?: string | null) => Promise<void>;
   pollSystemAudio: () => Promise<void>;
   setSystemVolume: (percent: number) => Promise<void>;
   setSystemMuted: (muted: boolean) => Promise<void>;
-  addMagnetToTransmission: (magnet: string) => Promise<void>;
+  addMagnetToTransmission: (magnet: string, downloadDir?: string) => Promise<void>;
+  addFileToTransmission: (filePath: string, downloadDir?: string) => Promise<void>;
   checkForUpdates: (silent?: boolean) => Promise<void>;
   installUpdateNow: () => Promise<void>;
   syncAccentToDualSense: (hex: string) => void;
@@ -232,6 +258,9 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   bluetoothState: null,
   systemAudio: null,
   runningGame: null,
+  runningInstaller: null,
+  browserRunning: false,
+  pendingTorrentImport: null,
   updateInfo: null,
   updateProgress: null,
 
@@ -283,12 +312,26 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
           api.getTelemetry(),
         ]);
 
+      const txRaw = rawSettings.transmission ?? {};
+      const defaultDir = txRaw.downloadDir || DEFAULT_SETTINGS.transmission.downloadDir;
+      const mergedDirs = Array.from(
+        new Set(
+          [...(txRaw.downloadDirs ?? []), defaultDir].filter((d): d is string => Boolean(d && d.trim())),
+        ),
+      );
+
       const settings: AppSettings = {
         ...DEFAULT_SETTINGS,
         ...rawSettings,
         dualsense: { ...DEFAULT_SETTINGS.dualsense, ...(rawSettings.dualsense ?? {}) },
-        transmission: { ...DEFAULT_SETTINGS.transmission, ...(rawSettings.transmission ?? {}) },
+        transmission: {
+          ...DEFAULT_SETTINGS.transmission,
+          ...txRaw,
+          downloadDir: defaultDir,
+          downloadDirs: mergedDirs,
+        },
         widgets: { ...DEFAULT_SETTINGS.widgets, ...(rawSettings.widgets ?? {}) },
+        appearance: { ...DEFAULT_SETTINGS.appearance, ...(rawSettings.appearance ?? {}) },
       };
 
       ps5Audio.configure(
@@ -389,6 +432,68 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   },
 
   setBrowserCurrentUrl: (url) => set({ browserCurrentUrl: url }),
+  setBrowserRunning: (running) => set({ browserRunning: running }),
+
+  closeBrowserApp: async () => {
+    ps5Audio.playBack();
+    if (isTauriRuntime()) {
+      try {
+        await api.browserClose();
+      } catch (e) {
+        console.error("browserClose error:", e);
+      }
+    }
+    const wasOnBrowser = get().activeScreen === "browser";
+    set({
+      browserRunning: false,
+      browserInitialUrl: null,
+      browserCurrentUrl: "",
+      ...(wasOnBrowser ? { activeScreen: "home" } : {}),
+    });
+    ps5Audio.setAmbientSuspended(Boolean(get().runningGame));
+  },
+
+  setRunningInstaller: (info) => set({ runningInstaller: info }),
+
+  stopRunningInstaller: async () => {
+    ps5Audio.playBack();
+    if (isTauriRuntime()) {
+      try {
+        await api.stopRunningInstaller();
+      } catch (e) {
+        console.error(e);
+      }
+    }
+    set({ runningInstaller: null });
+  },
+
+  requestTorrentImport: (req) => {
+    if (get().activeScreen === "browser" && isTauriRuntime()) {
+      void api.browserSetVisible(false);
+    }
+    set({ pendingTorrentImport: req });
+  },
+
+  closeTorrentImportModal: () => {
+    set({ pendingTorrentImport: null });
+    if (get().activeScreen === "browser" && !get().controlCenterOpen && isTauriRuntime()) {
+      void api.browserSetVisible(true);
+    }
+  },
+
+  confirmTorrentImport: async (downloadDir) => {
+    const req = get().pendingTorrentImport;
+    set({ pendingTorrentImport: null });
+    if (get().activeScreen === "browser" && !get().controlCenterOpen && isTauriRuntime()) {
+      void api.browserSetVisible(true);
+    }
+    if (!req) return;
+    if (req.kind === "magnet") {
+      await get().addMagnetToTransmission(req.value, downloadDir);
+    } else {
+      await get().addFileToTransmission(req.value, downloadDir);
+    }
+  },
 
   setControlCenterOpen: (open) => {
     ps5Audio.playControlCenter(open);
@@ -499,6 +604,10 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
       widgets: {
         ...get().settings.widgets,
         ...(patch.widgets ?? {}),
+      },
+      appearance: {
+        ...get().settings.appearance,
+        ...(patch.appearance ?? {}),
       },
     };
     ps5Audio.configure(
@@ -831,6 +940,30 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     }
   },
 
+  disconnectBluetooth: async (deviceId, macAddress) => {
+    if (!isTauriRuntime()) return;
+    try {
+      await api.bluetoothDisconnect(deviceId, macAddress);
+      const t = getTranslations(get().settings.language);
+      get().pushToast({ title: t.toasts.btDisconnected, kind: "info" });
+      window.setTimeout(() => void get().pollBluetooth(), 900);
+    } catch (e) {
+      get().pushToast({ title: "Bluetooth", subtitle: String(e), kind: "warning" });
+    }
+  },
+
+  removeBluetooth: async (deviceId, macAddress) => {
+    if (!isTauriRuntime()) return;
+    try {
+      await api.bluetoothRemove(deviceId, macAddress);
+      const t = getTranslations(get().settings.language);
+      get().pushToast({ title: t.toasts.btForgotten, kind: "info" });
+      window.setTimeout(() => void get().pollBluetooth(), 900);
+    } catch (e) {
+      get().pushToast({ title: "Bluetooth", subtitle: String(e), kind: "warning" });
+    }
+  },
+
   pollSystemAudio: async () => {
     if (!isTauriRuntime()) return;
     try {
@@ -868,14 +1001,35 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     }
   },
 
-  addMagnetToTransmission: async (magnet) => {
+  addMagnetToTransmission: async (magnet, downloadDir) => {
     if (!isTauriRuntime()) return;
     try {
-      await api.transmissionAddMagnet(magnet, get().settings.transmission.downloadDir);
+      await api.transmissionAddMagnet(magnet, downloadDir || get().settings.transmission.downloadDir);
       const t = getTranslations(get().settings.language);
       get().pushToast({
         title: t.toasts.torrentAdded,
         subtitle: magnet.slice(0, 64),
+        kind: "download",
+      });
+      void get().pollTransmission();
+    } catch (e) {
+      ps5Audio.playError();
+      get().pushToast({
+        title: "PrimeTorrent",
+        subtitle: String(e),
+        kind: "warning",
+      });
+    }
+  },
+
+  addFileToTransmission: async (filePath, downloadDir) => {
+    if (!isTauriRuntime()) return;
+    try {
+      await api.transmissionAddFile(filePath, downloadDir || get().settings.transmission.downloadDir);
+      const t = getTranslations(get().settings.language);
+      get().pushToast({
+        title: t.toasts.torrentAdded,
+        subtitle: filePath,
         kind: "download",
       });
       void get().pollTransmission();

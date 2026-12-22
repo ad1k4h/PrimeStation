@@ -69,10 +69,12 @@ fn save_settings(
         state.dualsense.send(DualSenseCommand::SetLightbar(r, g, b));
     }
 
+    // CRITICAL FIX: Never unexpectedly force fullscreen on unrelated settings saves!
+    // Only sync Always-on-Top with the window's ACTUAL current fullscreen state (respecting Windowed mode & running games).
     if let Some(win) = app.get_webview_window("main") {
         let game_active = state.launcher.get_running().is_some();
-        let _ = win.set_fullscreen(settings.start_fullscreen);
-        let _ = win.set_always_on_top(settings.start_fullscreen && !game_active);
+        let currently_fs = win.is_fullscreen().unwrap_or(false);
+        let _ = win.set_always_on_top(currently_fs && !game_active);
     }
 
     state.storage.save_settings(&settings)?;
@@ -555,6 +557,11 @@ fn launch_iso_installer_cmd(
 }
 
 #[tauri::command]
+fn stop_running_installer_cmd(app: AppHandle) -> Result<(), String> {
+    iso::stop_running_installer(&app)
+}
+
+#[tauri::command]
 async fn transmission_add_magnet(
     state: State<'_, AppState>,
     magnet: String,
@@ -746,6 +753,24 @@ fn get_bluetooth_state_cmd() -> BluetoothState {
 }
 
 #[tauri::command]
+fn bluetooth_disconnect_cmd(
+    app: AppHandle,
+    device_id: String,
+    mac_address: Option<String>,
+) -> Result<(), String> {
+    connectivity::disconnect_bluetooth_device(&app, &device_id, mac_address.as_deref())
+}
+
+#[tauri::command]
+fn bluetooth_remove_cmd(
+    app: AppHandle,
+    device_id: String,
+    mac_address: Option<String>,
+) -> Result<(), String> {
+    connectivity::remove_bluetooth_device(&app, &device_id, mac_address.as_deref())
+}
+
+#[tauri::command]
 fn get_system_audio_cmd() -> SystemAudioState {
     connectivity::get_system_audio_state()
 }
@@ -919,6 +944,7 @@ pub fn run() {
             mount_iso_cmd,
             unmount_iso_cmd,
             launch_iso_installer_cmd,
+            stop_running_installer_cmd,
             transmission_add_magnet,
             transmission_add_file,
             transmission_control,
@@ -941,6 +967,8 @@ pub fn run() {
             connect_wifi_cmd,
             disconnect_wifi_cmd,
             get_bluetooth_state_cmd,
+            bluetooth_disconnect_cmd,
+            bluetooth_remove_cmd,
             get_system_audio_cmd,
             set_system_volume_cmd,
             set_system_muted_cmd,

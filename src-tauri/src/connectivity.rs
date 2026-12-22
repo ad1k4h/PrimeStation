@@ -499,6 +499,21 @@ fn classify_bt_type(name: &str) -> String {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn extract_bt_mac_from_instance(instance_id: &str) -> Option<String> {
+    let upper = instance_id.to_uppercase();
+    for marker in ["DEV_", "BTHLEDEVICE\\", "&"] {
+        if let Some(pos) = upper.find(marker) {
+            let tail = &upper[pos + marker.len()..];
+            let hex: String = tail.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+            if hex.len() == 12 {
+                return Some(hex);
+            }
+        }
+    }
+    None
+}
+
 pub fn get_bluetooth_state() -> BluetoothState {
     #[cfg(target_os = "windows")]
     {
@@ -534,10 +549,12 @@ foreach ($d in $radios) {
                             continue;
                         }
                         let id = item.get("id").and_then(|x| x.as_str()).unwrap_or(name).to_string();
+                        let mac_address = extract_bt_mac_from_instance(&id);
                         let connected = item.get("connected").and_then(|x| x.as_bool()).unwrap_or(false);
                         devices.push(BluetoothDevice {
                             id,
                             name: name.to_string(),
+                            mac_address,
                             connected,
                             paired: true,
                             device_type: classify_bt_type(name),
@@ -592,8 +609,9 @@ foreach ($d in $radios) {
                                                 .and_then(|x| x.as_str())
                                                 .and_then(|s| s.trim_end_matches('%').trim().parse::<u8>().ok());
                                             out_vec.push(BluetoothDevice {
-                                                id: addr,
+                                                id: addr.clone(),
                                                 name: name.clone(),
+                                                mac_address: Some(addr.replace([':', '-'], "")),
                                                 connected,
                                                 paired: true,
                                                 device_type: classify_bt_type(name),
@@ -616,6 +634,169 @@ foreach ($d in $radios) {
     #[cfg(target_os = "linux")]
     {
         BluetoothState::default()
+    }
+}
+
+/// Disconnects an active Bluetooth device cleanly while keeping it paired.
+pub fn disconnect_bluetooth_device(
+    app: &AppHandle,
+    device_id: &str,
+    mac_address: Option<&str>,
+) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = app;
+        let mac_hex = mac_address
+            .map(|m| m.replace([':', '-'], "").to_uppercase())
+            .or_else(|| extract_bt_mac_from_instance(device_id))
+            .unwrap_or_default();
+
+        // Try native Win32 BluetoothSetServiceState (disables HID/Audio service cleanly) + PnP restart fallback
+        let escaped_id = device_id.replace('\'', "''");
+        let ps = format!(
+            r#"
+$ok = $false
+if ('{mac}' -match '^[0-9A-F]{{12}}$') {{
+  try {{
+    Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class PrimeBt {{
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  public struct BLUETOOTH_DEVICE_INFO {{
+    public uint dwSize;
+    public ulong Address;
+    public uint ulClassofDevice;
+    public bool fConnected;
+    public bool fRemembered;
+    public bool fAuthenticated;
+    [MarshalAs(UnmanagedType.ByValArray, SizeConst = 16)] public byte[] stLastSeen;
+    [MarshalAs(UnmanagedType.ByValArray, SizeConst = 16)] public byte[] stLastUsed;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 248)] public string szName;
+  }}
+  [DllImport("bthprops.cpl", SetLastError = true)]
+  public static extern uint BluetoothSetServiceState(IntPtr hRadio, ref BLUETOOTH_DEVICE_INFO pbtdi, ref Guid pGuidService, uint dwServiceFlags);
+  public static bool DisableServices(ulong addr) {{
+    var info = new BLUETOOTH_DEVICE_INFO();
+    info.dwSize = (uint)Marshal.SizeOf(typeof(BLUETOOTH_DEVICE_INFO));
+    info.Address = addr;
+    Guid[] guids = new Guid[] {{
+      new Guid("00001124-0000-1000-8000-00805f9b34fb"), // HID (DualSense/DS4/Keyboard)
+      new Guid("0000110b-0000-1000-8000-00805f9b34fb"), // A2DP Audio Sink
+      new Guid("0000111e-0000-1000-8000-00805f9b34fb")  // Hands-Free
+    }};
+    bool any = false;
+    foreach (var g in guids) {{
+      Guid copy = g;
+      if (BluetoothSetServiceState(IntPtr.Zero, ref info, ref copy, 0) == 0) any = true;
+    }}
+    return any;
+  }}
+}}
+"@ -ErrorAction SilentlyContinue
+    $addr = [Convert]::ToUInt64('{mac}', 16)
+    $ok = [PrimeBt]::DisableServices($addr)
+  }} catch {{}}
+}}
+if (-not $ok -and '{id}' -ne '') {{
+  pnputil /restart-device "{id}" | Out-Null
+}}
+"#,
+            mac = mac_hex,
+            id = escaped_id
+        );
+        let _ = run_hidden_ps(&ps);
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(mac) = mac_address.filter(|m| !m.is_empty()) {
+            if let Ok(out) = Command::new("blueutil").args(["--disconnect", mac]).output() {
+                if out.status.success() {
+                    return Ok(());
+                }
+            }
+        }
+        let _ = device_id;
+        open_os_settings(app, "bluetooth")
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (app, device_id, mac_address);
+        Err("Bluetooth management is supported on Windows and macOS.".into())
+    }
+}
+
+/// Forgets / unpairs a Bluetooth device completely so it is removed from paired accessories.
+pub fn remove_bluetooth_device(
+    app: &AppHandle,
+    device_id: &str,
+    mac_address: Option<&str>,
+) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = app;
+        let mac_hex = mac_address
+            .map(|m| m.replace([':', '-'], "").to_uppercase())
+            .or_else(|| extract_bt_mac_from_instance(device_id))
+            .unwrap_or_default();
+
+        if mac_hex.len() == 12 {
+            let ps = format!(
+                r#"
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class PrimeBtRemove {{
+  [StructLayout(LayoutKind.Sequential)]
+  public struct BLUETOOTH_ADDRESS {{ public ulong ullLong; }}
+  [DllImport("bthprops.cpl", SetLastError = true)]
+  public static extern uint BluetoothRemoveDevice(ref BLUETOOTH_ADDRESS pAddress);
+  public static uint Remove(ulong addr) {{
+    var a = new BLUETOOTH_ADDRESS {{ ullLong = addr }};
+    return BluetoothRemoveDevice(ref a);
+  }}
+}}
+"@ -ErrorAction SilentlyContinue
+$addr = [Convert]::ToUInt64('{mac}', 16)
+$res = [PrimeBtRemove]::Remove($addr)
+Write-Output $res
+"#,
+                mac = mac_hex
+            );
+            if let Some(out) = run_hidden_ps(&ps) {
+                if out.trim() == "0" {
+                    return Ok(());
+                }
+            }
+        }
+
+        // Fallback via pnputil /remove-device if MAC wasn't classic BT or BLE device
+        if !device_id.is_empty() {
+            let _ = run_hidden_cmd("pnputil", &["/remove-device", device_id]);
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(mac) = mac_address.filter(|m| !m.is_empty()) {
+            if let Ok(out) = Command::new("blueutil").args(["--unpair", mac]).output() {
+                if out.status.success() {
+                    return Ok(());
+                }
+            }
+        }
+        let _ = device_id;
+        open_os_settings(app, "bluetooth")
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (app, device_id, mac_address);
+        Err("Bluetooth removal is supported on Windows and macOS.".into())
     }
 }
 

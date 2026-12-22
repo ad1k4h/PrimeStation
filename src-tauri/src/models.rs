@@ -121,6 +121,7 @@ pub struct TransmissionSettings {
     pub username: String,
     pub password: String,
     pub download_dir: String,
+    pub download_dirs: Vec<String>,
     pub auto_scan_completed: bool,
     // Advanced Built-in PrimeTorrent Engine settings
     pub max_download_kbps: u32,        // 0 = unlimited
@@ -150,7 +151,8 @@ impl Default for TransmissionSettings {
             rpc_url: "http://127.0.0.1:9091/transmission/rpc".to_string(),
             username: String::new(),
             password: String::new(),
-            download_dir: default_dl,
+            download_dir: default_dl.clone(),
+            download_dirs: vec![default_dl],
             auto_scan_completed: false,
             max_download_kbps: 0,
             max_upload_kbps: 0,
@@ -204,6 +206,36 @@ impl Default for WidgetSettings {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct AppearanceSettings {
+    pub wallpaper_preset: String, // "ps5_cobalt" | "ps5_gold" | "cyber_neon" | "aurora_emerald" | "crimson_eclipse" | "cosmic_nebula" | "obsidian_minimal" | "custom"
+    pub custom_wallpaper_path: Option<String>,
+    pub animation_style: String,  // "silk_waves" | "stardust" | "aurora" | "grid_pulse" | "none"
+    pub animation_speed: String,  // "low" | "normal" | "high"
+    pub particle_density: String, // "off" | "low" | "medium" | "high"
+    pub glass_blur: String,       // "subtle" | "standard" | "frosted"
+    pub accent_color: String,
+    pub enable_card_sheen: bool,
+    pub enable_focus_pulse: bool,
+}
+
+impl Default for AppearanceSettings {
+    fn default() -> Self {
+        Self {
+            wallpaper_preset: "ps5_cobalt".to_string(),
+            custom_wallpaper_path: None,
+            animation_style: "silk_waves".to_string(),
+            animation_speed: "normal".to_string(),
+            particle_density: "medium".to_string(),
+            glass_blur: "standard".to_string(),
+            accent_color: "#0070d1".to_string(),
+            enable_card_sheen: true,
+            enable_focus_pulse: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
     pub language: String, // "en" (default) | "hu"
     pub user_name: String,
@@ -223,6 +255,7 @@ pub struct AppSettings {
     pub dualsense: DualSenseSettings,
     pub transmission: TransmissionSettings,
     pub widgets: WidgetSettings,
+    pub appearance: AppearanceSettings,
     pub demo_mode: bool,
 }
 
@@ -267,6 +300,7 @@ impl Default for AppSettings {
             dualsense: DualSenseSettings::default(),
             transmission: TransmissionSettings::default(),
             widgets: WidgetSettings::default(),
+            appearance: AppearanceSettings::default(),
             demo_mode: false,
         }
     }
@@ -496,6 +530,7 @@ pub struct NetworkStatus {
 pub struct BluetoothDevice {
     pub id: String,
     pub name: String,
+    pub mac_address: Option<String>,
     pub connected: bool,
     pub paired: bool,
     pub device_type: String, // "controller" | "audio" | "input" | "device"

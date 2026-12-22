@@ -119,6 +119,7 @@ pub fn open_or_navigate(
             .navigate(parsed.clone())
             .map_err(|e| e.to_string())?;
         let _ = app.emit("browser-url-changed", parsed.to_string());
+        let _ = app.emit("browser-opened", parsed.to_string());
         return Ok(parsed.to_string());
     }
 
@@ -151,6 +152,7 @@ pub fn open_or_navigate(
         .map_err(|e| format!("Failed to create embedded browser: {}", e))?;
 
     let _ = app.emit("browser-url-changed", parsed.to_string());
+    let _ = app.emit("browser-opened", parsed.to_string());
     Ok(parsed.to_string())
 }
 
@@ -200,8 +202,17 @@ pub fn reload(app: &AppHandle) -> Result<(), String> {
 
 pub fn close(app: &AppHandle) -> Result<(), String> {
     if let Some(wv) = app.get_webview(BROWSER_LABEL) {
+        // Immediately silence & release all HTML5 video/audio elements before destroying WebView
+        let _ = wv.eval(
+            "try{document.querySelectorAll('video,audio').forEach(function(m){m.pause();m.muted=true;m.src='';m.load();});}catch(_){}",
+        );
+        if let Ok(blank) = url::Url::parse("about:blank") {
+            let _ = wv.navigate(blank);
+        }
+        let _ = wv.hide();
         wv.close().map_err(|e| e.to_string())?;
     }
+    let _ = app.emit("browser-closed", true);
     Ok(())
 }
 

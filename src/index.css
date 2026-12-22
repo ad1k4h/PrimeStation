@@ -4,6 +4,7 @@
   :root {
     --ps-accent: #0070d1;
     --ps-bg: #05070e;
+    --ps-glass-blur: 30px;
     font-family: "Inter", "Outfit", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     color-scheme: dark;
   }
@@ -130,10 +131,20 @@ input[type="range"].ps5-ctrl-focus {
     rgba(22, 30, 48, 0.74),
     rgba(9, 13, 24, 0.84)
   );
-  backdrop-filter: blur(30px) saturate(175%);
-  -webkit-backdrop-filter: blur(30px) saturate(175%);
+  backdrop-filter: blur(var(--ps-glass-blur, 30px)) saturate(175%);
+  -webkit-backdrop-filter: blur(var(--ps-glass-blur, 30px)) saturate(175%);
   border: 1px solid rgba(255, 255, 255, 0.13);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+:root[data-card-sheen="off"] .ps5-card-sheen::before {
+  display: none !important;
+}
+
+:root[data-focus-pulse="off"] .ps5-focus-ring::after,
+:root[data-focus-pulse="off"] .ps5-ctrl-focus::after {
+  animation: none !important;
+  opacity: 0.6;
 }
 
 .ps5-glass-light {
