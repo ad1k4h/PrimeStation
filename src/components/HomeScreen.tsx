@@ -210,14 +210,33 @@ export const HomeScreen: React.FC = () => {
     };
   }, [homeTab, activeGame, activeMediaTile, setBackdrop, syncAccentToDualSense]);
 
-  // Smoothly scroll focused tile into iconic PS5 ribbon view
+  const lastRibbonMoveTs = useRef(0);
+  const lastRibbonMouse = useRef({ x: -1, y: -1 });
+  const handleRibbonMouseMove = (e: React.MouseEvent, onFocus: () => void) => {
+    if (
+      Math.abs(e.clientX - lastRibbonMouse.current.x) > 5 ||
+      Math.abs(e.clientY - lastRibbonMouse.current.y) > 5
+    ) {
+      lastRibbonMouse.current = { x: e.clientX, y: e.clientY };
+      onFocus();
+    }
+  };
+
+  // Instant scroll on rapid hold (<180ms), silky smooth scroll on calm taps (prevents overlapping 400ms scroll queue!)
   useEffect(() => {
     const container = ribbonScrollRef.current;
     if (!container) return;
     const idx = homeTab === "games" ? clampedGameIdx : clampedMediaIdx;
     const el = container.children[idx] as HTMLElement | undefined;
     if (el) {
-      el.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+      const now = performance.now();
+      const rapid = now - lastRibbonMoveTs.current < 180;
+      lastRibbonMoveTs.current = now;
+      el.scrollIntoView({
+        behavior: rapid ? "auto" : "smooth",
+        inline: "center",
+        block: "nearest",
+      });
     }
   }, [clampedGameIdx, clampedMediaIdx, homeTab]);
 
@@ -617,12 +636,14 @@ export const HomeScreen: React.FC = () => {
                               setSelectedRibbonIndex(idx);
                               setFocusZone("ribbon");
                             }}
-                            onMouseEnter={() => {
-                              if (clampedGameIdx !== idx) {
-                                ps5Audio.playMove();
-                                setSelectedRibbonIndex(idx);
-                              }
-                            }}
+                            onMouseMove={(e) =>
+                              handleRibbonMouseMove(e, () => {
+                                if (clampedGameIdx !== idx) {
+                                  ps5Audio.playMove();
+                                  setSelectedRibbonIndex(idx);
+                                }
+                              })
+                            }
                             className={`relative shrink-0 rounded-[20px] flex flex-col items-center justify-center gap-1.5 transition-all duration-300 cursor-pointer ${
                               isSelected ? tileDims.active : `${tileDims.idle} opacity-78 hover:opacity-100`
                             } ${
@@ -649,12 +670,14 @@ export const HomeScreen: React.FC = () => {
                               ps5Audio.playSelect();
                               setActiveScreen("library");
                             }}
-                            onMouseEnter={() => {
-                              if (clampedGameIdx !== idx) {
-                                ps5Audio.playMove();
-                                setSelectedRibbonIndex(idx);
-                              }
-                            }}
+                            onMouseMove={(e) =>
+                              handleRibbonMouseMove(e, () => {
+                                if (clampedGameIdx !== idx) {
+                                  ps5Audio.playMove();
+                                  setSelectedRibbonIndex(idx);
+                                }
+                              })
+                            }
                             className={`relative shrink-0 rounded-[20px] flex flex-col items-center justify-center gap-1.5 transition-all duration-300 cursor-pointer ${
                               isSelected ? tileDims.active : `${tileDims.idle} opacity-78 hover:opacity-100`
                             } ${
@@ -687,12 +710,14 @@ export const HomeScreen: React.FC = () => {
                               setFocusZone("ribbon");
                             }
                           }}
-                          onMouseEnter={() => {
-                            if (clampedGameIdx !== idx) {
-                              ps5Audio.playMove();
-                              setSelectedRibbonIndex(idx);
-                            }
-                          }}
+                          onMouseMove={(e) =>
+                            handleRibbonMouseMove(e, () => {
+                              if (clampedGameIdx !== idx) {
+                                ps5Audio.playMove();
+                                setSelectedRibbonIndex(idx);
+                              }
+                            })
+                          }
                           className={`relative shrink-0 rounded-[20px] overflow-hidden transition-all duration-300 cursor-pointer ${
                             isSelected ? tileDims.active : `${tileDims.idle} opacity-82 hover:opacity-100`
                           } ${isRing ? "ps5-focus-ring" : "border border-white/15"}`}
@@ -737,12 +762,14 @@ export const HomeScreen: React.FC = () => {
                           <button
                             key={tile.id}
                             onClick={openAddBookmarkModal}
-                            onMouseEnter={() => {
-                              if (clampedMediaIdx !== idx) {
-                                ps5Audio.playMove();
-                                setSelectedMediaIndex(idx);
-                              }
-                            }}
+                            onMouseMove={(e) =>
+                              handleRibbonMouseMove(e, () => {
+                                if (clampedMediaIdx !== idx) {
+                                  ps5Audio.playMove();
+                                  setSelectedMediaIndex(idx);
+                                }
+                              })
+                            }
                             className={`relative shrink-0 rounded-[20px] flex flex-col items-center justify-center gap-2 px-2 transition-all duration-300 cursor-pointer ${
                               isSelected ? "w-[132px] h-[132px]" : "w-[104px] h-[104px] opacity-80 hover:opacity-100"
                             } ${
@@ -775,12 +802,14 @@ export const HomeScreen: React.FC = () => {
                             else if (tile.kind === "transmission") setActiveScreen("torrents");
                             else if (tile.url) openBrowserWithUrl(tile.url);
                           }}
-                          onMouseEnter={() => {
-                            if (clampedMediaIdx !== idx) {
-                              ps5Audio.playMove();
-                              setSelectedMediaIndex(idx);
-                            }
-                          }}
+                          onMouseMove={(e) =>
+                            handleRibbonMouseMove(e, () => {
+                              if (clampedMediaIdx !== idx) {
+                                ps5Audio.playMove();
+                                setSelectedMediaIndex(idx);
+                              }
+                            })
+                          }
                           className={`relative shrink-0 rounded-[20px] flex flex-col items-center justify-center gap-2 px-2 transition-all duration-300 cursor-pointer ${
                             isSelected ? "w-[132px] h-[132px]" : "w-[104px] h-[104px] opacity-82 hover:opacity-100"
                           } ${isRing ? "ps5-focus-ring" : "border border-white/15"}`}
@@ -825,23 +854,21 @@ export const HomeScreen: React.FC = () => {
               </div>
             </div>
 
-            {/* Stage Content: PS5 Welcome Hub Dashboard OR Pure Clean Game/Media Hero */}
-            <AnimatePresence mode="wait">
-              {isDashboardActive ? (
-                <DashboardHub
-                  key="ps5-dashboard-hub"
-                  scrollRef={dashboardScrollRef}
-                  onOpenExePicker={handleOpenExePicker}
-                />
-              ) : homeTab === "media" && activeMediaTile ? (
-                <motion.div
-                  key={`media-${activeMediaTile.id}`}
-                  initial={{ opacity: 0, y: 18 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -12 }}
-                  transition={{ duration: 0.3 }}
-                  className="flex items-end justify-between gap-10 pb-4"
-                >
+            {/* Stage Content: Instant crisp stage switching (ZERO AnimatePresence mode="wait" 300ms exit queue!) */}
+            {isDashboardActive ? (
+              <DashboardHub
+                key="ps5-dashboard-hub"
+                scrollRef={dashboardScrollRef}
+                onOpenExePicker={handleOpenExePicker}
+              />
+            ) : homeTab === "media" && activeMediaTile ? (
+              <motion.div
+                key={`media-${activeMediaTile.id}`}
+                initial={{ opacity: 0.35, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.14 }}
+                className="flex items-end justify-between gap-10 pb-4"
+              >
                   <div className="max-w-2xl">
                     <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-xs font-medium text-sky-200 mb-4">
                       {activeMediaTile.kind === "transmission"
@@ -1111,7 +1138,6 @@ export const HomeScreen: React.FC = () => {
                   </div>
                 </motion.div>
               )}
-            </AnimatePresence>
           </div>
 
           {/* ============================================================== */}

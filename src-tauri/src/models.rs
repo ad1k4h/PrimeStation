@@ -431,6 +431,7 @@ impl Default for ControllerStatus {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DualSenseButtonEvent {
