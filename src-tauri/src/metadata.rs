@@ -1,6 +1,6 @@
 use crate::models::{Game, GameSource};
 use reqwest::Client;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -8,21 +8,31 @@ use std::time::Duration;
 fn http_client() -> Client {
     Client::builder()
         .timeout(Duration::from_secs(12))
-        .user_agent("PrimeStation/0.1 (Windows NT 10.0; Win64; x64)")
+        .user_agent("PrimeStation/1.0.0 (Windows NT 10.0; Win64; x64)")
         .build()
         .unwrap_or_else(|_| Client::new())
 }
 
+/// Multi-source automatic artwork & metadata aggregator:
+/// 1. Steam Store API (zero-key: HD cover, hero, transparent logo, EN + HU descriptions)
+/// 2. Epic Games Store GraphQL Catalog (zero-key: Epic exclusives, tall cover, wide hero, logo)
+/// 3. GOG Catalog API (zero-key: DRM-free & retro PC classics)
+/// 4. SteamGridDB API (optional free key: community 4K grids, heroes, logos)
+/// 5. RAWG.io API (optional free key: 850k+ console/retro/PC database)
+/// 6. Wikipedia REST API (zero-key fallback for retro & unreleased titles)
 pub async fn enrich_game_metadata(
     game: &mut Game,
     artwork_dir: &Path,
     steamgriddb_key: &str,
+    rawg_key: &str,
 ) -> Result<bool, String> {
     let client = http_client();
     let game_cache = artwork_dir.join(&game.id);
     let _ = fs::create_dir_all(&game_cache);
 
-    // 1. Resolve Steam AppID (direct if Steam game, or zero-key Steam Store search for ANY standalone/Epic/GOG/cracked game like Pragmata.exe!)
+    let mut matched = false;
+
+    // 1. Steam Store API (direct AppID if Steam, or fuzzy title match for any game)
     let mut steam_appid: Option<String> = if game.source == GameSource::Steam {
         game.external_id.clone()
     } else {
@@ -33,34 +43,59 @@ pub async fn enrich_game_metadata(
         steam_appid = search_steam_appid(&client, &game.title).await;
     }
 
-    let mut matched = false;
-
     if let Some(appid) = &steam_appid {
         if let Ok(ok) = enrich_from_steam(&client, game, appid, &game_cache).await {
-            matched = ok;
+            matched = matched || ok;
         }
     }
 
-    // 2. Optional SteamGridDB artwork boost (if user configured free API key or artwork missing)
+    // 2. Epic Games Store GraphQL Catalog (zero-key — fills missing cover/hero/logo/desc or Epic exclusives!)
+    if game.cover_path.is_none()
+        || game.hero_path.is_none()
+        || game.logo_path.is_none()
+        || game.description_en.is_empty()
+    {
+        if let Ok(ok) = enrich_from_epic_store(&client, game, &game_cache).await {
+            matched = matched || ok;
+        }
+    }
+
+    // 3. GOG Store Catalog API (zero-key — great for classic/retro/DRM-free games!)
+    if game.cover_path.is_none() || game.hero_path.is_none() || game.developer.is_empty() {
+        if let Ok(ok) = enrich_from_gog_catalog(&client, game, &game_cache).await {
+            matched = matched || ok;
+        }
+    }
+
+    // 4. Optional SteamGridDB 4K artwork boost
     if !steamgriddb_key.trim().is_empty()
         && (game.hero_path.is_none() || game.cover_path.is_none() || game.logo_path.is_none())
     {
         let _ = enrich_from_steamgriddb(&client, game, steamgriddb_key, &game_cache).await;
     }
 
-    // 3. Zero-key GOG Catalog fallback for classic / retro / DRM-free games not on Steam
-    if !matched {
-        if let Ok(ok) = enrich_from_gog_catalog(&client, game, &game_cache).await {
-            matched = ok;
+    // 5. Optional RAWG.io massive game database (850k+ titles)
+    if !rawg_key.trim().is_empty()
+        && (game.hero_path.is_none() || game.cover_path.is_none() || game.description_en.is_empty())
+    {
+        if let Ok(ok) = enrich_from_rawg(&client, game, rawg_key, &game_cache).await {
+            matched = matched || ok;
         }
     }
 
-    // 4. Zero-key Wikipedia fallback if still missing description/cover
-    if game.description_en.is_empty() {
+    // 6. Zero-key Wikipedia fallback if still missing description or cover art
+    if game.description_en.is_empty() || game.cover_path.is_none() {
         let _ = enrich_from_wikipedia(&client, game, &game_cache).await;
     }
 
-    // 5. Extract dominant vibrant PS5 accent color from cached hero or cover image
+    // 7. Extract dominant vibrant PS5 accent color from cached hero or cover image
+    refresh_accent_from_cached(game);
+
+    game.metadata_fetched = true;
+    Ok(matched)
+}
+
+pub fn refresh_accent_from_cached(game: &mut Game) {
     let color_source = game
         .hero_path
         .as_deref()
@@ -73,11 +108,45 @@ pub async fn enrich_game_metadata(
             }
         }
     }
-
-    game.metadata_fetched = true;
-    Ok(matched)
 }
 
+pub fn set_custom_artwork(
+    game: &mut Game,
+    artwork_dir: &Path,
+    slot: &str,
+    source_file: &Path,
+) -> Result<String, String> {
+    if !source_file.exists() {
+        return Err("Selected image file does not exist".into());
+    }
+    let game_cache = artwork_dir.join(&game.id);
+    let _ = fs::create_dir_all(&game_cache);
+    let ext = source_file
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("png")
+        .to_lowercase();
+    let filename = match slot {
+        "hero" => format!("custom_hero.{}", ext),
+        "logo" => format!("custom_logo.{}", ext),
+        _ => format!("custom_cover.{}", ext),
+    };
+    let dest = game_cache.join(filename);
+    fs::copy(source_file, &dest).map_err(|e| e.to_string())?;
+    let dest_str = dest.to_string_lossy().to_string();
+
+    match slot {
+        "hero" => game.hero_path = Some(dest_str.clone()),
+        "logo" => game.logo_path = Some(dest_str.clone()),
+        _ => game.cover_path = Some(dest_str.clone()),
+    }
+    refresh_accent_from_cached(game);
+    Ok(dest_str)
+}
+
+// =========================================================================
+// SOURCE 1: STEAM STORE API
+// =========================================================================
 async fn search_steam_appid(client: &Client, title: &str) -> Option<String> {
     let encoded = url::form_urlencoded::byte_serialize(title.as_bytes()).collect::<String>();
     let url = format!(
@@ -109,7 +178,6 @@ async fn search_steam_appid(client: &Client, title: &str) -> Option<String> {
         } else if name_lower.contains(&query_lower) {
             score += 40;
         } else {
-            // Token overlap
             let q_words: Vec<&str> = query_lower.split_whitespace().collect();
             let hits = q_words
                 .iter()
@@ -118,7 +186,6 @@ async fn search_steam_appid(client: &Client, title: &str) -> Option<String> {
             score += hits * 15;
         }
 
-        // Penalize soundtracks / DLC / demos when looking for base game
         if name_lower.contains("soundtrack")
             || name_lower.contains("artbook")
             || name_lower.contains("demo")
@@ -132,14 +199,10 @@ async fn search_steam_appid(client: &Client, title: &str) -> Option<String> {
         }
     }
 
-    if best_score >= 15 {
+    if best_score >= 25 {
         best_id
     } else {
-        items
-            .first()
-            .and_then(|i| i.get("id"))
-            .and_then(|v| v.as_u64())
-            .map(|id| id.to_string())
+        None
     }
 }
 
@@ -238,7 +301,6 @@ async fn enrich_from_steam(
         }
     }
 
-    // Hungarian localized descriptions from Steam when available
     if let Ok(resp) = res_hu {
         if let Ok(json) = resp.json::<Value>().await {
             if let Some(data) = json.get(appid).and_then(|e| e.get("data")) {
@@ -256,7 +318,6 @@ async fn enrich_from_steam(
         }
     }
 
-    // Download HD Steam CDN assets locally for instantaneous 60 FPS offline PS5 UI
     let cover_candidates = [
         format!("https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{}/library_600x900_2x.jpg", appid),
         format!("https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{}/library_600x900.jpg", appid),
@@ -272,25 +333,283 @@ async fn enrich_from_steam(
         appid
     )];
 
-    if let Some(saved) = download_first_valid(client, &cover_candidates, &cache_dir.join("cover.jpg")).await {
-        game.cover_path = Some(saved);
-    }
-
-    if let Some(saved) = download_first_valid(client, &hero_candidates, &cache_dir.join("hero.jpg")).await {
-        game.hero_path = Some(saved);
-    } else if let Some(first_shot) = game.screenshots.first() {
-        if let Some(saved) = download_first_valid(client, &[first_shot.clone()], &cache_dir.join("hero.jpg")).await {
-            game.hero_path = Some(saved);
+    if game.cover_path.is_none() {
+        if let Some(saved) =
+            download_first_valid(client, &cover_candidates, &cache_dir.join("cover.jpg")).await
+        {
+            game.cover_path = Some(saved);
         }
     }
 
-    if let Some(saved) = download_first_valid(client, &logo_candidates, &cache_dir.join("logo.png")).await {
-        game.logo_path = Some(saved);
+    if game.hero_path.is_none() {
+        if let Some(saved) =
+            download_first_valid(client, &hero_candidates, &cache_dir.join("hero.jpg")).await
+        {
+            game.hero_path = Some(saved);
+        } else if let Some(first_shot) = game.screenshots.first() {
+            if let Some(saved) = download_first_valid(
+                client,
+                &[first_shot.clone()],
+                &cache_dir.join("hero.jpg"),
+            )
+            .await
+            {
+                game.hero_path = Some(saved);
+            }
+        }
+    }
+
+    if game.logo_path.is_none() {
+        if let Some(saved) =
+            download_first_valid(client, &logo_candidates, &cache_dir.join("logo.png")).await
+        {
+            game.logo_path = Some(saved);
+        }
     }
 
     Ok(game.cover_path.is_some() || game.hero_path.is_some() || !game.description_en.is_empty())
 }
 
+// =========================================================================
+// SOURCE 2: EPIC GAMES STORE GRAPHQL CATALOG (ZERO KEY!)
+// =========================================================================
+async fn enrich_from_epic_store(
+    client: &Client,
+    game: &mut Game,
+    cache_dir: &Path,
+) -> Result<bool, String> {
+    let query = r#"query searchStoreQuery($keywords: String!, $count: Int) {
+      Catalog {
+        searchStore(keywords: $keywords, count: $count, category: "games/edition/base|games/edition") {
+          elements {
+            title
+            description
+            developerDisplayName
+            publisherDisplayName
+            effectiveDate
+            keyImages { type url }
+          }
+        }
+      }
+    }"#;
+
+    let body = json!({
+        "query": query,
+        "variables": {
+            "keywords": game.title,
+            "count": 5
+        }
+    });
+
+    let resp = client
+        .post("https://store.epicgames.com/graphql")
+        .header("Content-Type", "application/json")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if !resp.status().is_success() {
+        return Ok(false);
+    }
+
+    let json: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let Some(elements) = json
+        .pointer("/data/Catalog/searchStore/elements")
+        .and_then(|v| v.as_array())
+    else {
+        return Ok(false);
+    };
+
+    let q_lower = game.title.to_lowercase();
+    let best = elements
+        .iter()
+        .find(|el| {
+            let t = el
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_lowercase();
+            t == q_lower || t.contains(&q_lower) || q_lower.contains(&t)
+        })
+        .or_else(|| elements.first());
+
+    let Some(el) = best else {
+        return Ok(false);
+    };
+
+    if game.description_en.is_empty() {
+        if let Some(desc) = el.get("description").and_then(|v| v.as_str()) {
+            game.description_en = desc.to_string();
+            game.short_description_en = desc.chars().take(210).collect();
+        }
+    }
+    if game.developer.is_empty() {
+        if let Some(dev) = el.get("developerDisplayName").and_then(|v| v.as_str()) {
+            game.developer = dev.to_string();
+        }
+    }
+    if game.publisher.is_empty() {
+        if let Some(pub_name) = el.get("publisherDisplayName").and_then(|v| v.as_str()) {
+            game.publisher = pub_name.to_string();
+        }
+    }
+    if game.release_date.is_empty() {
+        if let Some(rel) = el.get("effectiveDate").and_then(|v| v.as_str()) {
+            game.release_date = rel.chars().take(10).collect();
+        }
+    }
+
+    let mut found_art = false;
+    if let Some(images) = el.get("keyImages").and_then(|v| v.as_array()) {
+        let find_img = |types: &[&str]| -> Option<String> {
+            for t in types {
+                if let Some(u) = images.iter().find_map(|img| {
+                    let kind = img.get("type").and_then(|v| v.as_str())?;
+                    if kind.eq_ignore_ascii_case(t) {
+                        img.get("url").and_then(|v| v.as_str()).map(|s| s.to_string())
+                    } else {
+                        None
+                    }
+                }) {
+                    return Some(u);
+                }
+            }
+            None
+        };
+
+        if game.cover_path.is_none() {
+            if let Some(url) = find_img(&["OfferImageTall", "DieselGameBoxTall", "Thumbnail"]) {
+                if let Some(saved) =
+                    download_first_valid(client, &[url], &cache_dir.join("cover_epic.jpg")).await
+                {
+                    game.cover_path = Some(saved);
+                    found_art = true;
+                }
+            }
+        }
+        if game.hero_path.is_none() {
+            if let Some(url) = find_img(&[
+                "DieselStoreFrontWide",
+                "OfferImageWide",
+                "DieselGameBox",
+                "FeaturedMedia",
+            ]) {
+                if let Some(saved) =
+                    download_first_valid(client, &[url], &cache_dir.join("hero_epic.jpg")).await
+                {
+                    game.hero_path = Some(saved);
+                    found_art = true;
+                }
+            }
+        }
+        if game.logo_path.is_none() {
+            if let Some(url) = find_img(&["DieselGameBoxLogo", "ProductLogo"]) {
+                if let Some(saved) =
+                    download_first_valid(client, &[url], &cache_dir.join("logo_epic.png")).await
+                {
+                    game.logo_path = Some(saved);
+                    found_art = true;
+                }
+            }
+        }
+    }
+
+    Ok(found_art)
+}
+
+// =========================================================================
+// SOURCE 3: GOG CATALOG API (ZERO KEY!)
+// =========================================================================
+async fn enrich_from_gog_catalog(
+    client: &Client,
+    game: &mut Game,
+    cache_dir: &Path,
+) -> Result<bool, String> {
+    let encoded = url::form_urlencoded::byte_serialize(game.title.as_bytes()).collect::<String>();
+    let url = format!(
+        "https://catalog.gog.com/v1/catalog?limit=5&query=like%3A{}",
+        encoded
+    );
+    let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
+    let json: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let Some(first) = json
+        .get("products")
+        .and_then(|p| p.as_array())
+        .and_then(|a| a.first())
+    else {
+        return Ok(false);
+    };
+
+    if game.cover_path.is_none() {
+        if let Some(cover) = first.get("coverVertical").and_then(|v| v.as_str()) {
+            if let Some(saved) =
+                download_first_valid(client, &[cover.to_string()], &cache_dir.join("cover_gog.jpg"))
+                    .await
+            {
+                game.cover_path = Some(saved);
+            }
+        }
+    }
+    if game.hero_path.is_none() {
+        if let Some(hero) = first.get("coverHorizontal").and_then(|v| v.as_str()) {
+            if let Some(saved) =
+                download_first_valid(client, &[hero.to_string()], &cache_dir.join("hero_gog.jpg"))
+                    .await
+            {
+                game.hero_path = Some(saved);
+            }
+        }
+    }
+    if game.screenshots.is_empty() {
+        if let Some(shots) = first.get("screenshots").and_then(|v| v.as_array()) {
+            game.screenshots = shots
+                .iter()
+                .take(6)
+                .filter_map(|s| s.as_str())
+                .map(|s| s.replace("{formatter}", "ggvgm"))
+                .collect();
+        }
+    }
+    if game.developer.is_empty() {
+        if let Some(devs) = first.get("developers").and_then(|v| v.as_array()) {
+            game.developer = devs
+                .iter()
+                .filter_map(|v| v.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+        }
+    }
+    if game.publisher.is_empty() {
+        if let Some(pubs) = first.get("publishers").and_then(|v| v.as_array()) {
+            game.publisher = pubs
+                .iter()
+                .filter_map(|v| v.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+        }
+    }
+    if game.release_date.is_empty() {
+        if let Some(rel) = first.get("releaseDate").and_then(|v| v.as_str()) {
+            game.release_date = rel.to_string();
+        }
+    }
+    if game.genres.is_empty() {
+        if let Some(genres) = first.get("genres").and_then(|v| v.as_array()) {
+            game.genres = genres
+                .iter()
+                .filter_map(|g| g.get("name").and_then(|n| n.as_str()))
+                .map(|s| s.to_string())
+                .collect();
+        }
+    }
+
+    Ok(game.cover_path.is_some() || game.hero_path.is_some())
+}
+
+// =========================================================================
+// SOURCE 4: STEAMGRIDDB API (OPTIONAL FREE KEY)
+// =========================================================================
 async fn enrich_from_steamgriddb(
     client: &Client,
     game: &mut Game,
@@ -330,9 +649,12 @@ async fn enrich_from_steamgriddb(
                     .and_then(|i| i.get("url"))
                     .and_then(|u| u.as_str())
                 {
-                    if let Some(saved) =
-                        download_first_valid(client, &[img_url.to_string()], &cache_dir.join("hero.jpg"))
-                            .await
+                    if let Some(saved) = download_first_valid(
+                        client,
+                        &[img_url.to_string()],
+                        &cache_dir.join("hero_sgdb.jpg"),
+                    )
+                    .await
                     {
                         game.hero_path = Some(saved);
                     }
@@ -352,9 +674,12 @@ async fn enrich_from_steamgriddb(
                     .and_then(|i| i.get("url"))
                     .and_then(|u| u.as_str())
                 {
-                    if let Some(saved) =
-                        download_first_valid(client, &[img_url.to_string()], &cache_dir.join("cover.jpg"))
-                            .await
+                    if let Some(saved) = download_first_valid(
+                        client,
+                        &[img_url.to_string()],
+                        &cache_dir.join("cover_sgdb.jpg"),
+                    )
+                    .await
                     {
                         game.cover_path = Some(saved);
                     }
@@ -374,9 +699,12 @@ async fn enrich_from_steamgriddb(
                     .and_then(|i| i.get("url"))
                     .and_then(|u| u.as_str())
                 {
-                    if let Some(saved) =
-                        download_first_valid(client, &[img_url.to_string()], &cache_dir.join("logo.png"))
-                            .await
+                    if let Some(saved) = download_first_valid(
+                        client,
+                        &[img_url.to_string()],
+                        &cache_dir.join("logo_sgdb.png"),
+                    )
+                    .await
                     {
                         game.logo_path = Some(saved);
                     }
@@ -388,104 +716,135 @@ async fn enrich_from_steamgriddb(
     Ok(())
 }
 
-async fn enrich_from_gog_catalog(
+// =========================================================================
+// SOURCE 5: RAWG.IO API (OPTIONAL FREE KEY — 850k+ GAMES)
+// =========================================================================
+async fn enrich_from_rawg(
     client: &Client,
     game: &mut Game,
+    api_key: &str,
     cache_dir: &Path,
 ) -> Result<bool, String> {
     let encoded = url::form_urlencoded::byte_serialize(game.title.as_bytes()).collect::<String>();
     let url = format!(
-        "https://catalog.gog.com/v1/catalog?limit=5&query=like%3A{}",
+        "https://api.rawg.io/api/games?key={}&search={}&page_size=3",
+        api_key.trim(),
         encoded
     );
     let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
     let json: Value = resp.json().await.map_err(|e| e.to_string())?;
     let Some(first) = json
-        .get("products")
-        .and_then(|p| p.as_array())
+        .get("results")
+        .and_then(|r| r.as_array())
         .and_then(|a| a.first())
     else {
         return Ok(false);
     };
 
-    if let Some(cover) = first.get("coverVertical").and_then(|v| v.as_str()) {
-        if let Some(saved) =
-            download_first_valid(client, &[cover.to_string()], &cache_dir.join("cover.jpg")).await
-        {
-            game.cover_path = Some(saved);
-        }
-    }
-    if let Some(hero) = first.get("coverHorizontal").and_then(|v| v.as_str()) {
-        if let Some(saved) =
-            download_first_valid(client, &[hero.to_string()], &cache_dir.join("hero.jpg")).await
-        {
-            game.hero_path = Some(saved);
-        }
-    }
-    if let Some(devs) = first.get("developers").and_then(|v| v.as_array()) {
-        game.developer = devs
-            .iter()
-            .filter_map(|v| v.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-    }
-    if let Some(pubs) = first.get("publishers").and_then(|v| v.as_array()) {
-        game.publisher = pubs
-            .iter()
-            .filter_map(|v| v.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-    }
-    if let Some(rel) = first.get("releaseDate").and_then(|v| v.as_str()) {
-        game.release_date = rel.to_string();
-    }
-    if let Some(genres) = first.get("genres").and_then(|v| v.as_array()) {
-        game.genres = genres
-            .iter()
-            .filter_map(|g| g.get("name").and_then(|n| n.as_str()))
-            .map(|s| s.to_string())
-            .collect();
-    }
-
-    Ok(game.cover_path.is_some() || game.hero_path.is_some())
-}
-
-async fn enrich_from_wikipedia(
-    client: &Client,
-    game: &mut Game,
-    cache_dir: &Path,
-) -> Result<(), String> {
-    let slug = game.title.replace(' ', "_");
-    let encoded = url::form_urlencoded::byte_serialize(slug.as_bytes()).collect::<String>();
-    let url = format!(
-        "https://en.wikipedia.org/api/rest_v1/page/summary/{}",
-        encoded
-    );
-    let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Ok(());
-    }
-    let json: Value = resp.json().await.map_err(|e| e.to_string())?;
-    if let Some(extract) = json.get("extract").and_then(|v| v.as_str()) {
-        if game.description_en.is_empty() {
-            game.description_en = extract.to_string();
-            game.short_description_en = extract.chars().take(200).collect();
-        }
-    }
-    if game.cover_path.is_none() {
-        if let Some(thumb) = json
-            .get("originalimage")
-            .or_else(|| json.get("thumbnail"))
-            .and_then(|t| t.get("source"))
-            .and_then(|u| u.as_str())
-        {
+    if let Some(bg) = first.get("background_image").and_then(|v| v.as_str()) {
+        if game.hero_path.is_none() {
             if let Some(saved) =
-                download_first_valid(client, &[thumb.to_string()], &cache_dir.join("cover.jpg"))
+                download_first_valid(client, &[bg.to_string()], &cache_dir.join("hero_rawg.jpg"))
+                    .await
+            {
+                game.hero_path = Some(saved);
+            }
+        }
+        if game.cover_path.is_none() {
+            if let Some(saved) =
+                download_first_valid(client, &[bg.to_string()], &cache_dir.join("cover_rawg.jpg"))
                     .await
             {
                 game.cover_path = Some(saved);
             }
         }
+    }
+    if game.metacritic.is_none() {
+        if let Some(mc) = first.get("metacritic").and_then(|v| v.as_u64()) {
+            game.metacritic = Some(mc as u32);
+        }
+    }
+    if game.release_date.is_empty() {
+        if let Some(rel) = first.get("released").and_then(|v| v.as_str()) {
+            game.release_date = rel.to_string();
+        }
+    }
+    if game.genres.is_empty() {
+        if let Some(genres) = first.get("genres").and_then(|v| v.as_array()) {
+            game.genres = genres
+                .iter()
+                .filter_map(|g| g.get("name").and_then(|n| n.as_str()))
+                .map(|s| s.to_string())
+                .collect();
+        }
+    }
+    if game.screenshots.is_empty() {
+        if let Some(shots) = first.get("short_screenshots").and_then(|v| v.as_array()) {
+            game.screenshots = shots
+                .iter()
+                .take(6)
+                .filter_map(|s| s.get("image").and_then(|u| u.as_str()))
+                .map(|s| s.to_string())
+                .collect();
+        }
+    }
+
+    Ok(game.cover_path.is_some() || game.hero_path.is_some())
+}
+
+// =========================================================================
+// SOURCE 6: WIKIPEDIA REST SUMMARY API (ZERO KEY FALLBACK)
+// =========================================================================
+async fn enrich_from_wikipedia(
+    client: &Client,
+    game: &mut Game,
+    cache_dir: &Path,
+) -> Result<(), String> {
+    let candidates = [
+        format!("{}_(video_game)", game.title.replace(' ', "_")),
+        game.title.replace(' ', "_"),
+    ];
+
+    for slug in candidates {
+        let encoded = url::form_urlencoded::byte_serialize(slug.as_bytes()).collect::<String>();
+        let url = format!(
+            "https://en.wikipedia.org/api/rest_v1/page/summary/{}",
+            encoded
+        );
+        let Ok(resp) = client.get(&url).send().await else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(json) = resp.json::<Value>().await else {
+            continue;
+        };
+        if let Some(extract) = json.get("extract").and_then(|v| v.as_str()) {
+            if game.description_en.is_empty() && !extract.trim().is_empty() {
+                game.description_en = extract.to_string();
+                game.short_description_en = extract.chars().take(200).collect();
+            }
+        }
+        if game.cover_path.is_none() {
+            if let Some(thumb) = json
+                .get("originalimage")
+                .or_else(|| json.get("thumbnail"))
+                .and_then(|t| t.get("source"))
+                .and_then(|u| u.as_str())
+            {
+                if let Some(saved) = download_first_valid(
+                    client,
+                    &[thumb.to_string()],
+                    &cache_dir.join("cover_wiki.jpg"),
+                )
+                .await
+                {
+                    game.cover_path = Some(saved);
+                }
+            }
+        }
+        break;
     }
     Ok(())
 }
@@ -549,7 +908,6 @@ fn extract_accent_color(path: &Path) -> Option<String> {
         let max_c = r.max(g).max(b) as i32;
         let min_c = r.min(g).min(b) as i32;
         let sat = max_c - min_c;
-        // Favor saturated, mid-to-bright pixels for gorgeous PS5 ambient lightbars
         if sat > 42 && max_c > 70 && min_c < 200 {
             let w = (sat as u64) * (max_c as u64);
             best_r += r as u64 * w;
@@ -569,8 +927,6 @@ fn extract_accent_color(path: &Path) -> Option<String> {
     Some(format!("#{:02x}{:02x}{:02x}", r, g, b))
 }
 
-/// Curated showcase library (real titles — artwork & descriptions fetched automatically from Steam!)
-/// Available via 1-click "Showcase Mode" in Settings/Welcome for testing the console UI on Mac or fresh PCs.
 pub fn build_showcase_games() -> Vec<Game> {
     use crate::scanner::make_game_entry;
     vec![
@@ -580,6 +936,14 @@ pub fn build_showcase_games() -> Vec<Game> {
             Some("3357650".into()),
             Some("C:\\Games\\Pragmata\\Pragmata.exe".into()),
             Some("C:\\Games\\Pragmata".into()),
+            None,
+        ),
+        make_game_entry(
+            "Alan Wake 2".into(),
+            GameSource::Epic,
+            None,
+            Some("C:\\Games\\Alan Wake 2\\AlanWake2.exe".into()),
+            Some("C:\\Games\\Alan Wake 2".into()),
             None,
         ),
         make_game_entry(
@@ -620,14 +984,6 @@ pub fn build_showcase_games() -> Vec<Game> {
             Some("2420110".into()),
             Some("D:\\Games\\Horizon Forbidden West\\HorizonForbiddenWest.exe".into()),
             Some("D:\\Games\\Horizon Forbidden West".into()),
-            None,
-        ),
-        make_game_entry(
-            "The Last of Us™ Part I".into(),
-            GameSource::Gog,
-            Some("1888930".into()),
-            Some("D:\\Games\\The Last of Us Part I\\tlou-i.exe".into()),
-            Some("D:\\Games\\The Last of Us Part I".into()),
             None,
         ),
     ]

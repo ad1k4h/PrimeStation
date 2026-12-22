@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.0). Leave empty to use package.json version."
+        description: "Release tag (e.g. v1.0.0). Leave empty to use package.json version (1.0.0)."
         required: false
         default: ""
 
@@ -41,42 +41,7 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Bundle official Transmission daemon (Windows x64)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Continue"
-          $destDir = Join-Path $PWD "src-tauri\resources\transmission"
-          New-Item -ItemType Directory -Force -Path $destDir | Out-Null
-          try {
-            $headers = @{ "User-Agent" = "PrimeStation-CI" }
-            $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/transmission/transmission/releases/latest" -Headers $headers
-            $asset = $rel.assets | Where-Object { $_.name -match "x64\.msi$" } | Select-Object -First 1
-            if ($asset) {
-              $msiPath = Join-Path $env:TEMP $asset.name
-              $extractDir = Join-Path $env:TEMP "tx-extract"
-              Write-Host "Downloading $($asset.name)..."
-              Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $msiPath
-              Start-Process msiexec.exe -ArgumentList "/a `"$msiPath`" /qn TARGETDIR=`"$extractDir`"" -Wait
-              $daemon = Get-ChildItem -Path $extractDir -Recurse -Filter "transmission-daemon.exe" | Select-Object -First 1
-              if ($daemon) {
-                $binDir = $daemon.DirectoryName
-                Copy-Item -Path (Join-Path $binDir "transmission-daemon.exe") -Destination $destDir -Force
-                Get-ChildItem -Path $binDir -Filter "*.dll" | ForEach-Object {
-                  Copy-Item -Path $_.FullName -Destination $destDir -Force
-                }
-                Write-Host "Bundled Transmission daemon from $binDir"
-                Get-ChildItem -Path $destDir
-              } else {
-                Write-Warning "transmission-daemon.exe not found inside extracted MSI."
-              }
-            } else {
-              Write-Warning "No x64 MSI asset found in latest Transmission release."
-            }
-          } catch {
-            Write-Warning "Could not bundle Transmission automatically: $_"
-          }
-
-      - name: Sync version from tag (if tag push)
+      - name: Sync version from tag (defaults to v1.0.0)
         id: meta
         shell: pwsh
         run: |
@@ -93,7 +58,6 @@ jobs:
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
-          # Keep tauri.conf.json, package.json, and Cargo.toml in sync with tag
           $tauriConf = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
           $tauriConf.version = $ver
           $tauriConf | ConvertTo-Json -Depth 12 | Set-Content src-tauri/tauri.conf.json -Encoding UTF8

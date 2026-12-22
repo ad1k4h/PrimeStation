@@ -2,24 +2,30 @@ import React from "react";
 import type { GameSource } from "../types";
 
 export const PrimeLogo: React.FC<{ className?: string }> = ({ className = "w-7 h-7" }) => (
-  <svg viewBox="0 0 64 64" fill="none" className={className}>
+  <svg viewBox="0 0 80 80" fill="none" className={className}>
     <defs>
-      <linearGradient id="psGrad" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <linearGradient id="psGrad" x1="12" y1="10" x2="68" y2="70" gradientUnits="userSpaceOnUse">
         <stop stopColor="#ffffff" />
-        <stop offset="1" stopColor="#7dd3fc" />
+        <stop offset="0.55" stopColor="#bae6fd" />
+        <stop offset="1" stopColor="#38bdf8" />
       </linearGradient>
     </defs>
     <path
-      d="M18 12V52M18 12H35C42.2 12 47 16.6 47 23.2C47 29.8 42.2 34.4 35 34.4H18"
+      d="M40 6L70 23V57L40 74L10 57V23L40 6Z"
+      stroke="rgba(125, 211, 252, 0.45)"
+      strokeWidth="2.4"
+    />
+    <path
+      d="M24 62V19H43.5C52.8 19 58.5 24.4 58.5 32.8C58.5 41.2 52.8 46.6 43.5 46.6H24"
       stroke="url(#psGrad)"
-      strokeWidth="6.2"
+      strokeWidth="6.8"
       strokeLinecap="round"
       strokeLinejoin="round"
     />
     <path
-      d="M34 39.5L51 51"
+      d="M41 48L60 62"
       stroke="#38bdf8"
-      strokeWidth="5.4"
+      strokeWidth="6"
       strokeLinecap="round"
     />
   </svg>

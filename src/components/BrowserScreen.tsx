@@ -17,6 +17,7 @@ import { controllerBus, useConsoleInput } from "../input/controllerEngine";
 import { api, isTauriRuntime } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import { BottomHintBar } from "./BottomHintBar";
+import { BrandIcon } from "./BrandIcons";
 import { PSButtonGlyph } from "./PS5Icons";
 
 export const BrowserScreen: React.FC = () => {
@@ -409,7 +410,7 @@ export const BrowserScreen: React.FC = () => {
                         background: `linear-gradient(145deg, ${bm.accent}aa 0%, #0d1426 100%)`,
                       }}
                     >
-                      <Globe className="w-7 h-7 text-white/90" />
+                      <BrandIcon idOrUrl={bm.url || bm.id} className="w-10 h-10 drop-shadow-md" />
                       <div>
                         <p className="text-lg font-semibold text-white truncate">{bm.title}</p>
                         <p className="text-xs text-white/65 truncate mt-0.5">{bm.url}</p>

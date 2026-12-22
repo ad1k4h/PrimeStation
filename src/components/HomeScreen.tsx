@@ -3,10 +3,8 @@ import { AnimatePresence, motion } from "framer-motion";
 import {
   ChevronDown,
   Clock,
-  Download,
   FolderPlus,
   Gamepad2,
-  Globe,
   Grid2x2,
   MoreHorizontal,
   Play,
@@ -14,7 +12,6 @@ import {
   Sparkles,
   Square,
   Star,
-  Tv,
 } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
@@ -23,8 +20,10 @@ import { resolveAssetUrl } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import type { Game } from "../types";
 import { BottomHintBar } from "./BottomHintBar";
+import { BrandIcon } from "./BrandIcons";
 import { SourceBadge } from "./PS5Icons";
 import { formatSpeed, TopBar } from "./TopBar";
+import { WidgetsDock } from "./WidgetsDock";
 
 type RibbonItem =
   | { kind: "library" }
@@ -518,12 +517,12 @@ export const HomeScreen: React.FC<{
                   : mediaTiles.map((tile, idx) => {
                       const isSelected = idx === clampedMediaIdx;
                       const isRing = isSelected && focusZone === "ribbon";
-                      const Icon =
+                      const iconKey =
                         tile.kind === "browser"
-                          ? Globe
+                          ? "prime-browser"
                           : tile.kind === "transmission"
-                            ? Download
-                            : Tv;
+                            ? "primetorrent"
+                            : tile.url || tile.id;
 
                       return (
                         <button
@@ -540,15 +539,18 @@ export const HomeScreen: React.FC<{
                               setSelectedMediaIndex(idx);
                             }
                           }}
-                          className={`relative shrink-0 rounded-[20px] flex flex-col items-center justify-center gap-2 transition-all duration-300 cursor-pointer ${
-                            isSelected ? "w-[126px] h-[126px]" : "w-[96px] h-[96px] opacity-80 hover:opacity-100"
+                          className={`relative shrink-0 rounded-[20px] flex flex-col items-center justify-center gap-2 px-2 transition-all duration-300 cursor-pointer ${
+                            isSelected ? "w-[132px] h-[132px]" : "w-[104px] h-[104px] opacity-82 hover:opacity-100"
                           } ${isRing ? "ps5-focus-ring" : "border border-white/15"}`}
                           style={{
                             background: `linear-gradient(145deg, ${tile.accent}cc 0%, #0a1020 100%)`,
                           }}
                         >
-                          <Icon className={isSelected ? "w-10 h-10 text-white" : "w-8 h-8 text-white/90"} />
-                          <span className="text-xs font-semibold text-white px-2 truncate max-w-full">
+                          <BrandIcon
+                            idOrUrl={iconKey}
+                            className={isSelected ? "w-12 h-12 drop-shadow-md" : "w-9 h-9 drop-shadow"}
+                          />
+                          <span className="text-[11px] font-semibold text-white/95 leading-tight text-center max-w-full truncate">
                             {tile.title}
                           </span>
                           {tile.kind === "transmission" && transmission.activeCount > 0 && (
@@ -561,23 +563,29 @@ export const HomeScreen: React.FC<{
                     })}
               </div>
 
-              {/* Active Game / Media Label directly under the PS5 ribbon */}
-              <div className="h-7 pl-2 flex items-center gap-3">
-                <span className="text-sm font-medium text-white/85 tracking-wide">
-                  {homeTab === "media"
-                    ? activeMediaTile?.title
-                    : activeRibbonItem.kind === "library"
-                      ? t.home.gameLibrary
-                      : activeRibbonItem.kind === "add"
-                        ? t.home.addGameTile
-                        : activeGame?.title}
-                </span>
-                {isScanning && (
-                  <span className="inline-flex items-center gap-1.5 text-xs text-sky-300 animate-pulse">
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    {t.home.scanning}
+              {/* Active Game / Media Label + Live Customizable Hardware Telemetry Widgets */}
+              <div className="flex items-center justify-between gap-6 pl-2">
+                <div className="h-7 flex items-center gap-3 shrink-0">
+                  <span className="text-sm font-medium text-white/90 tracking-wide">
+                    {homeTab === "media"
+                      ? activeMediaTile?.title
+                      : activeRibbonItem.kind === "library"
+                        ? t.home.gameLibrary
+                        : activeRibbonItem.kind === "add"
+                          ? t.home.addGameTile
+                          : activeGame?.title}
                   </span>
-                )}
+                  {isScanning && (
+                    <span className="inline-flex items-center gap-1.5 text-xs text-sky-300 animate-pulse">
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      {t.home.scanning}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="mt-2 pl-1">
+                <WidgetsDock />
               </div>
             </div>
 

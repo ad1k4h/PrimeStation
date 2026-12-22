@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import {
   Edit3,
   FolderOpen,
+  Image,
   Play,
   RefreshCw,
   Search,
@@ -24,10 +25,13 @@ export const GameOptionsModal: React.FC = () => {
   const setGameOptionsGameId = usePrimeStore((s) => s.setGameOptionsGameId);
   const launchGame = usePrimeStore((s) => s.launchGame);
   const refreshMetadata = usePrimeStore((s) => s.refreshMetadata);
+  const setCustomArtwork = usePrimeStore((s) => s.setCustomArtwork);
   const saveGameChanges = usePrimeStore((s) => s.saveGameChanges);
   const deleteGame = usePrimeStore((s) => s.deleteGame);
   const openVirtualKeyboard = usePrimeStore((s) => s.openVirtualKeyboard);
+  const openFileBrowser = usePrimeStore((s) => s.openFileBrowser);
   const virtualKeyboard = usePrimeStore((s) => s.virtualKeyboard);
+  const fileBrowser = usePrimeStore((s) => s.fileBrowser);
 
   const t = getTranslations(settings.language);
   const game = useMemo(() => games.find((g) => g.id === gameId) ?? null, [games, gameId]);
@@ -77,6 +81,40 @@ export const GameOptionsModal: React.FC = () => {
             onSubmit: (query) => {
               setGameOptionsGameId(null);
               void refreshMetadata(game.id, query);
+            },
+          });
+        },
+      },
+      {
+        id: "custom-cover",
+        label: t.gameOptions.setCustomCover,
+        icon: Image,
+        danger: false,
+        action: () => {
+          openFileBrowser({
+            title: t.gameOptions.setCustomCover,
+            mode: "file",
+            extensionFilter: "jpg,jpeg,png,webp",
+            onSelect: (filePath) => {
+              setGameOptionsGameId(null);
+              void setCustomArtwork(game.id, "cover", filePath);
+            },
+          });
+        },
+      },
+      {
+        id: "custom-hero",
+        label: t.gameOptions.setCustomHero,
+        icon: Image,
+        danger: false,
+        action: () => {
+          openFileBrowser({
+            title: t.gameOptions.setCustomHero,
+            mode: "file",
+            extensionFilter: "jpg,jpeg,png,webp",
+            onSelect: (filePath) => {
+              setGameOptionsGameId(null);
+              void setCustomArtwork(game.id, "hero", filePath);
             },
           });
         },
@@ -159,13 +197,15 @@ export const GameOptionsModal: React.FC = () => {
     launchGame,
     saveGameChanges,
     refreshMetadata,
+    setCustomArtwork,
     openVirtualKeyboard,
+    openFileBrowser,
     deleteGame,
   ]);
 
   useConsoleInput(
     80,
-    Boolean(game) && !virtualKeyboard,
+    Boolean(game) && !virtualKeyboard && !fileBrowser,
     useCallback(
       (action) => {
         if (action === "circle" || action === "options") {

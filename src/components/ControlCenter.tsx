@@ -1,11 +1,13 @@
 import React, { useCallback, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
+  Activity,
   BatteryCharging,
   Bell,
   Download,
   Gamepad2,
   Globe,
+  Heart,
   Home,
   Layers,
   Maximize2,
@@ -32,8 +34,10 @@ type DockId =
   | "notifications"
   | "downloads"
   | "browser"
+  | "widgets"
   | "sound"
   | "controller"
+  | "donate"
   | "settings"
   | "power";
 
@@ -54,8 +58,10 @@ export const ControlCenter: React.FC = () => {
   const settings = usePrimeStore((s) => s.settings);
   const updateSettings = usePrimeStore((s) => s.updateSettings);
   const setActiveScreen = usePrimeStore((s) => s.setActiveScreen);
+  const setDonateModalOpen = usePrimeStore((s) => s.setDonateModalOpen);
   const controller = usePrimeStore((s) => s.controller);
   const transmission = usePrimeStore((s) => s.transmission);
+  const telemetry = usePrimeStore((s) => s.telemetry);
   const runningGame = usePrimeStore((s) => s.runningGame);
   const stopRunningGame = usePrimeStore((s) => s.stopRunningGame);
   const notifications = usePrimeStore((s) => s.notifications);
@@ -74,8 +80,10 @@ export const ControlCenter: React.FC = () => {
     { id: "notifications", label: t.controlCenter.notifications, icon: Bell, badge: notifications.length || undefined },
     { id: "downloads", label: t.controlCenter.downloads, icon: Download, badge: transmission.activeCount || undefined },
     { id: "browser", label: t.controlCenter.browser, icon: Globe },
+    { id: "widgets", label: t.controlCenter.widgets, icon: Activity },
     { id: "sound", label: t.controlCenter.sound, icon: Volume2 },
     { id: "controller", label: t.controlCenter.controller, icon: Gamepad2 },
+    { id: "donate", label: t.controlCenter.donate, icon: Heart },
     { id: "settings", label: t.common.settings, icon: Settings },
     { id: "power", label: t.controlCenter.power, icon: Power },
   ];
@@ -98,6 +106,16 @@ export const ControlCenter: React.FC = () => {
         setActiveScreen("browser");
         return;
       }
+      if (id === "widgets") {
+        void updateSettings({
+          widgets: { ...settings.widgets, enabled: !settings.widgets.enabled },
+        });
+        return;
+      }
+      if (id === "donate") {
+        setDonateModalOpen(true);
+        return;
+      }
       if (id === "settings") {
         setOpen(false);
         setActiveScreen("settings");
@@ -105,7 +123,7 @@ export const ControlCenter: React.FC = () => {
       }
       setExpandedPanel((prev) => (prev === id ? null : id));
     },
-    [setOpen, setActiveScreen],
+    [setOpen, setActiveScreen, setDonateModalOpen, updateSettings, settings.widgets],
   );
 
   useConsoleInput(
@@ -523,17 +541,36 @@ export const ControlCenter: React.FC = () => {
 
             {/* Quick Telemetry Pill Row (when no sub-panel open) */}
             {!expandedPanel && (
-              <div className="flex items-center gap-4">
-                <div className="ps5-glass rounded-2xl px-5 py-3 flex items-center gap-3 text-xs">
+              <div className="flex items-center gap-3 flex-wrap justify-center">
+                {telemetry && (
+                  <div className="ps5-glass rounded-2xl px-4 py-2.5 flex items-center gap-3 text-xs tabular-nums">
+                    <Activity className="w-4 h-4 text-emerald-400" />
+                    <span className="text-white/60">CPU</span>
+                    <span className="font-semibold text-white">
+                      {Math.round(telemetry.cpuUsagePercent)}%
+                      {telemetry.cpuTempC != null ? ` • ${Math.round(telemetry.cpuTempC)}°C` : ""}
+                    </span>
+                    {telemetry.gpuTempC != null && (
+                      <>
+                        <span className="text-white/30">|</span>
+                        <span className="text-white/60">GPU</span>
+                        <span className="font-semibold text-violet-300">
+                          {Math.round(telemetry.gpuTempC)}°C
+                        </span>
+                      </>
+                    )}
+                  </div>
+                )}
+                <div className="ps5-glass rounded-2xl px-4 py-2.5 flex items-center gap-3 text-xs">
                   <Download className="w-4 h-4 text-sky-400" />
-                  <span className="text-white/60">Transmission</span>
+                  <span className="text-white/60">PrimeTorrent</span>
                   <span className="font-semibold text-white">
                     {transmission.connected
                       ? `${formatSpeed(transmission.downloadSpeed)} • ${transmission.activeCount}`
                       : t.media.offline}
                   </span>
                 </div>
-                <div className="ps5-glass rounded-2xl px-5 py-3 flex items-center gap-3 text-xs">
+                <div className="ps5-glass rounded-2xl px-4 py-2.5 flex items-center gap-3 text-xs">
                   <DualSenseIcon className="w-5 h-4 text-sky-300" />
                   <span className="font-semibold text-white">
                     {controller.connected ? `${controller.batteryPercent}%` : "Gamepad Ready"}
@@ -550,22 +587,26 @@ export const ControlCenter: React.FC = () => {
             exit={{ y: 70, opacity: 0 }}
             transition={{ type: "spring", stiffness: 360, damping: 30 }}
             onClick={(e) => e.stopPropagation()}
-            className="ps5-glass rounded-full px-5 py-3 flex items-center gap-3 shadow-[0_20px_60px_rgba(0,0,0,0.85)]"
+            className="ps5-glass rounded-full px-5 py-3 flex items-center gap-2.5 shadow-[0_20px_60px_rgba(0,0,0,0.85)]"
           >
             {dockItems.map((item, idx) => {
               const Icon = item.icon;
               const isFocused = idx === dockIdx;
-              const isExpanded = expandedPanel === item.id;
+              const isExpanded = expandedPanel === item.id || (item.id === "widgets" && settings.widgets.enabled);
               return (
                 <button
                   key={item.id}
                   onMouseEnter={() => setDockIdx(idx)}
                   onClick={() => activateDock(item.id)}
                   title={item.label}
-                  className={`relative w-13 h-13 rounded-full flex items-center justify-center transition-all duration-200 cursor-pointer ${
-                    isFocused || isExpanded
+                  className={`relative w-12 h-12 rounded-full flex items-center justify-center transition-all duration-200 cursor-pointer ${
+                    isFocused
                       ? "bg-white text-slate-950 ps5-focus-ring scale-115"
-                      : "text-white/80 hover:bg-white/12 hover:text-white"
+                      : isExpanded
+                        ? "bg-sky-500/25 text-sky-200 border border-sky-400/40"
+                        : item.id === "donate"
+                          ? "text-rose-300 hover:bg-rose-500/20"
+                          : "text-white/80 hover:bg-white/12 hover:text-white"
                   }`}
                 >
                   <Icon className="w-5 h-5" />
@@ -578,8 +619,11 @@ export const ControlCenter: React.FC = () => {
               );
             })}
           </motion.div>
-          <p className="mt-3 text-xs font-medium text-white/75 tracking-wide">
+          <p className="mt-3 text-xs font-medium text-white/80 tracking-wide">
             {dockItems[dockIdx]?.label}
+          </p>
+          <p className="mt-1 text-[11px] text-white/40 tracking-wide">
+            PrimeStation v1.0.0 • PrimeStation 2027 © Adam &quot;ad1k4h&quot; Kecskes
           </p>
         </motion.div>
       )}

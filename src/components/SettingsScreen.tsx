@@ -1,6 +1,7 @@
 import React, { useCallback, useState } from "react";
 import { motion } from "framer-motion";
 import {
+  Activity,
   ArrowLeft,
   Cpu,
   Download,
@@ -8,9 +9,12 @@ import {
   Gamepad2,
   Globe,
   HardDrive,
+  Heart,
   Monitor,
+  Play,
   RefreshCw,
   Sparkles,
+  Thermometer,
   Trash2,
   Volume2,
 } from "lucide-react";
@@ -20,9 +24,12 @@ import { useConsoleInput } from "../input/controllerEngine";
 import { api, isTauriRuntime } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import { BottomHintBar } from "./BottomHintBar";
+import { BrandIcon } from "./BrandIcons";
+import { PrimeLogo } from "./PS5Icons";
 
 type CatKey =
   | "general"
+  | "widgets"
   | "display"
   | "library"
   | "dualsense"
@@ -32,6 +39,7 @@ type CatKey =
 
 const CATEGORIES: Array<{ key: CatKey; icon: React.ComponentType<{ className?: string }> }> = [
   { key: "general", icon: Globe },
+  { key: "widgets", icon: Activity },
   { key: "display", icon: Monitor },
   { key: "library", icon: FolderPlus },
   { key: "dualsense", icon: Gamepad2 },
@@ -46,6 +54,8 @@ export const SettingsScreen: React.FC = () => {
   const settings = usePrimeStore((s) => s.settings);
   const updateSettings = usePrimeStore((s) => s.updateSettings);
   const setActiveScreen = usePrimeStore((s) => s.setActiveScreen);
+  const setDonateModalOpen = usePrimeStore((s) => s.setDonateModalOpen);
+  const replayBootSplash = usePrimeStore((s) => s.replayBootSplash);
   const openVirtualKeyboard = usePrimeStore((s) => s.openVirtualKeyboard);
   const openFileBrowser = usePrimeStore((s) => s.openFileBrowser);
   const scanLibrary = usePrimeStore((s) => s.scanLibrary);
@@ -53,12 +63,15 @@ export const SettingsScreen: React.FC = () => {
   const isScanning = usePrimeStore((s) => s.isScanning);
   const controller = usePrimeStore((s) => s.controller);
   const systemInfo = usePrimeStore((s) => s.systemInfo);
+  const telemetry = usePrimeStore((s) => s.telemetry);
+  const transmission = usePrimeStore((s) => s.transmission);
   const updateInfo = usePrimeStore((s) => s.updateInfo);
   const updateProgress = usePrimeStore((s) => s.updateProgress);
   const checkForUpdates = usePrimeStore((s) => s.checkForUpdates);
   const installUpdateNow = usePrimeStore((s) => s.installUpdateNow);
   const activeScreen = usePrimeStore((s) => s.activeScreen);
   const controlCenterOpen = usePrimeStore((s) => s.controlCenterOpen);
+  const donateModalOpen = usePrimeStore((s) => s.donateModalOpen);
   const virtualKeyboard = usePrimeStore((s) => s.virtualKeyboard);
   const fileBrowser = usePrimeStore((s) => s.fileBrowser);
 
@@ -70,7 +83,7 @@ export const SettingsScreen: React.FC = () => {
 
   useConsoleInput(
     10,
-    activeScreen === "settings" && !controlCenterOpen && !virtualKeyboard && !fileBrowser,
+    activeScreen === "settings" && !controlCenterOpen && !donateModalOpen && !virtualKeyboard && !fileBrowser,
     useCallback(
       (action) => {
         if (action === "circle") {
@@ -133,19 +146,32 @@ export const SettingsScreen: React.FC = () => {
       className="relative z-20 flex flex-col h-full w-full px-10 pt-7 pb-16"
     >
       {/* Header */}
-      <div className="flex items-center gap-4 mb-7">
+      <div className="flex items-center justify-between gap-4 mb-7">
+        <div className="flex items-center gap-4">
+          <button
+            onClick={() => {
+              ps5Audio.playBack();
+              setActiveScreen("home");
+            }}
+            className="w-11 h-11 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center transition cursor-pointer"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+          <h1 className="text-3xl font-semibold tracking-tight text-white">
+            {t.settings.title}
+          </h1>
+        </div>
+
         <button
           onClick={() => {
-            ps5Audio.playBack();
-            setActiveScreen("home");
+            ps5Audio.playSelect();
+            setDonateModalOpen(true);
           }}
-          className="w-11 h-11 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center transition cursor-pointer"
+          className="h-10 px-5 rounded-full bg-gradient-to-r from-[#0070ba] to-[#005ea6] hover:brightness-110 text-white text-xs font-semibold flex items-center gap-2 shadow-lg transition cursor-pointer"
         >
-          <ArrowLeft className="w-5 h-5" />
+          <Heart className="w-3.5 h-3.5 text-rose-300 fill-rose-300" />
+          <span>{t.donate.buttonShort}</span>
         </button>
-        <h1 className="text-3xl font-semibold tracking-tight text-white">
-          {t.settings.title}
-        </h1>
       </div>
 
       {/* Authentic PS5 Two-Column Settings Layout */}
@@ -255,6 +281,160 @@ export const SettingsScreen: React.FC = () => {
                 checked={settings.showBootSplash}
                 onToggle={() => void updateSettings({ showBootSplash: !settings.showBootSplash })}
               />
+
+              <button
+                onClick={() => {
+                  setActiveScreen("home");
+                  replayBootSplash();
+                }}
+                className="w-full py-3.5 rounded-2xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/35 text-sky-100 text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer transition"
+              >
+                <Play className="w-4 h-4 fill-current" />
+                <span>{t.settings.replayBoot}</span>
+              </button>
+            </>
+          )}
+
+          {activeCat === "widgets" && (
+            <>
+              <div className="space-y-1">
+                <h2 className="text-xl font-semibold text-white">{t.widgets.title}</h2>
+                <p className="text-xs text-white/60">{t.widgets.subtitle}</p>
+              </div>
+
+              <ToggleRow
+                title={t.widgets.enableWidgets}
+                checked={settings.widgets.enabled}
+                onToggle={() =>
+                  void updateSettings({
+                    widgets: { ...settings.widgets, enabled: !settings.widgets.enabled },
+                  })
+                }
+              />
+
+              <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+                <p className="text-base font-medium text-white">{t.widgets.style}</p>
+                <div className="flex gap-3">
+                  {(
+                    [
+                      { id: "cards", label: t.widgets.styleCards },
+                      { id: "compact", label: t.widgets.styleCompact },
+                    ] as const
+                  ).map((st) => (
+                    <button
+                      key={st.id}
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        void updateSettings({
+                          widgets: { ...settings.widgets, style: st.id },
+                        });
+                      }}
+                      className={`px-5 py-2.5 rounded-full text-sm font-semibold transition cursor-pointer ${
+                        settings.widgets.style === st.id
+                          ? "bg-white text-slate-950 shadow-lg"
+                          : "bg-white/10 text-white/80 hover:bg-white/20"
+                      }`}
+                    >
+                      {st.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3">
+                <ToggleRow
+                  title={t.widgets.cpu}
+                  checked={settings.widgets.showCpu}
+                  onToggle={() =>
+                    void updateSettings({
+                      widgets: { ...settings.widgets, showCpu: !settings.widgets.showCpu },
+                    })
+                  }
+                />
+                <ToggleRow
+                  title={t.widgets.gpu}
+                  checked={settings.widgets.showGpu}
+                  onToggle={() =>
+                    void updateSettings({
+                      widgets: { ...settings.widgets, showGpu: !settings.widgets.showGpu },
+                    })
+                  }
+                />
+                <ToggleRow
+                  title={t.widgets.ram}
+                  checked={settings.widgets.showRam}
+                  onToggle={() =>
+                    void updateSettings({
+                      widgets: { ...settings.widgets, showRam: !settings.widgets.showRam },
+                    })
+                  }
+                />
+                <ToggleRow
+                  title={t.widgets.storage}
+                  checked={settings.widgets.showStorage}
+                  onToggle={() =>
+                    void updateSettings({
+                      widgets: { ...settings.widgets, showStorage: !settings.widgets.showStorage },
+                    })
+                  }
+                />
+                <ToggleRow
+                  title={t.widgets.controller}
+                  checked={settings.widgets.showController}
+                  onToggle={() =>
+                    void updateSettings({
+                      widgets: {
+                        ...settings.widgets,
+                        showController: !settings.widgets.showController,
+                      },
+                    })
+                  }
+                />
+                <ToggleRow
+                  title={t.widgets.torrents}
+                  checked={settings.widgets.showTorrents}
+                  onToggle={() =>
+                    void updateSettings({
+                      widgets: {
+                        ...settings.widgets,
+                        showTorrents: !settings.widgets.showTorrents,
+                      },
+                    })
+                  }
+                />
+                <ToggleRow
+                  title={t.widgets.uptime}
+                  checked={settings.widgets.showClock}
+                  onToggle={() =>
+                    void updateSettings({
+                      widgets: { ...settings.widgets, showClock: !settings.widgets.showClock },
+                    })
+                  }
+                />
+              </div>
+
+              {/* Live Detected Thermal Sensors */}
+              {telemetry && telemetry.sensors.length > 0 && (
+                <div className="p-5 rounded-2xl bg-black/30 border border-white/10 space-y-3">
+                  <p className="text-xs uppercase tracking-widest text-sky-300 font-semibold flex items-center gap-2">
+                    <Thermometer className="w-4 h-4" />
+                    {t.widgets.sensorsDetected}
+                  </p>
+                  <div className="grid grid-cols-2 gap-2.5 text-xs">
+                    {telemetry.sensors.map((sensor) => (
+                      <div
+                        key={sensor.label}
+                        className="px-3.5 py-2.5 rounded-xl bg-white/[0.05] flex items-center justify-between gap-2"
+                      >
+                        <span className="text-white/75 truncate">{sensor.label}</span>
+                        <span className="font-semibold text-emerald-300 tabular-nums shrink-0">
+                          {sensor.tempC.toFixed(1)}°C
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </>
           )}
 
@@ -301,6 +481,10 @@ export const SettingsScreen: React.FC = () => {
 
           {activeCat === "library" && (
             <>
+              <div className="p-4 rounded-2xl bg-sky-500/12 border border-sky-400/30 text-xs text-sky-100/90 leading-relaxed">
+                {t.settings.artworkSourcesInfo}
+              </div>
+
               <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-4">
                 <div className="flex items-center justify-between gap-4">
                   <div>
@@ -377,6 +561,25 @@ export const SettingsScreen: React.FC = () => {
                 </div>
                 <span className="px-4 py-1.5 rounded-full bg-white/10 text-xs font-mono shrink-0">
                   {settings.steamgriddbApiKey ? "••••••••" : "Optional"}
+                </span>
+              </button>
+
+              <button
+                onClick={() =>
+                  openVirtualKeyboard({
+                    title: t.settings.rawgKey,
+                    initialValue: settings.rawgApiKey,
+                    onSubmit: (val) => void updateSettings({ rawgApiKey: val.trim() }),
+                  })
+                }
+                className="w-full p-5 rounded-2xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/10 flex items-center justify-between text-left cursor-pointer"
+              >
+                <div className="pr-4">
+                  <p className="text-base font-medium text-white">{t.settings.rawgKey}</p>
+                  <p className="text-xs text-white/55 mt-1">{t.settings.rawgKeyDesc}</p>
+                </div>
+                <span className="px-4 py-1.5 rounded-full bg-white/10 text-xs font-mono shrink-0">
+                  {settings.rawgApiKey ? "••••••••" : "Optional"}
                 </span>
               </button>
             </>
@@ -545,18 +748,39 @@ export const SettingsScreen: React.FC = () => {
 
           {activeCat === "transmission" && (
             <>
-              <ToggleRow
-                title={t.settings.autoStartDaemon}
-                checked={settings.transmission.autoStart}
-                onToggle={() =>
-                  void updateSettings({
-                    transmission: {
-                      ...settings.transmission,
-                      autoStart: !settings.transmission.autoStart,
-                    },
-                  })
-                }
-              />
+              <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+                <div className="flex items-center justify-between">
+                  <p className="text-base font-medium text-white">{t.settings.engineMode}</p>
+                  <span className="text-xs font-mono text-sky-300">
+                    {transmission.peerIdentity || "-PS1000- (PrimeStation 1.0.0)"}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-2.5">
+                  {(
+                    [
+                      { id: "builtin", label: t.settings.engineBuiltin },
+                      { id: "external_rpc", label: t.settings.engineExternalRpc },
+                    ] as const
+                  ).map((mode) => (
+                    <button
+                      key={mode.id}
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        void updateSettings({
+                          transmission: { ...settings.transmission, engineMode: mode.id },
+                        });
+                      }}
+                      className={`px-4 py-2 rounded-full text-xs font-semibold transition cursor-pointer ${
+                        settings.transmission.engineMode === mode.id
+                          ? "bg-white text-slate-950"
+                          : "bg-white/10 text-white/80 hover:bg-white/20"
+                      }`}
+                    >
+                      {mode.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
               <ToggleRow
                 title={t.settings.autoScanTorrents}
@@ -600,37 +824,73 @@ export const SettingsScreen: React.FC = () => {
                 </span>
               </button>
 
-              <button
-                onClick={() =>
-                  openVirtualKeyboard({
-                    title: t.settings.rpcUrl,
-                    initialValue: settings.transmission.rpcUrl,
-                    mode: "url",
-                    onSubmit: (val) =>
-                      void updateSettings({
-                        transmission: { ...settings.transmission, rpcUrl: val.trim() },
-                      }),
-                  })
-                }
-                className="w-full p-5 rounded-2xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/10 flex items-center justify-between gap-4 text-left cursor-pointer"
-              >
-                <div className="min-w-0">
-                  <p className="text-base font-medium text-white">{t.settings.rpcUrl}</p>
-                  <p className="text-xs font-mono text-white/60 truncate mt-1">
-                    {settings.transmission.rpcUrl}
-                  </p>
-                </div>
-                <span className="px-4 py-1.5 rounded-full bg-white/10 text-xs font-medium shrink-0">
-                  Edit
-                </span>
-              </button>
+              {settings.transmission.engineMode === "external_rpc" && (
+                <button
+                  onClick={() =>
+                    openVirtualKeyboard({
+                      title: t.settings.rpcUrl,
+                      initialValue: settings.transmission.rpcUrl,
+                      mode: "url",
+                      onSubmit: (val) =>
+                        void updateSettings({
+                          transmission: { ...settings.transmission, rpcUrl: val.trim() },
+                        }),
+                    })
+                  }
+                  className="w-full p-5 rounded-2xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/10 flex items-center justify-between gap-4 text-left cursor-pointer"
+                >
+                  <div className="min-w-0">
+                    <p className="text-base font-medium text-white">{t.settings.rpcUrl}</p>
+                    <p className="text-xs font-mono text-white/60 truncate mt-1">
+                      {settings.transmission.rpcUrl}
+                    </p>
+                  </div>
+                  <span className="px-4 py-1.5 rounded-full bg-white/10 text-xs font-medium shrink-0">
+                    Edit
+                  </span>
+                </button>
+              )}
             </>
           )}
 
           {activeCat === "system" && (
             <>
+              {/* PrimeStation Identity, Version v1.0.0, Copyright & PayPal Donate Hero Card */}
+              <div className="p-6 rounded-2xl bg-gradient-to-br from-[#0070d1]/25 via-indigo-950/60 to-black/50 border border-sky-400/35 flex items-center justify-between gap-6">
+                <div className="flex items-center gap-4">
+                  <div className="w-16 h-16 rounded-2xl bg-white/[0.08] border border-white/15 flex items-center justify-center shrink-0">
+                    <PrimeLogo className="w-11 h-11" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2.5">
+                      <h3 className="text-xl font-semibold text-white">PrimeStation</h3>
+                      <span className="px-2.5 py-0.5 rounded-full bg-sky-500/25 border border-sky-400/40 text-xs font-semibold text-sky-200">
+                        v{systemInfo?.appVersion || "1.0.0"}
+                      </span>
+                    </div>
+                    <p className="text-xs text-white/80 mt-1 font-medium">
+                      PrimeStation 2027 © Adam &quot;ad1k4h&quot; Kecskes
+                    </p>
+                    <p className="text-[11px] text-white/50 mt-0.5">
+                      github.com/ad1k4h/PrimeStation • paypal.me/ad1k4h
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  onClick={() => {
+                    ps5Audio.playSelect();
+                    setDonateModalOpen(true);
+                  }}
+                  className="px-5 py-3 rounded-2xl bg-gradient-to-r from-[#0070ba] to-[#00457c] hover:brightness-110 text-white text-sm font-semibold flex items-center gap-2.5 shadow-lg shrink-0 cursor-pointer transition"
+                >
+                  <BrandIcon idOrUrl="paypal" className="w-5 h-5" />
+                  <span>{t.donate.buttonShort}</span>
+                </button>
+              </div>
+
               {/* GitHub Auto-Updater Card */}
-              <div className="p-6 rounded-2xl bg-gradient-to-br from-sky-500/18 to-indigo-950/50 border border-sky-400/35 space-y-4">
+              <div className="p-6 rounded-2xl bg-white/[0.06] border border-white/12 space-y-4">
                 <div className="flex items-center justify-between gap-4">
                   <div>
                     <p className="text-lg font-semibold text-white">
@@ -639,7 +899,7 @@ export const SettingsScreen: React.FC = () => {
                     <p className="text-xs text-white/65 mt-0.5">
                       {t.settings.currentVersion}:{" "}
                       <span className="text-sky-300 font-semibold">
-                        v{systemInfo?.appVersion || "0.1.0"}
+                        v{systemInfo?.appVersion || "1.0.0"}
                       </span>{" "}
                       • github.com/ad1k4h/PrimeStation
                     </p>

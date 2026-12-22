@@ -321,6 +321,11 @@ export const TransmissionScreen: React.FC = () => {
               >
                 {transmission.connected ? transmission.version || t.media.connected : t.media.offline}
               </span>
+              {transmission.peerIdentity && (
+                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-sky-500/18 text-sky-200 border border-sky-400/35">
+                  {t.torrents.peerBadge}: {transmission.peerIdentity}
+                </span>
+              )}
             </div>
             <p className="text-xs text-white/55 mt-0.5 flex items-center gap-2">
               <span>{t.torrents.subtitle}</span>

@@ -1,14 +1,182 @@
-use crate::models::{DriveInfo, FsEntry, SystemInfo};
+use crate::models::{DriveInfo, FsEntry, HardwareTelemetry, SensorReading, SystemInfo};
 use std::fs;
 #[cfg(target_os = "windows")]
 use std::path::Path;
 use std::path::PathBuf;
-use sysinfo::{Disks, System};
+use std::process::Command;
+use std::sync::Mutex;
+use sysinfo::{Components, CpuRefreshKind, Disks, MemoryRefreshKind, RefreshKind, System};
+
+pub struct TelemetryMonitor {
+    sys: Mutex<System>,
+    components: Mutex<Components>,
+    disks: Mutex<Disks>,
+}
+
+impl TelemetryMonitor {
+    pub fn new() -> Self {
+        let mut sys = System::new_with_specifics(
+            RefreshKind::nothing()
+                .with_cpu(CpuRefreshKind::everything())
+                .with_memory(MemoryRefreshKind::everything()),
+        );
+        sys.refresh_cpu_usage();
+        Self {
+            sys: Mutex::new(sys),
+            components: Mutex::new(Components::new_with_refreshed_list()),
+            disks: Mutex::new(Disks::new_with_refreshed_list()),
+        }
+    }
+
+    pub fn snapshot(&self) -> HardwareTelemetry {
+        let mut cpu_usage = 0.0f32;
+        let mut ram_used_gb = 0.0;
+        let mut ram_total_gb = 0.0;
+        let mut ram_percent = 0.0f32;
+
+        if let Ok(mut sys) = self.sys.lock() {
+            sys.refresh_cpu_usage();
+            sys.refresh_memory();
+            cpu_usage = (sys.global_cpu_usage() * 10.0).round() / 10.0;
+            let total = sys.total_memory() as f64;
+            let used = sys.used_memory() as f64;
+            ram_total_gb = ((total / (1024.0 * 1024.0 * 1024.0)) * 10.0).round() / 10.0;
+            ram_used_gb = ((used / (1024.0 * 1024.0 * 1024.0)) * 10.0).round() / 10.0;
+            if total > 0.0 {
+                ram_percent = ((used / total) * 1000.0).round() as f32 / 10.0;
+            }
+        }
+
+        let mut cpu_temp_c: Option<f32> = None;
+        let mut gpu_temp_c: Option<f32> = None;
+        let mut sensors: Vec<SensorReading> = Vec::new();
+
+        if let Ok(mut comps) = self.components.lock() {
+            comps.refresh(true);
+            for c in comps.list() {
+                if let Some(temp) = c.temperature() {
+                    if !temp.is_finite() || temp <= 0.0 || temp > 130.0 {
+                        continue;
+                    }
+                    let label = c.label().to_string();
+                    let lower = label.to_lowercase();
+                    let rounded = (temp * 10.0).round() / 10.0;
+                    sensors.push(SensorReading {
+                        label: label.clone(),
+                        temp_c: rounded,
+                    });
+
+                    if cpu_temp_c.is_none()
+                        && (lower.contains("cpu")
+                            || lower.contains("package")
+                            || lower.contains("tctl")
+                            || lower.contains("tdie")
+                            || lower.contains("soc")
+                            || lower.contains("pcore"))
+                    {
+                        cpu_temp_c = Some(rounded);
+                    }
+                    if gpu_temp_c.is_none() && lower.contains("gpu") {
+                        gpu_temp_c = Some(rounded);
+                    }
+                }
+            }
+            if cpu_temp_c.is_none() {
+                cpu_temp_c = sensors.first().map(|s| s.temp_c);
+            }
+        }
+
+        // NVIDIA GPU live telemetry (temp, load %, VRAM) via fast nvidia-smi query
+        let mut gpu_name: Option<String> = None;
+        let mut gpu_usage_percent: Option<f32> = None;
+        let mut gpu_vram_used_mb: Option<u64> = None;
+        let mut gpu_vram_total_mb: Option<u64> = None;
+
+        if let Some((name, temp, util, v_used, v_tot)) = query_nvidia_smi() {
+            gpu_name = Some(name);
+            gpu_temp_c = Some(temp);
+            gpu_usage_percent = Some(util);
+            gpu_vram_used_mb = Some(v_used);
+            gpu_vram_total_mb = Some(v_tot);
+        }
+
+        let mut disk_free_gb = 0.0;
+        let mut disk_total_gb = 0.0;
+        if let Ok(mut disks) = self.disks.lock() {
+            disks.refresh(true);
+            for d in disks.list() {
+                let total = d.total_space() as f64 / (1024.0 * 1024.0 * 1024.0);
+                if total < 10.0 {
+                    continue;
+                }
+                let mount = d.mount_point().to_string_lossy();
+                if mount == "/" || mount.eq_ignore_ascii_case("C:\\") || disk_total_gb == 0.0 {
+                    disk_total_gb = (total * 10.0).round() / 10.0;
+                    disk_free_gb =
+                        ((d.available_space() as f64 / (1024.0 * 1024.0 * 1024.0)) * 10.0).round()
+                            / 10.0;
+                    if mount == "/" || mount.eq_ignore_ascii_case("C:\\") {
+                        break;
+                    }
+                }
+            }
+        }
+
+        HardwareTelemetry {
+            cpu_usage_percent: cpu_usage,
+            cpu_temp_c,
+            gpu_name,
+            gpu_usage_percent,
+            gpu_temp_c,
+            gpu_vram_used_mb,
+            gpu_vram_total_mb,
+            ram_used_gb,
+            ram_total_gb,
+            ram_percent,
+            disk_free_gb,
+            disk_total_gb,
+            uptime_seconds: System::uptime(),
+            sensors: sensors.into_iter().take(8).collect(),
+        }
+    }
+}
+
+fn query_nvidia_smi() -> Option<(String, f32, f32, u64, u64)> {
+    let mut cmd = Command::new("nvidia-smi");
+    cmd.args([
+        "--query-gpu=name,temperature.gpu,utilization.gpu,memory.used,memory.total",
+        "--format=csv,noheader,nounits",
+    ]);
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().next()?.trim();
+    let parts: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
+    if parts.len() < 5 {
+        return None;
+    }
+    let name = parts[0].to_string();
+    let temp: f32 = parts[1].parse().ok()?;
+    let util: f32 = parts[2].parse().ok()?;
+    let v_used: u64 = parts[3].parse().ok()?;
+    let v_tot: u64 = parts[4].parse().ok()?;
+    Some((name, temp, util, v_used, v_tot))
+}
 
 pub fn get_system_info() -> SystemInfo {
     let mut sys = System::new_all();
     sys.refresh_memory();
-    sys.refresh_cpu_list(sysinfo::CpuRefreshKind::everything());
+    sys.refresh_cpu_list(CpuRefreshKind::everything());
 
     let cpu_brand = sys
         .cpus()
@@ -81,7 +249,6 @@ pub fn set_windows_autostart(enabled: bool) -> Result<(), String> {
 pub fn system_power_action(action: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        use std::process::Command;
         match action {
             "shutdown" => {
                 Command::new("shutdown")
@@ -115,13 +282,15 @@ pub fn system_power_action(action: &str) -> Result<(), String> {
     }
 }
 
-pub fn list_directory(path_str: Option<String>, extension_filter: Option<String>) -> Result<(String, Vec<FsEntry>), String> {
+pub fn list_directory(
+    path_str: Option<String>,
+    extension_filter: Option<String>,
+) -> Result<(String, Vec<FsEntry>), String> {
     let target: PathBuf = match path_str {
         Some(p) if !p.trim().is_empty() => PathBuf::from(p),
         _ => {
             #[cfg(target_os = "windows")]
             {
-                // Return Windows drive roots when empty
                 let mut roots = Vec::new();
                 for letter in b'A'..=b'Z' {
                     let drv = format!("{}:\\", letter as char);
@@ -144,7 +313,14 @@ pub fn list_directory(path_str: Option<String>, extension_filter: Option<String>
     };
 
     let entries = fs::read_dir(&target).map_err(|e| e.to_string())?;
-    let ext_filter = extension_filter.map(|e| e.trim_start_matches('.').to_lowercase());
+    // Supports comma-separated filters like "jpg,jpeg,png,webp"
+    let allowed_exts: Option<Vec<String>> = extension_filter.map(|raw| {
+        raw.split(',')
+            .map(|e| e.trim().trim_start_matches('.').to_lowercase())
+            .filter(|e| !e.is_empty())
+            .collect()
+    });
+
     let mut list: Vec<FsEntry> = Vec::new();
 
     for entry in entries.flatten() {
@@ -155,13 +331,13 @@ pub fn list_directory(path_str: Option<String>, extension_filter: Option<String>
         }
         let is_dir = p.is_dir();
         if !is_dir {
-            if let Some(ref wanted) = ext_filter {
+            if let Some(ref exts) = allowed_exts {
                 let ext = p
                     .extension()
                     .and_then(|e| e.to_str())
                     .unwrap_or("")
                     .to_lowercase();
-                if &ext != wanted {
+                if !exts.contains(&ext) {
                     continue;
                 }
             }
@@ -187,22 +363,47 @@ pub fn list_directory(path_str: Option<String>, extension_filter: Option<String>
 pub fn reveal_in_file_manager(path_str: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("explorer")
+        Command::new("explorer")
             .arg(path_str)
             .spawn()
             .map_err(|e| e.to_string())?;
     }
     #[cfg(target_os = "macos")]
     {
-        std::process::Command::new("open")
+        Command::new("open")
             .arg(path_str)
             .spawn()
             .map_err(|e| e.to_string())?;
     }
     #[cfg(target_os = "linux")]
     {
-        std::process::Command::new("xdg-open")
+        Command::new("xdg-open")
             .arg(path_str)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+pub fn open_external_url(url: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(url)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("xdg-open")
+            .arg(url)
             .spawn()
             .map_err(|e| e.to_string())?;
     }

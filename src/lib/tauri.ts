@@ -6,6 +6,7 @@ import type {
   ControllerStatus,
   FsEntry,
   Game,
+  HardwareTelemetry,
   RunningGameInfo,
   ScanSummary,
   SystemInfo,
@@ -52,6 +53,8 @@ export const api = {
     invoke<Game>("add_game_executable", { exePath, customTitle: customTitle || null }),
   refreshGameMetadata: (gameId: string, overrideQuery?: string) =>
     invoke<Game>("refresh_game_metadata", { gameId, overrideQuery: overrideQuery || null }),
+  setGameArtworkFile: (gameId: string, slot: "cover" | "hero" | "logo", sourcePath: string) =>
+    invoke<Game>("set_game_artwork_file", { gameId, slot, sourcePath }),
   updateGame: (game: Game) => invoke<Game>("update_game", { game }),
   removeGame: (gameId: string) => invoke<void>("remove_game", { gameId }),
   launchGame: (gameId: string) => invoke<RunningGameInfo>("launch_game_cmd", { gameId }),
@@ -95,6 +98,7 @@ export const api = {
     invoke<BrowserBookmark[]>("save_bookmarks", { bookmarks }),
 
   getSystemInfo: () => invoke<SystemInfo>("get_system_info_cmd"),
+  getTelemetry: () => invoke<HardwareTelemetry>("get_telemetry_cmd"),
   systemPower: (action: "sleep" | "restart" | "shutdown") =>
     invoke<void>("system_power_cmd", { action }),
   listDirectory: (path?: string, extensionFilter?: string) =>
@@ -103,6 +107,7 @@ export const api = {
       extensionFilter: extensionFilter || null,
     }),
   revealPath: (path: string) => invoke<void>("reveal_path_cmd", { path }),
+  openExternalUrl: (url: string) => invoke<void>("open_external_url_cmd", { url }),
 
   checkForUpdates: () => invoke<UpdateInfo>("check_for_updates"),
   installUpdate: (downloadUrl: string, assetName: string) =>

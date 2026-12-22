@@ -50,12 +50,25 @@ export interface DualSenseSettings {
 }
 
 export interface TransmissionSettings {
+  engineMode: "builtin" | "external_rpc";
   autoStart: boolean;
   rpcUrl: string;
   username: string;
   password: string;
   downloadDir: string;
   autoScanCompleted: boolean;
+}
+
+export interface WidgetSettings {
+  enabled: boolean;
+  style: "cards" | "compact";
+  showCpu: boolean;
+  showGpu: boolean;
+  showRam: boolean;
+  showStorage: boolean;
+  showController: boolean;
+  showTorrents: boolean;
+  showClock: boolean;
 }
 
 export interface AppSettings {
@@ -70,10 +83,12 @@ export interface AppSettings {
   ambientMusicVolume: number;
   scanFolders: string[];
   steamgriddbApiKey: string;
+  rawgApiKey: string;
   githubToken: string;
   autoCheckUpdates: boolean;
   dualsense: DualSenseSettings;
   transmission: TransmissionSettings;
+  widgets: WidgetSettings;
   demoMode: boolean;
 }
 
@@ -119,6 +134,8 @@ export interface TransmissionState {
   connected: boolean;
   daemonManaged: boolean;
   daemonAvailable: boolean;
+  engineName: string;
+  peerIdentity: string;
   version: string;
   downloadSpeed: number;
   uploadSpeed: number;
@@ -150,6 +167,28 @@ export interface DriveInfo {
   mountPoint: string;
   availableGb: number;
   totalGb: number;
+}
+
+export interface SensorReading {
+  label: string;
+  tempC: number;
+}
+
+export interface HardwareTelemetry {
+  cpuUsagePercent: number;
+  cpuTempC: number | null;
+  gpuName: string | null;
+  gpuUsagePercent: number | null;
+  gpuTempC: number | null;
+  gpuVramUsedMb: number | null;
+  gpuVramTotalMb: number | null;
+  ramUsedGb: number;
+  ramTotalGb: number;
+  ramPercent: number;
+  diskFreeGb: number;
+  diskTotalGb: number;
+  uptimeSeconds: number;
+  sensors: SensorReading[];
 }
 
 export interface SystemInfo {

@@ -1,199 +1,423 @@
 use crate::models::{TorrentFile, TorrentItem, TransmissionSettings, TransmissionState};
 use base64::Engine;
+use librqbit::{
+    api::TorrentIdOrHash, generate_azereus_style, AddTorrent, AddTorrentOptions, Session,
+    SessionOptions, SessionPersistenceConfig, TorrentStatsState,
+};
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
+use tokio::sync::Mutex as AsyncMutex;
 
+const PEER_CLIENT_NAME: &str = "PrimeStation 1.0.0";
+const PEER_ID_PREFIX_LABEL: &str = "-PS1000- (PrimeStation 1.0.0)";
+
+/// Native built-in PrimeStation BitTorrent engine (powered by librqbit, pure Rust!)
+/// Announces itself to peers & trackers as "PrimeStation 1.0.0" with Peer ID "-PS1000-...".
+/// Also optionally supports connecting to an external Transmission RPC server when configured.
 pub struct TransmissionManager {
-    daemon_child: Arc<Mutex<Option<Child>>>,
-    session_id: Arc<Mutex<String>>,
+    session: AsyncMutex<Option<Arc<Session>>>,
+    session_dir: PathBuf,
+    rpc_session_id: Arc<Mutex<String>>,
     completed_hashes: Arc<Mutex<HashSet<String>>>,
     client: Client,
-    config_dir: PathBuf,
+    alt_speed_flag: Arc<Mutex<bool>>,
 }
 
 impl TransmissionManager {
     pub fn new(config_dir: PathBuf) -> Self {
         let client = Client::builder()
             .timeout(Duration::from_secs(6))
+            .user_agent(PEER_CLIENT_NAME)
             .build()
             .unwrap_or_else(|_| Client::new());
 
+        let session_dir = config_dir.join("primetorrent-session");
+        let _ = fs::create_dir_all(&session_dir);
+
         Self {
-            daemon_child: Arc::new(Mutex::new(None)),
-            session_id: Arc::new(Mutex::new(String::new())),
+            session: AsyncMutex::new(None),
+            session_dir,
+            rpc_session_id: Arc::new(Mutex::new(String::new())),
             completed_hashes: Arc::new(Mutex::new(HashSet::new())),
             client,
-            config_dir,
+            alt_speed_flag: Arc::new(Mutex::new(false)),
         }
     }
 
-    pub fn locate_daemon_binary(&self, app: &AppHandle) -> Option<PathBuf> {
-        // 1. Bundled inside Tauri resources (Windows x64 CI automatically packages transmission-daemon.exe here!)
-        if let Ok(res_dir) = app.path().resource_dir() {
-            let candidates = [
-                res_dir.join("resources").join("transmission").join("transmission-daemon.exe"),
-                res_dir.join("transmission").join("transmission-daemon.exe"),
-                res_dir.join("transmission-daemon.exe"),
-                res_dir.join("resources").join("transmission").join("transmission-daemon"),
-                res_dir.join("transmission").join("transmission-daemon"),
-            ];
-            for c in candidates {
-                if c.exists() {
-                    return Some(c);
-                }
-            }
-        }
-
-        // 2. Local dev tree resources
-        let dev_candidates = [
-            PathBuf::from("src-tauri/resources/transmission/transmission-daemon.exe"),
-            PathBuf::from("resources/transmission/transmission-daemon.exe"),
-        ];
-        for c in dev_candidates {
-            if c.exists() {
-                return Some(c);
-            }
-        }
-
-        // 3. System installed Transmission paths (Windows / macOS Homebrew / Linux)
-        #[cfg(target_os = "windows")]
-        {
-            for p in [
-                "C:\\Program Files\\Transmission\\transmission-daemon.exe",
-                "C:\\Program Files (x86)\\Transmission\\transmission-daemon.exe",
-            ] {
-                let pb = PathBuf::from(p);
-                if pb.exists() {
-                    return Some(pb);
-                }
-            }
-        }
-
-        #[cfg(target_os = "macos")]
-        {
-            for p in [
-                "/opt/homebrew/bin/transmission-daemon",
-                "/usr/local/bin/transmission-daemon",
-                "/Applications/Transmission.app/Contents/MacOS/Transmission",
-            ] {
-                let pb = PathBuf::from(p);
-                if pb.exists() {
-                    return Some(pb);
-                }
-            }
-        }
-
-        // 4. Check PATH
-        let bin_name = if cfg!(target_os = "windows") {
-            "transmission-daemon.exe"
-        } else {
-            "transmission-daemon"
-        };
-        if let Ok(path_var) = std::env::var("PATH") {
-            for dir in std::env::split_paths(&path_var) {
-                let candidate = dir.join(bin_name);
-                if candidate.exists() {
-                    return Some(candidate);
-                }
-            }
-        }
-
-        None
-    }
-
-    pub fn ensure_daemon_started(
+    pub async fn ensure_builtin_session(
         &self,
-        app: &AppHandle,
         settings: &TransmissionSettings,
-    ) -> Result<bool, String> {
-        if !settings.auto_start {
-            return Ok(false);
+    ) -> Result<Arc<Session>, String> {
+        let mut guard = self.session.lock().await;
+        if let Some(existing) = guard.as_ref() {
+            return Ok(Arc::clone(existing));
         }
 
-        // Only auto-spawn if targeting localhost
-        if !settings.rpc_url.contains("127.0.0.1") && !settings.rpc_url.contains("localhost") {
-            return Ok(false);
-        }
+        let dl_dir = PathBuf::from(&settings.download_dir);
+        let _ = fs::create_dir_all(&dl_dir);
+        let _ = fs::create_dir_all(&self.session_dir);
 
-        if let Ok(mut guard) = self.daemon_child.lock() {
-            if let Some(child) = guard.as_mut() {
-                if child.try_wait().ok().flatten().is_none() {
-                    return Ok(true); // Already running
-                }
-            }
+        // Identify in the BitTorrent swarm as PrimeStation 1.0.0 (-PS1000-...)!
+        let peer_id = generate_azereus_style(*b"PS", (1, 0, 0, 0));
 
-            let Some(bin_path) = self.locate_daemon_binary(app) else {
-                return Ok(false);
-            };
+        let opts = SessionOptions {
+            fastresume: true,
+            persistence: Some(SessionPersistenceConfig::Json {
+                folder: Some(self.session_dir.clone()),
+            }),
+            peer_id: Some(peer_id),
+            client_name_and_version: Some(PEER_CLIENT_NAME.to_string()),
+            ..Default::default()
+        };
 
-            let dl_dir = PathBuf::from(&settings.download_dir);
-            let _ = fs::create_dir_all(&dl_dir);
-            let _ = fs::create_dir_all(&self.config_dir);
+        let sess = Session::new_with_opts(dl_dir, opts)
+            .await
+            .map_err(|e| format!("Failed to start PrimeStation Torrent Engine: {}", e))?;
 
-            let mut cmd = Command::new(&bin_path);
-            if let Some(parent) = bin_path.parent() {
-                cmd.current_dir(parent);
-            }
-            cmd.args([
-                "-f", // Foreground child so PrimeStation owns its lifecycle cleanly
-                "-g",
-                &self.config_dir.to_string_lossy(),
-                "-w",
-                &dl_dir.to_string_lossy(),
-                "-p",
-                "9091",
-                "--no-auth",
-                "--allowed",
-                "127.0.0.1,::1",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-
-            #[cfg(target_os = "windows")]
-            {
-                use std::os::windows::process::CommandExt;
-                const CREATE_NO_WINDOW: u32 = 0x08000000;
-                cmd.creation_flags(CREATE_NO_WINDOW);
-            }
-
-            match cmd.spawn() {
-                Ok(child) => {
-                    *guard = Some(child);
-                    Ok(true)
-                }
-                Err(e) => Err(format!("Failed to launch transmission-daemon: {}", e)),
-            }
-        } else {
-            Ok(false)
-        }
+        *guard = Some(Arc::clone(&sess));
+        Ok(sess)
     }
 
     pub fn shutdown_daemon(&self) {
-        if let Ok(mut guard) = self.daemon_child.lock() {
-            if let Some(mut child) = guard.take() {
-                let _ = child.kill();
-                let _ = child.wait();
+        if let Ok(mut guard) = self.session.try_lock() {
+            if let Some(sess) = guard.take() {
+                let _ = std::thread::spawn(move || {
+                    if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                    {
+                        rt.block_on(async {
+                            sess.stop().await;
+                        });
+                    }
+                });
             }
         }
     }
 
-    pub fn is_daemon_managed(&self) -> bool {
-        self.daemon_child
-            .lock()
-            .ok()
-            .map(|mut g| g.as_mut().map(|c| c.try_wait().ok().flatten().is_none()).unwrap_or(false))
-            .unwrap_or(false)
+    pub async fn fetch_state(
+        &self,
+        _app: &AppHandle,
+        settings: &TransmissionSettings,
+    ) -> (TransmissionState, Vec<String>) {
+        if settings.engine_mode == "external_rpc" {
+            return self.fetch_external_rpc_state(settings).await;
+        }
+
+        let sess = match self.ensure_builtin_session(settings).await {
+            Ok(s) => s,
+            Err(err) => {
+                return (
+                    TransmissionState {
+                        connected: false,
+                        daemon_managed: true,
+                        daemon_available: true,
+                        engine_name: "PrimeStation BitTorrent".into(),
+                        peer_identity: PEER_ID_PREFIX_LABEL.into(),
+                        version: PEER_CLIENT_NAME.into(),
+                        download_dir: settings.download_dir.clone(),
+                        error: Some(err),
+                        ..Default::default()
+                    },
+                    Vec::new(),
+                );
+            }
+        };
+
+        let default_dl = settings.download_dir.clone();
+
+        let (mut torrents, newly_completed_dirs) = sess.with_torrents(|iter| {
+            let mut torrents: Vec<TorrentItem> = Vec::new();
+            let mut newly_completed_dirs: Vec<String> = Vec::new();
+            for (id, handle) in iter {
+                let stats = handle.stats();
+                let hash_string = handle.info_hash().as_string();
+                let name = handle
+                    .name()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| format!("Torrent #{}", id));
+
+                let total_size = stats.total_bytes;
+                let downloaded_ever = stats.progress_bytes;
+                let uploaded_ever = stats.uploaded_bytes;
+                let percent_done = if stats.finished {
+                    1.0
+                } else if total_size > 0 {
+                    (downloaded_ever as f64 / total_size as f64).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+
+                let status: i64 = match stats.state {
+                    TorrentStatsState::Paused => 0,
+                    TorrentStatsState::Initializing { paused } => {
+                        if paused {
+                            0
+                        } else {
+                            2
+                        }
+                    }
+                    TorrentStatsState::Live => {
+                        if stats.finished {
+                            6 // Seeding
+                        } else {
+                            4 // Downloading
+                        }
+                    }
+                    TorrentStatsState::Error => 0,
+                };
+
+                let (rate_download, rate_upload, eta, peers_connected, peers_seeders) =
+                    if let Some(live) = &stats.live {
+                        let dl = live.download_speed.as_bytes();
+                        let ul = live.upload_speed.as_bytes();
+                        let eta_secs = if dl > 0 && total_size > downloaded_ever {
+                            ((total_size - downloaded_ever) / dl) as i64
+                        } else {
+                            -1
+                        };
+                        let p_live = live.snapshot.peer_stats.live as i64;
+                        let p_seeders = live.snapshot.peer_stats.live_seeders as i64;
+                        (dl, ul, eta_secs, p_live, p_seeders)
+                    } else {
+                        (0, 0, -1, 0, 0)
+                    };
+
+                let upload_ratio = if downloaded_ever > 0 {
+                    uploaded_ever as f64 / downloaded_ever as f64
+                } else {
+                    0.0
+                };
+
+                let files: Vec<TorrentFile> = handle
+                    .with_metadata(|meta| {
+                        meta.file_infos
+                            .iter()
+                            .enumerate()
+                            .map(|(i, f)| TorrentFile {
+                                name: f.relative_filename.to_string_lossy().to_string(),
+                                length: f.len,
+                                bytes_completed: stats.file_progress.get(i).copied().unwrap_or(0),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                let item = TorrentItem {
+                    id: id as i64,
+                    hash_string: hash_string.clone(),
+                    name,
+                    status,
+                    percent_done,
+                    total_size,
+                    downloaded_ever,
+                    uploaded_ever,
+                    rate_download,
+                    rate_upload,
+                    eta,
+                    peers_connected,
+                    peers_sending_to_us: peers_seeders,
+                    peers_getting_from_us: (peers_connected - peers_seeders).max(0),
+                    upload_ratio,
+                    download_dir: default_dl.clone(),
+                    error_string: stats.error.unwrap_or_default(),
+                    added_date: id as i64,
+                    files,
+                };
+
+                if stats.finished && !hash_string.is_empty() {
+                    if let Ok(mut done_set) = self.completed_hashes.lock() {
+                        if done_set.insert(hash_string) && !default_dl.is_empty() {
+                            newly_completed_dirs.push(default_dl.clone());
+                        }
+                    }
+                }
+
+                torrents.push(item);
+            }
+            (torrents, newly_completed_dirs)
+        });
+
+        torrents.sort_by(|a, b| b.id.cmp(&a.id));
+
+        let download_speed: u64 = torrents.iter().map(|t| t.rate_download).sum();
+        let upload_speed: u64 = torrents.iter().map(|t| t.rate_upload).sum();
+        let active_count = torrents.iter().filter(|t| t.status != 0).count();
+        let paused_count = torrents.iter().filter(|t| t.status == 0).count();
+        let alt_speed = self.alt_speed_flag.lock().map(|g| *g).unwrap_or(false);
+
+        let state = TransmissionState {
+            connected: true,
+            daemon_managed: true,
+            daemon_available: true,
+            engine_name: "PrimeStation BitTorrent".into(),
+            peer_identity: PEER_ID_PREFIX_LABEL.into(),
+            version: PEER_CLIENT_NAME.into(),
+            download_speed,
+            upload_speed,
+            active_count,
+            paused_count,
+            alt_speed_enabled: alt_speed,
+            download_dir: settings.download_dir.clone(),
+            error: None,
+            torrents,
+        };
+
+        (state, newly_completed_dirs)
     }
 
-    pub async fn rpc_call(
+    pub async fn add_magnet(
+        &self,
+        settings: &TransmissionSettings,
+        magnet_or_url: &str,
+        download_dir: Option<String>,
+    ) -> Result<(), String> {
+        if settings.engine_mode == "external_rpc" {
+            let mut args = json!({ "filename": magnet_or_url.trim() });
+            if let Some(dir) = download_dir.filter(|d| !d.trim().is_empty()) {
+                let _ = fs::create_dir_all(&dir);
+                args["download-dir"] = json!(dir);
+            }
+            self.rpc_call(settings, "torrent-add", args).await?;
+            return Ok(());
+        }
+
+        let sess = self.ensure_builtin_session(settings).await?;
+        let opts = AddTorrentOptions {
+            overwrite: true,
+            output_folder: download_dir.filter(|d| !d.trim().is_empty()),
+            ..Default::default()
+        };
+        sess.add_torrent(AddTorrent::from_url(magnet_or_url.trim()), Some(opts))
+            .await
+            .map_err(|e| format!("Failed to add magnet/URL: {}", e))?;
+        Ok(())
+    }
+
+    pub async fn add_torrent_file(
+        &self,
+        settings: &TransmissionSettings,
+        file_path: &Path,
+        download_dir: Option<String>,
+    ) -> Result<(), String> {
+        let bytes = fs::read(file_path).map_err(|e| e.to_string())?;
+
+        if settings.engine_mode == "external_rpc" {
+            let metainfo = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            let mut args = json!({ "metainfo": metainfo });
+            if let Some(dir) = download_dir.filter(|d| !d.trim().is_empty()) {
+                let _ = fs::create_dir_all(&dir);
+                args["download-dir"] = json!(dir);
+            }
+            self.rpc_call(settings, "torrent-add", args).await?;
+            return Ok(());
+        }
+
+        let sess = self.ensure_builtin_session(settings).await?;
+        let opts = AddTorrentOptions {
+            overwrite: true,
+            output_folder: download_dir.filter(|d| !d.trim().is_empty()),
+            ..Default::default()
+        };
+        sess.add_torrent(AddTorrent::from_bytes(bytes), Some(opts))
+            .await
+            .map_err(|e| format!("Failed to add .torrent file: {}", e))?;
+        Ok(())
+    }
+
+    pub async fn control_torrent(
+        &self,
+        settings: &TransmissionSettings,
+        id: i64,
+        action: &str,
+        delete_local_data: bool,
+    ) -> Result<(), String> {
+        if settings.engine_mode == "external_rpc" {
+            return self
+                .control_external_rpc(settings, id, action, delete_local_data)
+                .await;
+        }
+
+        let sess = self.ensure_builtin_session(settings).await?;
+        let tid = TorrentIdOrHash::Id(id as usize);
+
+        match action {
+            "start" | "start-now" => {
+                if let Some(handle) = sess.get(tid) {
+                    sess.unpause(&handle).await.map_err(|e| e.to_string())?;
+                }
+            }
+            "stop" => {
+                if let Some(handle) = sess.get(tid) {
+                    sess.pause(&handle).await.map_err(|e| e.to_string())?;
+                }
+            }
+            "verify" => {
+                if let Some(handle) = sess.get(tid) {
+                    let _ = sess.pause(&handle).await;
+                    sess.unpause(&handle).await.map_err(|e| e.to_string())?;
+                }
+            }
+            "remove" => {
+                sess.delete(tid, delete_local_data)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+            "start-all" => {
+                let handles: Vec<_> = sess.with_torrents(|it| it.map(|(_, h)| h.clone()).collect());
+                for h in handles {
+                    let _ = sess.unpause(&h).await;
+                }
+            }
+            "stop-all" => {
+                let handles: Vec<_> = sess.with_torrents(|it| it.map(|(_, h)| h.clone()).collect());
+                for h in handles {
+                    let _ = sess.pause(&h).await;
+                }
+            }
+            _ => return Err(format!("Unknown torrent action: {}", action)),
+        }
+        Ok(())
+    }
+
+    pub async fn set_session_options(
+        &self,
+        settings: &TransmissionSettings,
+        alt_speed_enabled: Option<bool>,
+        download_dir: Option<String>,
+    ) -> Result<(), String> {
+        if let Some(alt) = alt_speed_enabled {
+            if let Ok(mut g) = self.alt_speed_flag.lock() {
+                *g = alt;
+            }
+        }
+        if settings.engine_mode == "external_rpc" {
+            let mut args = serde_json::Map::new();
+            if let Some(alt) = alt_speed_enabled {
+                args.insert("alt-speed-enabled".into(), json!(alt));
+            }
+            if let Some(dir) = download_dir {
+                let _ = fs::create_dir_all(&dir);
+                args.insert("download-dir".into(), json!(dir));
+            }
+            self.rpc_call(settings, "session-set", Value::Object(args))
+                .await?;
+        } else if let Some(dir) = download_dir {
+            let _ = fs::create_dir_all(&dir);
+        }
+        Ok(())
+    }
+
+    // =========================================================================
+    // OPTIONAL EXTERNAL TRANSMISSION RPC SUPPORT (NAS / Seedbox)
+    // =========================================================================
+    async fn rpc_call(
         &self,
         settings: &TransmissionSettings,
         method: &str,
@@ -206,7 +430,7 @@ impl TransmissionManager {
 
         for attempt in 0..2 {
             let sid = self
-                .session_id
+                .rpc_session_id
                 .lock()
                 .map(|s| s.clone())
                 .unwrap_or_default();
@@ -221,7 +445,10 @@ impl TransmissionManager {
                 req = req.basic_auth(&settings.username, Some(&settings.password));
             }
 
-            let resp = req.send().await.map_err(|e| format!("RPC connection failed: {}", e))?;
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| format!("RPC connection failed: {}", e))?;
 
             if resp.status().as_u16() == 409 && attempt == 0 {
                 if let Some(new_sid) = resp
@@ -229,7 +456,7 @@ impl TransmissionManager {
                     .get("X-Transmission-Session-Id")
                     .and_then(|v| v.to_str().ok())
                 {
-                    if let Ok(mut lock) = self.session_id.lock() {
+                    if let Ok(mut lock) = self.rpc_session_id.lock() {
                         *lock = new_sid.to_string();
                     }
                     continue;
@@ -254,24 +481,21 @@ impl TransmissionManager {
         Err("Transmission session negotiation failed".to_string())
     }
 
-    pub async fn fetch_state(
+    async fn fetch_external_rpc_state(
         &self,
-        app: &AppHandle,
         settings: &TransmissionSettings,
     ) -> (TransmissionState, Vec<String>) {
-        let daemon_available = self.locate_daemon_binary(app).is_some();
-        let daemon_managed = self.is_daemon_managed();
-
         let session_res = self.rpc_call(settings, "session-get", json!({})).await;
         let Ok(session) = session_res else {
-            let err_msg = session_res.err();
             return (
                 TransmissionState {
                     connected: false,
-                    daemon_managed,
-                    daemon_available,
+                    daemon_managed: false,
+                    daemon_available: true,
+                    engine_name: "External Transmission RPC".into(),
+                    peer_identity: "External RPC".into(),
                     download_dir: settings.download_dir.clone(),
-                    error: err_msg,
+                    error: session_res.err(),
                     ..Default::default()
                 },
                 Vec::new(),
@@ -289,14 +513,14 @@ impl TransmissionManager {
                         "rateDownload", "rateUpload", "eta",
                         "peersConnected", "peersSendingToUs", "peersGettingFromUs",
                         "uploadRatio", "downloadDir", "errorString", "addedDate",
-                        "files", "fileStats"
+                        "files"
                     ]
                 }),
             )
             .await;
 
-        let mut torrents: Vec<TorrentItem> = Vec::new();
-        let mut newly_completed_dirs: Vec<String> = Vec::new();
+        let mut torrents = Vec::new();
+        let mut newly_completed_dirs = Vec::new();
 
         if let Ok(args) = torrents_res {
             if let Some(arr) = args.get("torrents").and_then(|v| v.as_array()) {
@@ -307,16 +531,9 @@ impl TransmissionManager {
                         .map(|farr| {
                             farr.iter()
                                 .map(|f| TorrentFile {
-                                    name: f
-                                        .get("name")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or("")
-                                        .to_string(),
+                                    name: f.get("name").and_then(|v| v.as_str()).unwrap_or("").into(),
                                     length: f.get("length").and_then(|v| v.as_u64()).unwrap_or(0),
-                                    bytes_completed: f
-                                        .get("bytesCompleted")
-                                        .and_then(|v| v.as_u64())
-                                        .unwrap_or(0),
+                                    bytes_completed: f.get("bytesCompleted").and_then(|v| v.as_u64()).unwrap_or(0),
                                 })
                                 .collect()
                         })
@@ -324,62 +541,29 @@ impl TransmissionManager {
 
                     let item = TorrentItem {
                         id: t.get("id").and_then(|v| v.as_i64()).unwrap_or(0),
-                        hash_string: t
-                            .get("hashString")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string(),
-                        name: t
-                            .get("name")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("Unknown")
-                            .to_string(),
+                        hash_string: t.get("hashString").and_then(|v| v.as_str()).unwrap_or("").into(),
+                        name: t.get("name").and_then(|v| v.as_str()).unwrap_or("Unknown").into(),
                         status: t.get("status").and_then(|v| v.as_i64()).unwrap_or(0),
                         percent_done: t.get("percentDone").and_then(|v| v.as_f64()).unwrap_or(0.0),
                         total_size: t.get("totalSize").and_then(|v| v.as_u64()).unwrap_or(0),
-                        downloaded_ever: t
-                            .get("downloadedEver")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0),
-                        uploaded_ever: t
-                            .get("uploadedEver")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0),
+                        downloaded_ever: t.get("downloadedEver").and_then(|v| v.as_u64()).unwrap_or(0),
+                        uploaded_ever: t.get("uploadedEver").and_then(|v| v.as_u64()).unwrap_or(0),
                         rate_download: t.get("rateDownload").and_then(|v| v.as_u64()).unwrap_or(0),
                         rate_upload: t.get("rateUpload").and_then(|v| v.as_u64()).unwrap_or(0),
                         eta: t.get("eta").and_then(|v| v.as_i64()).unwrap_or(-1),
-                        peers_connected: t
-                            .get("peersConnected")
-                            .and_then(|v| v.as_i64())
-                            .unwrap_or(0),
-                        peers_sending_to_us: t
-                            .get("peersSendingToUs")
-                            .and_then(|v| v.as_i64())
-                            .unwrap_or(0),
-                        peers_getting_from_us: t
-                            .get("peersGettingFromUs")
-                            .and_then(|v| v.as_i64())
-                            .unwrap_or(0),
+                        peers_connected: t.get("peersConnected").and_then(|v| v.as_i64()).unwrap_or(0),
+                        peers_sending_to_us: t.get("peersSendingToUs").and_then(|v| v.as_i64()).unwrap_or(0),
+                        peers_getting_from_us: t.get("peersGettingFromUs").and_then(|v| v.as_i64()).unwrap_or(0),
                         upload_ratio: t.get("uploadRatio").and_then(|v| v.as_f64()).unwrap_or(0.0),
-                        download_dir: t
-                            .get("downloadDir")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string(),
-                        error_string: t
-                            .get("errorString")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string(),
+                        download_dir: t.get("downloadDir").and_then(|v| v.as_str()).unwrap_or("").into(),
+                        error_string: t.get("errorString").and_then(|v| v.as_str()).unwrap_or("").into(),
                         added_date: t.get("addedDate").and_then(|v| v.as_i64()).unwrap_or(0),
                         files,
                     };
 
                     if item.percent_done >= 0.9999 && !item.hash_string.is_empty() {
                         if let Ok(mut done_set) = self.completed_hashes.lock() {
-                            if done_set.insert(item.hash_string.clone())
-                                && !item.download_dir.is_empty()
-                            {
+                            if done_set.insert(item.hash_string.clone()) && !item.download_dir.is_empty() {
                                 newly_completed_dirs.push(item.download_dir.clone());
                             }
                         }
@@ -390,78 +574,44 @@ impl TransmissionManager {
             }
         }
 
-        // Newest torrents first
-        torrents.sort_by(|a, b| b.added_date.cmp(&a.added_date));
-
         let download_speed: u64 = torrents.iter().map(|t| t.rate_download).sum();
         let upload_speed: u64 = torrents.iter().map(|t| t.rate_upload).sum();
         let active_count = torrents.iter().filter(|t| t.status != 0).count();
         let paused_count = torrents.iter().filter(|t| t.status == 0).count();
 
-        let state = TransmissionState {
-            connected: true,
-            daemon_managed,
-            daemon_available,
-            version: session
-                .get("version")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Transmission")
-                .to_string(),
-            download_speed,
-            upload_speed,
-            active_count,
-            paused_count,
-            alt_speed_enabled: session
-                .get("alt-speed-enabled")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
-            download_dir: session
-                .get("download-dir")
-                .and_then(|v| v.as_str())
-                .unwrap_or(&settings.download_dir)
-                .to_string(),
-            error: None,
-            torrents,
-        };
-
-        (state, newly_completed_dirs)
+        (
+            TransmissionState {
+                connected: true,
+                daemon_managed: false,
+                daemon_available: true,
+                engine_name: "External Transmission RPC".into(),
+                peer_identity: "External RPC".into(),
+                version: session
+                    .get("version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Transmission")
+                    .into(),
+                download_speed,
+                upload_speed,
+                active_count,
+                paused_count,
+                alt_speed_enabled: session
+                    .get("alt-speed-enabled")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                download_dir: session
+                    .get("download-dir")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&settings.download_dir)
+                    .into(),
+                error: None,
+                torrents,
+            },
+            newly_completed_dirs,
+        )
     }
 
-    pub async fn add_magnet(
-        &self,
-        settings: &TransmissionSettings,
-        magnet_or_url: &str,
-        download_dir: Option<String>,
-    ) -> Result<Value, String> {
-        let mut args = json!({
-            "filename": magnet_or_url.trim()
-        });
-        if let Some(dir) = download_dir.filter(|d| !d.trim().is_empty()) {
-            let _ = fs::create_dir_all(&dir);
-            args["download-dir"] = json!(dir);
-        }
-        self.rpc_call(settings, "torrent-add", args).await
-    }
-
-    pub async fn add_torrent_file(
-        &self,
-        settings: &TransmissionSettings,
-        file_path: &Path,
-        download_dir: Option<String>,
-    ) -> Result<Value, String> {
-        let bytes = fs::read(file_path).map_err(|e| e.to_string())?;
-        let metainfo = base64::engine::general_purpose::STANDARD.encode(bytes);
-        let mut args = json!({
-            "metainfo": metainfo
-        });
-        if let Some(dir) = download_dir.filter(|d| !d.trim().is_empty()) {
-            let _ = fs::create_dir_all(&dir);
-            args["download-dir"] = json!(dir);
-        }
-        self.rpc_call(settings, "torrent-add", args).await
-    }
-
-    pub async fn control_torrent(
+    async fn control_external_rpc(
         &self,
         settings: &TransmissionSettings,
         id: i64,
@@ -470,20 +620,16 @@ impl TransmissionManager {
     ) -> Result<(), String> {
         match action {
             "start" => {
-                self.rpc_call(settings, "torrent-start", json!({ "ids": [id] }))
-                    .await?;
+                self.rpc_call(settings, "torrent-start", json!({ "ids": [id] })).await?;
             }
             "start-now" => {
-                self.rpc_call(settings, "torrent-start-now", json!({ "ids": [id] }))
-                    .await?;
+                self.rpc_call(settings, "torrent-start-now", json!({ "ids": [id] })).await?;
             }
             "stop" => {
-                self.rpc_call(settings, "torrent-stop", json!({ "ids": [id] }))
-                    .await?;
+                self.rpc_call(settings, "torrent-stop", json!({ "ids": [id] })).await?;
             }
             "verify" => {
-                self.rpc_call(settings, "torrent-verify", json!({ "ids": [id] }))
-                    .await?;
+                self.rpc_call(settings, "torrent-verify", json!({ "ids": [id] })).await?;
             }
             "remove" => {
                 self.rpc_call(
@@ -499,27 +645,8 @@ impl TransmissionManager {
             "stop-all" => {
                 self.rpc_call(settings, "torrent-stop", json!({})).await?;
             }
-            _ => return Err(format!("Unknown torrent action: {}", action)),
+            _ => return Err(format!("Unknown action: {}", action)),
         }
-        Ok(())
-    }
-
-    pub async fn set_session_options(
-        &self,
-        settings: &TransmissionSettings,
-        alt_speed_enabled: Option<bool>,
-        download_dir: Option<String>,
-    ) -> Result<(), String> {
-        let mut args = serde_json::Map::new();
-        if let Some(alt) = alt_speed_enabled {
-            args.insert("alt-speed-enabled".into(), json!(alt));
-        }
-        if let Some(dir) = download_dir {
-            let _ = fs::create_dir_all(&dir);
-            args.insert("download-dir".into(), json!(dir));
-        }
-        self.rpc_call(settings, "session-set", Value::Object(args))
-            .await?;
         Ok(())
     }
 }

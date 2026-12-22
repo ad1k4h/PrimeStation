@@ -9,6 +9,7 @@ import type {
   ControllerStatus,
   FileBrowserRequest,
   Game,
+  HardwareTelemetry,
   HomeTab,
   RunningGameInfo,
   SystemInfo,
@@ -30,6 +31,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   ambientMusicVolume: 0.25,
   scanFolders: [],
   steamgriddbApiKey: "",
+  rawgApiKey: "",
   githubToken: "",
   autoCheckUpdates: true,
   dualsense: {
@@ -41,12 +43,24 @@ const DEFAULT_SETTINGS: AppSettings = {
     touchpadMouseEnabled: true,
   },
   transmission: {
+    engineMode: "builtin",
     autoStart: true,
     rpcUrl: "http://127.0.0.1:9091/transmission/rpc",
     username: "",
     password: "",
     downloadDir: "",
     autoScanCompleted: true,
+  },
+  widgets: {
+    enabled: true,
+    style: "cards",
+    showCpu: true,
+    showGpu: true,
+    showRam: true,
+    showStorage: true,
+    showController: true,
+    showTorrents: true,
+    showClock: false,
   },
   demoMode: false,
 };
@@ -63,9 +77,11 @@ const DEFAULT_CONTROLLER: ControllerStatus = {
 
 const DEFAULT_TRANSMISSION: TransmissionState = {
   connected: false,
-  daemonManaged: false,
-  daemonAvailable: false,
-  version: "",
+  daemonManaged: true,
+  daemonAvailable: true,
+  engineName: "PrimeStation BitTorrent",
+  peerIdentity: "-PS1000- (PrimeStation 1.0.0)",
+  version: "PrimeStation 1.0.0",
   downloadSpeed: 0,
   uploadSpeed: 0,
   activeCount: 0,
@@ -85,6 +101,7 @@ interface PrimeStore {
   controller: ControllerStatus;
   transmission: TransmissionState;
   systemInfo: SystemInfo | null;
+  telemetry: HardwareTelemetry | null;
   runningGame: RunningGameInfo | null;
   updateInfo: UpdateInfo | null;
   updateProgress: number | null;
@@ -96,6 +113,7 @@ interface PrimeStore {
   browserInitialUrl: string | null;
   browserCurrentUrl: string;
   controlCenterOpen: boolean;
+  donateModalOpen: boolean;
   gameOptionsGameId: string | null;
   virtualKeyboard: VirtualKeyboardRequest | null;
   fileBrowser: FileBrowserRequest | null;
@@ -105,6 +123,7 @@ interface PrimeStore {
 
   initialize: () => Promise<void>;
   setBootComplete: (done: boolean) => void;
+  replayBootSplash: () => void;
   setActiveScreen: (screen: ActiveScreen) => void;
   setHomeTab: (tab: HomeTab) => void;
   setSelectedRibbonIndex: (idx: number) => void;
@@ -112,6 +131,7 @@ interface PrimeStore {
   openBrowserWithUrl: (url: string) => void;
   setBrowserCurrentUrl: (url: string) => void;
   setControlCenterOpen: (open: boolean) => void;
+  setDonateModalOpen: (open: boolean) => void;
   setGameOptionsGameId: (id: string | null) => void;
   openVirtualKeyboard: (req: VirtualKeyboardRequest) => void;
   closeVirtualKeyboard: () => void;
@@ -133,9 +153,11 @@ interface PrimeStore {
   launchGame: (gameId: string) => Promise<void>;
   stopRunningGame: () => Promise<void>;
   refreshMetadata: (gameId: string, overrideQuery?: string) => Promise<void>;
+  setCustomArtwork: (gameId: string, slot: "cover" | "hero" | "logo", path: string) => Promise<void>;
   saveGameChanges: (game: Game) => Promise<void>;
   deleteGame: (gameId: string) => Promise<void>;
   pollTransmission: () => Promise<void>;
+  pollTelemetry: () => Promise<void>;
   addMagnetToTransmission: (magnet: string) => Promise<void>;
   checkForUpdates: (silent?: boolean) => Promise<void>;
   installUpdateNow: () => Promise<void>;
@@ -151,6 +173,7 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   controller: DEFAULT_CONTROLLER,
   transmission: DEFAULT_TRANSMISSION,
   systemInfo: null,
+  telemetry: null,
   runningGame: null,
   updateInfo: null,
   updateProgress: null,
@@ -162,6 +185,7 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   browserInitialUrl: null,
   browserCurrentUrl: "",
   controlCenterOpen: false,
+  donateModalOpen: false,
   gameOptionsGameId: null,
   virtualKeyboard: null,
   fileBrowser: null,
@@ -175,17 +199,19 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
         initialized: true,
         bootComplete: true,
         bookmarks: [
-          { id: "yt", title: "YouTube", url: "https://www.youtube.com", category: "media", accent: "#ff0033" },
-          { id: "tw", title: "Twitch", url: "https://www.twitch.tv", category: "media", accent: "#9146ff" },
-          { id: "nf", title: "Netflix", url: "https://www.netflix.com", category: "media", accent: "#e50914" },
-          { id: "sp", title: "Spotify", url: "https://open.spotify.com", category: "media", accent: "#1db954" },
+          { id: "yt-tv", title: "YouTube", url: "https://www.youtube.com", category: "media", accent: "#ff0033" },
+          { id: "twitch", title: "Twitch", url: "https://www.twitch.tv", category: "media", accent: "#9146ff" },
+          { id: "netflix", title: "Netflix", url: "https://www.netflix.com", category: "media", accent: "#e50914" },
+          { id: "spotify", title: "Spotify", url: "https://open.spotify.com", category: "media", accent: "#1db954" },
+          { id: "steam-store", title: "Steam Store", url: "https://store.steampowered.com", category: "gaming", accent: "#1b9bf0" },
+          { id: "google", title: "Google", url: "https://www.google.com", category: "web", accent: "#4285f4" },
         ],
       });
       return;
     }
 
     try {
-      const [settings, games, bookmarks, controller, systemInfo, runningGame] =
+      const [rawSettings, games, bookmarks, controller, systemInfo, runningGame, telemetry] =
         await Promise.all([
           api.getSettings(),
           api.getGames(),
@@ -193,7 +219,16 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
           api.getControllerStatus(),
           api.getSystemInfo(),
           api.getRunningGame(),
+          api.getTelemetry(),
         ]);
+
+      const settings: AppSettings = {
+        ...DEFAULT_SETTINGS,
+        ...rawSettings,
+        dualsense: { ...DEFAULT_SETTINGS.dualsense, ...(rawSettings.dualsense ?? {}) },
+        transmission: { ...DEFAULT_SETTINGS.transmission, ...(rawSettings.transmission ?? {}) },
+        widgets: { ...DEFAULT_SETTINGS.widgets, ...(rawSettings.widgets ?? {}) },
+      };
 
       ps5Audio.configure(
         settings.uiSoundVolume,
@@ -210,18 +245,17 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
         controller,
         systemInfo,
         runningGame,
+        telemetry,
         selectedRibbonIndex: games.length > 0 ? 1 : 0,
       });
 
-      // Kick off silent background scan if user has zero games on Windows
       if (games.length === 0 && systemInfo.platform === "windows") {
         void get().scanLibrary();
       }
 
-      // Poll Transmission state right away
+      // Start/poll built-in PrimeStation BitTorrent engine automatically!
       void get().pollTransmission();
 
-      // Check GitHub releases silently if enabled
       if (settings.autoCheckUpdates) {
         void get().checkForUpdates(true);
       }
@@ -236,6 +270,10 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     if (done) {
       ps5Audio.startAmbientIfReady();
     }
+  },
+
+  replayBootSplash: () => {
+    set({ controlCenterOpen: false, bootComplete: false });
   },
 
   setActiveScreen: (screen) => {
@@ -265,6 +303,7 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
       browserInitialUrl: url,
       browserCurrentUrl: url,
       controlCenterOpen: false,
+      donateModalOpen: false,
     });
   },
 
@@ -276,6 +315,13 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
       void api.browserSetVisible(!open);
     }
     set({ controlCenterOpen: open });
+  },
+
+  setDonateModalOpen: (open) => {
+    if (get().activeScreen === "browser" && isTauriRuntime()) {
+      void api.browserSetVisible(!open);
+    }
+    set({ donateModalOpen: open, controlCenterOpen: false });
   },
 
   setGameOptionsGameId: (id) => set({ gameOptionsGameId: id }),
@@ -342,6 +388,10 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
       transmission: {
         ...get().settings.transmission,
         ...(patch.transmission ?? {}),
+      },
+      widgets: {
+        ...get().settings.widgets,
+        ...(patch.widgets ?? {}),
       },
     };
     ps5Audio.configure(
@@ -475,6 +525,23 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     }
   },
 
+  setCustomArtwork: async (gameId, slot, path) => {
+    if (!isTauriRuntime()) return;
+    try {
+      const updated = await api.setGameArtworkFile(gameId, slot, path);
+      const games = await api.getGames();
+      const t = getTranslations(get().settings.language);
+      set({ games });
+      get().pushToast({
+        title: t.toasts.metadataRefreshed,
+        subtitle: updated.title,
+        kind: "success",
+      });
+    } catch (e) {
+      get().pushToast({ title: "Artwork error", subtitle: String(e), kind: "warning" });
+    }
+  },
+
   saveGameChanges: async (game) => {
     if (!isTauriRuntime()) return;
     try {
@@ -507,6 +574,16 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     }
   },
 
+  pollTelemetry: async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const tel = await api.getTelemetry();
+      set({ telemetry: tel });
+    } catch {
+      // ignore transient errors
+    }
+  },
+
   addMagnetToTransmission: async (magnet) => {
     if (!isTauriRuntime()) return;
     try {
@@ -521,7 +598,7 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     } catch (e) {
       ps5Audio.playError();
       get().pushToast({
-        title: "Transmission",
+        title: "PrimeTorrent",
         subtitle: String(e),
         kind: "warning",
       });

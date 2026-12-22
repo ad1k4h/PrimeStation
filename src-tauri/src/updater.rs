@@ -20,7 +20,7 @@ pub async fn check_github_update(github_token: &str) -> Result<UpdateInfo, Strin
 
     let client = Client::builder()
         .timeout(Duration::from_secs(12))
-        .user_agent("PrimeStation-Updater/0.1")
+        .user_agent("PrimeStation-Updater/1.0.0")
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -141,7 +141,7 @@ pub async fn download_and_install_update(
     github_token: &str,
 ) -> Result<String, String> {
     let client = Client::builder()
-        .user_agent("PrimeStation-Updater/0.1")
+        .user_agent("PrimeStation-Updater/1.0.0")
         .build()
         .map_err(|e| e.to_string())?;
 

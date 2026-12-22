@@ -4,6 +4,7 @@ import { AmbientBackdrop } from "./components/AmbientBackdrop";
 import { BootSplash } from "./components/BootSplash";
 import { BrowserScreen } from "./components/BrowserScreen";
 import { ControlCenter } from "./components/ControlCenter";
+import { DonateModal } from "./components/DonateModal";
 import { FileBrowserModal } from "./components/FileBrowserModal";
 import { GameLibraryScreen } from "./components/GameLibraryScreen";
 import { GameOptionsModal } from "./components/GameOptionsModal";
@@ -121,12 +122,20 @@ export function App() {
       usePrimeStore.getState().setUpdateProgress(pct);
     }).then((u) => unlisteners.push(u));
 
-    // Periodic background Transmission telemetry refresh (for top bar download badge & auto-import)
+    // Periodic background PrimeTorrent telemetry refresh
     const txTimer = window.setInterval(() => {
       if (!usePrimeStore.getState().runningGame) {
         void usePrimeStore.getState().pollTransmission();
       }
-    }, 6000);
+    }, 5000);
+
+    // Live hardware CPU/GPU temperature & RAM telemetry poller (2.5s)
+    const telTimer = window.setInterval(() => {
+      const st = usePrimeStore.getState();
+      if (!st.runningGame && (st.settings.widgets.enabled || st.activeScreen === "settings" || st.controlCenterOpen)) {
+        void st.pollTelemetry();
+      }
+    }, 2500);
 
     // F11 quick fullscreen toggle
     const onKey = (e: KeyboardEvent) => {
@@ -143,6 +152,7 @@ export function App() {
       stopControllers();
       unlisteners.forEach((u) => u());
       clearInterval(txTimer);
+      clearInterval(telTimer);
       window.removeEventListener("keydown", onKey);
     };
   }, []);
@@ -196,6 +206,7 @@ export function App() {
 
       {/* Overlays & Modals */}
       <ControlCenter />
+      <DonateModal />
       <GameOptionsModal />
       <FileBrowserModal />
       <VirtualKeyboard />

@@ -1,8 +1,8 @@
 [package]
 name = "primestation"
-version = "0.1.0"
+version = "1.0.0"
 description = "PrimeStation — Native PlayStation 5 Console Experience for Windows PC"
-authors = ["ad1k4h"]
+authors = ["Adam \"ad1k4h\" Kecskes"]
 license = "MIT"
 repository = "https://github.com/ad1k4h/PrimeStation"
 edition = "2021"
@@ -35,6 +35,7 @@ semver = "1"
 futures-util = "0.3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 crc32fast = "1"
+librqbit = { version = "9.1", default-features = false, features = ["rust-tls"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 hidapi = { version = "2.6", default-features = false, features = ["macos-shared-device"] }

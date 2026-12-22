@@ -72,8 +72,9 @@ impl Default for DualSenseSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct TransmissionSettings {
+    pub engine_mode: String, // "builtin" (default native PrimeStation BitTorrent) | "external_rpc"
     pub auto_start: bool,
     pub rpc_url: String,
     pub username: String,
@@ -90,6 +91,7 @@ impl Default for TransmissionSettings {
             .to_string_lossy()
             .to_string();
         Self {
+            engine_mode: "builtin".to_string(),
             auto_start: true,
             rpc_url: "http://127.0.0.1:9091/transmission/rpc".to_string(),
             username: String::new(),
@@ -101,7 +103,37 @@ impl Default for TransmissionSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
+pub struct WidgetSettings {
+    pub enabled: bool,
+    pub style: String, // "cards" | "compact"
+    pub show_cpu: bool,
+    pub show_gpu: bool,
+    pub show_ram: bool,
+    pub show_storage: bool,
+    pub show_controller: bool,
+    pub show_torrents: bool,
+    pub show_clock: bool,
+}
+
+impl Default for WidgetSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            style: "cards".to_string(),
+            show_cpu: true,
+            show_gpu: true,
+            show_ram: true,
+            show_storage: true,
+            show_controller: true,
+            show_torrents: true,
+            show_clock: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
     pub language: String, // "en" (default) | "hu"
     pub user_name: String,
@@ -114,10 +146,12 @@ pub struct AppSettings {
     pub ambient_music_volume: f32,
     pub scan_folders: Vec<String>,
     pub steamgriddb_api_key: String,
+    pub rawg_api_key: String,
     pub github_token: String,
     pub auto_check_updates: bool,
     pub dualsense: DualSenseSettings,
     pub transmission: TransmissionSettings,
+    pub widgets: WidgetSettings,
     pub demo_mode: bool,
 }
 
@@ -155,10 +189,12 @@ impl Default for AppSettings {
             ambient_music_volume: 0.25,
             scan_folders: default_folders,
             steamgriddb_api_key: String::new(),
+            rawg_api_key: String::new(),
             github_token: String::new(),
             auto_check_updates: true,
             dualsense: DualSenseSettings::default(),
             transmission: TransmissionSettings::default(),
+            widgets: WidgetSettings::default(),
             demo_mode: false,
         }
     }
@@ -255,6 +291,8 @@ pub struct TransmissionState {
     pub connected: bool,
     pub daemon_managed: bool,
     pub daemon_available: bool,
+    pub engine_name: String,
+    pub peer_identity: String,
     pub version: String,
     pub download_speed: u64,
     pub upload_speed: u64,
@@ -292,6 +330,32 @@ pub struct DriveInfo {
     pub mount_point: String,
     pub available_gb: f64,
     pub total_gb: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SensorReading {
+    pub label: String,
+    pub temp_c: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HardwareTelemetry {
+    pub cpu_usage_percent: f32,
+    pub cpu_temp_c: Option<f32>,
+    pub gpu_name: Option<String>,
+    pub gpu_usage_percent: Option<f32>,
+    pub gpu_temp_c: Option<f32>,
+    pub gpu_vram_used_mb: Option<u64>,
+    pub gpu_vram_total_mb: Option<u64>,
+    pub ram_used_gb: f64,
+    pub ram_total_gb: f64,
+    pub ram_percent: f32,
+    pub disk_free_gb: f64,
+    pub disk_total_gb: f64,
+    pub uptime_seconds: u64,
+    pub sensors: Vec<SensorReading>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
