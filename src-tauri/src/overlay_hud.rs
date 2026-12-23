@@ -958,6 +958,34 @@ pub fn show_touchpad_hold_progress(entering_mouse: bool, pct: u8, is_hu: bool) {
     win32_hud::show_osd(title, sub, (56, 189, 248), Some(pct), 1200);
 }
 
+pub fn show_battery_osd(critical: bool, percent: u8, controller_name: &str, is_hu: bool) {
+    if critical {
+        let title = if is_hu {
+            format!("KRITIKUSAN ALACSONY AKKU ({}%)", percent)
+        } else {
+            format!("CRITICAL BATTERY ({}%)", percent)
+        };
+        let sub = if is_hu {
+            format!("{} • Azonnal csatlakoztasd a töltőt!", controller_name)
+        } else {
+            format!("{} • Plug in your charger now!", controller_name)
+        };
+        win32_hud::show_osd(&title, &sub, (244, 63, 94), Some(percent.max(3)), 6000);
+    } else {
+        let title = if is_hu {
+            format!("Alacsony kontroller akku ({}%)", percent)
+        } else {
+            format!("Low Controller Battery ({}%)", percent)
+        };
+        let sub = if is_hu {
+            format!("{} • Lassan érdemes töltőre tenni", controller_name)
+        } else {
+            format!("{} • Consider charging soon", controller_name)
+        };
+        win32_hud::show_osd(&title, &sub, (245, 158, 11), Some(percent.max(5)), 4800);
+    }
+}
+
 pub fn hide_osd() {
     win32_hud::hide_osd();
 }

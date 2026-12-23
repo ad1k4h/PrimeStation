@@ -1,4 +1,7 @@
-use crate::models::{DriveInfo, FsEntry, HardwareTelemetry, SensorReading, SystemInfo};
+use crate::models::{
+    DriveInfo, FsEntry, HardwareTelemetry, SensorReading, SystemInfo, TelemetryHistoryPoint,
+};
+use std::collections::VecDeque;
 use std::fs;
 #[cfg(target_os = "windows")]
 use std::path::Path;
@@ -7,8 +10,36 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use sysinfo::{Components, CpuRefreshKind, Disks, MemoryRefreshKind, RefreshKind, System};
+
+const TELEMETRY_HISTORY_WINDOW_MS: u64 = 60 * 60 * 1000; // Full 1-hour rolling window
+const TELEMETRY_HISTORY_MAX_POINTS: usize = 720; // Up to 720 samples (5s interval = 60 min)
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub(crate) fn push_telemetry_history_point(
+    buf: &mut VecDeque<TelemetryHistoryPoint>,
+    pt: TelemetryHistoryPoint,
+) {
+    let cutoff = pt.timestamp_ms.saturating_sub(TELEMETRY_HISTORY_WINDOW_MS);
+    while let Some(front) = buf.front() {
+        if front.timestamp_ms < cutoff {
+            buf.pop_front();
+        } else {
+            break;
+        }
+    }
+    buf.push_back(pt);
+    while buf.len() > TELEMETRY_HISTORY_MAX_POINTS {
+        buf.pop_front();
+    }
+}
 
 #[derive(Clone, Default)]
 struct StaticGpuInfo {
@@ -37,6 +68,7 @@ struct DynamicGpuSample {
 /// so `snapshot()` returns the latest cached reading in <5 microseconds with ZERO main-thread freeze!
 pub struct TelemetryMonitor {
     cached: Arc<Mutex<HardwareTelemetry>>,
+    history: Arc<Mutex<VecDeque<TelemetryHistoryPoint>>>,
     paused: Arc<AtomicBool>,
     reprobe: Arc<AtomicBool>,
 }
@@ -44,10 +76,12 @@ pub struct TelemetryMonitor {
 impl TelemetryMonitor {
     pub fn new() -> Self {
         let cached = Arc::new(Mutex::new(HardwareTelemetry::default()));
+        let history = Arc::new(Mutex::new(VecDeque::with_capacity(256)));
         let paused = Arc::new(AtomicBool::new(false));
         let reprobe = Arc::new(AtomicBool::new(false));
 
         let cached_bg = Arc::clone(&cached);
+        let history_bg = Arc::clone(&history);
         let paused_bg = Arc::clone(&paused);
         let reprobe_bg = Arc::clone(&reprobe);
 
@@ -76,6 +110,7 @@ impl TelemetryMonitor {
                 let mut last_disk_refresh = Instant::now() - Duration::from_secs(60);
                 let mut last_gpu_sample: Option<DynamicGpuSample> = None;
                 let mut last_gpu_poll = Instant::now() - Duration::from_secs(60);
+                let mut last_history_push = Instant::now() - Duration::from_secs(60);
                 let mut cached_disk_free = 0.0f64;
                 let mut cached_disk_total = 0.0f64;
 
@@ -83,7 +118,11 @@ impl TelemetryMonitor {
                 thread::sleep(Duration::from_millis(250));
 
                 loop {
-                    if paused_bg.load(Ordering::Relaxed) {
+                    let is_in_game_paused = paused_bg.load(Ordering::Relaxed);
+                    // While a game is running (`paused == true`), stay ultra-lightweight: skip frequent polls
+                    // and only record 1 low-overhead history sample every 15s (skipping disks & PowerShell!)
+                    // so the user's 1-hour thermal & load chart smoothly captures their gaming session!
+                    if is_in_game_paused && last_history_push.elapsed() < Duration::from_secs(15) {
                         thread::sleep(Duration::from_millis(800));
                         continue;
                     }
@@ -92,7 +131,10 @@ impl TelemetryMonitor {
                         pawnio_installed = crate::sensors::is_pawnio_installed();
                         last_pawnio_check = Instant::now();
                         win_sensors.force_reprobe();
-                    } else if !pawnio_installed && last_pawnio_check.elapsed() >= Duration::from_secs(20) {
+                    } else if !is_in_game_paused
+                        && !pawnio_installed
+                        && last_pawnio_check.elapsed() >= Duration::from_secs(20)
+                    {
                         pawnio_installed = crate::sensors::is_pawnio_installed();
                         last_pawnio_check = Instant::now();
                     }
@@ -130,49 +172,51 @@ impl TelemetryMonitor {
                         }
                     }
 
-                    components.refresh(true);
-                    let mut best_sysinfo_cpu: Option<(u32, f32)> = None;
-                    for c in components.list() {
-                        if let Some(temp) = c.temperature() {
-                            if !temp.is_finite() || temp <= 0.0 || temp > 130.0 {
-                                continue;
-                            }
-                            let label = c.label().to_string();
-                            let lower = label.to_lowercase();
-                            let rounded = (temp * 10.0).round() / 10.0;
-                            if !sensors.iter().any(|s| s.label.eq_ignore_ascii_case(&label)) {
-                                sensors.push(SensorReading {
-                                    label: label.clone(),
-                                    temp_c: rounded,
-                                });
-                            }
+                    if !is_in_game_paused || cpu_temp_c.is_none() {
+                        components.refresh(true);
+                        let mut best_sysinfo_cpu: Option<(u32, f32)> = None;
+                        for c in components.list() {
+                            if let Some(temp) = c.temperature() {
+                                if !temp.is_finite() || temp <= 0.0 || temp > 130.0 {
+                                    continue;
+                                }
+                                let label = c.label().to_string();
+                                let lower = label.to_lowercase();
+                                let rounded = (temp * 10.0).round() / 10.0;
+                                if !sensors.iter().any(|s| s.label.eq_ignore_ascii_case(&label)) {
+                                    sensors.push(SensorReading {
+                                        label: label.clone(),
+                                        temp_c: rounded,
+                                    });
+                                }
 
-                            if cpu_temp_c.is_none() {
-                                let sc = crate::sensors::score_cpu_temp_label(&label);
-                                if sc > 0
-                                    && best_sysinfo_cpu.map(|(bs, _)| sc > bs).unwrap_or(true)
-                                {
-                                    best_sysinfo_cpu = Some((sc, rounded));
-                                } else if sc == 0
-                                    && (lower.contains("soc") || lower.contains("pcore"))
-                                    && best_sysinfo_cpu.is_none()
-                                {
-                                    best_sysinfo_cpu = Some((40, rounded));
+                                if cpu_temp_c.is_none() {
+                                    let sc = crate::sensors::score_cpu_temp_label(&label);
+                                    if sc > 0
+                                        && best_sysinfo_cpu.map(|(bs, _)| sc > bs).unwrap_or(true)
+                                    {
+                                        best_sysinfo_cpu = Some((sc, rounded));
+                                    } else if sc == 0
+                                        && (lower.contains("soc") || lower.contains("pcore"))
+                                        && best_sysinfo_cpu.is_none()
+                                    {
+                                        best_sysinfo_cpu = Some((40, rounded));
+                                    }
+                                }
+                                if gpu_temp_c.is_none() && lower.contains("gpu") {
+                                    gpu_temp_c = Some(rounded);
                                 }
                             }
-                            if gpu_temp_c.is_none() && lower.contains("gpu") {
-                                gpu_temp_c = Some(rounded);
-                            }
                         }
-                    }
-                    if cpu_temp_c.is_none() {
-                        if let Some((_, t)) = best_sysinfo_cpu {
-                            cpu_temp_c = Some(t);
-                            cpu_temp_source = Some("Hardware Sensors".to_string());
-                        } else if !cfg!(target_os = "windows") {
-                            if let Some(first) = sensors.first() {
-                                cpu_temp_c = Some(first.temp_c);
+                        if cpu_temp_c.is_none() {
+                            if let Some((_, t)) = best_sysinfo_cpu {
+                                cpu_temp_c = Some(t);
                                 cpu_temp_source = Some("Hardware Sensors".to_string());
+                            } else if !cfg!(target_os = "windows") {
+                                if let Some(first) = sensors.first() {
+                                    cpu_temp_c = Some(first.temp_c);
+                                    cpu_temp_source = Some("Hardware Sensors".to_string());
+                                }
                             }
                         }
                     }
@@ -195,12 +239,17 @@ impl TelemetryMonitor {
                     }
                     let static_info = static_gpu.clone().unwrap_or_default();
 
-                    // Poll NVIDIA via nvidia-smi every 3.5s, or AMD/WDDM PowerShell fallback every 7s (off main thread!)
-                    if last_gpu_poll.elapsed() >= Duration::from_millis(3500) {
+                    // Poll NVIDIA via nvidia-smi every 3.5s (15s in-game); skip heavier PowerShell fallback in-game
+                    let gpu_poll_interval = if is_in_game_paused {
+                        Duration::from_secs(15)
+                    } else {
+                        Duration::from_millis(3500)
+                    };
+                    if last_gpu_poll.elapsed() >= gpu_poll_interval {
                         if let Some(nv) = query_nvidia_smi() {
                             last_gpu_sample = Some(nv);
                             last_gpu_poll = Instant::now();
-                        } else if last_gpu_poll.elapsed() >= Duration::from_secs(7) {
+                        } else if !is_in_game_paused && last_gpu_poll.elapsed() >= Duration::from_secs(7) {
                             if let Some(amd) = query_amd_or_windows_gpu() {
                                 last_gpu_sample = Some(amd);
                             }
@@ -230,8 +279,8 @@ impl TelemetryMonitor {
                         gpu.driver = sample.driver.clone().or(gpu.driver);
                     }
 
-                    // Disk capacity rarely changes; refresh every 15s instead of every 2.5s
-                    if last_disk_refresh.elapsed() >= Duration::from_secs(15) {
+                    // Disk capacity rarely changes; refresh every 15s (skipped while in-game)
+                    if !is_in_game_paused && last_disk_refresh.elapsed() >= Duration::from_secs(15) {
                         disks.refresh(true);
                         let mut d_free = 0.0;
                         let mut d_total = 0.0;
@@ -282,17 +331,39 @@ impl TelemetryMonitor {
                         sensors: sensors.into_iter().take(8).collect(),
                     };
 
+                    // Record into 1-hour rolling history buffer every ~5s (15s in-game)
+                    let min_history_gap = if is_in_game_paused {
+                        Duration::from_secs(15)
+                    } else {
+                        Duration::from_secs(5)
+                    };
+                    if last_history_push.elapsed() >= min_history_gap {
+                        last_history_push = Instant::now();
+                        let point = TelemetryHistoryPoint {
+                            timestamp_ms: now_unix_ms(),
+                            cpu_temp_c: snap.cpu_temp_c,
+                            gpu_temp_c: snap.gpu_temp_c,
+                            cpu_usage_percent: snap.cpu_usage_percent,
+                            gpu_usage_percent: snap.gpu_usage_percent,
+                            ram_percent: snap.ram_percent,
+                        };
+                        if let Ok(mut hlock) = history_bg.lock() {
+                            push_telemetry_history_point(&mut hlock, point);
+                        }
+                    }
+
                     if let Ok(mut lock) = cached_bg.lock() {
                         *lock = snap;
                     }
 
-                    thread::sleep(Duration::from_secs(3));
+                    thread::sleep(Duration::from_secs(if is_in_game_paused { 2 } else { 3 }));
                 }
             })
             .ok();
 
         Self {
             cached,
+            history,
             paused,
             reprobe,
         }
@@ -308,6 +379,13 @@ impl TelemetryMonitor {
 
     pub fn snapshot(&self) -> HardwareTelemetry {
         self.cached.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    pub fn history_snapshot(&self) -> Vec<TelemetryHistoryPoint> {
+        self.history
+            .lock()
+            .map(|h| h.iter().cloned().collect())
+            .unwrap_or_default()
     }
 }
 
@@ -1260,5 +1338,35 @@ pub async fn install_or_launch_dualsense_accessories(
     {
         let _ = (app, force_reinstall);
         Err("PlayStation Accessories is only available on Windows.".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prunes_telemetry_history_beyond_one_hour_and_cap() {
+        let mut buf: VecDeque<TelemetryHistoryPoint> = VecDeque::new();
+        let base: u64 = 1_700_000_000_000;
+        // Push 1 sample every 6 seconds for 70 minutes (700 samples) -> oldest 10 minutes must prune!
+        for i in 0..700u64 {
+            push_telemetry_history_point(
+                &mut buf,
+                TelemetryHistoryPoint {
+                    timestamp_ms: base + i * 6_000,
+                    cpu_temp_c: Some(55.0 + (i % 15) as f32),
+                    gpu_temp_c: Some(62.0 + (i % 10) as f32),
+                    cpu_usage_percent: 30.0,
+                    gpu_usage_percent: Some(75.0),
+                    ram_percent: 58.0,
+                },
+            );
+        }
+        let newest = buf.back().unwrap().timestamp_ms;
+        let oldest = buf.front().unwrap().timestamp_ms;
+        assert!(newest - oldest <= TELEMETRY_HISTORY_WINDOW_MS);
+        assert!(buf.len() <= TELEMETRY_HISTORY_MAX_POINTS);
+        assert!(buf.len() >= 595 && buf.len() <= 605);
     }
 }

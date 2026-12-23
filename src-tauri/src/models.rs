@@ -418,6 +418,21 @@ impl Default for AppSettings {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ConnectedControllerInfo {
+    pub id: String,
+    pub slot: u8,
+    pub name: String,
+    pub controller_type: String, // "dualsense" | "dualsense_edge" | "dualshock4" | "gamepad"
+    pub is_dualsense: bool,
+    pub connection_type: String, // "usb" | "bluetooth" | "gamepad"
+    pub battery_percent: Option<u8>,
+    pub charging: bool,
+    pub battery_state: String, // "charging" | "full" | "discharging" | "unknown"
+    pub lightbar_color: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ControllerStatus {
     pub connected: bool,
     pub name: String,
@@ -428,6 +443,8 @@ pub struct ControllerStatus {
     pub charging: bool,
     pub battery_state: String, // "charging" | "full" | "discharging" | "unknown"
     pub lightbar_color: String,
+    #[serde(default)]
+    pub connected_controllers: Vec<ConnectedControllerInfo>,
 }
 
 impl Default for ControllerStatus {
@@ -442,6 +459,7 @@ impl Default for ControllerStatus {
             charging: false,
             battery_state: "unknown".to_string(),
             lightbar_color: "#0070d1".to_string(),
+            connected_controllers: Vec::new(),
         }
     }
 }
@@ -611,6 +629,17 @@ pub struct DriveInfo {
 pub struct SensorReading {
     pub label: String,
     pub temp_c: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TelemetryHistoryPoint {
+    pub timestamp_ms: u64,
+    pub cpu_temp_c: Option<f32>,
+    pub gpu_temp_c: Option<f32>,
+    pub cpu_usage_percent: f32,
+    pub gpu_usage_percent: Option<f32>,
+    pub ram_percent: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

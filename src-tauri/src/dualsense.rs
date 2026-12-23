@@ -1,9 +1,76 @@
-use crate::models::{ControllerStatus, DualSenseStickEvent, DualSenseTouchEvent};
+use crate::models::{
+    ConnectedControllerInfo, ControllerStatus, DualSenseStickEvent, DualSenseTouchEvent,
+};
 use hidapi::{HidApi, HidDevice};
 use serde::Serialize;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BatteryAlertLevel {
+    Low20,
+    Critical10,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BatteryAlertEvent {
+    level: String, // "low" | "critical"
+    percent: u8,
+    controller_name: String,
+}
+
+/// Stateful per-session battery alert guard:
+/// - Fires `Low20` ONCE when discharging at `<= 20%` (and `> 10%`).
+/// - Fires `Critical10` ONCE when discharging at `<= 10%` (also marks `warned_20` so connecting
+///   at 8% only fires the critical warning, never a duplicate 20% warning).
+/// - Resets cleanly when plugged in (`charging == true` or `full`) or after recovering well above
+///   hysteresis (`>= 30%` for 20% alert, `>= 20%` for 10% alert) so DualSense rumble voltage dips
+///   never trigger duplicate spam!
+#[derive(Debug, Default, Clone, Copy)]
+struct BatteryAlertTracker {
+    warned_20: bool,
+    warned_10: bool,
+}
+
+impl BatteryAlertTracker {
+    fn check(&mut self, percent: u8, charging: bool, state_str: &str) -> Option<BatteryAlertLevel> {
+        if state_str == "unknown" {
+            return None;
+        }
+        if charging || state_str == "charging" || state_str == "full" {
+            self.warned_20 = false;
+            self.warned_10 = false;
+            return None;
+        }
+        // Discharging hysteresis reset
+        if percent >= 30 {
+            self.warned_20 = false;
+            self.warned_10 = false;
+            return None;
+        }
+        if percent >= 21 {
+            self.warned_10 = false;
+            return None;
+        }
+        if percent <= 10 {
+            if !self.warned_10 {
+                self.warned_10 = true;
+                self.warned_20 = true;
+                return Some(BatteryAlertLevel::Critical10);
+            }
+            return None;
+        }
+        // 11..=20
+        if !self.warned_20 {
+            self.warned_20 = true;
+            return Some(BatteryAlertLevel::Low20);
+        }
+        None
+    }
+}
 
 static DESKTOP_MOUSE_ACTIVE: AtomicBool = AtomicBool::new(false);
 
@@ -748,7 +815,7 @@ fn classify_sony_pid(pid: u16) -> Option<ControllerKind> {
     }
 }
 
-fn open_sony_controller(api: &mut HidApi) -> Option<(HidDevice, ControllerKind, bool)> {
+fn open_sony_controller(api: &mut HidApi) -> Option<(HidDevice, ControllerKind, bool, String)> {
     let _ = api.refresh_devices();
 
     // Collect all Sony controller HID interfaces and prefer the true Gamepad interface
@@ -778,6 +845,11 @@ fn open_sony_controller(api: &mut HidApi) -> Option<(HidDevice, ControllerKind, 
     candidates.sort_by_key(|c| c.3);
 
     for (info, kind, is_bt, _) in candidates {
+        let primary_key = info
+            .serial_number()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_lowercase())
+            .unwrap_or_else(|| info.path().to_string_lossy().to_lowercase());
         if let Ok(dev) = info.open_device(api) {
             // CRITICAL FOR WINDOWS BLUETOOTH REALTIME LATENCY:
             // Non-blocking mode keeps ONE overlapped ReadFile armed in the Windows HID kernel
@@ -798,10 +870,84 @@ fn open_sony_controller(api: &mut HidApi) -> Option<(HidDevice, ControllerKind, 
                 }
             }
 
-            return Some((dev, kind, is_bt));
+            return Some((dev, kind, is_bt, primary_key));
         }
     }
     None
+}
+
+/// Enumerates all currently connected Sony HID controllers (DualSense / Edge / DualShock 4)
+/// deduplicated per physical controller, placing the active primary controller at Slot #1!
+fn enumerate_connected_sony_controllers(
+    api: &HidApi,
+    primary_key: &str,
+    primary_status: &ControllerStatus,
+) -> Vec<ConnectedControllerInfo> {
+    let mut list: Vec<ConnectedControllerInfo> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    if primary_status.connected {
+        seen.insert(primary_key.to_string());
+        list.push(ConnectedControllerInfo {
+            id: format!("sony-{}", primary_key),
+            slot: 1,
+            name: primary_status.name.clone(),
+            controller_type: primary_status.controller_type.clone(),
+            is_dualsense: primary_status.is_dualsense,
+            connection_type: primary_status.connection_type.clone(),
+            battery_percent: if primary_status.battery_state == "unknown" {
+                None
+            } else {
+                Some(primary_status.battery_percent)
+            },
+            charging: primary_status.charging,
+            battery_state: primary_status.battery_state.clone(),
+            lightbar_color: primary_status.lightbar_color.clone(),
+        });
+    }
+
+    let mut next_slot: u8 = (list.len() as u8) + 1;
+    for info in api.device_list() {
+        if info.vendor_id() != SONY_VID {
+            continue;
+        }
+        let Some(kind) = classify_sony_pid(info.product_id()) else {
+            continue;
+        };
+        if !(info.usage_page() == 0x01 && (info.usage() == 0x05 || info.usage() == 0x04))
+            && info.interface_number() != -1
+            && info.interface_number() != 3
+        {
+            continue;
+        }
+        let key = info
+            .serial_number()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_lowercase())
+            .unwrap_or_else(|| info.path().to_string_lossy().to_lowercase());
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        let path_lower = info.path().to_string_lossy().to_lowercase();
+        let is_bt = info.interface_number() == -1
+            || path_lower.contains("bth")
+            || path_lower.contains("00001124");
+        list.push(ConnectedControllerInfo {
+            id: format!("sony-{}", key),
+            slot: next_slot,
+            name: kind.display_name().to_string(),
+            controller_type: kind.type_str().to_string(),
+            is_dualsense: kind.is_dualsense(),
+            connection_type: if is_bt { "bluetooth" } else { "usb" }.to_string(),
+            battery_percent: None,
+            charging: !is_bt,
+            battery_state: if is_bt { "discharging" } else { "charging" }.to_string(),
+            lightbar_color: "#0070d1".to_string(),
+        });
+        next_slot = next_slot.saturating_add(1);
+    }
+
+    list
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1082,7 +1228,7 @@ fn run_controller_loop(
             continue;
         }
 
-        let Some((dev, kind, mut is_bt)) = open_sony_controller(&mut api) else {
+        let Some((dev, kind, mut is_bt, primary_key)) = open_sony_controller(&mut api) else {
             thread::sleep(Duration::from_millis(1200));
             continue;
         };
@@ -1101,8 +1247,12 @@ fn run_controller_loop(
                 "#{:02x}{:02x}{:02x}",
                 lightbar_rgb.0, lightbar_rgb.1, lightbar_rgb.2
             );
+            st.connected_controllers =
+                enumerate_connected_sony_controllers(&api, &primary_key, &st);
             let _ = app.emit("dualsense-status", st.clone());
         }
+
+        let mut battery_alerts = BatteryAlertTracker::default();
 
         let mut bt_full_mode = !is_bt;
         let mut bt_wake_attempts: u8 = 0;
@@ -1137,7 +1287,11 @@ fn run_controller_loop(
                             lightbar_rgb = (r, g, b);
                             pending_output = true;
                             if let Ok(mut st) = status_arc.lock() {
-                                st.lightbar_color = format!("#{:02x}{:02x}{:02x}", r, g, b);
+                                let lb_hex = format!("#{:02x}{:02x}{:02x}", r, g, b);
+                                st.lightbar_color = lb_hex.clone();
+                                if let Some(first) = st.connected_controllers.first_mut() {
+                                    first.lightbar_color = lb_hex;
+                                }
                                 let _ = app.emit("dualsense-status", st.clone());
                             }
                         }
@@ -1807,16 +1961,60 @@ fn run_controller_loop(
                         }
                     }
 
-                    // 5. Battery telemetry
+                    // 5. Battery telemetry + 20% Low / 10% Critical one-shot alerts (in-app & in-game OSD!)
                     if let Some((percent, charging, state_str)) = parsed.battery {
                         if percent != last_battery || state_str != last_state_str {
                             last_battery = percent;
                             last_state_str = state_str.to_string();
-                            if let Ok(mut st) = status_arc.lock() {
+                            let controller_name = if let Ok(mut st) = status_arc.lock() {
                                 st.battery_percent = percent;
                                 st.charging = charging;
                                 st.battery_state = state_str.to_string();
+                                let conn_type = st.connection_type.clone();
+                                if let Some(first) = st.connected_controllers.first_mut() {
+                                    first.battery_percent = Some(percent);
+                                    first.charging = charging;
+                                    first.battery_state = state_str.to_string();
+                                    first.connection_type = conn_type;
+                                }
                                 let _ = app.emit("dualsense-status", st.clone());
+                                st.name.clone()
+                            } else {
+                                kind.display_name().to_string()
+                            };
+
+                            if let Some(alert) = battery_alerts.check(percent, charging, state_str) {
+                                let is_critical = alert == BatteryAlertLevel::Critical10;
+                                let is_hu = is_app_hungarian(&app);
+                                crate::logger::warn(
+                                    "dualsense",
+                                    &format!(
+                                        "Controller battery alert: {:?} ({}% on '{}')",
+                                        alert, percent, controller_name
+                                    ),
+                                );
+                                crate::overlay_hud::show_battery_osd(
+                                    is_critical,
+                                    percent,
+                                    &controller_name,
+                                    is_hu,
+                                );
+                                active_rumble = Some((
+                                    if is_critical { (190, 190) } else { (110, 85) },
+                                    Instant::now()
+                                        + Duration::from_millis(if is_critical { 260 } else { 130 }),
+                                ));
+                                pending_output = true;
+                                urgent_haptic = true;
+                                let _ = app.emit(
+                                    "dualsense-battery-alert",
+                                    BatteryAlertEvent {
+                                        level: if is_critical { "critical" } else { "low" }
+                                            .to_string(),
+                                        percent,
+                                        controller_name,
+                                    },
+                                );
                             }
                         }
                     }
@@ -2063,5 +2261,36 @@ mod tests {
             let mapped = -1920 + ((ax as i64 * 3840) / 65_536) as i32;
             assert_eq!(mapped, x);
         }
+    }
+
+    #[test]
+    fn battery_alert_tracker_fires_once_at_20_and_10_and_resets_on_charge() {
+        let mut tracker = BatteryAlertTracker::default();
+        // Normal discharge above 20%: silent
+        assert_eq!(tracker.check(65, false, "discharging"), None);
+        assert_eq!(tracker.check(25, false, "discharging"), None);
+
+        // Hits <= 20% (DualSense step 15% or exact 20%): fires Low20 ONCE!
+        assert_eq!(tracker.check(20, false, "discharging"), Some(BatteryAlertLevel::Low20));
+        assert_eq!(tracker.check(20, false, "discharging"), None);
+        assert_eq!(tracker.check(15, false, "discharging"), None);
+        // Brief voltage bounce up to 25% during rumble must NOT re-trigger Low20!
+        assert_eq!(tracker.check(25, false, "discharging"), None);
+        assert_eq!(tracker.check(15, false, "discharging"), None);
+
+        // Hits <= 10% (DualSense step 5% or exact 10%): fires Critical10 ONCE!
+        assert_eq!(tracker.check(10, false, "discharging"), Some(BatteryAlertLevel::Critical10));
+        assert_eq!(tracker.check(10, false, "discharging"), None);
+        assert_eq!(tracker.check(5, false, "discharging"), None);
+
+        // Plugging in charger resets both alerts cleanly
+        assert_eq!(tracker.check(15, true, "charging"), None);
+        assert_eq!(tracker.check(20, false, "discharging"), Some(BatteryAlertLevel::Low20));
+        assert_eq!(tracker.check(5, false, "discharging"), Some(BatteryAlertLevel::Critical10));
+
+        // Connecting a nearly dead controller (5%) fires Critical10 only, never a trailing Low20
+        let mut fresh = BatteryAlertTracker::default();
+        assert_eq!(fresh.check(5, false, "discharging"), Some(BatteryAlertLevel::Critical10));
+        assert_eq!(fresh.check(15, false, "discharging"), None);
     }
 }

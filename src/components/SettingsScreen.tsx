@@ -169,6 +169,7 @@ export const SettingsScreen: React.FC = () => {
   const clearSettingsInitialCategory = usePrimeStore((s) => s.clearSettingsInitialCategory);
   const controlCenterOpen = usePrimeStore((s) => s.controlCenterOpen);
   const donateModalOpen = usePrimeStore((s) => s.donateModalOpen);
+  const telemetryHistoryOpen = usePrimeStore((s) => s.telemetryHistoryOpen);
   const addGameModalOpen = usePrimeStore((s) => s.addGameModalOpen);
   const virtualKeyboard = usePrimeStore((s) => s.virtualKeyboard);
   const fileBrowser = usePrimeStore((s) => s.fileBrowser);
@@ -344,6 +345,7 @@ export const SettingsScreen: React.FC = () => {
         activeScreen !== "settings" ||
         controlCenterOpen ||
         donateModalOpen ||
+        telemetryHistoryOpen ||
         addGameModalOpen ||
         virtualKeyboard ||
         fileBrowser
@@ -354,7 +356,7 @@ export const SettingsScreen: React.FC = () => {
         detailRef.current.scrollTop += st.ry * 18;
       }
     });
-  }, [activeScreen, controlCenterOpen, donateModalOpen, addGameModalOpen, virtualKeyboard, fileBrowser]);
+  }, [activeScreen, controlCenterOpen, donateModalOpen, telemetryHistoryOpen, addGameModalOpen, virtualKeyboard, fileBrowser]);
 
   const handleScanWifi = useCallback(async () => {
     if (!isTauriRuntime()) return;
@@ -398,6 +400,7 @@ export const SettingsScreen: React.FC = () => {
     activeScreen === "settings" &&
       !controlCenterOpen &&
       !donateModalOpen &&
+      !telemetryHistoryOpen &&
       !addGameModalOpen &&
       !virtualKeyboard &&
       !fileBrowser,

@@ -217,6 +217,25 @@ export interface AppSettings {
   demoMode: boolean;
 }
 
+export interface ConnectedControllerInfo {
+  id: string;
+  slot: number;
+  name: string;
+  controllerType: "dualsense" | "dualsense_edge" | "dualshock4" | "gamepad" | string;
+  isDualsense: boolean;
+  connectionType: string;
+  batteryPercent: number | null;
+  charging: boolean;
+  batteryState: "charging" | "full" | "discharging" | "unknown" | string;
+  lightbarColor: string;
+}
+
+export interface ControllerBatteryAlertPayload {
+  level: "low" | "critical";
+  percent: number;
+  controllerName: string;
+}
+
 export interface ControllerStatus {
   connected: boolean;
   name: string;
@@ -227,6 +246,7 @@ export interface ControllerStatus {
   charging: boolean;
   batteryState: "charging" | "full" | "discharging" | "unknown" | string;
   lightbarColor: string;
+  connectedControllers?: ConnectedControllerInfo[];
 }
 
 export interface TorrentFile {
@@ -321,6 +341,15 @@ export interface DriveInfo {
 export interface SensorReading {
   label: string;
   tempC: number;
+}
+
+export interface TelemetryHistoryPoint {
+  timestampMs: number;
+  cpuTempC: number | null;
+  gpuTempC: number | null;
+  cpuUsagePercent: number;
+  gpuUsagePercent: number | null;
+  ramPercent: number;
 }
 
 export interface HardwareTelemetry {

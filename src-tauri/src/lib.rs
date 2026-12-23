@@ -23,8 +23,8 @@ use crate::launcher::LauncherState;
 use crate::models::{
     AppSettings, BluetoothState, BrowserBookmark, ControllerStatus, ExcludedGame, FsEntry, Game,
     HardwareTelemetry, IsoMountInfo, MetadataCandidate, NetworkStatus, NewsArticle, NewsPortalInfo,
-    OnlineWallpaper, RunningGameInfo, ScanSummary, SystemAudioState, SystemInfo, TransmissionState,
-    UpdateInfo, WifiNetwork,
+    OnlineWallpaper, RunningGameInfo, ScanSummary, SystemAudioState, SystemInfo,
+    TelemetryHistoryPoint, TransmissionState, UpdateInfo, WifiNetwork,
 };
 use crate::storage::Storage;
 use crate::system::TelemetryMonitor;
@@ -1277,6 +1277,13 @@ async fn get_telemetry_cmd(state: State<'_, AppState>) -> Result<HardwareTelemet
 }
 
 #[tauri::command]
+async fn get_telemetry_history_cmd(
+    state: State<'_, AppState>,
+) -> Result<Vec<TelemetryHistoryPoint>, String> {
+    Ok(state.telemetry.history_snapshot())
+}
+
+#[tauri::command]
 async fn get_network_status_cmd(state: State<'_, AppState>) -> Result<NetworkStatus, String> {
     Ok(state.network.snapshot())
 }
@@ -1709,6 +1716,7 @@ pub fn run() {
             get_gaming_news_cmd,
             get_system_info_cmd,
             get_telemetry_cmd,
+            get_telemetry_history_cmd,
             get_network_status_cmd,
             scan_wifi_cmd,
             connect_wifi_cmd,

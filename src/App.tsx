@@ -14,11 +14,13 @@ import { HomeScreen } from "./components/HomeScreen";
 import { MetadataPickerModal } from "./components/MetadataPickerModal";
 import { SearchOverlay } from "./components/SearchOverlay";
 import { SettingsScreen } from "./components/SettingsScreen";
+import { TelemetryHistoryModal } from "./components/TelemetryHistoryModal";
 import { ToastContainer } from "./components/ToastContainer";
 import { TorrentDestModal } from "./components/TorrentDestModal";
 import { TransmissionScreen } from "./components/TransmissionScreen";
 import { UpdateModal } from "./components/UpdateModal";
 import { VirtualKeyboard } from "./components/VirtualKeyboard";
+import { ps5Audio } from "./audio/ps5Audio";
 import { getTranslations } from "./i18n";
 import {
   controllerBus,
@@ -29,6 +31,7 @@ import { api, isTauriRuntime, safeListen } from "./lib/tauri";
 import { usePrimeStore } from "./store/usePrimeStore";
 import type {
   BrowserTorrentDownloadedPayload,
+  ControllerBatteryAlertPayload,
   ControllerStatus,
   Game,
   RunningGameInfo,
@@ -175,6 +178,25 @@ export function App() {
           title: t.toasts.controllerConnected,
           subtitle: `${status.name} • ${status.batteryPercent}%`,
           kind: "controller",
+        });
+      }
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<ControllerBatteryAlertPayload>("dualsense-battery-alert", (alert) => {
+      const st = usePrimeStore.getState();
+      const t = getTranslations(st.settings.language);
+      ps5Audio.playError();
+      if (alert.level === "critical") {
+        st.pushToast({
+          title: `${t.toasts.controllerBatteryCritical} (${alert.percent}%)`,
+          subtitle: `${alert.controllerName} • ${t.toasts.controllerBatteryCriticalSub}`,
+          kind: "warning",
+        });
+      } else {
+        st.pushToast({
+          title: `${t.toasts.controllerBatteryLow} (${alert.percent}%)`,
+          subtitle: `${alert.controllerName} • ${t.toasts.controllerBatteryLowSub}`,
+          kind: "warning",
         });
       }
     }).then((u) => unlisteners.push(u));
@@ -509,6 +531,7 @@ export function App() {
       <AddGameModal />
       <TorrentDestModal />
       <DonateModal />
+      <TelemetryHistoryModal />
       <GameOptionsModal />
       <GameLaunchOverlay />
       <MetadataPickerModal />

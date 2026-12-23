@@ -20,6 +20,7 @@ import type {
   ScanSummary,
   SystemAudioState,
   SystemInfo,
+  TelemetryHistoryPoint,
   TorrentInspectInfo,
   TransmissionState,
   UpdateInfo,
@@ -161,6 +162,7 @@ export const api = {
   getGamingNews: (language: string) => invoke<NewsArticle[]>("get_gaming_news_cmd", { language }),
   getSystemInfo: () => invoke<SystemInfo>("get_system_info_cmd"),
   getTelemetry: () => invoke<HardwareTelemetry>("get_telemetry_cmd"),
+  getTelemetryHistory: () => invoke<TelemetryHistoryPoint[]>("get_telemetry_history_cmd"),
   getNetworkStatus: () => invoke<NetworkStatus>("get_network_status_cmd"),
   scanWifi: () => invoke<WifiNetwork[]>("scan_wifi_cmd"),
   connectWifi: (ssid: string, password: string) =>

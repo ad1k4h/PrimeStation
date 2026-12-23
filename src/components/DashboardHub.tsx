@@ -21,6 +21,7 @@ import {
   RefreshCw,
   SlidersHorizontal,
   Thermometer,
+  TrendingUp,
   Wifi,
   WifiOff,
   Zap,
@@ -30,8 +31,34 @@ import { getTranslations } from "../i18n";
 import { getSmartGreeting } from "../lib/greetings";
 import { api, isTauriRuntime, resolveAssetUrl } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
+import type { ConnectedControllerInfo, TelemetryHistoryPoint } from "../types";
 import { DualSenseIcon } from "./PS5Icons";
 import { ControllerBatteryBadge, formatSpeed } from "./TopBar";
+
+function buildMiniSparkline(
+  points: TelemetryHistoryPoint[],
+  getValue: (p: TelemetryHistoryPoint) => number | null,
+  minY: number,
+  maxY: number,
+  w: number,
+  h: number,
+): string {
+  const valid: Array<{ idx: number; val: number }> = [];
+  for (let i = 0; i < points.length; i++) {
+    const v = getValue(points[i]);
+    if (v != null && Number.isFinite(v)) valid.push({ idx: i, val: v });
+  }
+  if (valid.length < 2) return "";
+  const denomX = Math.max(1, points.length - 1);
+  const spanY = Math.max(1, maxY - minY);
+  return valid
+    .map((pt, k) => {
+      const x = (pt.idx / denomX) * w;
+      const y = h - Math.min(1, Math.max(0, (pt.val - minY) / spanY)) * (h - 4) - 2;
+      return `${k === 0 ? "M" : "L"} ${x.toFixed(1)} ${y.toFixed(1)}`;
+    })
+    .join(" ");
+}
 
 function tempColor(c: number | null): string {
   if (c === null) return "text-white/55";
@@ -100,6 +127,9 @@ export const DashboardHub: React.FC<{
   const settings = usePrimeStore((s) => s.settings);
   const updateSettings = usePrimeStore((s) => s.updateSettings);
   const telemetry = usePrimeStore((s) => s.telemetry);
+  const telemetryHistory = usePrimeStore((s) => s.telemetryHistory);
+  const pollTelemetryHistory = usePrimeStore((s) => s.pollTelemetryHistory);
+  const setTelemetryHistoryOpen = usePrimeStore((s) => s.setTelemetryHistoryOpen);
   const systemInfo = usePrimeStore((s) => s.systemInfo);
   const networkStatus = usePrimeStore((s) => s.networkStatus);
   const controller = usePrimeStore((s) => s.controller);
@@ -188,6 +218,92 @@ export const DashboardHub: React.FC<{
   const newsSources = Array.from(new Set(news.map((a) => a.source)));
   const filteredNews =
     newsSourceFilter === "all" ? news : news.filter((a) => a.source === newsSourceFilter);
+
+  // Keep 1-hour telemetry history sparkline fresh while Dashboard is visible
+  useEffect(() => {
+    if (isSuspendedForGame || !w.showPerformance) return;
+    void pollTelemetryHistory();
+    const id = window.setInterval(() => {
+      void pollTelemetryHistory();
+    }, 15_000);
+    return () => clearInterval(id);
+  }, [isSuspendedForGame, w.showPerformance, pollTelemetryHistory]);
+
+  // Merge Rust Sony HID connected controllers + any extra Web Gamepad API controllers top-to-bottom
+  const [extraGamepads, setExtraGamepads] = useState<ConnectedControllerInfo[]>([]);
+  useEffect(() => {
+    const scanGamepads = () => {
+      if (typeof navigator === "undefined" || !navigator.getGamepads) return;
+      const pads = Array.from(navigator.getGamepads()).filter((g): g is Gamepad => Boolean(g && g.connected));
+      const list: ConnectedControllerInfo[] = pads.map((gp, i) => ({
+        id: `webgp-${gp.index}-${gp.id}`,
+        slot: i + 1,
+        name: gp.id.replace(/\s*\(STANDARD GAMEPAD.*?\)/i, "").trim() || `Controller #${gp.index + 1}`,
+        controllerType:
+          gp.id.toLowerCase().includes("dualsense") || gp.id.toLowerCase().includes("054c")
+            ? "dualsense"
+            : "gamepad",
+        isDualsense:
+          gp.id.toLowerCase().includes("dualsense") || gp.id.toLowerCase().includes("054c"),
+        connectionType: "gamepad",
+        batteryPercent: null,
+        charging: false,
+        batteryState: "unknown",
+        lightbarColor: "#0070d1",
+      }));
+      setExtraGamepads(list);
+    };
+    scanGamepads();
+    const id = window.setInterval(scanGamepads, 4000);
+    window.addEventListener("gamepadconnected", scanGamepads);
+    window.addEventListener("gamepaddisconnected", scanGamepads);
+    return () => {
+      clearInterval(id);
+      window.removeEventListener("gamepadconnected", scanGamepads);
+      window.removeEventListener("gamepaddisconnected", scanGamepads);
+    };
+  }, []);
+
+  const connectedControllers: ConnectedControllerInfo[] = React.useMemo(() => {
+    const nativeList: ConnectedControllerInfo[] =
+      controller.connectedControllers && controller.connectedControllers.length > 0
+        ? controller.connectedControllers
+        : controller.connected
+          ? [
+              {
+                id: "primary-controller",
+                slot: 1,
+                name: controller.name || "Controller",
+                controllerType: controller.controllerType,
+                isDualsense: controller.isDualsense,
+                connectionType: controller.connectionType,
+                batteryPercent:
+                  controller.batteryState === "unknown" ? null : controller.batteryPercent,
+                charging: controller.charging,
+                batteryState: controller.batteryState,
+                lightbarColor: controller.lightbarColor || "#0070d1",
+              },
+            ]
+          : [];
+
+    const merged = [...nativeList];
+    const hasSonyNative = nativeList.some((c) => c.isDualsense);
+    for (const gp of extraGamepads) {
+      if (hasSonyNative && gp.isDualsense) continue;
+      if (merged.some((m) => m.name.toLowerCase() === gp.name.toLowerCase())) continue;
+      merged.push({ ...gp, slot: merged.length + 1 });
+    }
+    return merged;
+  }, [controller, extraGamepads]);
+
+  const sparkCpuTemp = React.useMemo(
+    () => buildMiniSparkline(telemetryHistory.slice(-120), (p) => p.cpuTempC, 25, 95, 220, 32),
+    [telemetryHistory],
+  );
+  const sparkGpuTemp = React.useMemo(
+    () => buildMiniSparkline(telemetryHistory.slice(-120), (p) => p.gpuTempC, 25, 95, 220, 32),
+    [telemetryHistory],
+  );
 
   // Auto-load live gaming news when Dashboard opens or language changes (skipped when suspended in-game)
   useEffect(() => {
@@ -431,16 +547,28 @@ export const DashboardHub: React.FC<{
             transition={{ duration: 0.35, delay: 0.04 }}
             className="col-span-12 lg:col-span-6 ps5-glass ps5-card-sheen rounded-[28px] p-6 space-y-4"
           >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <Activity className="w-5 h-5 text-sky-400" />
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Activity className="w-5 h-5 text-sky-400 shrink-0" />
                 <h3 className="text-base font-semibold text-white">
                   {t.dashboard.performanceTile}
                 </h3>
               </div>
-              <span className="text-[11px] text-white/50 truncate max-w-[260px]">
-                {systemInfo?.cpuBrand || "System Telemetry"}
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-white/45 truncate max-w-[170px] hidden xl:inline">
+                  {systemInfo?.cpuBrand || "System Telemetry"}
+                </span>
+                <button
+                  onClick={() => {
+                    ps5Audio.playSelect();
+                    setTelemetryHistoryOpen(true);
+                  }}
+                  className="px-3 py-1 rounded-full bg-sky-500/20 hover:bg-sky-500 border border-sky-400/35 text-sky-100 hover:text-white text-[11px] font-semibold flex items-center gap-1.5 transition cursor-pointer shrink-0"
+                >
+                  <TrendingUp className="w-3.5 h-3.5" />
+                  <span>{t.dashboard.historyGraphBtn}</span>
+                </button>
+              </div>
             </div>
 
             {/* CPU & RAM side-by-side */}
@@ -608,6 +736,62 @@ export const DashboardHub: React.FC<{
                 ))}
               </div>
             )}
+
+            {/* Live 1-Hour Thermal Trend Sparkline Preview (click / press X to open full interactive graph!) */}
+            <button
+              onClick={() => {
+                ps5Audio.playSelect();
+                setTelemetryHistoryOpen(true);
+              }}
+              className="w-full rounded-2xl bg-black/30 hover:bg-white/[0.08] border border-white/10 hover:border-sky-400/40 px-4 py-2.5 flex items-center justify-between gap-4 transition cursor-pointer text-left"
+            >
+              <div className="space-y-0.5 shrink-0">
+                <p className="text-[11px] font-semibold text-white/90 flex items-center gap-1.5">
+                  <TrendingUp className="w-3.5 h-3.5 text-sky-400" />
+                  <span>{t.dashboard.historyTitle}</span>
+                </p>
+                <p className="text-[10px] text-white/50 flex items-center gap-2.5">
+                  <span className="flex items-center gap-1 text-sky-300">
+                    <span className="w-2 h-0.5 rounded-full bg-sky-400" />
+                    CPU °C
+                  </span>
+                  <span className="flex items-center gap-1 text-orange-300">
+                    <span className="w-2 h-0.5 rounded-full bg-orange-400" />
+                    GPU °C
+                  </span>
+                </p>
+              </div>
+              <svg viewBox="0 0 220 32" className="w-44 h-8 shrink-0 overflow-visible">
+                <line
+                  x1="0"
+                  x2="220"
+                  y1="16"
+                  y2="16"
+                  stroke="rgba(255,255,255,0.08)"
+                  strokeDasharray="3 3"
+                />
+                {sparkCpuTemp && (
+                  <path
+                    d={sparkCpuTemp}
+                    fill="none"
+                    stroke="#38bdf8"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                )}
+                {sparkGpuTemp && (
+                  <path
+                    d={sparkGpuTemp}
+                    fill="none"
+                    stroke="#fb923c"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                )}
+              </svg>
+            </button>
           </motion.div>
         )}
 
@@ -661,57 +845,112 @@ export const DashboardHub: React.FC<{
           </motion.div>
         )}
 
-        {/* 3. DUALSENSE / DUALSHOCK CONTROLLER BATTERY TILE */}
+        {/* 3. DUALSENSE / DUALSHOCK CONTROLLER BATTERY TILE (TOP-TO-BOTTOM CONNECTED LIST!) */}
         {w.showController && (
           <motion.div
             initial={{ opacity: 0, y: 14 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.35, delay: 0.12 }}
-            className="col-span-12 md:col-span-6 lg:col-span-3 ps5-glass ps5-card-sheen rounded-[28px] p-6 flex flex-col justify-between space-y-4"
+            className="col-span-12 md:col-span-6 lg:col-span-3 ps5-glass ps5-card-sheen rounded-[28px] p-6 flex flex-col gap-3.5"
           >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <DualSenseIcon className="w-6 h-5 text-sky-300" />
-                <h3 className="text-base font-semibold text-white">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <DualSenseIcon className="w-6 h-5 text-sky-300 shrink-0" />
+                <h3 className="text-base font-semibold text-white truncate">
                   {t.dashboard.controllerTile}
                 </h3>
               </div>
-              {controller.connected && (
-                <span className="px-2 py-0.5 rounded-full bg-white/10 text-[10px] font-semibold uppercase tracking-wider text-sky-200">
-                  {controller.connectionType}
-                </span>
-              )}
+              <span className="px-2 py-0.5 rounded-full bg-white/10 text-[10px] font-semibold text-sky-200 tabular-nums shrink-0">
+                {connectedControllers.length}
+              </span>
             </div>
 
-            {controller.connected ? (
-              <div className="space-y-3">
-                <p className="text-sm font-medium text-white/90 leading-snug">
-                  {controller.name}
-                </p>
+            {connectedControllers.length > 0 ? (
+              <>
+                {/* Connected controllers stacked cleanly TOP-TO-BOTTOM right beneath the header */}
+                <div className="flex-1 flex flex-col gap-2.5 justify-start">
+                  {connectedControllers.map((ctrl, idx) => {
+                    const isLow =
+                      !ctrl.charging &&
+                      ctrl.batteryPercent != null &&
+                      ctrl.batteryPercent <= 20 &&
+                      ctrl.batteryPercent > 10;
+                    const isCrit =
+                      !ctrl.charging &&
+                      ctrl.batteryPercent != null &&
+                      ctrl.batteryPercent <= 10;
+                    return (
+                      <div
+                        key={ctrl.id}
+                        className={`p-3 rounded-2xl border space-y-2 transition ${
+                          isCrit
+                            ? "bg-rose-500/14 border-rose-400/50"
+                            : isLow
+                              ? "bg-amber-500/12 border-amber-400/40"
+                              : "bg-white/[0.055] border-white/10"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0 shadow"
+                              style={{
+                                backgroundColor: ctrl.lightbarColor || "#0070d1",
+                                boxShadow: `0 0 8px ${ctrl.lightbarColor || "#0070d1"}`,
+                              }}
+                            />
+                            <span className="text-[10px] font-bold text-white/55 shrink-0">
+                              P{idx + 1}
+                            </span>
+                            <p className="text-xs font-semibold text-white/95 truncate">
+                              {ctrl.name}
+                            </p>
+                          </div>
+                          <span className="px-2 py-0.5 rounded-full bg-white/10 text-[9px] font-bold uppercase tracking-wider text-sky-200 shrink-0">
+                            {ctrl.connectionType}
+                          </span>
+                        </div>
 
-                <div className="p-3.5 rounded-2xl bg-white/[0.06] border border-white/10 flex items-center justify-between">
-                  <ControllerBatteryBadge
-                    percent={controller.batteryPercent}
-                    charging={controller.charging}
-                    batteryState={controller.batteryState}
-                  />
-                  <span className="text-xs font-medium text-white/70 flex items-center gap-1">
-                    {controller.charging ? (
-                      <>
-                        <Zap className="w-3.5 h-3.5 text-emerald-400" />
-                        <span className="text-emerald-300">
-                          {controller.batteryState === "full"
-                            ? t.dashboard.batteryFull
-                            : t.controlCenter.charging}
-                        </span>
-                      </>
-                    ) : (
-                      <span>{t.dashboard.onBattery}</span>
-                    )}
-                  </span>
+                        <div className="flex items-center justify-between gap-2">
+                          {ctrl.batteryPercent != null ? (
+                            <ControllerBatteryBadge
+                              percent={ctrl.batteryPercent}
+                              charging={ctrl.charging}
+                              batteryState={ctrl.batteryState}
+                            />
+                          ) : (
+                            <span className="text-[11px] text-white/50">Gamepad</span>
+                          )}
+                          <span className="text-[11px] font-medium flex items-center gap-1 shrink-0">
+                            {ctrl.charging ? (
+                              <>
+                                <Zap className="w-3 h-3 text-emerald-400" />
+                                <span className="text-emerald-300">
+                                  {ctrl.batteryState === "full"
+                                    ? t.dashboard.batteryFull
+                                    : t.controlCenter.charging}
+                                </span>
+                              </>
+                            ) : isCrit ? (
+                              <span className="text-rose-300 font-bold animate-pulse">
+                                {t.dashboard.batteryCriticalBadge}
+                              </span>
+                            ) : isLow ? (
+                              <span className="text-amber-300 font-semibold">
+                                {t.dashboard.batteryLowBadge}
+                              </span>
+                            ) : (
+                              <span className="text-white/65">{t.dashboard.onBattery}</span>
+                            )}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
 
-                <div className="flex items-center justify-between gap-2">
+                {/* Action bar neatly pinned at the bottom */}
+                <div className="flex items-center justify-between gap-2 mt-auto pt-1">
                   <button
                     onClick={() => {
                       ps5Audio.playSelect();
@@ -731,9 +970,9 @@ export const DashboardHub: React.FC<{
                     {t.dashboard.testHaptics}
                   </button>
                 </div>
-              </div>
+              </>
             ) : (
-              <div className="flex-1 flex flex-col justify-center items-center text-center py-3 gap-2.5">
+              <div className="flex-1 flex flex-col justify-start items-center text-center pt-4 gap-2.5">
                 <Gamepad2 className="w-9 h-9 text-white/25" />
                 <p className="text-xs text-white/55">
                   {t.dashboard.connectControllerHint}

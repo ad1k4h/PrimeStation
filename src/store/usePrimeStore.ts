@@ -22,6 +22,7 @@ import type {
   RunningGameInfo,
   SystemAudioState,
   SystemInfo,
+  TelemetryHistoryPoint,
   ToastItem,
   TransmissionState,
   UpdateInfo,
@@ -168,6 +169,7 @@ interface PrimeStore {
   transmission: TransmissionState;
   systemInfo: SystemInfo | null;
   telemetry: HardwareTelemetry | null;
+  telemetryHistory: TelemetryHistoryPoint[];
   networkStatus: NetworkStatus | null;
   bluetoothState: BluetoothState | null;
   systemAudio: SystemAudioState | null;
@@ -193,6 +195,7 @@ interface PrimeStore {
   inGameUiUnlocked: boolean;
   controlCenterInitialPanel: "power" | null;
   donateModalOpen: boolean;
+  telemetryHistoryOpen: boolean;
   addGameModalOpen: boolean;
   addGameInitialExe: string | null;
   gameOptionsGameId: string | null;
@@ -228,6 +231,7 @@ interface PrimeStore {
   openInGameOverlay: () => void;
   unlockPrimeStationInGame: () => void;
   setDonateModalOpen: (open: boolean) => void;
+  setTelemetryHistoryOpen: (open: boolean) => void;
   openAddGameModal: (initialExe?: string | null) => void;
   closeAddGameModal: () => void;
   setGameOptionsGameId: (id: string | null) => void;
@@ -273,6 +277,7 @@ interface PrimeStore {
   applyTorrentSettings: () => Promise<void>;
   moveTorrentQueue: (hash: string, direction: "up" | "down" | "top" | "bottom") => Promise<void>;
   pollTelemetry: () => Promise<void>;
+  pollTelemetryHistory: () => Promise<void>;
   pollNetwork: () => Promise<void>;
   pollBluetooth: () => Promise<void>;
   disconnectBluetooth: (deviceId: string, macAddress?: string | null) => Promise<void>;
@@ -304,6 +309,7 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   transmission: DEFAULT_TRANSMISSION,
   systemInfo: null,
   telemetry: null,
+  telemetryHistory: [],
   networkStatus: null,
   bluetoothState: null,
   systemAudio: null,
@@ -329,6 +335,7 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   inGameUiUnlocked: false,
   controlCenterInitialPanel: null,
   donateModalOpen: false,
+  telemetryHistoryOpen: false,
   addGameModalOpen: false,
   addGameInitialExe: null,
   gameOptionsGameId: null,
@@ -626,6 +633,16 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
       void api.browserSetVisible(!open);
     }
     set({ donateModalOpen: open, controlCenterOpen: false });
+  },
+
+  setTelemetryHistoryOpen: (open) => {
+    if (get().activeScreen === "browser" && isTauriRuntime()) {
+      void api.browserSetVisible(!open);
+    }
+    set({ telemetryHistoryOpen: open, controlCenterOpen: false });
+    if (open) {
+      void get().pollTelemetryHistory();
+    }
   },
 
   openAddGameModal: (initialExe = null) => {
@@ -1143,6 +1160,16 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     try {
       const tel = await api.getTelemetry();
       set({ telemetry: tel });
+    } catch {
+      // ignore transient errors
+    }
+  },
+
+  pollTelemetryHistory: async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const hist = await api.getTelemetryHistory();
+      set({ telemetryHistory: hist });
     } catch {
       // ignore transient errors
     }
