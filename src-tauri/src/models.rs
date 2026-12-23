@@ -71,6 +71,21 @@ pub struct Game {
     pub hidden: bool,
     #[serde(default)]
     pub metadata_fetched: bool,
+    #[serde(default)]
+    pub metadata_uncertain: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetadataCandidate {
+    pub provider: String, // "steam" | "epic" | "gog"
+    pub external_id: String,
+    pub title: String,
+    pub cover_url: Option<String>,
+    pub hero_url: Option<String>,
+    pub release_date: String,
+    pub developer: String,
+    pub score: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -278,7 +293,7 @@ impl Default for PerformanceSettings {
             pause_animations_in_game: true,
             disable_blur_in_game: true,
             suspend_dashboard_in_game: true,
-            minimize_on_game_launch: true,
+            minimize_on_game_launch: false,
             lower_process_priority_in_game: true,
             suspend_audio_in_game: true,
             reduce_controller_polling_in_game: true,
@@ -720,4 +735,12 @@ pub struct RunningGameInfo {
     pub title: String,
     pub pid: Option<u32>,
     pub started_at: String,
+    /// "launching" while waiting for the game window to appear (cancelable!),
+    /// "running" once the game window is live on top of PrimeStation.
+    #[serde(default = "default_running_phase")]
+    pub phase: String,
+}
+
+fn default_running_phase() -> String {
+    "running".to_string()
 }

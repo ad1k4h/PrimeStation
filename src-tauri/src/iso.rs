@@ -129,6 +129,7 @@ pub fn launch_iso_installer(app: &AppHandle, installer_path: &str, iso_path: &st
             title: installer_name.clone(),
             pid: Some(pid),
             started_at: chrono::Utc::now().to_rfc3339(),
+            phase: "running".to_string(),
         },
     );
 

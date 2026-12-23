@@ -45,6 +45,25 @@ export interface Game {
   favorite: boolean;
   hidden: boolean;
   metadataFetched: boolean;
+  metadataUncertain?: boolean;
+}
+
+export interface MetadataCandidate {
+  provider: "steam" | "epic" | "gog" | string;
+  externalId: string;
+  title: string;
+  coverUrl: string | null;
+  heroUrl: string | null;
+  releaseDate: string;
+  developer: string;
+  score: number;
+}
+
+export interface MetadataPickerRequest {
+  gameId?: string;
+  initialQuery: string;
+  uncertain?: boolean;
+  onSelectCandidate?: (candidate: MetadataCandidate) => void;
 }
 
 export interface ExcludedGame {
@@ -422,6 +441,7 @@ export interface RunningGameInfo {
   title: string;
   pid: number | null;
   startedAt: string;
+  phase?: "launching" | "running" | string;
 }
 
 export type ActiveScreen =

@@ -7,9 +7,11 @@ import { BrowserScreen } from "./components/BrowserScreen";
 import { ControlCenter } from "./components/ControlCenter";
 import { DonateModal } from "./components/DonateModal";
 import { FileBrowserModal } from "./components/FileBrowserModal";
+import { GameLaunchOverlay } from "./components/GameLaunchOverlay";
 import { GameLibraryScreen } from "./components/GameLibraryScreen";
 import { GameOptionsModal } from "./components/GameOptionsModal";
 import { HomeScreen } from "./components/HomeScreen";
+import { MetadataPickerModal } from "./components/MetadataPickerModal";
 import { SearchOverlay } from "./components/SearchOverlay";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { ToastContainer } from "./components/ToastContainer";
@@ -47,7 +49,10 @@ export function App() {
   }, [setBootComplete]);
 
   const perf = settings.performance;
-  const inGameLocked = Boolean(runningGame) && !controlCenterOpen && !inGameUiUnlocked;
+  const isGameLaunching = Boolean(runningGame && runningGame.phase === "launching");
+  const isGameActiveRunning = Boolean(runningGame && runningGame.phase !== "launching");
+  // Keep PrimeStation input UNLOCKED during "launching" so user can press Circle (Cancel Launch)!
+  const inGameLocked = isGameActiveRunning && !controlCenterOpen && !inGameUiUnlocked;
   const inGameLowPower = inGameLocked && (perf?.gameModeEnabled ?? true);
   const disableAnimations =
     (inGameLowPower && (perf?.pauseAnimationsInGame ?? true)) || Boolean(perf?.ecoModeAlways);
@@ -78,10 +83,10 @@ export function App() {
     controllerBus.setInGameLowPower(
       inGameLowPower && (perf?.reduceControllerPollingInGame ?? true),
     );
-    if (isTauriRuntime() && runningGame) {
+    if (isTauriRuntime() && isGameActiveRunning) {
       void api.setInGameOverlayActive(!inGameLocked);
     }
-  }, [inGameLocked, inGameLowPower, runningGame, perf]);
+  }, [inGameLocked, inGameLowPower, isGameActiveRunning, perf]);
 
   // Boot PrimeStation store & backend sync
   useEffect(() => {
@@ -128,6 +133,10 @@ export function App() {
     }).then((u) => unlisteners.push(u));
 
     void safeListen<RunningGameInfo>("game-started", (info) => {
+      usePrimeStore.getState().setRunningGame(info);
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<RunningGameInfo>("game-window-ready", (info) => {
       usePrimeStore.getState().setRunningGame(info);
     }).then((u) => unlisteners.push(u));
 
@@ -336,7 +345,7 @@ export function App() {
         <AmbientBackdrop
           showHero={activeScreen === "home"}
           dimmed={activeScreen !== "home" || controlCenterOpen}
-          paused={disableAnimations || Boolean(runningGame) || activeScreen === "browser"}
+          paused={disableAnimations || isGameActiveRunning || isGameLaunching || activeScreen === "browser"}
           ultraLight={disableAnimations}
         />
 
@@ -364,6 +373,8 @@ export function App() {
       <TorrentDestModal />
       <DonateModal />
       <GameOptionsModal />
+      <GameLaunchOverlay />
+      <MetadataPickerModal />
       <FileBrowserModal />
       <VirtualKeyboard />
       <ToastContainer />
@@ -397,7 +408,7 @@ export function App() {
       )}
 
       {/* Floating Quick-Return Pill when user explicitly returned to PrimeStation while a game runs in background */}
-      {Boolean(runningGame) && inGameUiUnlocked && !controlCenterOpen && runningGame && (
+      {isGameActiveRunning && inGameUiUnlocked && !controlCenterOpen && runningGame && (
         <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[110] flex items-center gap-2.5 px-4 py-1.5 rounded-full bg-[#0a1224]/92 border border-emerald-400/40 shadow-xl">
           <span className="w-2 h-2 rounded-full bg-emerald-400" />
           <span className="text-xs font-semibold text-white max-w-[200px] truncate">

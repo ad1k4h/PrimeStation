@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { FolderOpen, Gamepad2, Keyboard, Sparkles, X } from "lucide-react";
+import { Check, Database, FolderOpen, Gamepad2, Keyboard, Sparkles, X } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
 import { useConsoleInput } from "../input/controllerEngine";
 import { activateSpatialFocus, focusFirstIn, moveSpatialFocus } from "../input/spatialNav";
 import { usePrimeStore } from "../store/usePrimeStore";
+import type { MetadataCandidate } from "../types";
 
 function guessTitleFromExePath(exePath: string): string {
   if (!exePath) return "";
@@ -35,8 +36,14 @@ function guessTitleFromExePath(exePath: string): string {
   }
 
   return stem
+    // Split CamelCase (e.g. DyingLightGame_TheBeast_x64_rwdi -> Dying Light Game The Beast)
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
     .replace(/[-_.]+/g, " ")
-    .replace(/\b(win64|win32|x64|x86|shipping|repack|fitgirl|dodi|rune|codex|elamigos)\b/gi, "")
+    .replace(
+      /\b(win64|win32|x64|x86|shipping|rwdi|dx11|dx12|vulkan|retail|game|repack|fitgirl|dodi|rune|codex|elamigos|tenoke|flt)\b/gi,
+      "",
+    )
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -47,14 +54,17 @@ export const AddGameModal: React.FC = () => {
   const closeAddGameModal = usePrimeStore((s) => s.closeAddGameModal);
   const openFileBrowser = usePrimeStore((s) => s.openFileBrowser);
   const openVirtualKeyboard = usePrimeStore((s) => s.openVirtualKeyboard);
+  const openMetadataPicker = usePrimeStore((s) => s.openMetadataPicker);
   const addGameFromExe = usePrimeStore((s) => s.addGameFromExe);
   const settings = usePrimeStore((s) => s.settings);
   const virtualKeyboard = usePrimeStore((s) => s.virtualKeyboard);
   const fileBrowser = usePrimeStore((s) => s.fileBrowser);
+  const metadataPicker = usePrimeStore((s) => s.metadataPicker);
 
   const t = getTranslations(settings.language);
   const [exePath, setExePath] = useState("");
   const [gameName, setGameName] = useState("");
+  const [selectedMatch, setSelectedMatch] = useState<MetadataCandidate | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const modalRef = useRef<HTMLDivElement | null>(null);
 
@@ -63,6 +73,7 @@ export const AddGameModal: React.FC = () => {
       const nextExe = initialExe || "";
       setExePath(nextExe);
       setGameName(nextExe ? guessTitleFromExePath(nextExe) : "");
+      setSelectedMatch(null);
       setSubmitting(false);
       window.setTimeout(() => focusFirstIn(modalRef.current), 60);
     }
@@ -76,26 +87,38 @@ export const AddGameModal: React.FC = () => {
       extensionFilter: "exe",
       onSelect: (picked) => {
         setExePath(picked);
+        setSelectedMatch(null);
         setGameName((prev) => (prev.trim() ? prev : guessTitleFromExePath(picked)));
       },
     });
   }, [openFileBrowser, t.addGame.selectExe]);
+
+  const handleOpenDbPicker = useCallback(() => {
+    ps5Audio.playSelect();
+    openMetadataPicker({
+      initialQuery: gameName.trim() || guessTitleFromExePath(exePath),
+      onSelectCandidate: (cand) => {
+        setSelectedMatch(cand);
+        setGameName(cand.title);
+      },
+    });
+  }, [openMetadataPicker, gameName, exePath]);
 
   const handleSubmit = useCallback(async () => {
     if (!exePath.trim() || submitting) return;
     ps5Audio.playSelect();
     setSubmitting(true);
     try {
-      await addGameFromExe(exePath.trim(), gameName.trim() || undefined);
+      await addGameFromExe(exePath.trim(), gameName.trim() || undefined, selectedMatch);
       closeAddGameModal();
     } finally {
       setSubmitting(false);
     }
-  }, [exePath, gameName, submitting, addGameFromExe, closeAddGameModal]);
+  }, [exePath, gameName, selectedMatch, submitting, addGameFromExe, closeAddGameModal]);
 
   useConsoleInput(
     82,
-    open && !virtualKeyboard && !fileBrowser,
+    open && !virtualKeyboard && !fileBrowser && !metadataPicker,
     useCallback(
       (action) => {
         if (action === "circle") {
@@ -214,13 +237,16 @@ export const AddGameModal: React.FC = () => {
               <label className="text-xs font-semibold uppercase tracking-wider text-sky-300 block">
                 2. {t.addGame.nameLabel}
               </label>
-              <div className="flex gap-2.5">
+              <div className="flex gap-2.5 flex-wrap">
                 <input
                   type="text"
                   value={gameName}
-                  onChange={(e) => setGameName(e.target.value)}
+                  onChange={(e) => {
+                    setGameName(e.target.value);
+                    setSelectedMatch(null);
+                  }}
                   placeholder={t.addGame.namePlaceholder}
-                  className="flex-1 h-12 px-4 rounded-2xl bg-black/50 border border-white/20 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-sky-400"
+                  className="flex-1 min-w-[200px] h-12 px-4 rounded-2xl bg-black/50 border border-white/20 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-sky-400"
                 />
                 <button
                   onClick={() =>
@@ -228,7 +254,10 @@ export const AddGameModal: React.FC = () => {
                       title: t.addGame.nameLabel,
                       initialValue: gameName,
                       placeholder: t.addGame.namePlaceholder,
-                      onSubmit: (v) => setGameName(v.trim()),
+                      onSubmit: (v) => {
+                        setGameName(v.trim());
+                        setSelectedMatch(null);
+                      },
                     })
                   }
                   className="h-12 px-4 rounded-2xl bg-white/12 hover:bg-white/22 text-white text-xs font-semibold flex items-center gap-2 shrink-0 cursor-pointer transition"
@@ -236,7 +265,32 @@ export const AddGameModal: React.FC = () => {
                   <Keyboard className="w-4 h-4" />
                   <span>{t.hints.keyboard}</span>
                 </button>
+                <button
+                  onClick={handleOpenDbPicker}
+                  className="h-12 px-4 rounded-2xl bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/35 text-sky-200 text-xs font-semibold flex items-center gap-2 shrink-0 cursor-pointer transition"
+                >
+                  <Database className="w-4 h-4" />
+                  <span>{t.addGame.searchDbBtn}</span>
+                </button>
               </div>
+              {selectedMatch && (
+                <div className="flex items-center gap-3 px-3.5 py-2.5 rounded-2xl bg-emerald-500/15 border border-emerald-400/35 text-xs text-emerald-200">
+                  {selectedMatch.coverUrl && (
+                    <img
+                      src={selectedMatch.coverUrl}
+                      alt={selectedMatch.title}
+                      className="w-16 h-8 rounded-lg object-cover border border-white/15 shrink-0"
+                    />
+                  )}
+                  <Check className="w-4 h-4 text-emerald-300 shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <span className="font-semibold text-white truncate block">{selectedMatch.title}</span>
+                    <span className="text-[11px] text-emerald-200/80 uppercase">
+                      {t.addGame.matchedBadge} • {selectedMatch.provider} #{selectedMatch.externalId}
+                    </span>
+                  </div>
+                </div>
+              )}
               <p className="text-[11px] text-white/50">{t.addGame.autoHint}</p>
             </div>
 

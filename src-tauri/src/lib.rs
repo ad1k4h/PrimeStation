@@ -18,9 +18,9 @@ use crate::dualsense::{parse_hex_rgb, DualSenseCommand, DualSenseManager};
 use crate::launcher::LauncherState;
 use crate::models::{
     AppSettings, BluetoothState, BrowserBookmark, ControllerStatus, ExcludedGame, FsEntry, Game,
-    HardwareTelemetry, IsoMountInfo, NetworkStatus, NewsArticle, NewsPortalInfo, OnlineWallpaper,
-    RunningGameInfo, ScanSummary, SystemAudioState, SystemInfo, TransmissionState, UpdateInfo,
-    WifiNetwork,
+    HardwareTelemetry, IsoMountInfo, MetadataCandidate, NetworkStatus, NewsArticle, NewsPortalInfo,
+    OnlineWallpaper, RunningGameInfo, ScanSummary, SystemAudioState, SystemInfo, TransmissionState,
+    UpdateInfo, WifiNetwork,
 };
 use crate::storage::Storage;
 use crate::system::TelemetryMonitor;
@@ -116,11 +116,9 @@ fn minimize_app(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn return_to_running_game(app: AppHandle) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.set_always_on_top(false);
-        win.minimize().map_err(|e| e.to_string())?;
-    }
+fn return_to_running_game(app: AppHandle, state: State<AppState>) -> Result<(), String> {
+    // Bring the running game window smoothly back ON TOP without dumping PrimeStation to the taskbar!
+    launcher::focus_running_game_window(&app, &state.launcher);
     Ok(())
 }
 
@@ -297,6 +295,54 @@ async fn refresh_game_metadata(
 }
 
 #[tauri::command]
+async fn search_game_metadata_cmd(query: String) -> Result<Vec<MetadataCandidate>, String> {
+    Ok(metadata::search_metadata_candidates(&query).await)
+}
+
+#[tauri::command]
+async fn apply_game_metadata_match_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game_id: String,
+    candidate: MetadataCandidate,
+) -> Result<Game, String> {
+    let mut game = {
+        let games = state.games.lock().map_err(|e| e.to_string())?;
+        games
+            .iter()
+            .find(|g| g.id == game_id)
+            .cloned()
+            .ok_or_else(|| "Game not found".to_string())?
+    };
+
+    let (sgdb_key, rawg_key) = state
+        .settings
+        .lock()
+        .map(|s| (s.steamgriddb_api_key.clone(), s.rawg_api_key.clone()))
+        .unwrap_or_default();
+
+    let _ = metadata::apply_metadata_candidate(
+        &mut game,
+        &candidate,
+        &state.storage.artwork_dir,
+        &sgdb_key,
+        &rawg_key,
+    )
+    .await;
+
+    {
+        let mut games = state.games.lock().map_err(|e| e.to_string())?;
+        if let Some(slot) = games.iter_mut().find(|g| g.id == game_id) {
+            *slot = game.clone();
+        }
+        state.storage.save_games(&games)?;
+        let _ = app.emit("games-updated", games.clone());
+    }
+
+    Ok(game)
+}
+
+#[tauri::command]
 fn set_game_artwork_file(
     app: AppHandle,
     state: State<AppState>,
@@ -426,42 +472,48 @@ fn launch_game_cmd(
         });
     }
 
-    // ALWAYS lock PrimeStation controller input while a game runs (ONLY long-press PS button summons overlay!)
-    state.dualsense.send(DualSenseCommand::SetGameLocked(true));
-
-    // Engage Game Performance Mode optimizations on the backend
-    if perf_settings.game_mode_enabled {
-        if perf_settings.lower_process_priority_in_game {
-            system::set_process_low_priority(true);
-        }
-        if perf_settings.reduce_controller_polling_in_game {
-            state.dualsense.send(DualSenseCommand::SetInGameLowPower(true));
-        }
-        if perf_settings.suspend_dashboard_in_game {
-            state.telemetry.set_paused(true);
-            state.network.set_paused(true);
-        }
-        if perf_settings.pause_torrents_in_game {
-            let tx_arc = Arc::clone(&state.transmission);
-            let tx_cfg = tx_settings.clone();
-            tauri::async_runtime::spawn(async move {
-                tx_arc.pause_active_for_game(&tx_cfg).await;
-            });
-        }
-    }
-
-    let minimize_window = !perf_settings.game_mode_enabled || perf_settings.minimize_on_game_launch;
+    // IMPORTANT: Keep input UNLOCKED during the "launching" screen so the user can press Circle (Cancel Launch)!
+    // Once the game's actual window appears ON TOP of PrimeStation, `on_game_ready` engages strict in-game
+    // input lockout & Game Performance Mode automatically!
     let games_arc = Arc::clone(&state.games);
+    let tx_for_ready = Arc::clone(&state.transmission);
     let tx_for_exit = Arc::clone(&state.transmission);
     let settings_for_exit = Arc::clone(&state.settings);
     let base_dir = state.storage.base_dir.clone();
+    let app_for_ready = app.clone();
     let app_for_save = app.clone();
+    let perf_for_ready = perf_settings.clone();
+    let tx_cfg_for_ready = tx_settings.clone();
 
     let launch_res = launcher::launch_game(
         &app,
         &game,
-        Arc::clone(&state.launcher.running),
-        minimize_window,
+        &state.launcher,
+        Box::new(move || {
+            // Game window is now visibly ON TOP of PrimeStation! Lock input & engage Game Performance Mode.
+            if let Some(st) = app_for_ready.try_state::<AppState>() {
+                st.dualsense.send(DualSenseCommand::SetGameLocked(true));
+                if perf_for_ready.game_mode_enabled {
+                    if perf_for_ready.lower_process_priority_in_game {
+                        system::set_process_low_priority(true);
+                    }
+                    if perf_for_ready.reduce_controller_polling_in_game {
+                        st.dualsense.send(DualSenseCommand::SetInGameLowPower(true));
+                    }
+                    if perf_for_ready.suspend_dashboard_in_game {
+                        st.telemetry.set_paused(true);
+                        st.network.set_paused(true);
+                    }
+                    if perf_for_ready.pause_torrents_in_game {
+                        let tx_arc = Arc::clone(&tx_for_ready);
+                        let cfg = tx_cfg_for_ready.clone();
+                        tauri::async_runtime::spawn(async move {
+                            tx_arc.pause_active_for_game(&cfg).await;
+                        });
+                    }
+                }
+            }
+        }),
         Box::new(move |gid, elapsed_mins| {
             // Restore full performance & unlock PrimeStation input immediately upon game exit
             system::set_process_low_priority(false);
@@ -500,11 +552,10 @@ fn launch_game_cmd(
         state.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
         state.telemetry.set_paused(false);
         state.network.set_paused(false);
-        if perf_settings.game_mode_enabled && perf_settings.pause_torrents_in_game {
-            let tx_arc = Arc::clone(&state.transmission);
-            tauri::async_runtime::spawn(async move {
-                tx_arc.resume_paused_for_game(&tx_settings).await;
-            });
+        if let Some(win) = app.get_webview_window("main") {
+            if win.is_fullscreen().unwrap_or(false) {
+                let _ = win.set_always_on_top(true);
+            }
         }
     }
 
@@ -512,8 +563,20 @@ fn launch_game_cmd(
 }
 
 #[tauri::command]
+async fn cancel_game_launch_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    stop_running_game_inner(&app, &state)
+}
+
+#[tauri::command]
 fn stop_running_game_cmd(app: AppHandle, state: State<AppState>) -> Result<(), String> {
-    let res = launcher::stop_running_game(&app, Arc::clone(&state.launcher.running));
+    stop_running_game_inner(&app, &state)
+}
+
+fn stop_running_game_inner(app: &AppHandle, state: &AppState) -> Result<(), String> {
+    let res = launcher::stop_running_game(app, &state.launcher);
     system::set_process_low_priority(false);
     state.dualsense.send(DualSenseCommand::SetGameLocked(false));
     state.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
@@ -1207,12 +1270,15 @@ pub fn run() {
             scan_library,
             add_game_executable,
             refresh_game_metadata,
+            search_game_metadata_cmd,
+            apply_game_metadata_match_cmd,
             set_game_artwork_file,
             update_game,
             remove_game,
             exclude_game,
             restore_excluded_game,
             launch_game_cmd,
+            cancel_game_launch_cmd,
             stop_running_game_cmd,
             set_in_game_overlay_active,
             get_running_game,

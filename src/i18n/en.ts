@@ -160,7 +160,9 @@ export const en = {
     noExeSelected: "No executable selected yet",
     nameLabel: "Game Name (for Artwork, Cover & Trailers)",
     namePlaceholder: "e.g. Pragmata, Elden Ring, Cyberpunk 2077",
-    autoHint: "Leave auto-detected or type the exact game title to fetch official artwork and trailers.",
+    autoHint: "Leave auto-detected, type the title, or pick the exact game from Steam / Epic / GOG database.",
+    searchDbBtn: "Pick from Database",
+    matchedBadge: "Database Match Selected",
     submit: "Add to Library & Fetch Artwork",
     adding: "Fetching artwork & adding...",
   },
@@ -188,7 +190,7 @@ export const en = {
     playGame: "Launch Game",
     toggleFavorite: "Toggle Favorite",
     refreshMetadata: "Refresh Artwork & Trailers (Steam / Epic / GOG / Wiki)",
-    customMetadataSearch: "Search Metadata by Name",
+    customMetadataSearch: "Choose from Database (Title & Cover)...",
     setCustomCover: "Set Custom Cover Image...",
     setCustomHero: "Set Custom Background Hero...",
     editTitle: "Edit Title",
@@ -576,6 +578,28 @@ export const en = {
     later: "Later",
     installingRestart: "Installing update & restarting PrimeStation...",
     doNotClose: "PrimeStation will close briefly, update automatically, and relaunch into the new version.",
+  },
+
+  launchOverlay: {
+    launching: "Launching Game...",
+    waitingForWindow: "Preparing game window — it will open cleanly on top of PrimeStation.",
+    cancelLaunch: "Cancel Launch",
+    cancelling: "Cancelling launch...",
+    pressCircleHint: "Press ○ to cancel launch",
+    cancelledToast: "Game launch cancelled",
+  },
+
+  metadataPicker: {
+    title: "Match Game from Database",
+    subtitle: "Pick the exact game to automatically update its official title, 4K cover, hero background, trailers & description.",
+    uncertainHint: "PrimeStation wasn't 100% sure which game this is — choose the right match below or refine your search.",
+    searchPlaceholder: "Search title (e.g. Dying Light The Beast)...",
+    searchBtn: "Search",
+    searching: "Searching Steam, Epic Games & GOG...",
+    applying: "Downloading official 4K artwork & updating title...",
+    noResults: "No matching games found. Try a shorter title or check spelling.",
+    bestMatch: "Best Match",
+    chooseBtn: "Select & Apply",
   },
 
   fileBrowser: {

@@ -9,6 +9,7 @@ import type {
   Game,
   HardwareTelemetry,
   IsoMountInfo,
+  MetadataCandidate,
   NetworkStatus,
   NewsArticle,
   NewsPortalInfo,
@@ -62,6 +63,10 @@ export const api = {
     invoke<Game>("add_game_executable", { exePath, customTitle: customTitle || null }),
   refreshGameMetadata: (gameId: string, overrideQuery?: string) =>
     invoke<Game>("refresh_game_metadata", { gameId, overrideQuery: overrideQuery || null }),
+  searchGameMetadata: (query: string) =>
+    invoke<MetadataCandidate[]>("search_game_metadata_cmd", { query }),
+  applyGameMetadataMatch: (gameId: string, candidate: MetadataCandidate) =>
+    invoke<Game>("apply_game_metadata_match_cmd", { gameId, candidate }),
   setGameArtworkFile: (gameId: string, slot: "cover" | "hero" | "logo", sourcePath: string) =>
     invoke<Game>("set_game_artwork_file", { gameId, slot, sourcePath }),
   updateGame: (game: Game) => invoke<Game>("update_game", { game }),
@@ -70,6 +75,7 @@ export const api = {
   restoreExcludedGame: (excludedId: string) =>
     invoke<AppSettings>("restore_excluded_game", { excludedId }),
   launchGame: (gameId: string) => invoke<RunningGameInfo>("launch_game_cmd", { gameId }),
+  cancelGameLaunch: () => invoke<void>("cancel_game_launch_cmd"),
   stopRunningGame: () => invoke<void>("stop_running_game_cmd"),
   setInGameOverlayActive: (active: boolean) =>
     invoke<void>("set_in_game_overlay_active", { active }),

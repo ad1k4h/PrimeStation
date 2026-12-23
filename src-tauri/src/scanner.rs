@@ -14,7 +14,7 @@ static RE_VERSION: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)(?:^|[\s._-])v\d+(?:[\s._]\d+)*(?:$|[\s._-])").unwrap());
 static RE_RELEASE_TAGS: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
-        r"(?i)(\b(build[\s._-]?\d+|repack|fitgirl|dodi|elamigos|codex|rune|empress|flt|tenoke|plaza|skidrow|cpy|gog|portable|multi\d*|win64|win32|x64|x86|shipping|deluxe|ultimate|goty|complete|definitive|director'?s?\s*cut|edition|crackfix|update|dlc)\b|\[[^\]]*\]|\([^\)]*\))",
+        r"(?i)(\b(build[\s._-]?\d+|repack|fitgirl|dodi|elamigos|codex|rune|empress|flt|tenoke|plaza|skidrow|cpy|gog|portable|multi\d*|win64|win32|x64|x86|shipping|rwdi|dx11|dx12|vulkan|retail|deluxe|ultimate|goty|complete|definitive|director'?s?\s*cut|edition|crackfix|update|dlc)\b|\[[^\]]*\]|\([^\)]*\))",
     )
     .unwrap()
 });
@@ -211,6 +211,7 @@ pub fn make_game_entry(
         favorite: false,
         hidden: false,
         metadata_fetched: false,
+        metadata_uncertain: false,
     }
 }
 

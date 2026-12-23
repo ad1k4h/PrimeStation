@@ -13,6 +13,8 @@ import type {
   Game,
   HardwareTelemetry,
   HomeTab,
+  MetadataCandidate,
+  MetadataPickerRequest,
   NetworkStatus,
   NewsArticle,
   NewsPortalInfo,
@@ -108,7 +110,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     pauseAnimationsInGame: true,
     disableBlurInGame: true,
     suspendDashboardInGame: true,
-    minimizeOnGameLaunch: true,
+    minimizeOnGameLaunch: false,
     lowerProcessPriorityInGame: true,
     suspendAudioInGame: true,
     reduceControllerPollingInGame: true,
@@ -194,6 +196,7 @@ interface PrimeStore {
   addGameModalOpen: boolean;
   addGameInitialExe: string | null;
   gameOptionsGameId: string | null;
+  metadataPicker: MetadataPickerRequest | null;
   virtualKeyboard: VirtualKeyboardRequest | null;
   fileBrowser: FileBrowserRequest | null;
   isScanning: boolean;
@@ -228,6 +231,8 @@ interface PrimeStore {
   openAddGameModal: (initialExe?: string | null) => void;
   closeAddGameModal: () => void;
   setGameOptionsGameId: (id: string | null) => void;
+  openMetadataPicker: (req: MetadataPickerRequest) => void;
+  closeMetadataPicker: () => void;
   openVirtualKeyboard: (req: VirtualKeyboardRequest) => void;
   closeVirtualKeyboard: () => void;
   openFileBrowser: (req: FileBrowserRequest) => void;
@@ -245,11 +250,17 @@ interface PrimeStore {
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   scanLibrary: () => Promise<void>;
   clearAllGames: () => Promise<void>;
-  addGameFromExe: (exePath: string, title?: string) => Promise<void>;
+  addGameFromExe: (
+    exePath: string,
+    title?: string,
+    selectedMatch?: MetadataCandidate | null,
+  ) => Promise<void>;
   launchGame: (gameId: string) => Promise<void>;
+  cancelGameLaunch: () => Promise<void>;
   returnToGame: () => Promise<void>;
   stopRunningGame: () => Promise<void>;
   refreshMetadata: (gameId: string, overrideQuery?: string) => Promise<void>;
+  applyGameMetadataMatch: (gameId: string, candidate: MetadataCandidate) => Promise<void>;
   setCustomArtwork: (gameId: string, slot: "cover" | "hero" | "logo", path: string) => Promise<void>;
   saveGameChanges: (game: Game) => Promise<void>;
   deleteGame: (gameId: string) => Promise<void>;
@@ -321,6 +332,7 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   addGameModalOpen: false,
   addGameInitialExe: null,
   gameOptionsGameId: null,
+  metadataPicker: null,
   virtualKeyboard: null,
   fileBrowser: null,
   isScanning: false,
@@ -630,6 +642,9 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
 
   setGameOptionsGameId: (id) => set({ gameOptionsGameId: id }),
 
+  openMetadataPicker: (req) => set({ metadataPicker: req }),
+  closeMetadataPicker: () => set({ metadataPicker: null }),
+
   openVirtualKeyboard: (req) => {
     if (get().activeScreen === "browser" && isTauriRuntime()) {
       void api.browserSetVisible(false);
@@ -781,19 +796,40 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     }
   },
 
-  addGameFromExe: async (exePath, title) => {
+  addGameFromExe: async (exePath, title, selectedMatch) => {
     if (!isTauriRuntime()) return;
     set({ isScanning: true });
     try {
-      const game = await api.addGameExecutable(exePath, title);
+      let game = await api.addGameExecutable(exePath, selectedMatch?.title || title);
+      if (selectedMatch) {
+        game = await api.applyGameMetadataMatch(game.id, selectedMatch);
+      }
       const games = await api.getGames();
       const t = getTranslations(get().settings.language);
-      set({ games, isScanning: false, selectedRibbonIndex: 2, activeScreen: "home", homeTab: "games" });
+      set({
+        games,
+        isScanning: false,
+        selectedRibbonIndex: 2,
+        activeScreen: "home",
+        homeTab: "games",
+      });
       get().pushToast({
         title: t.toasts.gameAdded,
         subtitle: game.title,
         kind: "success",
       });
+
+      // If auto-match was uncertain or missing a cover and user didn't already hand-pick a match,
+      // automatically open the interactive Database Match Picker so they can pick the exact game!
+      if (!selectedMatch && (game.metadataUncertain || !game.coverPath)) {
+        set({
+          metadataPicker: {
+            gameId: game.id,
+            initialQuery: title?.trim() || game.title,
+            uncertain: true,
+          },
+        });
+      }
     } catch (e) {
       set({ isScanning: false });
       get().pushToast({ title: "Error", subtitle: String(e), kind: "warning" });
@@ -805,22 +841,27 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     if (!game) return;
     ps5Audio.playLaunch();
     if (!isTauriRuntime()) {
-      get().pushToast({ title: "Preview Mode", subtitle: game.title, kind: "info" });
+      set({
+        runningGame: {
+          gameId: game.id,
+          title: game.title,
+          pid: null,
+          startedAt: new Date().toISOString(),
+          phase: "launching",
+        },
+        inGameUiUnlocked: false,
+        controlCenterOpen: false,
+        controlCenterSummonedInGame: false,
+      });
       return;
     }
     try {
       const info = await api.launchGame(gameId);
-      const t = getTranslations(get().settings.language);
       set({
         runningGame: info,
         inGameUiUnlocked: false,
         controlCenterOpen: false,
         controlCenterSummonedInGame: false,
-      });
-      get().pushToast({
-        title: t.toasts.gameLaunched,
-        subtitle: game.title,
-        kind: "info",
       });
     } catch (e) {
       ps5Audio.playError();
@@ -830,6 +871,26 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
         kind: "warning",
       });
     }
+  },
+
+  cancelGameLaunch: async () => {
+    const t = getTranslations(get().settings.language);
+    if (isTauriRuntime()) {
+      try {
+        await api.cancelGameLaunch();
+      } catch (e) {
+        console.error(e);
+      }
+    }
+    set({
+      runningGame: null,
+      inGameUiUnlocked: false,
+      controlCenterSummonedInGame: false,
+    });
+    get().pushToast({
+      title: t.launchOverlay.cancelledToast,
+      kind: "info",
+    });
   },
 
   returnToGame: async () => {
@@ -849,7 +910,10 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   },
 
   stopRunningGame: async () => {
-    if (!isTauriRuntime()) return;
+    if (!isTauriRuntime()) {
+      set({ runningGame: null, inGameUiUnlocked: false, controlCenterSummonedInGame: false });
+      return;
+    }
     try {
       await api.stopRunningGame();
       set({
@@ -867,6 +931,34 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     set({ isScanning: true });
     try {
       const updated = await api.refreshGameMetadata(gameId, overrideQuery);
+      const games = await api.getGames();
+      const t = getTranslations(get().settings.language);
+      set({ games, isScanning: false });
+      get().pushToast({
+        title: t.toasts.metadataRefreshed,
+        subtitle: updated.title,
+        kind: "success",
+      });
+      if (updated.metadataUncertain || !updated.coverPath) {
+        set({
+          metadataPicker: {
+            gameId: updated.id,
+            initialQuery: overrideQuery?.trim() || updated.title,
+            uncertain: true,
+          },
+        });
+      }
+    } catch (e) {
+      set({ isScanning: false });
+      get().pushToast({ title: "Metadata error", subtitle: String(e), kind: "warning" });
+    }
+  },
+
+  applyGameMetadataMatch: async (gameId, candidate) => {
+    if (!isTauriRuntime()) return;
+    set({ isScanning: true });
+    try {
+      const updated = await api.applyGameMetadataMatch(gameId, candidate);
       const games = await api.getGames();
       const t = getTranslations(get().settings.language);
       set({ games, isScanning: false });

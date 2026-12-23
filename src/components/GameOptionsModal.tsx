@@ -32,8 +32,10 @@ export const GameOptionsModal: React.FC = () => {
   const excludeGame = usePrimeStore((s) => s.excludeGame);
   const openVirtualKeyboard = usePrimeStore((s) => s.openVirtualKeyboard);
   const openFileBrowser = usePrimeStore((s) => s.openFileBrowser);
+  const openMetadataPicker = usePrimeStore((s) => s.openMetadataPicker);
   const virtualKeyboard = usePrimeStore((s) => s.virtualKeyboard);
   const fileBrowser = usePrimeStore((s) => s.fileBrowser);
+  const metadataPicker = usePrimeStore((s) => s.metadataPicker);
 
   const t = getTranslations(settings.language);
   const game = useMemo(() => games.find((g) => g.id === gameId) ?? null, [games, gameId]);
@@ -77,13 +79,10 @@ export const GameOptionsModal: React.FC = () => {
         icon: Search,
         danger: false,
         action: () => {
-          openVirtualKeyboard({
-            title: t.gameOptions.customMetadataSearch,
-            initialValue: game.title,
-            onSubmit: (query) => {
-              setGameOptionsGameId(null);
-              void refreshMetadata(game.id, query);
-            },
+          setGameOptionsGameId(null);
+          openMetadataPicker({
+            gameId: game.id,
+            initialQuery: game.title,
           });
         },
       },
@@ -211,13 +210,14 @@ export const GameOptionsModal: React.FC = () => {
     setCustomArtwork,
     openVirtualKeyboard,
     openFileBrowser,
+    openMetadataPicker,
     excludeGame,
     deleteGame,
   ]);
 
   useConsoleInput(
     80,
-    Boolean(game) && !virtualKeyboard && !fileBrowser,
+    Boolean(game) && !virtualKeyboard && !fileBrowser && !metadataPicker,
     useCallback(
       (action) => {
         if (action === "circle" || action === "options") {

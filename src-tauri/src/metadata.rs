@@ -1,6 +1,7 @@
-use crate::models::{Game, GameSource, GameVideo};
+use crate::models::{Game, GameSource, GameVideo, MetadataCandidate};
 use reqwest::Client;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -31,16 +32,21 @@ pub async fn enrich_game_metadata(
     let _ = fs::create_dir_all(&game_cache);
 
     let mut matched = false;
+    let mut best_confidence: i32 = 0;
 
-    // 1. Steam Store API (direct AppID if Steam, or fuzzy title match for any game)
+    // 1. Steam Store API (direct AppID if Steam, or fault-tolerant fuzzy title match for any game)
     let mut steam_appid: Option<String> = if game.source == GameSource::Steam {
+        best_confidence = 150;
         game.external_id.clone()
     } else {
         None
     };
 
     if steam_appid.is_none() {
-        steam_appid = search_steam_appid(&client, &game.title).await;
+        if let Some((id, score)) = search_steam_appid_with_score(&client, &game.title).await {
+            steam_appid = Some(id);
+            best_confidence = best_confidence.max(score);
+        }
     }
 
     if let Some(appid) = &steam_appid {
@@ -56,6 +62,9 @@ pub async fn enrich_game_metadata(
         || game.description_en.is_empty()
     {
         if let Ok(ok) = enrich_from_epic_store(&client, game, &game_cache).await {
+            if ok {
+                best_confidence = best_confidence.max(105);
+            }
             matched = matched || ok;
         }
     }
@@ -63,6 +72,9 @@ pub async fn enrich_game_metadata(
     // 3. GOG Store Catalog API (zero-key — great for classic/retro/DRM-free games!)
     if game.cover_path.is_none() || game.hero_path.is_none() || game.developer.is_empty() {
         if let Ok(ok) = enrich_from_gog_catalog(&client, game, &game_cache).await {
+            if ok {
+                best_confidence = best_confidence.max(105);
+            }
             matched = matched || ok;
         }
     }
@@ -79,6 +91,9 @@ pub async fn enrich_game_metadata(
         && (game.hero_path.is_none() || game.cover_path.is_none() || game.description_en.is_empty())
     {
         if let Ok(ok) = enrich_from_rawg(&client, game, rawg_key, &game_cache).await {
+            if ok {
+                best_confidence = best_confidence.max(95);
+            }
             matched = matched || ok;
         }
     }
@@ -92,7 +107,182 @@ pub async fn enrich_game_metadata(
     refresh_accent_from_cached(game);
 
     game.metadata_fetched = true;
+    game.metadata_uncertain = game.cover_path.is_none() || best_confidence < 95;
     Ok(matched)
+}
+
+/// Fault-tolerant multi-database search for the interactive Database Match Picker modal.
+/// Queries Steam (with progressive fallback queries for typos/CamelCase/exe names),
+/// Epic Games Store, and GOG in parallel, returning fuzzy-ranked candidates with cover previews!
+pub async fn search_metadata_candidates(raw_query: &str) -> Vec<MetadataCandidate> {
+    let client = http_client();
+    let queries = build_fault_tolerant_queries(raw_query);
+    if queries.is_empty() {
+        return Vec::new();
+    }
+    let primary_query = queries[0].clone();
+
+    let (steam_list, epic_list, gog_list) = tokio::join!(
+        search_steam_candidates(&client, &queries, &primary_query),
+        search_epic_candidates(&client, &primary_query),
+        search_gog_candidates(&client, &primary_query)
+    );
+
+    let mut all: Vec<MetadataCandidate> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    for c in steam_list
+        .into_iter()
+        .chain(epic_list.into_iter())
+        .chain(gog_list.into_iter())
+    {
+        let key = format!("{}:{}", c.provider, c.external_id);
+        if seen.insert(key) {
+            all.push(c);
+        }
+    }
+
+    // Sort by fuzzy relevance score descending (tie-break: prefer Steam -> Epic -> GOG for 4K hashed assets + trailers)
+    all.sort_by(|a, b| {
+        b.score.cmp(&a.score).then_with(|| {
+            let rank = |p: &str| match p {
+                "steam" => 0,
+                "epic" => 1,
+                _ => 2,
+            };
+            rank(&a.provider).cmp(&rank(&b.provider))
+        })
+    });
+
+    all.into_iter().take(14).collect()
+}
+
+/// Applies a user-selected database candidate directly to a library game:
+/// Overwrites the official game title, clears stale covers, and downloads 4K cover/hero/logo/trailers/descriptions!
+pub async fn apply_metadata_candidate(
+    game: &mut Game,
+    candidate: &MetadataCandidate,
+    artwork_dir: &Path,
+    steamgriddb_key: &str,
+    rawg_key: &str,
+) -> Result<bool, String> {
+    let client = http_client();
+    let game_cache = artwork_dir.join(&game.id);
+    let _ = fs::create_dir_all(&game_cache);
+
+    // Explicitly adopt the official database title chosen by the user
+    game.title = candidate.title.clone();
+    game.sort_title = candidate.title.to_lowercase();
+    game.cover_path = None;
+    game.hero_path = None;
+    game.logo_path = None;
+    game.screenshots.clear();
+    game.videos.clear();
+    game.description_en.clear();
+    game.description_hu.clear();
+    game.short_description_en.clear();
+    game.short_description_hu.clear();
+    game.developer.clear();
+    game.publisher.clear();
+    game.release_date.clear();
+    game.genres.clear();
+    game.metacritic = None;
+
+    let mut ok = false;
+    match candidate.provider.as_str() {
+        "steam" => {
+            if game.source == GameSource::Standalone {
+                game.external_id = Some(candidate.external_id.clone());
+            }
+            if let Ok(res) =
+                enrich_from_steam(&client, game, &candidate.external_id, &game_cache).await
+            {
+                ok = res;
+            }
+        }
+        "epic" => {
+            if let Ok(res) = enrich_from_epic_store(&client, game, &game_cache).await {
+                ok = res;
+            }
+            if game.cover_path.is_none() {
+                if let Some(ref url) = candidate.cover_url {
+                    if let Some(saved) =
+                        download_first_valid(&client, &[url.clone()], &game_cache.join("cover_epic.jpg"))
+                            .await
+                    {
+                        game.cover_path = Some(saved);
+                        ok = true;
+                    }
+                }
+            }
+            if game.hero_path.is_none() {
+                if let Some(ref url) = candidate.hero_url {
+                    if let Some(saved) =
+                        download_first_valid(&client, &[url.clone()], &game_cache.join("hero_epic.jpg"))
+                            .await
+                    {
+                        game.hero_path = Some(saved);
+                        ok = true;
+                    }
+                }
+            }
+        }
+        "gog" => {
+            if let Ok(res) = enrich_from_gog_catalog(&client, game, &game_cache).await {
+                ok = res;
+            }
+            if game.cover_path.is_none() {
+                if let Some(ref url) = candidate.cover_url {
+                    if let Some(saved) =
+                        download_first_valid(&client, &[url.clone()], &game_cache.join("cover_gog.jpg"))
+                            .await
+                    {
+                        game.cover_path = Some(saved);
+                        ok = true;
+                    }
+                }
+            }
+            if game.hero_path.is_none() {
+                if let Some(ref url) = candidate.hero_url {
+                    if let Some(saved) =
+                        download_first_valid(&client, &[url.clone()], &game_cache.join("hero_gog.jpg"))
+                            .await
+                    {
+                        game.hero_path = Some(saved);
+                        ok = true;
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+
+    // Optional SteamGridDB / RAWG fill if still missing any slot
+    if !steamgriddb_key.trim().is_empty()
+        && (game.hero_path.is_none() || game.cover_path.is_none() || game.logo_path.is_none())
+    {
+        let _ = enrich_from_steamgriddb(&client, game, steamgriddb_key, &game_cache).await;
+    }
+    if !rawg_key.trim().is_empty() && (game.hero_path.is_none() || game.cover_path.is_none()) {
+        let _ = enrich_from_rawg(&client, game, rawg_key, &game_cache).await;
+    }
+
+    // Fallback to candidate thumbnail if CDN cover somehow failed
+    if game.cover_path.is_none() {
+        if let Some(ref url) = candidate.cover_url {
+            if let Some(saved) =
+                download_first_valid(&client, &[url.clone()], &game_cache.join("cover.jpg")).await
+            {
+                game.cover_path = Some(saved);
+                ok = true;
+            }
+        }
+    }
+
+    refresh_accent_from_cached(game);
+    game.metadata_fetched = true;
+    game.metadata_uncertain = false;
+    Ok(ok)
 }
 
 pub fn refresh_accent_from_cached(game: &mut Game) {
@@ -145,9 +335,140 @@ pub fn set_custom_artwork(
 }
 
 // =========================================================================
-// STRICT TITLE NORMALIZATION & SIMILARITY MATCHING
-// Prevents mismatched covers (e.g., GOG returning "Liberated Free Trial" for "Pragmata"!)
+// FAULT-TOLERANT TITLE NORMALIZATION, CAMELCASE SPLITTING & FUZZY MATCHING
+// Handles typos ("Dying Light The Bast"), CamelCase ("DyingLightGame_TheBeast_x64_rwdi"),
+// missing punctuation, and rejects unrelated games & DLC/Soundtrack noise!
 // =========================================================================
+fn split_camel_and_clean(raw: &str) -> String {
+    let trimmed = raw
+        .trim()
+        .trim_end_matches(".exe")
+        .trim_end_matches(".EXE")
+        .trim_end_matches(".app");
+
+    // Insert space on CamelCase transitions: "DyingLightTheBeast" -> "Dying Light The Beast"
+    let chars: Vec<char> = trimmed.chars().collect();
+    let mut spaced = String::with_capacity(trimmed.len() + 12);
+    for i in 0..chars.len() {
+        let c = chars[i];
+        if i > 0
+            && c.is_uppercase()
+            && (chars[i - 1].is_lowercase()
+                || (chars[i - 1].is_uppercase()
+                    && i + 1 < chars.len()
+                    && chars[i + 1].is_lowercase()))
+            && !spaced.ends_with(' ')
+        {
+            spaced.push(' ');
+        }
+        if c.is_alphanumeric() {
+            spaced.push(c);
+        } else if !spaced.ends_with(' ') {
+            spaced.push(' ');
+        }
+    }
+
+    const EXE_JUNK: [&str; 26] = [
+        "win64",
+        "win32",
+        "x64",
+        "x86",
+        "shipping",
+        "rwdi",
+        "dx11",
+        "dx12",
+        "vulkan",
+        "retail",
+        "repack",
+        "fitgirl",
+        "dodi",
+        "elamigos",
+        "codex",
+        "rune",
+        "empress",
+        "tenoke",
+        "flt",
+        "plaza",
+        "skidrow",
+        "portable",
+        "crackfix",
+        "launcher",
+        "game",
+        "bin",
+    ];
+
+    let words: Vec<&str> = spaced
+        .split_whitespace()
+        .filter(|w| {
+            let l = w.to_lowercase();
+            if EXE_JUNK.contains(&l.as_str()) {
+                return false;
+            }
+            // Strip version tokens like v1, v12
+            if l.starts_with('v') && l.len() >= 2 && l[1..].chars().all(|ch| ch.is_ascii_digit()) {
+                return false;
+            }
+            true
+        })
+        .collect();
+
+    if words.is_empty() {
+        spaced.trim().to_string()
+    } else {
+        words.join(" ")
+    }
+}
+
+/// Builds progressive fault-tolerant search queries so even typos or messy .exe names find real games!
+/// Example: "DyingLightGame_TheBeast_x64_rwdi" -> ["Dying Light The Beast", "Dying Light", "The Beast"]
+fn build_fault_tolerant_queries(raw: &str) -> Vec<String> {
+    let mut queries: Vec<String> = Vec::new();
+    let mut push_unique = |q: String| {
+        let trimmed = q.trim().to_string();
+        if trimmed.len() >= 2
+            && !queries
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&trimmed))
+        {
+            queries.push(trimmed);
+        }
+    };
+
+    let cleaned = split_camel_and_clean(raw);
+    push_unique(cleaned.clone());
+
+    let raw_norm = normalize_title(raw);
+    if !raw_norm.is_empty() {
+        push_unique(raw_norm);
+    }
+
+    let tokens: Vec<&str> = cleaned.split_whitespace().collect();
+    if tokens.len() >= 3 {
+        // Drop last word (recovers from typo or suffix in last word like "Dying Light The Bast")
+        push_unique(tokens[..tokens.len() - 1].join(" "));
+        // First 2 words (e.g., "Dying Light" -> returns Dying Light: The Beast!)
+        push_unique(tokens[..2].join(" "));
+        // First + last distinctive word (e.g., "Dying Beast")
+        if let (Some(first), Some(last)) = (tokens.first(), tokens.last()) {
+            if first.len() >= 3 && last.len() >= 3 {
+                push_unique(format!("{} {}", first, last));
+            }
+        }
+    } else if tokens.len() == 2 {
+        // Try longer word alone as fallback if user misspelled the other word
+        let longer = if tokens[0].len() >= tokens[1].len() {
+            tokens[0]
+        } else {
+            tokens[1]
+        };
+        if longer.len() >= 4 {
+            push_unique(longer.to_string());
+        }
+    }
+
+    queries
+}
+
 fn normalize_title(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut prev_space = true;
@@ -165,27 +486,124 @@ fn normalize_title(s: &str) -> String {
     out.trim().to_string()
 }
 
+fn levenshtein(a: &str, b: &str) -> usize {
+    let av: Vec<char> = a.chars().collect();
+    let bv: Vec<char> = b.chars().collect();
+    if av.is_empty() {
+        return bv.len();
+    }
+    if bv.is_empty() {
+        return av.len();
+    }
+    let mut prev: Vec<usize> = (0..=bv.len()).collect();
+    let mut curr = vec![0usize; bv.len() + 1];
+    for (i, &ac) in av.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &bc) in bv.iter().enumerate() {
+            let cost = if ac == bc { 0 } else { 1 };
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[bv.len()]
+}
+
+fn tokens_fuzzy_equal(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let max_len = a.len().max(b.len());
+    if max_len < 4 {
+        return false;
+    }
+    let dist = levenshtein(a, b);
+    (max_len <= 6 && dist <= 1) || (max_len > 6 && dist <= 2)
+}
+
 fn has_dlc_or_trial_tag(norm: &str) -> bool {
-    const TAGS: [&str; 12] = [
+    const TAGS: [&str; 17] = [
         "soundtrack",
         "artbook",
         "demo",
         "free trial",
         "sneak peek",
         "variety pack",
+        "wallpaper pack",
+        "wallpaper",
+        "hunter essentials",
+        "essentials",
         "dlc",
         "season pass",
         "expansion pass",
         "costume pack",
         "starter pack",
         "bundle pack",
+        "upgrade pack",
     ];
     TAGS.iter().any(|tag| norm.contains(tag)) || norm.ends_with(" pack")
 }
 
-/// Returns `true` ONLY when `candidate` is genuinely the same game as `query`.
+/// Fault-tolerant fuzzy relevance score comparing user query against a database candidate title.
+fn fuzzy_title_score(query: &str, candidate: &str) -> i32 {
+    let q_clean = split_camel_and_clean(query);
+    let q = normalize_title(&q_clean);
+    let c = normalize_title(candidate);
+    if q.is_empty() || c.is_empty() {
+        return -100;
+    }
+
+    let query_wants_dlc = has_dlc_or_trial_tag(&q);
+    let mut score: i32 = 0;
+
+    if q == c {
+        score += 150;
+    } else {
+        let q_tokens: Vec<&str> = q.split_whitespace().collect();
+        let c_tokens: Vec<&str> = c.split_whitespace().collect();
+
+        let exact_hits = q_tokens
+            .iter()
+            .filter(|qt| c_tokens.contains(qt))
+            .count();
+        let fuzzy_hits = q_tokens
+            .iter()
+            .filter(|qt| c_tokens.iter().any(|ct| tokens_fuzzy_equal(qt, ct)))
+            .count();
+
+        let q_len = q_tokens.len().max(1) as f32;
+        let c_len = c_tokens.len().max(1) as f32;
+        let recall = fuzzy_hits as f32 / q_len;
+        let precision = (fuzzy_hits as f32 / c_len).min(1.0);
+
+        score += (recall * 85.0) as i32;
+        score += (precision * 35.0) as i32;
+        score += (exact_hits as i32) * 8;
+
+        if c.starts_with(&q) {
+            score += 20;
+        }
+        // Small bonus for close overall edit distance
+        let full_dist = levenshtein(&q, &c);
+        if full_dist <= 2 {
+            score += 30 - (full_dist as i32 * 8);
+        }
+        // Penalize excess unrelated words (e.g. "Dying Light: The Beast - Some Extra DLC Bundle")
+        if c_tokens.len() > q_tokens.len() + 2 {
+            score -= ((c_tokens.len() - q_tokens.len() - 2) as i32) * 10;
+        }
+    }
+
+    if !query_wants_dlc && has_dlc_or_trial_tag(&c) {
+        score -= 80;
+    }
+
+    score
+}
+
+/// Returns `true` ONLY when `candidate` is genuinely the same game as `query` (tolerant of minor typos & CamelCase!).
 fn titles_match(query: &str, candidate: &str) -> bool {
-    let q = normalize_title(query);
+    let q_clean = split_camel_and_clean(query);
+    let q = normalize_title(&q_clean);
     let c = normalize_title(candidate);
     if q.is_empty() || c.is_empty() {
         return false;
@@ -203,16 +621,19 @@ fn titles_match(query: &str, candidate: &str) -> bool {
         return false;
     }
 
-    // Single-word game title (e.g. "Pragmata"): require exact match or clean edition suffix (max +2 extra words)
+    // Single-word game title (e.g. "Pragmata"): require exact or typo-1 match with max +2 edition words
     if q_tokens.len() == 1 {
         let word = q_tokens[0];
-        if c_tokens[0] == word && c_tokens.len() <= 3 {
+        if tokens_fuzzy_equal(word, c_tokens[0]) && c_tokens.len() <= 3 {
             return true;
         }
         return false;
     }
 
-    let matched = q_tokens.iter().filter(|qt| c_tokens.contains(qt)).count();
+    let matched = q_tokens
+        .iter()
+        .filter(|qt| c_tokens.iter().any(|ct| tokens_fuzzy_equal(qt, ct)))
+        .count();
     let ratio = matched as f32 / q_tokens.len() as f32;
     ratio >= 0.75 && c_tokens.len() <= q_tokens.len() + 4
 }
@@ -309,63 +730,244 @@ async fn fetch_steam_browse_assets(
 }
 
 // =========================================================================
-// SOURCE 1: STEAM STORE API (WITH 2026 CONTENT-HASHED ASSET SUPPORT!)
+// SOURCE 1: STEAM STORE API (WITH FAULT-TOLERANT QUERIES & 2026 HASHED ASSETS!)
 // =========================================================================
-async fn search_steam_appid(client: &Client, title: &str) -> Option<String> {
-    let encoded = url::form_urlencoded::byte_serialize(title.as_bytes()).collect::<String>();
+async fn search_steam_candidates(
+    client: &Client,
+    queries: &[String],
+    score_against: &str,
+) -> Vec<MetadataCandidate> {
+    let mut results: Vec<MetadataCandidate> = Vec::new();
+    let mut seen_ids: HashSet<u64> = HashSet::new();
+
+    for (q_idx, q) in queries.iter().take(4).enumerate() {
+        let encoded = url::form_urlencoded::byte_serialize(q.as_bytes()).collect::<String>();
+        let url = format!(
+            "https://store.steampowered.com/api/storesearch/?term={}&l=english&cc=US",
+            encoded
+        );
+        let Ok(resp) = client.get(&url).send().await else {
+            continue;
+        };
+        let Ok(json) = resp.json::<Value>().await else {
+            continue;
+        };
+        let Some(items) = json.get("items").and_then(|v| v.as_array()) else {
+            continue;
+        };
+
+        for item in items.iter().take(10) {
+            let Some(id) = item.get("id").and_then(|v| v.as_u64()) else {
+                continue;
+            };
+            if !seen_ids.insert(id) {
+                continue;
+            }
+            let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            if name.is_empty() {
+                continue;
+            }
+            let score = fuzzy_title_score(score_against, name);
+            let tiny = item
+                .get("tiny_image")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            results.push(MetadataCandidate {
+                provider: "steam".to_string(),
+                external_id: id.to_string(),
+                title: name.to_string(),
+                cover_url: tiny.clone(),
+                hero_url: tiny,
+                release_date: String::new(),
+                developer: String::new(),
+                score,
+            });
+        }
+
+        // Stop early if primary query already produced a strong high-confidence match!
+        if q_idx == 0 && results.iter().any(|c| c.score >= 120) {
+            break;
+        }
+    }
+
+    results
+}
+
+async fn search_epic_candidates(client: &Client, query: &str) -> Vec<MetadataCandidate> {
+    let gql = r#"query searchStoreQuery($keywords: String!, $count: Int) {
+      Catalog {
+        searchStore(keywords: $keywords, count: $count, category: "games/edition/base|games/edition") {
+          elements {
+            id
+            title
+            developerDisplayName
+            effectiveDate
+            keyImages { type url }
+          }
+        }
+      }
+    }"#;
+    let body = json!({
+        "query": gql,
+        "variables": { "keywords": query, "count": 6 }
+    });
+    let Ok(resp) = client
+        .post("https://store.epicgames.com/graphql")
+        .header("Content-Type", "application/json")
+        .json(&body)
+        .send()
+        .await
+    else {
+        return Vec::new();
+    };
+    if !resp.status().is_success() {
+        return Vec::new();
+    }
+    let Ok(json) = resp.json::<Value>().await else {
+        return Vec::new();
+    };
+    let Some(elements) = json
+        .pointer("/data/Catalog/searchStore/elements")
+        .and_then(|v| v.as_array())
+    else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    for el in elements {
+        let title = el.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        if title.is_empty() {
+            continue;
+        }
+        let id = el
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or(title)
+            .to_string();
+        let dev = el
+            .get("developerDisplayName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let rel = el
+            .get("effectiveDate")
+            .and_then(|v| v.as_str())
+            .map(|s| s.chars().take(10).collect())
+            .unwrap_or_default();
+        let images = el.get("keyImages").and_then(|v| v.as_array());
+        let find_img = |types: &[&str]| -> Option<String> {
+            let imgs = images?;
+            for t in types {
+                if let Some(u) = imgs.iter().find_map(|img| {
+                    let kind = img.get("type").and_then(|v| v.as_str())?;
+                    if kind.eq_ignore_ascii_case(t) {
+                        img.get("url").and_then(|v| v.as_str()).map(|s| s.to_string())
+                    } else {
+                        None
+                    }
+                }) {
+                    return Some(u);
+                }
+            }
+            None
+        };
+        let cover_url = find_img(&["OfferImageTall", "DieselGameBoxTall", "Thumbnail", "OfferImageWide"]);
+        let hero_url = find_img(&["DieselStoreFrontWide", "OfferImageWide", "DieselGameBox"]);
+        let score = fuzzy_title_score(query, title);
+        if score >= 25 {
+            out.push(MetadataCandidate {
+                provider: "epic".to_string(),
+                external_id: id,
+                title: title.to_string(),
+                cover_url,
+                hero_url,
+                release_date: rel,
+                developer: dev,
+                score,
+            });
+        }
+    }
+    out
+}
+
+async fn search_gog_candidates(client: &Client, query: &str) -> Vec<MetadataCandidate> {
+    let encoded = url::form_urlencoded::byte_serialize(query.as_bytes()).collect::<String>();
     let url = format!(
-        "https://store.steampowered.com/api/storesearch/?term={}&l=english&cc=US",
+        "https://catalog.gog.com/v1/catalog?limit=6&query=like%3A{}",
         encoded
     );
+    let Ok(resp) = client.get(&url).send().await else {
+        return Vec::new();
+    };
+    let Ok(json) = resp.json::<Value>().await else {
+        return Vec::new();
+    };
+    let Some(products) = json.get("products").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
 
-    let resp = client.get(&url).send().await.ok()?;
-    let json: Value = resp.json().await.ok()?;
-    let items = json.get("items")?.as_array()?;
-    if items.is_empty() {
+    let mut out = Vec::new();
+    for p in products {
+        let title = p.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        if title.is_empty() {
+            continue;
+        }
+        let score = fuzzy_title_score(query, title);
+        if score < 40 {
+            continue;
+        }
+        let id = p
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or(title)
+            .to_string();
+        let cover_url = p
+            .get("coverVertical")
+            .or_else(|| p.get("coverHorizontal"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let hero_url = p
+            .get("coverHorizontal")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let rel = p
+            .get("releaseDate")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let dev = p
+            .get("developers")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default();
+        out.push(MetadataCandidate {
+            provider: "gog".to_string(),
+            external_id: id,
+            title: title.to_string(),
+            cover_url,
+            hero_url,
+            release_date: rel,
+            developer: dev,
+            score,
+        });
+    }
+    out
+}
+
+async fn search_steam_appid_with_score(client: &Client, title: &str) -> Option<(String, i32)> {
+    let queries = build_fault_tolerant_queries(title);
+    if queries.is_empty() {
         return None;
     }
-
-    let query_norm = normalize_title(title);
-    let query_wants_dlc = has_dlc_or_trial_tag(&query_norm);
-    let q_tokens: Vec<&str> = query_norm.split_whitespace().collect();
-    let mut best_id: Option<String> = None;
-    let mut best_score: i32 = -1;
-
-    for item in items.iter().take(10) {
-        let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
-        let id = item.get("id").and_then(|v| v.as_u64())?;
-        let name_norm = normalize_title(name);
-
-        let mut score = 0;
-        if name_norm == query_norm {
-            score += 120;
-        } else if titles_match(title, name) {
-            score += 85;
-        } else if name_norm.starts_with(&query_norm) || query_norm.starts_with(&name_norm) {
-            score += 55;
-        } else if name_norm.contains(&query_norm) {
-            score += 35;
-        } else {
-            let n_tokens: Vec<&str> = name_norm.split_whitespace().collect();
-            let hits = q_tokens
-                .iter()
-                .filter(|w| w.len() > 2 && n_tokens.contains(w))
-                .count() as i32;
-            score += hits * 15;
-        }
-
-        if !query_wants_dlc && has_dlc_or_trial_tag(&name_norm) {
-            score -= 60;
-        }
-
-        if score > best_score {
-            best_score = score;
-            best_id = Some(id.to_string());
-        }
-    }
-
-    if best_score >= 35 {
-        best_id
+    let candidates = search_steam_candidates(client, &queries, &queries[0]).await;
+    let best = candidates.into_iter().max_by_key(|c| c.score)?;
+    if best.score >= 55 {
+        Some((best.external_id, best.score))
     } else {
         None
     }
@@ -1200,5 +1802,28 @@ mod tests {
             u,
             "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/3357650/2c65f388cb3ac6631c8a38ff1a59903263fc70e9/library_capsule_2x.jpg?t=1797909207"
         );
+    }
+
+    #[test]
+    fn fault_tolerant_search_handles_dying_light_the_beast_camelcase_and_typos() {
+        let queries = build_fault_tolerant_queries("DyingLightGame_TheBeast_x64_rwdi.exe");
+        assert_eq!(queries[0], "Dying Light The Beast");
+        assert!(queries.iter().any(|q| q == "Dying Light"));
+
+        // Even with a typo ("Bast" instead of "Beast"), the base game beats DLCs and Wallpaper Packs!
+        let s_base = fuzzy_title_score("Dying Light The Bast", "Dying Light: The Beast");
+        let s_orig = fuzzy_title_score("Dying Light The Bast", "Dying Light");
+        let s_dlc = fuzzy_title_score(
+            "Dying Light The Bast",
+            "Dying Light: The Beast - Wallpaper Pack",
+        );
+        let s_ost = fuzzy_title_score(
+            "Dying Light The Bast",
+            "Dying Light: The Beast - Official Soundtrack",
+        );
+        assert!(s_base > s_orig, "base={s_base} should beat orig={s_orig}");
+        assert!(s_base > s_dlc, "base={s_base} should beat dlc={s_dlc}");
+        assert!(s_base > s_ost, "base={s_base} should beat ost={s_ost}");
+        assert!(titles_match("Dying Light The Bast", "Dying Light: The Beast"));
     }
 }

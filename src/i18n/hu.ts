@@ -162,7 +162,9 @@ export const hu: TranslationDict = {
     noExeSelected: "Még nincs kiválasztva .exe fájl",
     nameLabel: "Játék neve (borítóhoz, ikonhoz és trailerekhez)",
     namePlaceholder: "pl. Pragmata, Elden Ring, Cyberpunk 2077",
-    autoHint: "Hagyd az automatikus nevet, vagy írd be a pontos játékcímet a borítók és videók letöltéséhez.",
+    autoHint: "Hagyd az automatikus nevet, írd be a pontos címet, vagy válaszd ki közvetlenül az adatbázisból.",
+    searchDbBtn: "Keresés adatbázisban",
+    matchedBadge: "Adatbázis találat kiválasztva",
     submit: "Hozzáadás és borító letöltése",
     adding: "Borítók letöltése és hozzáadás...",
   },
@@ -190,7 +192,7 @@ export const hu: TranslationDict = {
     playGame: "Játék indítása",
     toggleFavorite: "Kedvenc ki/be",
     refreshMetadata: "Borító és trailerek frissítése (Steam / Epic / GOG / Wiki)",
-    customMetadataSearch: "Metaadat keresése név alapján",
+    customMetadataSearch: "Kiválasztás adatbázisból (Cím és Borító)...",
     setCustomCover: "Saját borítókép kiválasztása...",
     setCustomHero: "Saját háttérkép (Hero) kiválasztása...",
     editTitle: "Cím szerkesztése",
@@ -578,6 +580,28 @@ export const hu: TranslationDict = {
     later: "Később",
     installingRestart: "Telepítés és automatikus újraindítás...",
     doNotClose: "A PrimeStation röviden bezárul, csendesen frissít, majd automatikusan elindul az új verzióval.",
+  },
+
+  launchOverlay: {
+    launching: "Játék indítása...",
+    waitingForWindow: "A játék betölt — hamarosan a PrimeStation fölött jelenik meg.",
+    cancelLaunch: "Indítás megszakítása",
+    cancelling: "Indítás leállítása...",
+    pressCircleHint: "Nyomj ○ gombot az indítás megszakításához",
+    cancelledToast: "Játék indítása megszakítva",
+  },
+
+  metadataPicker: {
+    title: "Játék kiválasztása az adatbázisból",
+    subtitle: "Válaszd ki a pontos játékot — automatikusan átírja a hivatalos nevét, 4K borítóját, hátterét, trailereit és leírását.",
+    uncertainHint: "A PrimeStation nem volt biztos a találatban — válaszd ki a pontos játékot alább, vagy pontosítsd a keresést.",
+    searchPlaceholder: "Játék neve (pl. Dying Light The Beast)...",
+    searchBtn: "Keresés",
+    searching: "Keresés a Steam, Epic Games és GOG adatbázisban...",
+    applying: "Hivatalos 4K borító, név és adatok letöltése...",
+    noResults: "Nem található egyezés. Próbálj rövidebb címet vagy javítsd az elírást.",
+    bestMatch: "Legjobb találat",
+    chooseBtn: "Kiválasztás és alkalmazás",
   },
 
   fileBrowser: {
