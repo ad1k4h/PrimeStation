@@ -308,12 +308,30 @@ export const TransmissionScreen: React.FC = () => {
       if (!isTauriRuntime()) return;
       try {
         await api.transmissionControl(id, action, deleteData);
+        if (action === "remove") {
+          setActionMenuTorrent(null);
+          if (isoMountInfo) {
+            setIsoMountInfo(null);
+            setIsoModalOpen(false);
+          }
+          pushToast({
+            title: "PrimeTorrent",
+            subtitle: deleteData
+              ? settings.language === "hu"
+                ? "Torrent és fájlok törölve (ISO leválasztva)."
+                : "Torrent and local files deleted (ISO unmounted)."
+              : settings.language === "hu"
+                ? "Torrent eltávolítva a listából."
+                : "Torrent removed from list.",
+            kind: "success",
+          });
+        }
         void pollTransmission();
       } catch (e) {
         pushToast({ title: "PrimeTorrent", subtitle: String(e), kind: "warning" });
       }
     },
-    [pollTransmission, pushToast],
+    [pollTransmission, pushToast, isoMountInfo, settings.language],
   );
 
   const torrentActions = useMemo(() => {

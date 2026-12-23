@@ -542,6 +542,15 @@ impl TransmissionManager {
                     })
                     .unwrap_or_default();
 
+                let torrent_dir = {
+                    let out = handle.output_folder().to_string_lossy().to_string();
+                    if out.trim().is_empty() {
+                        default_dl.clone()
+                    } else {
+                        out
+                    }
+                };
+
                 let item = TorrentItem {
                     id: id as i64,
                     hash_string: hash_string.clone(),
@@ -558,7 +567,7 @@ impl TransmissionManager {
                     peers_sending_to_us: peers_seeders,
                     peers_getting_from_us: (peers_connected - peers_seeders).max(0),
                     upload_ratio,
-                    download_dir: default_dl.clone(),
+                    download_dir: torrent_dir.clone(),
                     error_string: stats.error.unwrap_or_default(),
                     added_date: id as i64,
                     files,
@@ -568,8 +577,8 @@ impl TransmissionManager {
                     if let Ok(mut done_set) = self.completed_hashes.lock() {
                         if done_set.insert(hash_string) {
                             newly_completed_names.push(name);
-                            if !default_dl.is_empty() {
-                                newly_completed_dirs.push(default_dl.clone());
+                            if !torrent_dir.is_empty() {
+                                newly_completed_dirs.push(torrent_dir);
                             }
                         }
                     }
@@ -780,40 +789,81 @@ impl TransmissionManager {
         action: &str,
         delete_local_data: bool,
     ) -> Result<(), String> {
+        // Snapshot cached metadata for this torrent BEFORE touching the engine (works even while
+        // `suspended_for_iso` is true or if librqbit renumbered IDs after a suspend/restart!)
+        let cached_item: Option<TorrentItem> = self.last_cached_state.lock().ok().and_then(|g| {
+            g.as_ref()
+                .and_then(|st| st.torrents.iter().find(|t| t.id == id).cloned())
+        });
+
         if settings.engine_mode == "external_rpc" {
+            if action == "remove" {
+                if let Some(ref item) = cached_item {
+                    let (iso_paths, folders) = collect_torrent_iso_targets(item, settings);
+                    let _ = tokio::task::spawn_blocking(move || {
+                        crate::iso::unmount_isos_for_paths(&iso_paths, &folders)
+                    })
+                    .await;
+                }
+            }
             return self
                 .control_external_rpc(settings, id, action, delete_local_data)
                 .await;
         }
 
-        if matches!(action, "start" | "start-now" | "start-all") {
+        if matches!(action, "start" | "start-now" | "start-all" | "remove") {
             self.suspended_for_iso.store(false, Ordering::SeqCst);
         }
 
+        if action == "remove" {
+            return self
+                .remove_builtin_torrent(settings, id, cached_item, delete_local_data)
+                .await;
+        }
+
         let sess = self.ensure_builtin_session(settings).await?;
-        let tid = TorrentIdOrHash::Id(id as usize);
+        let target_hash = cached_item
+            .as_ref()
+            .map(|c| c.hash_string.clone())
+            .unwrap_or_default();
+
+        let resolve_handle = |sess: &Arc<Session>| -> Option<Arc<librqbit::ManagedTorrent>> {
+            if let Some(h) = sess.get(TorrentIdOrHash::Id(id as usize)) {
+                if target_hash.is_empty()
+                    || h.info_hash().as_string().eq_ignore_ascii_case(&target_hash)
+                {
+                    return Some(h);
+                }
+            }
+            if !target_hash.is_empty() {
+                return sess.with_torrents(|iter| {
+                    for (_, h) in iter {
+                        if h.info_hash().as_string().eq_ignore_ascii_case(&target_hash) {
+                            return Some(h.clone());
+                        }
+                    }
+                    None
+                });
+            }
+            sess.get(TorrentIdOrHash::Id(id as usize))
+        };
 
         match action {
             "start" | "start-now" => {
-                if let Some(handle) = sess.get(tid) {
+                if let Some(handle) = resolve_handle(&sess) {
                     sess.unpause(&handle).await.map_err(|e| e.to_string())?;
                 }
             }
             "stop" => {
-                if let Some(handle) = sess.get(tid) {
+                if let Some(handle) = resolve_handle(&sess) {
                     sess.pause(&handle).await.map_err(|e| e.to_string())?;
                 }
             }
             "verify" => {
-                if let Some(handle) = sess.get(tid) {
+                if let Some(handle) = resolve_handle(&sess) {
                     let _ = sess.pause(&handle).await;
                     sess.unpause(&handle).await.map_err(|e| e.to_string())?;
                 }
-            }
-            "remove" => {
-                sess.delete(tid, delete_local_data)
-                    .await
-                    .map_err(|e| e.to_string())?;
             }
             "start-all" => {
                 let handles: Vec<_> = sess.with_torrents(|it| it.map(|(_, h)| h.clone()).collect());
@@ -829,6 +879,247 @@ impl TransmissionManager {
             }
             _ => return Err(format!("Unknown torrent action: {}", action)),
         }
+        Ok(())
+    }
+
+    /// Bulletproof, idempotent torrent removal:
+    /// 1. Resolves the torrent by ID OR info-hash (never fails with "torrent with id 0 did not exist"
+    ///    after ISO suspend/resume or ID renumbering!).
+    /// 2. Automatically dismounts ANY mounted `.iso` belonging to this torrent BEFORE deleting files.
+    /// 3. Deletes from librqbit + persistence DB AND verifies/cleans up any leftover local files on disk.
+    /// 4. Immediately purges `last_cached_state`, `queue_order`, and `completed_hashes`.
+    async fn remove_builtin_torrent(
+        &self,
+        settings: &TransmissionSettings,
+        id: i64,
+        cached_item: Option<TorrentItem>,
+        delete_local_data: bool,
+    ) -> Result<(), String> {
+        let cached_hash = cached_item
+            .as_ref()
+            .map(|c| c.hash_string.clone())
+            .unwrap_or_default();
+
+        crate::logger::info(
+            "torrent",
+            &format!(
+                "Removing torrent id={} hash='{}' delete_local_data={}",
+                id, cached_hash, delete_local_data
+            ),
+        );
+
+        // Obtain session only if already running OR persisted torrents exist
+        let existing_sess = self.session.lock().await.clone();
+        let sess_opt = match existing_sess {
+            Some(s) => Some(s),
+            None if self.has_persisted_torrents() => self.ensure_builtin_session(settings).await.ok(),
+            None => None,
+        };
+
+        // Find live torrent ID + real output_folder + file paths (matching by ID or info-hash!)
+        let mut live_id: Option<usize> = None;
+        let mut resolved_hash = cached_hash.clone();
+        let mut base_dirs: Vec<PathBuf> = Vec::new();
+        let mut rel_files: Vec<String> = Vec::new();
+        let mut iso_paths: Vec<PathBuf> = Vec::new();
+        let mut folder_prefixes: Vec<PathBuf> = Vec::new();
+
+        if let Some(ref sess) = sess_opt {
+            let found = sess.with_torrents(|iter| {
+                let mut by_id = None;
+                let mut by_hash = None;
+                for (tid, h) in iter {
+                    let h_str = h.info_hash().as_string();
+                    if !cached_hash.is_empty() && h_str.eq_ignore_ascii_case(&cached_hash) {
+                        by_hash = Some((tid, h.clone()));
+                    }
+                    if tid as i64 == id {
+                        by_id = Some((tid, h.clone()));
+                    }
+                }
+                by_hash.or(by_id)
+            });
+
+            if let Some((tid, handle)) = found {
+                live_id = Some(tid);
+                resolved_hash = handle.info_hash().as_string();
+                let out_dir = handle.output_folder().to_path_buf();
+                if !out_dir.as_os_str().is_empty() {
+                    base_dirs.push(out_dir.clone());
+                }
+                if let Ok(files) = handle.with_metadata(|meta| {
+                    meta.file_infos
+                        .iter()
+                        .map(|f| f.relative_filename.to_string_lossy().to_string())
+                        .collect::<Vec<_>>()
+                }) {
+                    for rf in files {
+                        if !rf.is_empty() {
+                            let full = out_dir.join(&rf);
+                            if rf.to_lowercase().ends_with(".iso") {
+                                iso_paths.push(full);
+                            }
+                            rel_files.push(rf);
+                        }
+                    }
+                }
+                if let Some(tname) = handle.name().filter(|s| !s.trim().is_empty()) {
+                    let sub = out_dir.join(tname);
+                    if sub.is_dir() {
+                        folder_prefixes.push(sub);
+                    }
+                }
+            }
+        }
+
+        // Merge cached metadata as well (critical when torrent was suspended for ISO or already deleted from DB!)
+        if let Some(ref item) = cached_item {
+            let (c_isos, c_folders) = collect_torrent_iso_targets(item, settings);
+            for p in c_isos {
+                if !iso_paths.contains(&p) {
+                    iso_paths.push(p);
+                }
+            }
+            for f in c_folders {
+                if !folder_prefixes.contains(&f) {
+                    folder_prefixes.push(f);
+                }
+            }
+            if !item.download_dir.trim().is_empty() {
+                let d = PathBuf::from(&item.download_dir);
+                if !base_dirs.contains(&d) {
+                    base_dirs.push(d);
+                }
+            }
+            for f in &item.files {
+                if !f.name.is_empty() && !rel_files.contains(&f.name) {
+                    rel_files.push(f.name.clone());
+                }
+            }
+        }
+        if !settings.download_dir.trim().is_empty() {
+            let d = PathBuf::from(&settings.download_dir);
+            if !base_dirs.contains(&d) {
+                base_dirs.push(d);
+            }
+        }
+
+        // 1. AUTO-UNMOUNT ANY MOUNTED `.iso` BELONGING TO THIS TORRENT BEFORE DELETING!
+        if !iso_paths.is_empty() || !folder_prefixes.is_empty() {
+            let iso_clone = iso_paths.clone();
+            let dir_clone = folder_prefixes.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::iso::unmount_isos_for_paths(&iso_clone, &dir_clone)
+            })
+            .await;
+        }
+
+        // 2. DELETE FROM LIBRQBIT SESSION (idempotent — never fails on stale/already-deleted IDs!)
+        if let (Some(sess), Some(tid)) = (&sess_opt, live_id) {
+            if let Err(e) = sess.delete(TorrentIdOrHash::Id(tid), delete_local_data).await {
+                let msg = e.to_string();
+                let lower = msg.to_lowercase();
+                if lower.contains("did not exist") || lower.contains("no such torrent") {
+                    crate::logger::info(
+                        "torrent",
+                        &format!("Torrent id={} already absent in librqbit ({}) — continuing cleanup", tid, msg),
+                    );
+                } else if !delete_local_data {
+                    return Err(msg);
+                } else {
+                    // Torrent entry may have been deleted while file deletion hit a transient OS lock;
+                    // continue to our retry-capable disk cleanup below!
+                    crate::logger::warn(
+                        "torrent",
+                        &format!("librqbit delete reported '{}'; proceeding with guaranteed file cleanup", msg),
+                    );
+                }
+            }
+        } else {
+            crate::logger::info(
+                "torrent",
+                &format!(
+                    "Torrent id={} hash='{}' not present in active session; purging stale cache & leftover files",
+                    id, resolved_hash
+                ),
+            );
+        }
+
+        // 3. GUARANTEED LOCAL FILE CLEANUP (handles leftover .iso files that were mounted on an earlier attempt!)
+        if delete_local_data && (!rel_files.is_empty() || !iso_paths.is_empty()) {
+            let files_to_clean: Vec<PathBuf> = {
+                let mut set: Vec<PathBuf> = Vec::new();
+                for base in &base_dirs {
+                    for rf in &rel_files {
+                        let p = base.join(rf);
+                        if !set.contains(&p) {
+                            set.push(p);
+                        }
+                    }
+                }
+                for p in &iso_paths {
+                    if !set.contains(p) {
+                        set.push(p.clone());
+                    }
+                }
+                set
+            };
+            let protected_roots: Vec<PathBuf> = {
+                let mut roots = base_dirs.clone();
+                for d in &settings.download_dirs {
+                    if !d.trim().is_empty() {
+                        roots.push(PathBuf::from(d));
+                    }
+                }
+                roots
+            };
+
+            let _ = tokio::task::spawn_blocking(move || {
+                cleanup_torrent_files_with_retry(&files_to_clean, &protected_roots);
+            })
+            .await;
+        }
+
+        // 4. IMMEDIATELY PURGE STALE CACHED STATE, QUEUE ORDER & COMPLETED HASHES
+        if let Ok(mut cached) = self.last_cached_state.lock() {
+            if let Some(ref mut st) = *cached {
+                st.torrents.retain(|t| {
+                    let same_id = t.id == id;
+                    let same_hash = !resolved_hash.is_empty()
+                        && t.hash_string.eq_ignore_ascii_case(&resolved_hash);
+                    !(same_id || same_hash)
+                });
+                st.active_count = st.torrents.iter().filter(|t| t.status != 0).count();
+                st.paused_count = st.torrents.iter().filter(|t| t.status == 0).count();
+            }
+        }
+        if !resolved_hash.is_empty() {
+            if let Ok(mut order) = self.queue_order.lock() {
+                let before = order.len();
+                order.retain(|h| !h.eq_ignore_ascii_case(&resolved_hash));
+                if order.len() != before {
+                    self.save_queue_order(&order);
+                }
+            }
+            if let Ok(mut done) = self.completed_hashes.lock() {
+                done.remove(&resolved_hash);
+            }
+        }
+
+        // 5. If 0 torrents remain in librqbit, cleanly stop idle engine so zero OS handles linger!
+        if let Some(ref sess) = sess_opt {
+            let remaining = sess.with_torrents(|it| it.count());
+            if remaining == 0 {
+                let old = {
+                    let mut guard = self.session.lock().await;
+                    guard.take()
+                };
+                if let Some(s) = old {
+                    s.stop().await;
+                }
+            }
+        }
+
         Ok(())
     }
 
@@ -1303,6 +1594,112 @@ pub fn inspect_torrent_file(path: &Path) -> Result<TorrentInspectInfo, String> {
     inspect_torrent_bytes(&bytes)
 }
 
+fn collect_torrent_iso_targets(
+    item: &TorrentItem,
+    settings: &TransmissionSettings,
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut isos: Vec<PathBuf> = Vec::new();
+    let mut folders: Vec<PathBuf> = Vec::new();
+
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if !item.download_dir.trim().is_empty() {
+        roots.push(PathBuf::from(&item.download_dir));
+    }
+    if !settings.download_dir.trim().is_empty() {
+        let d = PathBuf::from(&settings.download_dir);
+        if !roots.contains(&d) {
+            roots.push(d);
+        }
+    }
+    for extra in &settings.download_dirs {
+        if !extra.trim().is_empty() {
+            let d = PathBuf::from(extra);
+            if !roots.contains(&d) {
+                roots.push(d);
+            }
+        }
+    }
+
+    for root in &roots {
+        for f in &item.files {
+            if f.name.to_lowercase().ends_with(".iso") {
+                let p = root.join(&f.name);
+                if !isos.contains(&p) {
+                    isos.push(p);
+                }
+            }
+        }
+        if !item.name.trim().is_empty() {
+            let named = root.join(&item.name);
+            if item.name.to_lowercase().ends_with(".iso") {
+                if !isos.contains(&named) {
+                    isos.push(named);
+                }
+            } else if named.is_dir() && !folders.contains(&named) {
+                folders.push(named);
+            }
+        }
+    }
+
+    (isos, folders)
+}
+
+fn cleanup_torrent_files_with_retry(files: &[PathBuf], protected_roots: &[PathBuf]) {
+    let canonical_roots: Vec<PathBuf> = protected_roots
+        .iter()
+        .map(|r| fs::canonicalize(r).unwrap_or_else(|_| r.clone()))
+        .collect();
+
+    let mut parent_dirs: Vec<PathBuf> = Vec::new();
+    for path in files {
+        if !path.exists() {
+            continue;
+        }
+        for attempt in 0..4 {
+            match fs::remove_file(path) {
+                Ok(()) => {
+                    crate::logger::info(
+                        "torrent",
+                        &format!("Cleaned up local torrent file: {}", path.display()),
+                    );
+                    if let Some(parent) = path.parent() {
+                        parent_dirs.push(parent.to_path_buf());
+                    }
+                    break;
+                }
+                Err(e) => {
+                    if attempt == 3 {
+                        crate::logger::warn(
+                            "torrent",
+                            &format!("Could not remove '{}' after retries: {}", path.display(), e),
+                        );
+                    } else {
+                        std::thread::sleep(Duration::from_millis(250));
+                    }
+                }
+            }
+        }
+    }
+
+    // Remove now-empty subdirectories strictly inside protected download roots (deepest first!)
+    parent_dirs.sort_by(|a, b| b.components().count().cmp(&a.components().count()));
+    parent_dirs.dedup();
+    for dir in parent_dirs {
+        let mut cur = Some(dir);
+        while let Some(d) = cur {
+            let canon = fs::canonicalize(&d).unwrap_or_else(|_| d.clone());
+            if canonical_roots.iter().any(|r| r == &canon) {
+                break;
+            }
+            if fs::remove_dir(&d).is_ok() {
+                cur = d.parent().map(|p| p.to_path_buf());
+            } else {
+                break;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1326,5 +1723,20 @@ d6:lengthi2048e4:pathl4:docs10:readme.nfoeee4:name16:AwesomeGame-RUNEe";
         assert_eq!(sinfo.name, "setup.exe");
         assert_eq!(sinfo.total_bytes, 4096);
         assert_eq!(sinfo.files.len(), 1);
+    }
+
+    #[test]
+    fn cleanup_torrent_files_removes_subfolders_but_protects_download_root() {
+        let root = std::env::temp_dir().join(format!("primestation_tx_clean_{}", std::process::id()));
+        let sub = root.join("GameRelease-RUNE");
+        let _ = fs::create_dir_all(&sub);
+        let iso = sub.join("game.iso");
+        fs::write(&iso, b"dummy iso").unwrap();
+
+        cleanup_torrent_files_with_retry(&[iso.clone()], &[root.clone()]);
+        assert!(!iso.exists());
+        assert!(!sub.exists());
+        assert!(root.exists());
+        let _ = fs::remove_dir_all(&root);
     }
 }

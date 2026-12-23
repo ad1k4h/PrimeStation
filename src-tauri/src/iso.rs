@@ -2,17 +2,24 @@ use crate::dualsense::DualSenseCommand;
 use crate::logger;
 use crate::models::{IsoMountInfo, RunningGameInfo};
 use crate::AppState;
+use once_cell::sync::Lazy;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 use sysinfo::{ProcessesToUpdate, System};
 use tauri::{AppHandle, Emitter, Manager};
 
 static RUNNING_INSTALLER_PID: AtomicU32 = AtomicU32::new(0);
+static LAST_MOUNTED_ISO: Lazy<Mutex<Option<String>>> = Lazy::new(|| Mutex::new(None));
+
+pub fn get_last_mounted_iso() -> Option<String> {
+    LAST_MOUNTED_ISO.lock().ok().and_then(|g| g.clone())
+}
 
 pub fn stop_running_installer(app: &AppHandle) -> Result<(), String> {
     let pid = RUNNING_INSTALLER_PID.swap(0, Ordering::SeqCst);
@@ -53,6 +60,9 @@ pub fn mount_and_inspect_iso(iso_path: &str) -> Result<IsoMountInfo, String> {
 
     logger::info("iso", &format!("Mounting ISO: {}", iso_path));
     let mount_root = mount_iso_os(iso_path)?;
+    if let Ok(mut g) = LAST_MOUNTED_ISO.lock() {
+        *g = Some(iso_path.to_string());
+    }
     let installers = find_iso_installers(&mount_root);
     logger::info(
         "iso",
@@ -72,6 +82,14 @@ pub fn mount_and_inspect_iso(iso_path: &str) -> Result<IsoMountInfo, String> {
 
 pub fn unmount_iso(iso_path: &str) -> Result<(), String> {
     logger::info("iso", &format!("Unmounting ISO: {}", iso_path));
+    if let Ok(mut g) = LAST_MOUNTED_ISO.lock() {
+        if g.as_deref()
+            .map(|p| p.eq_ignore_ascii_case(iso_path))
+            .unwrap_or(false)
+        {
+            *g = None;
+        }
+    }
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -101,6 +119,149 @@ pub fn unmount_iso(iso_path: &str) -> Result<(), String> {
     {
         let _ = iso_path;
         Err("ISO unmounting is natively supported on Windows.".into())
+    }
+}
+
+/// Automatically detects and dismounts ANY currently mounted `.iso` images matching `iso_paths`
+/// or located inside any of `folder_prefixes`. Returns the list of dismounted ISO paths.
+/// Called automatically before deleting a torrent (and its files) so Windows never blocks deletion!
+pub fn unmount_isos_for_paths(iso_paths: &[PathBuf], folder_prefixes: &[PathBuf]) -> Vec<String> {
+    let mut candidates: Vec<String> = iso_paths
+        .iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect();
+    if let Some(last) = get_last_mounted_iso() {
+        let last_l = last.to_lowercase();
+        let matches_candidate = candidates.iter().any(|c| c.to_lowercase() == last_l)
+            || folder_prefixes.iter().any(|f| {
+                let fl = f.to_string_lossy().to_lowercase();
+                !fl.is_empty() && last_l.starts_with(&fl)
+            });
+        if matches_candidate && !candidates.iter().any(|c| c.eq_ignore_ascii_case(&last)) {
+            candidates.push(last);
+        }
+    }
+
+    let folders: Vec<String> = folder_prefixes
+        .iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .filter(|s| !s.trim().is_empty())
+        .collect();
+
+    if candidates.is_empty() && folders.is_empty() {
+        return Vec::new();
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+        let ps = r#"
+$ErrorActionPreference = 'SilentlyContinue'
+$isoList = @()
+if ($env:PRIME_ISO_PATHS) {
+  $isoList = $env:PRIME_ISO_PATHS -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' }
+}
+$folderList = @()
+if ($env:PRIME_ISO_FOLDERS) {
+  $folderList = $env:PRIME_ISO_FOLDERS -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' } | ForEach-Object {
+    try { [System.IO.Path]::GetFullPath($_).TrimEnd('\') + '\' } catch { $_ }
+  }
+}
+$dismounted = New-Object System.Collections.Generic.List[string]
+$seen = New-Object System.Collections.Generic.HashSet[string] ([System.StringComparer]::OrdinalIgnoreCase)
+
+foreach ($raw in $isoList) {
+  try {
+    $full = [System.IO.Path]::GetFullPath($raw)
+    if (-not $seen.Add($full)) { continue }
+    $img = Get-DiskImage -ImagePath $full -ErrorAction SilentlyContinue
+    if ($img -and $img.Attached) {
+      Dismount-DiskImage -ImagePath $full -ErrorAction SilentlyContinue | Out-Null
+      $dismounted.Add($full)
+    }
+  } catch {}
+}
+
+# Also inspect ALL currently attached Windows virtual disk images in case paths differed slightly (8.3 / slash / subfolder)
+try {
+  $attached = Get-CimInstance -Namespace root\Microsoft\Windows\Storage -ClassName MSFT_DiskImage -ErrorAction SilentlyContinue | Where-Object { $_.Attached -eq $true -and $_.ImagePath }
+  foreach ($a in $attached) {
+    $ap = [string]$a.ImagePath
+    $apFull = try { [System.IO.Path]::GetFullPath($ap) } catch { $ap }
+    $hit = $false
+    foreach ($raw in $isoList) {
+      try {
+        if ([System.IO.Path]::GetFullPath($raw).Equals($apFull, [System.StringComparison]::OrdinalIgnoreCase)) { $hit = $true; break }
+      } catch {}
+    }
+    if (-not $hit) {
+      foreach ($dir in $folderList) {
+        if ($apFull.StartsWith($dir, [System.StringComparison]::OrdinalIgnoreCase)) { $hit = $true; break }
+      }
+    }
+    if ($hit) {
+      Dismount-DiskImage -ImagePath $apFull -ErrorAction SilentlyContinue | Out-Null
+      if (-not $dismounted.Contains($apFull)) { $dismounted.Add($apFull) }
+    }
+  }
+} catch {}
+
+if ($dismounted.Count -gt 0) {
+  $dismounted -join "`n"
+}
+"#;
+        let mut cmd = Command::new("powershell");
+        cmd.env("PRIME_ISO_PATHS", candidates.join("\n"))
+            .env("PRIME_ISO_FOLDERS", folders.join("\n"))
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps])
+            .creation_flags(CREATE_NO_WINDOW);
+
+        let mut unmounted = Vec::new();
+        if let Some(out) = crate::cache::run_command_with_timeout(cmd, Duration::from_secs(12)) {
+            for line in out.lines() {
+                let l = line.trim();
+                if !l.is_empty() {
+                    unmounted.push(l.to_string());
+                }
+            }
+        }
+        if !unmounted.is_empty() {
+            logger::info(
+                "iso",
+                &format!(
+                    "Auto-unmounted {} ISO(s) before torrent deletion: {:?}",
+                    unmounted.len(),
+                    unmounted
+                ),
+            );
+            if let Ok(mut g) = LAST_MOUNTED_ISO.lock() {
+                if let Some(ref cur) = *g {
+                    if unmounted.iter().any(|u| u.eq_ignore_ascii_case(cur)) {
+                        *g = None;
+                    }
+                }
+            }
+            // Give Windows kernel vhdmp/cdrom driver a brief moment to release file handles cleanly
+            thread::sleep(Duration::from_millis(350));
+        }
+        unmounted
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let mut unmounted = Vec::new();
+        for c in &candidates {
+            if c.to_lowercase().ends_with(".iso") && Path::new(c).exists() {
+                #[cfg(target_os = "macos")]
+                {
+                    let _ = Command::new("hdiutil").args(["detach", c]).output();
+                }
+                unmounted.push(c.clone());
+            }
+        }
+        unmounted
     }
 }
 
