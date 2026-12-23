@@ -493,13 +493,27 @@ mod win32_desktop_mouse {
         }
     }
 
-    /// Parks the idle Windows OS mouse cursor at the invisible bottom-right 1px edge so no stray
-    /// arrow ever sits in the middle of the console UI at startup or in Controller Mode.
+    /// Parks the idle Windows OS mouse cursor at the invisible bottom-right 1px edge (via BOTH
+    /// `SetCursorPos` and absolute `SendInput` so DWM & WebView2 update immediately even right
+    /// after exiting a fullscreen DirectX/Vulkan game!).
     pub fn park_cursor_corner() {
         unsafe {
             let sw = GetSystemMetrics(SM_CXSCREEN).max(640);
             let sh = GetSystemMetrics(SM_CYSCREEN).max(480);
-            let _ = SetCursorPos(sw - 1, sh - 1);
+            let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1);
+            let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1);
+            let tx = sw - 1;
+            let ty = sh - 1;
+            let (abs_x, abs_y) = super::virtual_desk_pixel_to_abs(tx, ty, vx, vy, vw, vh);
+            let _ = send_mouse_input(
+                abs_x,
+                abs_y,
+                0,
+                MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+            );
+            let _ = SetCursorPos(tx, ty);
         }
     }
 

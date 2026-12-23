@@ -223,6 +223,10 @@ export function App() {
 
     void safeListen<string>("game-exited", () => {
       usePrimeStore.getState().setRunningGame(null);
+      if (!desktopMouseActiveRef.current) {
+        document.documentElement.classList.add("ps5-cursor-hidden");
+        if (isTauriRuntime()) void api.setCursorVisible(false);
+      }
     }).then((u) => unlisteners.push(u));
 
     void safeListen<string>("browser-url-changed", (url) => {

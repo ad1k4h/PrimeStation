@@ -129,6 +129,7 @@ pub fn restore_main_window_from_taskbar(app: &AppHandle) {
 
     if game_active {
         launcher::bring_primestation_over_game_non_sticky(app);
+        hide_and_park_cursor_if_controller_mode(app);
         return;
     }
 
@@ -143,6 +144,7 @@ pub fn restore_main_window_from_taskbar(app: &AppHandle) {
         launcher::set_primestation_topmost(app, true, false);
     }
     let _ = win.set_focus();
+    hide_and_park_cursor_if_controller_mode(app);
 
     #[cfg(target_os = "windows")]
     {
@@ -195,11 +197,14 @@ fn return_to_running_game(app: AppHandle, state: State<AppState>) -> Result<(), 
 /// 2. When showing (`visible == true`), ALWAYS forces `win.set_cursor_visible(true)`,
 ///    loads the standard Win32 `IDC_ARROW` cursor on the UI thread, and sends a 1px `SendInput`
 ///    nudge so Windows DWM & WebView2 immediately render the visible arrow pointer!
+/// 3. When hiding (`visible == false`), ALWAYS re-applies `win.set_cursor_visible(false)` AND
+///    Win32 `SetCursor(0)` / `ShowCursor(0)` unconditionally (never skipping when `prev == false`,
+///    because exiting games & Windows DWM reset the OS cursor visibility behind our back!).
 pub fn set_main_cursor_visible(app: &AppHandle, visible: bool) {
     if !visible && dualsense::is_desktop_mouse_active() {
         return;
     }
-    let prev = MAIN_CURSOR_VISIBLE.swap(visible, std::sync::atomic::Ordering::SeqCst);
+    MAIN_CURSOR_VISIBLE.store(visible, std::sync::atomic::Ordering::SeqCst);
     if visible {
         if let Some(win) = app.get_webview_window("main") {
             let _ = win.set_cursor_visible(true);
@@ -228,11 +233,39 @@ pub fn set_main_cursor_visible(app: &AppHandle, visible: bool) {
             }
         }
         dualsense::wake_desktop_cursor();
-    } else if prev != visible {
-        if let Some(win) = app.get_webview_window("main") {
-            let _ = win.set_cursor_visible(false);
+    } else if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_cursor_visible(false);
+        #[cfg(target_os = "windows")]
+        {
+            let _ = app.run_on_main_thread(|| {
+                #[link(name = "user32")]
+                extern "system" {
+                    fn SetCursor(hCursor: isize) -> isize;
+                    fn ShowCursor(bShow: i32) -> i32;
+                }
+                unsafe {
+                    for _ in 0..8 {
+                        if ShowCursor(0) < 0 {
+                            break;
+                        }
+                    }
+                    SetCursor(0);
+                }
+            });
         }
     }
+}
+
+/// Strictly hides AND corner-parks the Windows OS cursor whenever PrimeStation is in Controller Mode
+/// (e.g., on startup, after exiting a game, or when regaining focus), while doing NOTHING if Mouse Mode
+/// is active!
+pub fn hide_and_park_cursor_if_controller_mode(app: &AppHandle) {
+    if dualsense::is_desktop_mouse_active() {
+        return;
+    }
+    overlay_hud::set_cursor_overlay(false);
+    set_main_cursor_visible(app, false);
+    dualsense::park_desktop_cursor_corner();
 }
 
 #[tauri::command]
@@ -832,6 +865,7 @@ fn set_in_game_overlay_active(app: AppHandle, state: State<AppState>, active: bo
         state.telemetry.set_paused(false);
         state.network.set_paused(false);
         launcher::bring_primestation_over_game_non_sticky(&app);
+        hide_and_park_cursor_if_controller_mode(&app);
     } else {
         // User returned to the game: strictly strip WS_EX_TOPMOST, drop PrimeStation to HWND_BOTTOM,
         // lock PrimeStation input & re-engage Game Performance Mode!
@@ -1610,9 +1644,7 @@ pub fn run() {
             }
             match event {
                 tauri::WindowEvent::Focused(true) => {
-                    if !dualsense::is_desktop_mouse_active() {
-                        set_main_cursor_visible(window.app_handle(), false);
-                    }
+                    hide_and_park_cursor_if_controller_mode(window.app_handle());
                     // Double-guarantee: while a game is running, PrimeStation must NEVER become WS_EX_TOPMOST!
                     if let Some(state) = window.try_state::<AppState>() {
                         if state.launcher.get_running().is_some() {

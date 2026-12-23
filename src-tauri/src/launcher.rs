@@ -1036,7 +1036,8 @@ pub fn launch_game(
                 on_exit_update(game_id.clone(), elapsed_mins);
                 let _ = app_clone.emit("game-exited", game_id);
 
-                // Restore PrimeStation seamlessly to console fullscreen & Always-on-Top foreground
+                // Restore PrimeStation seamlessly to console fullscreen & Always-on-Top foreground,
+                // and immediately hide & corner-park the OS mouse cursor if in Controller Mode!
                 if let Some(win) = app_clone.get_webview_window("main") {
                     let is_fs = win.is_fullscreen().unwrap_or(false);
                     let _ = win.unminimize();
@@ -1046,6 +1047,13 @@ pub fn launch_game(
                     }
                     let _ = win.set_focus();
                 }
+                crate::hide_and_park_cursor_if_controller_mode(&app_clone);
+                // Follow-up pass after 300ms in case the exiting game / Steam overlay resets cursor visibility late
+                let app_late = app_clone.clone();
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(300));
+                    crate::hide_and_park_cursor_if_controller_mode(&app_late);
+                });
             });
 
             return Ok(info);
@@ -1279,6 +1287,12 @@ pub fn launch_game(
                 }
                 let _ = win.set_focus();
             }
+            crate::hide_and_park_cursor_if_controller_mode(&app_clone);
+            let app_late = app_clone.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(300));
+                crate::hide_and_park_cursor_if_controller_mode(&app_late);
+            });
         });
 
         return Ok(info);
@@ -1360,6 +1374,12 @@ pub fn stop_running_game(app: &AppHandle, launcher: &LauncherState) -> Result<()
         }
         let _ = win.set_focus();
     }
+    crate::hide_and_park_cursor_if_controller_mode(app);
+    let app_late = app.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        crate::hide_and_park_cursor_if_controller_mode(&app_late);
+    });
 
     Ok(())
 }
