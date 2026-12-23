@@ -110,8 +110,12 @@ async fn save_settings(
 fn set_fullscreen(app: AppHandle, state: State<AppState>, fullscreen: bool) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("main") {
         let game_active = state.launcher.get_running().is_some();
-        win.set_fullscreen(fullscreen).map_err(|e| e.to_string())?;
-        launcher::set_primestation_topmost(&app, fullscreen && !game_active, false);
+        if fullscreen && !game_active {
+            launcher::enforce_console_fullscreen_foreground(&app);
+        } else {
+            win.set_fullscreen(fullscreen).map_err(|e| e.to_string())?;
+            launcher::set_primestation_topmost(&app, fullscreen && !game_active, false);
+        }
     }
     Ok(())
 }
@@ -142,15 +146,13 @@ pub fn restore_main_window_from_taskbar(app: &AppHandle) {
 
     let was_min = win.is_minimized().unwrap_or(false);
     let restore_fs = WAS_FULLSCREEN_BEFORE_MINIMIZE.swap(false, std::sync::atomic::Ordering::SeqCst);
-    let _ = win.unminimize();
-    let _ = win.show();
-    if restore_fs {
-        let _ = win.set_fullscreen(true);
-        launcher::set_primestation_topmost(app, true, false);
-    } else if win.is_fullscreen().unwrap_or(false) {
-        launcher::set_primestation_topmost(app, true, false);
+    if restore_fs || win.is_fullscreen().unwrap_or(false) {
+        launcher::enforce_console_fullscreen_foreground(app);
+    } else {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
     }
-    let _ = win.set_focus();
     hide_and_park_cursor_if_controller_mode(app);
 
     #[cfg(target_os = "windows")]
@@ -1560,11 +1562,39 @@ pub fn run() {
             });
 
             let force_windowed = std::env::var("PRIMESTATION_WINDOWED").is_ok();
-            if settings.start_fullscreen && !force_windowed {
-                if let Some(win) = app.get_webview_window("main") {
-                    let _ = win.set_fullscreen(true);
-                    let _ = win.set_always_on_top(true);
-                }
+            let start_fs = settings.start_fullscreen && !force_windowed;
+            if start_fs {
+                launcher::enforce_console_fullscreen_foreground(app.handle());
+                // Post-WebView2-init & UAC/Start-Menu settle passes:
+                // When launched from the Windows Start Menu or on Windows logon (with Admin UAC),
+                // Explorer / StartMenuExperienceHost / WebView2 can briefly reclaim focus or show
+                // the taskbar 200-800ms after setup(). Re-assert true console fullscreen cleanly
+                // (skipped if a game launched, Mouse Mode was activated, or user exited fullscreen).
+                let app_boot = app.handle().clone();
+                std::thread::spawn(move || {
+                    for delay_ms in [250u64, 750u64] {
+                        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                        if dualsense::is_desktop_mouse_active() {
+                            return;
+                        }
+                        let skip = app_boot
+                            .try_state::<AppState>()
+                            .map(|st| {
+                                st.launcher.get_running().is_some()
+                                    || st
+                                        .settings
+                                        .lock()
+                                        .map(|s| !s.start_fullscreen)
+                                        .unwrap_or(false)
+                            })
+                            .unwrap_or(false);
+                        if skip {
+                            return;
+                        }
+                        launcher::enforce_console_fullscreen_foreground(&app_boot);
+                        hide_and_park_cursor_if_controller_mode(&app_boot);
+                    }
+                });
             } else if let Some(win) = app.get_webview_window("main") {
                 let _ = win.set_always_on_top(false);
             }

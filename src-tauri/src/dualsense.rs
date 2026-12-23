@@ -495,9 +495,11 @@ mod win32_desktop_mouse {
         }
     }
 
-    /// Parks the idle Windows OS mouse cursor at the invisible bottom-right 1px edge (via BOTH
-    /// `SetCursorPos` and absolute `SendInput` so DWM & WebView2 update immediately even right
-    /// after exiting a fullscreen DirectX/Vulkan game!).
+    /// Parks the idle Windows OS mouse cursor at the invisible right-edge mid-height 1px sliver
+    /// `(sw - 1, sh / 2)` (via BOTH `SetCursorPos` and absolute `SendInput`):
+    /// - 100% invisible (arrow hotspot is top-left, so the entire arrow falls off the right edge!)
+    /// - 500+ pixels away from the bottom Windows Taskbar / Start button / Show Desktop sliver, so
+    ///   parking the cursor NEVER wakes or reveals the Windows Taskbar or Start Menu!
     pub fn park_cursor_corner() {
         unsafe {
             let sw = GetSystemMetrics(SM_CXSCREEN).max(640);
@@ -507,7 +509,7 @@ mod win32_desktop_mouse {
             let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1);
             let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1);
             let tx = sw - 1;
-            let ty = sh - 1;
+            let ty = sh / 2;
             let (abs_x, abs_y) = super::virtual_desk_pixel_to_abs(tx, ty, vx, vy, vw, vh);
             let _ = send_mouse_input(
                 abs_x,
@@ -519,14 +521,14 @@ mod win32_desktop_mouse {
         }
     }
 
-    /// If the cursor was parked in the bottom-right corner, moves it cleanly to screen center
-    /// right when Mouse Mode is activated so the pointer appears immediately in front of the user!
+    /// If the cursor was parked on the right edge or bottom-right corner, moves it cleanly to screen
+    /// center right when Mouse Mode is activated so the pointer appears immediately in front of the user!
     pub fn unpark_cursor_if_parked() {
         unsafe {
             let sw = GetSystemMetrics(SM_CXSCREEN).max(640);
             let sh = GetSystemMetrics(SM_CYSCREEN).max(480);
             let mut pt = POINT::default();
-            if GetCursorPos(&mut pt) != 0 && pt.x >= sw - 16 && pt.y >= sh - 16 {
+            if GetCursorPos(&mut pt) != 0 && pt.x >= sw - 16 {
                 let _ = SetCursorPos(sw / 2, sh / 2);
             }
         }

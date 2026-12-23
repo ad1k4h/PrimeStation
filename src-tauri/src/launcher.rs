@@ -79,15 +79,27 @@ pub mod win32_focus {
     const SWP_SHOWWINDOW: UINT = 0x0040;
     const GWL_EXSTYLE: i32 = -20;
     const WS_EX_TOPMOST: isize = 0x0000_0008;
+    const MONITOR_DEFAULTTONEAREST: u32 = 2;
 
     #[repr(C)]
-    #[derive(Default)]
+    #[derive(Default, Copy, Clone)]
     struct RECT {
         left: i32,
         top: i32,
         right: i32,
         bottom: i32,
     }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct MONITORINFO {
+        cb_size: u32,
+        rc_monitor: RECT,
+        rc_work: RECT,
+        dw_flags: u32,
+    }
+
+    const _: () = assert!(std::mem::size_of::<MONITORINFO>() == 40);
 
     #[link(name = "user32")]
     extern "system" {
@@ -98,6 +110,8 @@ pub mod win32_focus {
             lParam: LPARAM,
         ) -> BOOL;
         fn GetForegroundWindow() -> HWND;
+        fn MonitorFromWindow(hWnd: HWND, dwFlags: u32) -> *mut c_void;
+        fn GetMonitorInfoW(hMonitor: *mut c_void, lpmi: *mut MONITORINFO) -> BOOL;
         fn GetWindowLongPtrW(hWnd: HWND, nIndex: i32) -> isize;
         fn SetWindowLongPtrW(hWnd: HWND, nIndex: i32, dwNewLong: isize) -> isize;
         fn GetWindowThreadProcessId(hWnd: HWND, lpdwProcessId: *mut u32) -> u32;
@@ -108,6 +122,8 @@ pub mod win32_focus {
         fn ShowWindow(hWnd: HWND, nCmdShow: i32) -> BOOL;
         fn BringWindowToTop(hWnd: HWND) -> BOOL;
         fn SetForegroundWindow(hWnd: HWND) -> BOOL;
+        fn SetActiveWindow(hWnd: HWND) -> HWND;
+        fn SetFocus(hWnd: HWND) -> HWND;
         fn SetWindowPos(
             hWnd: HWND,
             hWndInsertAfter: HWND,
@@ -362,6 +378,77 @@ pub mod win32_focus {
         }
         ok
     }
+
+    /// Forces PrimeStation cleanly into true edge-to-edge console fullscreen ON TOP of the Windows
+    /// Taskbar (`Shell_TrayWnd`) AND explicitly claims foreground focus via `AttachThreadInput` so
+    /// an open Windows Start Menu / Search overlay (`StartMenuExperienceHost`) immediately closes!
+    pub fn enforce_fullscreen_above_taskbar_and_start_menu(prime_hwnd_raw: isize) {
+        if prime_hwnd_raw == 0 {
+            return;
+        }
+        unsafe {
+            let hwnd = prime_hwnd_raw as HWND;
+            if IsWindow(hwnd) == 0 {
+                return;
+            }
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+
+            let cur_tid = GetCurrentThreadId();
+            let fg_hwnd = GetForegroundWindow();
+            let fg_tid = if !fg_hwnd.is_null() {
+                GetWindowThreadProcessId(fg_hwnd, std::ptr::null_mut())
+            } else {
+                0
+            };
+            let attached =
+                fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+
+            if IsIconic(hwnd) != 0 {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            } else {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+            }
+
+            // Cover exact full monitor bounds (including taskbar area) synchronously with HWND_TOPMOST
+            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cb_size: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if !hmon.is_null() && GetMonitorInfoW(hmon, &mut mi) != 0 {
+                let w = (mi.rc_monitor.right - mi.rc_monitor.left).max(640);
+                let h = (mi.rc_monitor.bottom - mi.rc_monitor.top).max(480);
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    mi.rc_monitor.left,
+                    mi.rc_monitor.top,
+                    w,
+                    h,
+                    SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+                );
+            } else {
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+                );
+            }
+
+            let _ = BringWindowToTop(hwnd);
+            let _ = SetForegroundWindow(hwnd);
+            let _ = SetActiveWindow(hwnd);
+            let _ = SetFocus(hwnd);
+
+            if attached {
+                let _ = AttachThreadInput(cur_tid, fg_tid, 0);
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -392,6 +479,27 @@ pub fn set_primestation_topmost(app: &AppHandle, on_top: bool, send_to_bottom_if
     #[cfg(not(target_os = "windows"))]
     {
         let _ = send_to_bottom_if_off;
+    }
+}
+
+/// Enforces true console fullscreen ON TOP of the Windows Taskbar & dismisses any open Start Menu
+/// (must ONLY be called when no game is running and the user wants fullscreen!).
+pub fn enforce_console_fullscreen_foreground(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_fullscreen(true);
+        let _ = win.set_always_on_top(true);
+        let _ = win.set_focus();
+        #[cfg(target_os = "windows")]
+        {
+            if let Ok(hwnd) = win.hwnd() {
+                let raw = hwnd.0 as isize;
+                let _ = app.run_on_main_thread(move || {
+                    win32_focus::enforce_fullscreen_above_taskbar_and_start_menu(raw);
+                });
+            }
+        }
     }
 }
 
@@ -1040,12 +1148,13 @@ pub fn launch_game(
                 // and immediately hide & corner-park the OS mouse cursor if in Controller Mode!
                 if let Some(win) = app_clone.get_webview_window("main") {
                     let is_fs = win.is_fullscreen().unwrap_or(false);
-                    let _ = win.unminimize();
-                    let _ = win.show();
                     if is_fs {
-                        set_primestation_topmost(&app_clone, true, false);
+                        enforce_console_fullscreen_foreground(&app_clone);
+                    } else {
+                        let _ = win.unminimize();
+                        let _ = win.show();
+                        let _ = win.set_focus();
                     }
-                    let _ = win.set_focus();
                 }
                 crate::hide_and_park_cursor_if_controller_mode(&app_clone);
                 // Follow-up pass after 300ms in case the exiting game / Steam overlay resets cursor visibility late
@@ -1280,12 +1389,13 @@ pub fn launch_game(
 
             if let Some(win) = app_clone.get_webview_window("main") {
                 let is_fs = win.is_fullscreen().unwrap_or(false);
-                let _ = win.unminimize();
-                let _ = win.show();
                 if is_fs {
-                    set_primestation_topmost(&app_clone, true, false);
+                    enforce_console_fullscreen_foreground(&app_clone);
+                } else {
+                    let _ = win.unminimize();
+                    let _ = win.show();
+                    let _ = win.set_focus();
                 }
-                let _ = win.set_focus();
             }
             crate::hide_and_park_cursor_if_controller_mode(&app_clone);
             let app_late = app_clone.clone();
@@ -1367,12 +1477,13 @@ pub fn stop_running_game(app: &AppHandle, launcher: &LauncherState) -> Result<()
 
     if let Some(win) = app.get_webview_window("main") {
         let is_fs = win.is_fullscreen().unwrap_or(false);
-        let _ = win.unminimize();
-        let _ = win.show();
         if is_fs {
-            set_primestation_topmost(app, true, false);
+            enforce_console_fullscreen_foreground(app);
+        } else {
+            let _ = win.unminimize();
+            let _ = win.show();
+            let _ = win.set_focus();
         }
-        let _ = win.set_focus();
     }
     crate::hide_and_park_cursor_if_controller_mode(app);
     let app_late = app.clone();
