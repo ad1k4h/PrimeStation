@@ -929,3 +929,238 @@ pub fn set_process_low_priority(low: bool) {
         let _ = low;
     }
 }
+
+/// Shows a lightweight, non-blocking Windows desktop notification balloon (works on all Windows 10/11
+/// systems without needing MSIX/AUMID registration — visible even when PrimeStation is minimized!).
+pub fn send_windows_desktop_notification(title: &str, body: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let t = title.to_string();
+        let b = body.to_string();
+        let _ = thread::spawn(move || {
+            let ps = r#"
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$n = New-Object System.Windows.Forms.NotifyIcon
+$n.Icon = [System.Drawing.SystemIcons]::Information
+$n.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
+$n.BalloonTipTitle = $env:PRIME_NOTIFY_TITLE
+$n.BalloonTipText = $env:PRIME_NOTIFY_BODY
+$n.Visible = $true
+$n.ShowBalloonTip(3200)
+Start-Sleep -Milliseconds 3600
+$n.Visible = $false
+$n.Dispose()
+"#;
+            let _ = Command::new("powershell")
+                .env("PRIME_NOTIFY_TITLE", &t)
+                .env("PRIME_NOTIFY_BODY", &b)
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (title, body);
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DualSenseAccessoriesStatus {
+    pub installed: bool,
+    pub exe_path: Option<String>,
+}
+
+#[allow(dead_code)]
+pub const PS_ACCESSORIES_INSTALLER_URL: &str =
+    "https://fwupdater.dl.playstation.net/fwupdater/PlayStationAccessoriesInstaller.exe";
+
+/// Detects whether Sony's official **PlayStation Accessories** Windows app (for DualSense firmware updates)
+/// is already installed on this PC.
+pub fn get_dualsense_accessories_status() -> DualSenseAccessoriesStatus {
+    #[cfg(target_os = "windows")]
+    {
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        for env_key in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+            if let Ok(base) = std::env::var(env_key) {
+                let root = PathBuf::from(base);
+                candidates.push(root.join("PlayStation Accessories").join("PlayStationAccessories.exe"));
+                candidates.push(root.join("Sony").join("PlayStation Accessories").join("PlayStationAccessories.exe"));
+                candidates.push(root.join("Programs").join("PlayStation Accessories").join("PlayStationAccessories.exe"));
+                candidates.push(root.join("Firmware updater for DualSense wireless controller").join("FWUpdater.exe"));
+            }
+        }
+        for c in candidates {
+            if c.exists() {
+                return DualSenseAccessoriesStatus {
+                    installed: true,
+                    exe_path: Some(c.to_string_lossy().to_string()),
+                };
+            }
+        }
+
+        // Also inspect Windows Uninstall registry entries
+        use winreg::enums::*;
+        use winreg::RegKey;
+        for (hive, sub) in [
+            (HKEY_LOCAL_MACHINE, "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
+            (HKEY_LOCAL_MACHINE, "SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
+            (HKEY_CURRENT_USER, "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
+        ] {
+            let root = RegKey::predef(hive);
+            if let Ok(uninstall) = root.open_subkey_with_flags(sub, KEY_READ) {
+                for key_name in uninstall.enum_keys().flatten() {
+                    if let Ok(entry) = uninstall.open_subkey_with_flags(&key_name, KEY_READ) {
+                        let name: String = entry.get_value("DisplayName").unwrap_or_default();
+                        let nl = name.to_lowercase();
+                        if nl.contains("playstation accessories") || nl.contains("dualsense") {
+                            let loc: String = entry.get_value("InstallLocation").unwrap_or_default();
+                            if !loc.trim().is_empty() {
+                                for exe_name in ["PlayStationAccessories.exe", "PlayStation Accessories.exe", "FWUpdater.exe"] {
+                                    let p = PathBuf::from(loc.trim().trim_matches('"')).join(exe_name);
+                                    if p.exists() {
+                                        return DualSenseAccessoriesStatus {
+                                            installed: true,
+                                            exe_path: Some(p.to_string_lossy().to_string()),
+                                        };
+                                    }
+                                }
+                            }
+                            let icon: String = entry.get_value("DisplayIcon").unwrap_or_default();
+                            let clean_icon = icon.split(',').next().unwrap_or("").trim().trim_matches('"');
+                            if clean_icon.to_lowercase().ends_with(".exe") && Path::new(clean_icon).exists() {
+                                return DualSenseAccessoriesStatus {
+                                    installed: true,
+                                    exe_path: Some(clean_icon.to_string()),
+                                };
+                            }
+                            return DualSenseAccessoriesStatus {
+                                installed: true,
+                                exe_path: None,
+                            };
+                        }
+                    }
+                }
+            }
+        }
+
+        DualSenseAccessoriesStatus {
+            installed: false,
+            exe_path: None,
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        DualSenseAccessoriesStatus {
+            installed: false,
+            exe_path: None,
+        }
+    }
+}
+
+/// Launches **PlayStation Accessories** if installed, or downloads & runs Sony's official Windows
+/// installer (`PlayStationAccessoriesInstaller.exe`) with live download progress events!
+pub async fn install_or_launch_dualsense_accessories(
+    app: &tauri::AppHandle,
+    force_reinstall: bool,
+) -> Result<String, String> {
+    #[cfg(target_os = "windows")]
+    {
+        use futures_util::StreamExt;
+        use std::io::Write;
+        use tauri::{Emitter, Manager};
+
+        if !force_reinstall {
+            let status = get_dualsense_accessories_status();
+            if let Some(exe) = status.exe_path {
+                crate::logger::info("dualsense", &format!("Launching installed PlayStation Accessories: {}", exe));
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.set_always_on_top(false);
+                }
+                crate::set_main_cursor_visible(app, true);
+                if let Some(st) = app.try_state::<crate::AppState>() {
+                    st.dualsense
+                        .send(crate::dualsense::DualSenseCommand::SetDesktopMouseMode(true));
+                }
+                Command::new(&exe)
+                    .spawn()
+                    .map_err(|e| format!("Failed to launch PlayStation Accessories: {}", e))?;
+                return Ok("launched".to_string());
+            }
+        }
+
+        crate::logger::info(
+            "dualsense",
+            &format!("Downloading PlayStation Accessories from {}", PS_ACCESSORIES_INSTALLER_URL),
+        );
+        let _ = app.emit("accessories-download-progress", 1u8);
+
+        let client = crate::cache::shared_http_client();
+        let resp = client
+            .get(PS_ACCESSORIES_INSTALLER_URL)
+            .timeout(Duration::from_secs(180))
+            .send()
+            .await
+            .map_err(|e| format!("Download failed: {}", e))?;
+
+        if !resp.status().is_success() {
+            return Err(format!("Server returned HTTP {}", resp.status()));
+        }
+
+        let total = resp.content_length().unwrap_or(0);
+        let tmp_path = std::env::temp_dir().join("PlayStationAccessoriesInstaller.exe");
+        let mut file = fs::File::create(&tmp_path).map_err(|e| e.to_string())?;
+        let mut downloaded: u64 = 0;
+        let mut last_pct: u8 = 1;
+        let mut stream = resp.bytes_stream();
+
+        while let Some(chunk) = stream.next().await {
+            let bytes = chunk.map_err(|e| e.to_string())?;
+            file.write_all(&bytes).map_err(|e| e.to_string())?;
+            downloaded += bytes.len() as u64;
+            if total > 0 {
+                let pct = ((downloaded as f64 / total as f64) * 98.0).clamp(1.0, 98.0) as u8;
+                if pct != last_pct {
+                    last_pct = pct;
+                    let _ = app.emit("accessories-download-progress", pct);
+                }
+            }
+        }
+        file.flush().map_err(|e| e.to_string())?;
+        drop(file);
+        let _ = app.emit("accessories-download-progress", 100u8);
+
+        // Drop Always-on-Top & enable Controller-Mouse Mode so user can click through the Sony installer with controller!
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.set_always_on_top(false);
+        }
+        crate::set_main_cursor_visible(app, true);
+        if let Some(st) = app.try_state::<crate::AppState>() {
+            st.dualsense
+                .send(crate::dualsense::DualSenseCommand::SetDesktopMouseMode(true));
+        }
+
+        let installer_str = tmp_path.to_string_lossy().to_string();
+        let app_clone = app.clone();
+        thread::spawn(move || {
+            let _ = Command::new(&installer_str).status();
+            let _ = fs::remove_file(&installer_str);
+            if let Some(st) = app_clone.try_state::<crate::AppState>() {
+                st.dualsense
+                    .send(crate::dualsense::DualSenseCommand::SetDesktopMouseMode(false));
+            }
+            let _ = app_clone.emit("accessories-install-finished", true);
+        });
+
+        Ok("installing".to_string())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, force_reinstall);
+        Err("PlayStation Accessories is only available on Windows.".to_string())
+    }
+}

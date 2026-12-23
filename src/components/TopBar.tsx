@@ -4,6 +4,7 @@ import {
   Download,
   Flame,
   MemoryStick,
+  Minus,
   Network,
   Power,
   Search,
@@ -14,6 +15,7 @@ import {
 } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
+import { api, isTauriRuntime } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import { DualSenseIcon, PSButtonGlyph } from "./PS5Icons";
 
@@ -325,12 +327,25 @@ export const TopBar: React.FC<TopBarProps> = ({ topBarRef }) => {
           {clock}
         </span>
 
+        {/* Quick Minimize to Taskbar Button */}
+        <button
+          onClick={() => {
+            ps5Audio.playBack();
+            if (isTauriRuntime()) void api.minimizeApp();
+          }}
+          aria-label={t.controlCenter.minimizeDesktop}
+          title={t.controlCenter.minimizeDesktop}
+          className="w-10 h-10 rounded-full bg-white/8 text-white/85 hover:bg-white hover:text-slate-950 border border-white/12 flex items-center justify-center transition-all cursor-pointer ml-1"
+        >
+          <Minus className="w-[18px] h-[18px]" />
+        </button>
+
         {/* Mouse & Controller Accessible Power / Exit Menu Button */}
         <button
           onClick={() => openPowerMenu()}
           aria-label={t.controlCenter.powerTitle}
           title={`${t.controlCenter.powerTitle} (${t.controlCenter.exitApp})`}
-          className="w-10 h-10 rounded-full bg-white/8 text-white/85 hover:bg-rose-500 hover:text-white border border-white/12 hover:border-rose-400/60 flex items-center justify-center transition-all cursor-pointer ml-1"
+          className="w-10 h-10 rounded-full bg-white/8 text-white/85 hover:bg-rose-500 hover:text-white border border-white/12 hover:border-rose-400/60 flex items-center justify-center transition-all cursor-pointer"
         >
           <Power className="w-[18px] h-[18px]" />
         </button>

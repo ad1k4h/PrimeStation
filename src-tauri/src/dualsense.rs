@@ -1,8 +1,19 @@
 use crate::models::{ControllerStatus, DualSenseStickEvent, DualSenseTouchEvent};
 use hidapi::{HidApi, HidDevice};
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
+
+static DESKTOP_MOUSE_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub fn is_desktop_mouse_active() -> bool {
+    DESKTOP_MOUSE_ACTIVE.load(Ordering::SeqCst)
+}
+
+pub fn wake_desktop_cursor() {
+    win32_desktop_mouse::wake_cursor_visible();
+}
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
@@ -259,6 +270,13 @@ mod win32_desktop_mouse {
         }
     }
 
+    /// Forces Windows DWM & WebView2 to immediately render the hardware arrow cursor by
+    /// injecting a harmless 1px back-and-forth relative `SendInput` wake-up nudge!
+    pub fn wake_cursor_visible() {
+        let _ = send_mouse_input(1, 0, 0, MOUSEEVENTF_MOVE);
+        let _ = send_mouse_input(-1, 0, 0, MOUSEEVENTF_MOVE);
+    }
+
     pub fn set_left_button(down: bool) {
         let _ = send_mouse_input(
             0,
@@ -412,6 +430,7 @@ mod win32_desktop_mouse {
     pub fn move_by(_dx: i32, _dy: i32) -> bool {
         true
     }
+    pub fn wake_cursor_visible() {}
     pub fn set_left_button(_down: bool) {}
     pub fn set_right_button(_down: bool) {}
     pub fn scroll_wheel(_delta: i32) {}
@@ -1153,8 +1172,10 @@ fn run_controller_loop(
                     }
                     DualSenseCommand::SetDesktopMouseMode(v) => {
                         if installer_mouse_mode != v {
+                            let prev_active = installer_mouse_mode || forced_mouse_mode;
                             installer_mouse_mode = v;
                             let active = installer_mouse_mode || forced_mouse_mode;
+                            DESKTOP_MOUSE_ACTIVE.store(active, Ordering::SeqCst);
                             crate::logger::info(
                                 "dualsense",
                                 &format!(
@@ -1179,6 +1200,9 @@ fn run_controller_loop(
                                 if let Some(win) = app.get_webview_window("main") {
                                     let _ = win.set_always_on_top(false);
                                 }
+                                if !prev_active {
+                                    notify_os_mode_change_if_hidden(&app, true);
+                                }
                             } else {
                                 if dm_left_down {
                                     win32_desktop_mouse::set_left_button(false);
@@ -1189,19 +1213,20 @@ fn run_controller_loop(
                                     dm_right_down = false;
                                 }
                                 if !game_locked {
-                                    if let Some(win) = app.get_webview_window("main") {
-                                        if win.is_fullscreen().unwrap_or(false) {
-                                            let _ = win.set_always_on_top(true);
-                                        }
-                                    }
+                                    crate::restore_main_window_from_taskbar(&app);
                                 }
                             }
                         }
                     }
                     DualSenseCommand::SetForcedMouseMode(v) => {
                         if forced_mouse_mode != v {
+                            let prev_active = installer_mouse_mode || forced_mouse_mode;
                             forced_mouse_mode = v;
+                            if !v {
+                                installer_mouse_mode = false;
+                            }
                             let active = installer_mouse_mode || forced_mouse_mode;
+                            DESKTOP_MOUSE_ACTIVE.store(active, Ordering::SeqCst);
                             pending_output = true;
                             urgent_haptic = true;
                             let _ = app.emit(
@@ -1221,6 +1246,9 @@ fn run_controller_loop(
                                 if let Some(win) = app.get_webview_window("main") {
                                     let _ = win.set_always_on_top(false);
                                 }
+                                if !prev_active {
+                                    notify_os_mode_change_if_hidden(&app, true);
+                                }
                             } else {
                                 if dm_left_down {
                                     win32_desktop_mouse::set_left_button(false);
@@ -1231,11 +1259,7 @@ fn run_controller_loop(
                                     dm_right_down = false;
                                 }
                                 if !game_locked {
-                                    if let Some(win) = app.get_webview_window("main") {
-                                        if win.is_fullscreen().unwrap_or(false) {
-                                            let _ = win.set_always_on_top(true);
-                                        }
-                                    }
+                                    crate::restore_main_window_from_taskbar(&app);
                                 }
                             }
                         }
@@ -1260,10 +1284,12 @@ fn run_controller_loop(
                 let started = ps_pressed_since.get_or_insert_with(Instant::now);
                 if !ps_long_fired && started.elapsed() >= Duration::from_millis(500) {
                     ps_long_fired = true;
+                    let was_mouse_active = installer_mouse_mode || forced_mouse_mode;
                     in_game_low_power = false;
                     game_locked = false;
                     installer_mouse_mode = false;
                     forced_mouse_mode = false;
+                    DESKTOP_MOUSE_ACTIVE.store(false, Ordering::SeqCst);
                     if dm_left_down {
                         win32_desktop_mouse::set_left_button(false);
                         dm_left_down = false;
@@ -1272,21 +1298,18 @@ fn run_controller_loop(
                         win32_desktop_mouse::set_right_button(false);
                         dm_right_down = false;
                     }
-                    let _ = app.emit(
-                        "desktop-mouse-mode-changed",
-                        DesktopMouseModePayload {
-                            active: false,
-                            forced: false,
-                        },
-                    );
+                    if was_mouse_active {
+                        let _ = app.emit(
+                            "desktop-mouse-mode-changed",
+                            DesktopMouseModePayload {
+                                active: false,
+                                forced: false,
+                            },
+                        );
+                    }
                     active_rumble = Some(((95, 95), Instant::now() + Duration::from_millis(95)));
                     pending_output = true;
-                    if let Some(win) = app.get_webview_window("main") {
-                        let _ = win.unminimize();
-                        let _ = win.show();
-                        let _ = win.set_always_on_top(true);
-                        let _ = win.set_focus();
-                    }
+                    crate::restore_main_window_from_taskbar(&app);
                     let _ = app.emit("ps-long-overlay", true);
                 }
             } else if ps_pressed_since.is_some() {
@@ -1329,6 +1352,7 @@ fn run_controller_loop(
                         installer_mouse_mode = false;
                     }
                     let active = forced_mouse_mode || installer_mouse_mode;
+                    DESKTOP_MOUSE_ACTIVE.store(active, Ordering::SeqCst);
                     crate::logger::info(
                         "dualsense",
                         &format!(
@@ -1349,6 +1373,7 @@ fn run_controller_loop(
                         if let Some(win) = app.get_webview_window("main") {
                             let _ = win.set_always_on_top(false);
                         }
+                        notify_os_mode_change_if_hidden(&app, true);
                     } else {
                         if dm_left_down {
                             win32_desktop_mouse::set_left_button(false);
@@ -1360,13 +1385,11 @@ fn run_controller_loop(
                         }
                         active_rumble =
                             Some(((75, 75), Instant::now() + Duration::from_millis(90)));
+                        // Returning to Controller Mode automatically brings PrimeStation back up from taskbar!
                         if !game_locked {
-                            if let Some(win) = app.get_webview_window("main") {
-                                if win.is_fullscreen().unwrap_or(false) {
-                                    let _ = win.set_always_on_top(true);
-                                }
-                            }
+                            crate::restore_main_window_from_taskbar(&app);
                         }
+                        notify_os_mode_change_if_hidden(&app, false);
                     }
                     pending_output = true;
                     urgent_haptic = true;
@@ -1808,6 +1831,41 @@ fn run_controller_loop(
         }
         thread::sleep(Duration::from_millis(800));
     }
+}
+
+/// Fires a native Windows desktop notification when PrimeStation is minimized or in the background
+/// so the user ALWAYS sees confirmation of Mouse Mode <-> Controller Mode switches on the desktop too!
+fn notify_os_mode_change_if_hidden(app: &AppHandle, mouse_mode: bool) {
+    let is_hidden = app
+        .get_webview_window("main")
+        .map(|w| w.is_minimized().unwrap_or(false) || !w.is_focused().unwrap_or(true))
+        .unwrap_or(false);
+    if !is_hidden {
+        return;
+    }
+    let is_hu = app
+        .try_state::<crate::AppState>()
+        .and_then(|st| st.settings.lock().ok().map(|s| s.language == "hu"))
+        .unwrap_or(false);
+    let (title, body) = match (mouse_mode, is_hu) {
+        (true, true) => (
+            "PrimeStation — Egér mód aktív",
+            "Karok/Touchpad = Egér • ✕/R2 = Klikk • Touchpad 3mp = Vissza kontroller módba",
+        ),
+        (true, false) => (
+            "PrimeStation — Mouse Mode Active",
+            "Sticks/Touchpad = Cursor • ✕/R2 = Click • Hold Touchpad 3s = Controller Mode",
+        ),
+        (false, true) => (
+            "PrimeStation — Kontroller mód aktív",
+            "Teljes konzol irányítás visszaállítva.",
+        ),
+        (false, false) => (
+            "PrimeStation — Controller Mode Active",
+            "Full console navigation restored.",
+        ),
+    };
+    crate::system::send_windows_desktop_notification(title, body);
 }
 
 /// Converts a virtual-desktop screen pixel `(nx, ny)` into the exact Win32 `SendInput`

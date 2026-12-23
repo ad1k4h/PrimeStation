@@ -50,7 +50,7 @@ import {
   resetSpatialMemory,
   setSpatialFocus,
 } from "../input/spatialNav";
-import { api, isTauriRuntime, resolveAssetUrl } from "../lib/tauri";
+import { api, isTauriRuntime, resolveAssetUrl, safeListen } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import type {
   DiagnosticLogsInfo,
@@ -184,6 +184,9 @@ export const SettingsScreen: React.FC = () => {
   const [btLoading, setBtLoading] = useState(false);
   const [btForgetConfirmId, setBtForgetConfirmId] = useState<string | null>(null);
   const [installingCpuSensor, setInstallingCpuSensor] = useState(false);
+  const [psAccStatus, setPsAccStatus] = useState<{ installed: boolean; exePath: string | null } | null>(null);
+  const [psAccBusy, setPsAccBusy] = useState(false);
+  const [psAccProgress, setPsAccProgress] = useState<number | null>(null);
   const [wpCategory, setWpCategory] = useState<string>("gaming");
   const [wpPage, setWpPage] = useState(1);
   const [onlineWallpapers, setOnlineWallpapers] = useState<OnlineWallpaper[]>([]);
@@ -195,6 +198,36 @@ export const SettingsScreen: React.FC = () => {
   const [diagLogsLoading, setDiagLogsLoading] = useState(false);
   const [savedLogins, setSavedLogins] = useState<SavedBrowserLoginInfo[]>([]);
   const wpAutoLoadedRef = useRef(false);
+
+  const loadPsAccessoriesStatus = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const st = await api.getDualSenseAccessoriesStatus();
+      setPsAccStatus(st);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeScreen === "settings" && CATEGORIES[catIdx]?.key === "dualsense") {
+      void loadPsAccessoriesStatus();
+    }
+  }, [activeScreen, catIdx, loadPsAccessoriesStatus]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    const unsubs: Array<() => void> = [];
+    void safeListen<number>("accessories-download-progress", (pct) => {
+      setPsAccProgress(pct);
+    }).then((u) => unsubs.push(u));
+    void safeListen<boolean>("accessories-install-finished", () => {
+      setPsAccBusy(false);
+      setPsAccProgress(null);
+      void loadPsAccessoriesStatus();
+    }).then((u) => unsubs.push(u));
+    return () => unsubs.forEach((u) => u());
+  }, [loadPsAccessoriesStatus]);
 
   const loadSavedLogins = useCallback(async () => {
     if (!isTauriRuntime()) return;
@@ -2269,6 +2302,150 @@ export const SettingsScreen: React.FC = () => {
                   {t.controlCenter.testRumble}
                 </button>
               </div>
+
+              {/* Windows-only Official PlayStation Accessories Installer & Firmware Updater */}
+              {systemInfo?.platform === "windows" && (
+                <div className="p-5 rounded-2xl bg-gradient-to-br from-indigo-500/15 via-sky-500/10 to-black/30 border border-sky-400/30 space-y-3">
+                  <div className="flex items-start justify-between gap-4 flex-wrap">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <p className="text-base font-semibold text-white">
+                          PlayStation Accessories (DualSense Firmware)
+                        </p>
+                        {psAccStatus && (
+                          <span
+                            className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                              psAccStatus.installed
+                                ? "bg-emerald-500/20 border-emerald-400/40 text-emerald-300"
+                                : "bg-white/10 border-white/15 text-white/70"
+                            }`}
+                          >
+                            {psAccStatus.installed
+                              ? settings.language === "hu"
+                                ? "Telepítve"
+                                : "Installed"
+                              : settings.language === "hu"
+                                ? "Nincs telepítve"
+                                : "Not Installed"}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-white/65 leading-relaxed">
+                        {settings.language === "hu"
+                          ? "Hivatalos Windows alkalmazás a DualSense kontroller firmware frissítéséhez (fwupdater.dl.playstation.net)."
+                          : "Official Windows app for updating DualSense controller firmware (fwupdater.dl.playstation.net)."}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                      <button
+                        disabled={psAccBusy}
+                        onClick={async () => {
+                          if (!isTauriRuntime() || psAccBusy) return;
+                          ps5Audio.playSelect();
+                          setPsAccBusy(true);
+                          setPsAccProgress(psAccStatus?.installed ? null : 1);
+                          try {
+                            const res = await api.installOrLaunchDualSenseAccessories(false);
+                            if (res === "launched") {
+                              setPsAccBusy(false);
+                              setPsAccProgress(null);
+                              pushToast({
+                                kind: "success",
+                                title: "PlayStation Accessories",
+                                subtitle:
+                                  settings.language === "hu"
+                                    ? "Alkalmazás elindítva (Egér mód aktív)."
+                                    : "Application launched (Mouse Mode active).",
+                              });
+                            } else {
+                              pushToast({
+                                kind: "info",
+                                title: "PlayStation Accessories",
+                                subtitle:
+                                  settings.language === "hu"
+                                    ? "Telepítő elindítva — a kontroller-egérrel végigkattinthatod."
+                                    : "Installer started — use controller mouse to complete setup.",
+                              });
+                            }
+                          } catch (e) {
+                            setPsAccBusy(false);
+                            setPsAccProgress(null);
+                            pushToast({
+                              kind: "warning",
+                              title: "PlayStation Accessories",
+                              subtitle: String(e),
+                            });
+                          }
+                        }}
+                        className="px-4 py-2 rounded-full bg-white text-slate-950 hover:bg-sky-100 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition disabled:opacity-50"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>
+                          {psAccBusy
+                            ? psAccProgress != null && psAccProgress < 100
+                              ? `${settings.language === "hu" ? "Letöltés" : "Downloading"} ${psAccProgress}%`
+                              : settings.language === "hu"
+                                ? "Telepítés folyamatban..."
+                                : "Installing..."
+                            : psAccStatus?.installed
+                              ? settings.language === "hu"
+                                ? "Indítás (Kontroller frissítés)"
+                                : "Launch (Update Controller)"
+                              : settings.language === "hu"
+                                ? "PlayStation Accessories telepítése"
+                                : "Install PlayStation Accessories"}
+                        </span>
+                      </button>
+
+                      {psAccStatus?.installed && (
+                        <button
+                          disabled={psAccBusy}
+                          onClick={async () => {
+                            if (!isTauriRuntime() || psAccBusy) return;
+                            ps5Audio.playSelect();
+                            setPsAccBusy(true);
+                            setPsAccProgress(1);
+                            try {
+                              await api.installOrLaunchDualSenseAccessories(true);
+                              pushToast({
+                                kind: "info",
+                                title: "PlayStation Accessories",
+                                subtitle:
+                                  settings.language === "hu"
+                                    ? "Telepítő elindítva újratelepítéshez."
+                                    : "Installer started for reinstall.",
+                              });
+                            } catch (e) {
+                              setPsAccBusy(false);
+                              setPsAccProgress(null);
+                              pushToast({
+                                kind: "warning",
+                                title: "PlayStation Accessories",
+                                subtitle: String(e),
+                              });
+                            }
+                          }}
+                          className="px-3.5 py-2 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-white text-xs font-semibold cursor-pointer transition disabled:opacity-50"
+                        >
+                          {settings.language === "hu" ? "Újratelepítés" : "Reinstall"}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {psAccProgress != null && (
+                    <div className="space-y-1">
+                      <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-gradient-to-r from-sky-400 to-cyan-300 transition-all duration-200"
+                          style={{ width: `${Math.min(100, psAccProgress)}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               <ToggleRow
                 title={t.settings.dualsenseEnable}

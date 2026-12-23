@@ -108,11 +108,62 @@ fn set_fullscreen(app: AppHandle, state: State<AppState>, fullscreen: bool) -> R
     Ok(())
 }
 
+static MAIN_CURSOR_VISIBLE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+static WAS_FULLSCREEN_BEFORE_MINIMIZE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Restores PrimeStation cleanly from the Windows taskbar (or background) when exiting Mouse Mode
+/// back to Controller Mode, restoring fullscreen & Always-on-Top if it was fullscreen before minimizing!
+pub fn restore_main_window_from_taskbar(app: &AppHandle) {
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
+    let was_min = win.is_minimized().unwrap_or(false);
+    let restore_fs = WAS_FULLSCREEN_BEFORE_MINIMIZE.swap(false, std::sync::atomic::Ordering::SeqCst);
+    let _ = win.unminimize();
+    let _ = win.show();
+    if restore_fs {
+        let _ = win.set_fullscreen(true);
+        let _ = win.set_always_on_top(true);
+    } else if win.is_fullscreen().unwrap_or(false) {
+        let _ = win.set_always_on_top(true);
+    }
+    let _ = win.set_focus();
+
+    #[cfg(target_os = "windows")]
+    {
+        if was_min || restore_fs {
+            if let Ok(hwnd) = win.hwnd() {
+                let raw_hwnd = hwnd.0 as isize;
+                #[link(name = "user32")]
+                extern "system" {
+                    fn ShowWindow(hWnd: isize, nCmdShow: i32) -> i32;
+                    fn SetForegroundWindow(hWnd: isize) -> i32;
+                }
+                unsafe {
+                    ShowWindow(raw_hwnd, 9); // SW_RESTORE
+                    SetForegroundWindow(raw_hwnd);
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = was_min;
+    }
+}
+
 #[tauri::command]
 fn minimize_app(app: AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("main") {
+        let was_fs = win.is_fullscreen().unwrap_or(false);
+        WAS_FULLSCREEN_BEFORE_MINIMIZE.store(was_fs, std::sync::atomic::Ordering::SeqCst);
         let _ = win.set_always_on_top(false);
-        let _ = win.set_fullscreen(false);
+        set_main_cursor_visible(&app, true);
+        if was_fs {
+            let _ = win.set_fullscreen(false);
+        }
         win.minimize().map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -125,16 +176,47 @@ fn return_to_running_game(app: AppHandle, state: State<AppState>) -> Result<(), 
     Ok(())
 }
 
-static MAIN_CURSOR_VISIBLE: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(true);
-
-/// Strictly idempotent main-window cursor visibility helper so Win32 `ShowCursor` internal ref-count
-/// can NEVER underflow and hide the mouse cursor permanently!
+/// Cursor visibility helper that:
+/// 1. Refuses to hide the cursor whenever Desktop/Forced Controller-Mouse Mode is active.
+/// 2. When showing (`visible == true`), ALWAYS forces `win.set_cursor_visible(true)`,
+///    loads the standard Win32 `IDC_ARROW` cursor on the UI thread, and sends a 1px `SendInput`
+///    nudge so Windows DWM & WebView2 immediately render the visible arrow pointer!
 pub fn set_main_cursor_visible(app: &AppHandle, visible: bool) {
+    if !visible && dualsense::is_desktop_mouse_active() {
+        return;
+    }
     let prev = MAIN_CURSOR_VISIBLE.swap(visible, std::sync::atomic::Ordering::SeqCst);
-    if prev != visible {
+    if visible {
         if let Some(win) = app.get_webview_window("main") {
-            let _ = win.set_cursor_visible(visible);
+            let _ = win.set_cursor_visible(true);
+            #[cfg(target_os = "windows")]
+            {
+                let _ = app.run_on_main_thread(|| {
+                    #[link(name = "user32")]
+                    extern "system" {
+                        fn LoadCursorW(hInstance: isize, lpCursorName: *const u16) -> isize;
+                        fn SetCursor(hCursor: isize) -> isize;
+                        fn ShowCursor(bShow: i32) -> i32;
+                    }
+                    unsafe {
+                        // Ensure Win32 per-thread cursor display counter is >= 0
+                        for _ in 0..8 {
+                            if ShowCursor(1) >= 0 {
+                                break;
+                            }
+                        }
+                        let arrow = LoadCursorW(0, 32512usize as *const u16); // IDC_ARROW
+                        if arrow != 0 {
+                            SetCursor(arrow);
+                        }
+                    }
+                });
+            }
+        }
+        dualsense::wake_desktop_cursor();
+    } else if prev != visible {
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.set_cursor_visible(false);
         }
     }
 }
@@ -190,6 +272,21 @@ async fn install_cpu_sensor_driver_cmd(
         needs_admin_relaunch: !elevated,
         message: msg,
     })
+}
+
+#[tauri::command]
+async fn get_dualsense_accessories_status_cmd() -> Result<system::DualSenseAccessoriesStatus, String> {
+    tauri::async_runtime::spawn_blocking(system::get_dualsense_accessories_status)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn install_or_launch_dualsense_accessories_cmd(
+    app: AppHandle,
+    force_reinstall: Option<bool>,
+) -> Result<String, String> {
+    system::install_or_launch_dualsense_accessories(&app, force_reinstall.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -1502,6 +1599,8 @@ pub fn run() {
             set_forced_mouse_mode_cmd,
             restart_as_admin_cmd,
             install_cpu_sensor_driver_cmd,
+            get_dualsense_accessories_status_cmd,
+            install_or_launch_dualsense_accessories_cmd,
             minimize_app,
             return_to_running_game,
             exit_app,

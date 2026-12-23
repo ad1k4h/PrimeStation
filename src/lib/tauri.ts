@@ -62,6 +62,10 @@ export const api = {
     invoke<{ installed: boolean; needsAdminRelaunch: boolean; message: string }>(
       "install_cpu_sensor_driver_cmd",
     ),
+  getDualSenseAccessoriesStatus: () =>
+    invoke<{ installed: boolean; exePath: string | null }>("get_dualsense_accessories_status_cmd"),
+  installOrLaunchDualSenseAccessories: (forceReinstall = false) =>
+    invoke<string>("install_or_launch_dualsense_accessories_cmd", { forceReinstall }),
   minimizeApp: () => invoke<void>("minimize_app"),
   returnToRunningGame: () => invoke<void>("return_to_running_game"),
   exitApp: () => invoke<void>("exit_app"),

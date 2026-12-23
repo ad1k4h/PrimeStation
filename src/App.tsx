@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, MotionConfig } from "framer-motion";
 import { AddGameModal } from "./components/AddGameModal";
 import { AmbientBackdrop } from "./components/AmbientBackdrop";
@@ -49,6 +49,7 @@ export function App() {
     active: false,
     forced: false,
   });
+  const desktopMouseActiveRef = useRef(false);
   const returnToGame = usePrimeStore((s) => s.returnToGame);
   const openInGameOverlay = usePrimeStore((s) => s.openInGameOverlay);
   const controlCenterOpen = usePrimeStore((s) => s.controlCenterOpen);
@@ -108,17 +109,22 @@ export function App() {
 
   // Console Immersion: Automatically hide mouse cursor whenever a controller is connected or used!
   // Moving the physical mouse > 18px temporarily reveals it, then hides it again after 3s of inactivity.
+  // NEVER hides the cursor while Forced Controller-Mouse Mode or an ISO installer is active!
   useEffect(() => {
-    let cursorHidden = false;
+    desktopMouseActiveRef.current = desktopMouse.active;
+    let cursorHidden: boolean | null = null;
     let mouseIdleTimer: number | null = null;
     let lastMouseX = -1;
     let lastMouseY = -1;
     let mouseTravel = 0;
 
     const applyCursorHidden = (hide: boolean) => {
-      // NEVER hide the Windows mouse cursor while an ISO installer OR 3s Touchpad Forced Controller-Mouse is active!
-      const effectiveHide = hide && !usePrimeStore.getState().runningInstaller && !desktopMouse.active;
-      if (cursorHidden === effectiveHide) return;
+      const effectiveHide =
+        hide &&
+        !usePrimeStore.getState().runningInstaller &&
+        !desktopMouseActiveRef.current;
+      // When showing (`effectiveHide === false`), ALWAYS remove CSS class and wake OS cursor!
+      if (effectiveHide && cursorHidden === true) return;
       cursorHidden = effectiveHide;
       document.documentElement.classList.toggle("ps5-cursor-hidden", effectiveHide);
       if (isTauriRuntime()) {
@@ -135,6 +141,7 @@ export function App() {
     }
 
     const hideNow = () => {
+      if (desktopMouseActiveRef.current || usePrimeStore.getState().runningInstaller) return;
       if (mouseIdleTimer !== null) {
         window.clearTimeout(mouseIdleTimer);
         mouseIdleTimer = null;
@@ -346,20 +353,35 @@ export function App() {
     void safeListen<{ active: boolean; forced: boolean }>(
       "desktop-mouse-mode-changed",
       (payload) => {
+        desktopMouseActiveRef.current = payload.active;
+        if (payload.active) {
+          // Immediately reveal OS + WebView cursor synchronously BEFORE React re-renders!
+          document.documentElement.classList.remove("ps5-cursor-hidden");
+          if (isTauriRuntime()) void api.setCursorVisible(true);
+        }
         setDesktopMouse(payload);
         const st = usePrimeStore.getState();
         const isHu = st.settings.language === "hu";
-        if (payload.forced) {
+        if (payload.active) {
           st.pushToast({
-            title: isHu ? "Kényszerített Kontroller-Egér AKTÍV" : "Forced Controller-Mouse ACTIVE",
+            title: isHu
+              ? payload.forced
+                ? "Egér mód aktív (Forced)"
+                : "Egér mód aktív"
+              : payload.forced
+                ? "Mouse Mode Active (Forced)"
+                : "Mouse Mode Active",
             subtitle: isHu
-              ? "Karok/Touchpad = Egér • ✕/R2 = Bal klikk • Touchpad 3mp = Ki"
-              : "Sticks/Touchpad = Cursor • ✕/R2 = Left Click • Hold Touchpad 3s = Off",
+              ? "Karok/Touchpad = Egér • ✕/R2 = Klikk • Touchpad 3mp = Kontroller mód"
+              : "Sticks/Touchpad = Cursor • ✕/R2 = Click • Hold Touchpad 3s = Controller Mode",
             kind: "controller",
           });
-        } else if (!payload.active) {
+        } else {
           st.pushToast({
-            title: isHu ? "Kontroller-Egér kikapcsolva" : "Controller-Mouse disabled",
+            title: isHu ? "Kontroller mód aktív" : "Controller Mode Active",
+            subtitle: isHu
+              ? "Teljes konzol irányítás visszaállítva • Touchpad 3mp = Egér mód"
+              : "Console navigation restored • Hold Touchpad 3s = Mouse Mode",
             kind: "controller",
           });
         }
@@ -641,12 +663,18 @@ export function App() {
               {settings.language === "hu" ? "Admin mód" : "Run as Admin"}
             </button>
           )}
+          <button
+            onClick={() => isTauriRuntime() && void api.minimizeApp()}
+            className="px-3 py-1 rounded-full bg-sky-500/25 hover:bg-sky-500 border border-sky-400/45 text-sky-100 hover:text-white text-[11px] font-semibold cursor-pointer transition shrink-0"
+          >
+            {settings.language === "hu" ? "Tálcára" : "Minimize"}
+          </button>
           {desktopMouse.forced && (
             <button
               onClick={() => isTauriRuntime() && void api.setForcedMouseMode(false)}
               className="px-3 py-1 rounded-full bg-white/15 hover:bg-white text-white hover:text-slate-950 text-[11px] font-semibold cursor-pointer transition shrink-0"
             >
-              {settings.language === "hu" ? "Egér Ki" : "Exit Mouse"}
+              {settings.language === "hu" ? "Kontroller mód" : "Controller Mode"}
             </button>
           )}
           {runningInstaller && (
