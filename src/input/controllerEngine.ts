@@ -538,10 +538,11 @@ export function startGlobalControllerListeners(
 
     if (action) {
       e.preventDefault();
+      e.stopPropagation();
       controllerBus.emit(action, 35);
     }
   };
-  window.addEventListener("keydown", onKeyDown);
+  window.addEventListener("keydown", onKeyDown, true);
 
   return () => {
     stopped = true;
@@ -550,7 +551,7 @@ export function startGlobalControllerListeners(
     cancelAnimationFrame(rafId);
     window.removeEventListener("gamepadconnected", onGpConnect);
     window.removeEventListener("gamepaddisconnected", onGpDisconnect);
-    window.removeEventListener("keydown", onKeyDown);
+    window.removeEventListener("keydown", onKeyDown, true);
     cleanups.forEach((fn) => fn());
   };
 }

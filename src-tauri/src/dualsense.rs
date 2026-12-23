@@ -184,6 +184,11 @@ fn parse_buttons(b0: u8, b1: u8, b2: u8, is_ds4: bool) -> ButtonSnapshot {
 }
 
 fn emit_action(app: &AppHandle, action: &str) {
+    // If a native Windows / WebView2 modal popup (confirm / prompt / beforeunload / system dialog)
+    // is currently blocking the main window, drive it directly with the controller from the HID thread!
+    if crate::browser::try_dispatch_to_native_popup(action) {
+        return;
+    }
     let _ = app.emit(
         "dualsense-action",
         DualSenseActionEvent {

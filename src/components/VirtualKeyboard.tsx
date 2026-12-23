@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Check, Clipboard, Delete, Globe, Trash2 } from "lucide-react";
+import { Check, Clipboard, Delete, Eye, EyeOff, Globe, Trash2 } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
 import { useConsoleInput } from "../input/controllerEngine";
@@ -38,6 +38,7 @@ export const VirtualKeyboard: React.FC = () => {
   const [layoutLang, setLayoutLang] = useState<"en" | "hu">(settings.language);
   const [shift, setShift] = useState(false);
   const [symbolMode, setSymbolMode] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const [row, setRow] = useState(1);
   const [col, setCol] = useState(0);
 
@@ -47,6 +48,7 @@ export const VirtualKeyboard: React.FC = () => {
       setLayoutLang(settings.language);
       setShift(false);
       setSymbolMode(false);
+      setShowPassword(false);
       setRow(1);
       setCol(0);
     }
@@ -59,7 +61,8 @@ export const VirtualKeyboard: React.FC = () => {
   }, [layoutLang, shift, symbolMode]);
 
   const quickChips = useMemo(() => {
-    if (req?.mode === "url") return ["https://", "www.", ".com", ".hu", "youtube.com", "google.com"];
+    if (req?.mode === "url")
+      return ["https://", "www.", "ncore.pro", ".com", ".hu", ".pro", "youtube.com", "google.com"];
     if (req?.mode === "magnet") return ["magnet:?xt=urn:btih:"];
     return [];
   }, [req?.mode]);
@@ -99,7 +102,7 @@ export const VirtualKeyboard: React.FC = () => {
           close();
           return true;
         }
-        if (action === "r2") {
+        if (action === "r2" || action === "options") {
           commit();
           return true;
         }
@@ -185,6 +188,15 @@ export const VirtualKeyboard: React.FC = () => {
                   {req.title}
                 </p>
                 <div className="flex items-center gap-2">
+                  {req.mode === "password" && (
+                    <button
+                      onClick={() => setShowPassword((s) => !s)}
+                      className="px-3 py-1 rounded-full bg-white/10 hover:bg-white/20 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      {showPassword ? "Hide" : "Show"}
+                    </button>
+                  )}
                   <button
                     onClick={() => setLayoutLang((l) => (l === "en" ? "hu" : "en"))}
                     className="px-3 py-1 rounded-full bg-white/10 hover:bg-white/20 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
@@ -211,7 +223,7 @@ export const VirtualKeyboard: React.FC = () => {
 
               <div className="flex items-center gap-3">
                 <input
-                  type="text"
+                  type={req.mode === "password" && !showPassword ? "password" : "text"}
                   autoFocus
                   value={value}
                   onChange={(e) => setValue(e.target.value)}

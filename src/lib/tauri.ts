@@ -116,6 +116,7 @@ export const api = {
   browserSetBounds: (x: number, y: number, width: number, height: number) =>
     invoke<void>("browser_set_bounds", { x, y, width, height }),
   browserSetVisible: (visible: boolean) => invoke<void>("browser_set_visible", { visible }),
+  browserSetZoom: (factor: number) => invoke<void>("browser_set_zoom", { factor }),
   browserGoBack: () => invoke<void>("browser_go_back"),
   browserGoForward: () => invoke<void>("browser_go_forward"),
   browserReload: () => invoke<void>("browser_reload"),

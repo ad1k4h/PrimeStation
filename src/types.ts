@@ -472,8 +472,32 @@ export interface VirtualKeyboardRequest {
   title: string;
   initialValue: string;
   placeholder?: string;
-  mode?: "text" | "url" | "magnet";
+  mode?: "text" | "url" | "magnet" | "password";
   onSubmit: (value: string) => void;
+}
+
+export interface BrowserInputRequest {
+  title: string;
+  value: string;
+  inputType: string;
+  placeholder: string;
+  singleField: boolean;
+}
+
+export interface BrowserDialogRequest {
+  kind: string;
+  message: string;
+}
+
+export interface BrowserSelectOption {
+  index: number;
+  label: string;
+  selected: boolean;
+}
+
+export interface BrowserSelectRequest {
+  title: string;
+  options: BrowserSelectOption[];
 }
 
 export interface FileBrowserRequest {

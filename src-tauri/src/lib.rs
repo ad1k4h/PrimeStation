@@ -898,6 +898,11 @@ async fn browser_set_visible(app: AppHandle, visible: bool) -> Result<(), String
 }
 
 #[tauri::command]
+async fn browser_set_zoom(app: AppHandle, factor: f64) -> Result<(), String> {
+    browser::set_zoom(&app, factor)
+}
+
+#[tauri::command]
 async fn browser_go_back(app: AppHandle) -> Result<(), String> {
     browser::go_back(&app)
 }
@@ -1416,6 +1421,7 @@ pub fn run() {
             browser_open,
             browser_set_bounds,
             browser_set_visible,
+            browser_set_zoom,
             browser_go_back,
             browser_go_forward,
             browser_reload,
