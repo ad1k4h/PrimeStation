@@ -475,6 +475,96 @@ pub fn get_system_info() -> SystemInfo {
         build_number: env!("PRIMESTATION_BUILD_NUMBER").parse().unwrap_or(0),
         build_sha: env!("PRIMESTATION_BUILD_SHA").to_string(),
         platform: std::env::consts::OS.to_string(),
+        is_elevated: is_process_elevated(),
+    }
+}
+
+/// Checks whether PrimeStation is currently running with Windows Administrator (High Integrity) privileges.
+/// Admin privileges allow DualSense Controller-Mouse Mode to interact seamlessly with elevated UAC `setup.exe` installers!
+pub fn is_process_elevated() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::c_void;
+        type HANDLE = *mut c_void;
+        type BOOL = i32;
+        const TOKEN_QUERY: u32 = 0x0008;
+        const TOKEN_ELEVATION_CLASS: u32 = 20;
+
+        #[repr(C)]
+        struct TokenElevation {
+            token_is_elevated: u32,
+        }
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> HANDLE;
+            fn CloseHandle(hObject: HANDLE) -> BOOL;
+        }
+        #[link(name = "advapi32")]
+        extern "system" {
+            fn OpenProcessToken(
+                process_handle: HANDLE,
+                desired_access: u32,
+                token_handle: *mut HANDLE,
+            ) -> BOOL;
+            fn GetTokenInformation(
+                token_handle: HANDLE,
+                token_information_class: u32,
+                token_information: *mut c_void,
+                token_information_length: u32,
+                return_length: *mut u32,
+            ) -> BOOL;
+        }
+
+        unsafe {
+            let mut token: HANDLE = std::ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return false;
+            }
+            let mut elev = TokenElevation {
+                token_is_elevated: 0,
+            };
+            let mut ret_len: u32 = 0;
+            let ok = GetTokenInformation(
+                token,
+                TOKEN_ELEVATION_CLASS,
+                &mut elev as *mut TokenElevation as *mut c_void,
+                std::mem::size_of::<TokenElevation>() as u32,
+                &mut ret_len,
+            );
+            CloseHandle(token);
+            ok != 0 && elev.token_is_elevated != 0
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+/// Relaunches PrimeStation via the standard Windows UAC elevation prompt (`Start-Process -Verb RunAs`).
+pub fn restart_as_administrator() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let exe_str = exe.to_string_lossy().to_string();
+        let ps = r#"Start-Process -FilePath $env:PRIME_SELF_EXE -Verb RunAs"#;
+        let status = Command::new("powershell")
+            .env("PRIME_SELF_EXE", &exe_str)
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map_err(|e| e.to_string())?;
+        if !status.success() {
+            return Err("UAC elevation was cancelled or failed.".into());
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("Administrator elevation is only applicable on Windows.".into())
     }
 }
 

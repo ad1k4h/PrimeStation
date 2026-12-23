@@ -84,6 +84,7 @@ export const TransmissionScreen: React.FC = () => {
   const setActiveScreen = usePrimeStore((s) => s.setActiveScreen);
   const openSettingsCategory = usePrimeStore((s) => s.openSettingsCategory);
   const openPowerMenu = usePrimeStore((s) => s.openPowerMenu);
+  const systemInfo = usePrimeStore((s) => s.systemInfo);
   const openVirtualKeyboard = usePrimeStore((s) => s.openVirtualKeyboard);
   const openFileBrowser = usePrimeStore((s) => s.openFileBrowser);
   const openAddGameModal = usePrimeStore((s) => s.openAddGameModal);
@@ -1073,6 +1074,25 @@ export const TransmissionScreen: React.FC = () => {
                       {t.torrents.iso.installerActive}
                     </div>
                   )}
+
+                  {/* Controller-Mouse Tip + Admin Elevation Button for UAC setup.exe Installers */}
+                  <div className="p-3.5 rounded-2xl bg-cyan-500/10 border border-cyan-400/30 flex items-center justify-between gap-3 flex-wrap">
+                    <p className="text-xs text-cyan-100/90 leading-relaxed flex-1 min-w-[220px]">
+                      {settings.language === "hu"
+                        ? "Kontroller-Egér: A Touchpad 3 mp nyomva tartásával bármikor kényszerített egér módba válthatsz (✕/R2 = klikk, △ = Enter)."
+                        : "Controller-Mouse: Hold Touchpad Click for 3s anytime to toggle Forced Mouse Mode (✕/R2 = Click, △ = Enter)."}
+                    </p>
+                    {!systemInfo?.isElevated && systemInfo?.platform === "windows" && (
+                      <button
+                        onClick={() => isTauriRuntime() && void api.restartAsAdmin()}
+                        className="px-3.5 py-2 rounded-full bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold cursor-pointer transition shrink-0"
+                      >
+                        {settings.language === "hu"
+                          ? "Admin mód (UAC telepítőkhöz)"
+                          : "Restart as Admin (UAC Setup)"}
+                      </button>
+                    )}
+                  </div>
 
                   {/* Detected Setup Executables */}
                   <div className="space-y-2.5">

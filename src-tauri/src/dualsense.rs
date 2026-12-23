@@ -107,6 +107,16 @@ pub enum DualSenseCommand {
     /// Sticks & Touchpad move the real Windows mouse pointer; Cross/R2 = Left Click, Square/L2 = Right Click,
     /// Triangle = Enter, Circle = Escape, D-Pad = Arrow Keys, L1/R1 = Mouse Wheel!
     SetDesktopMouseMode(bool),
+    /// Manual Forced Controller-Mouse Mode (also toggled anytime by holding DualSense Touchpad Click for 3 seconds!).
+    /// Independent of installer mode — stays ON until the user explicitly turns it off!
+    SetForcedMouseMode(bool),
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopMouseModePayload {
+    active: bool,
+    forced: bool,
 }
 
 #[cfg(target_os = "windows")]
@@ -141,15 +151,16 @@ mod win32_desktop_mouse {
         fn keybd_event(bVk: u8, bScan: u8, dwFlags: u32, dwExtraInfo: usize);
     }
 
-    pub fn move_by(dx: i32, dy: i32) {
+    pub fn move_by(dx: i32, dy: i32) -> bool {
         if dx == 0 && dy == 0 {
-            return;
+            return true;
         }
         unsafe {
             let mut pt = POINT::default();
             if GetCursorPos(&mut pt) != 0 {
-                SetCursorPos(pt.x.saturating_add(dx), pt.y.saturating_add(dy));
+                return SetCursorPos(pt.x.saturating_add(dx), pt.y.saturating_add(dy)) != 0;
             }
+            false
         }
     }
 
@@ -197,6 +208,83 @@ mod win32_desktop_mouse {
             keybd_event(vk, 0, KEYEVENTF_KEYUP, 0);
         }
     }
+
+    /// Returns true if the current foreground window belongs to a higher-privilege (Administrator)
+    /// process that Windows UIPI blocks unelevated synthetic mouse/keyboard events from reaching.
+    pub fn is_foreground_window_elevated() -> bool {
+        use std::ffi::c_void;
+        type HANDLE = *mut c_void;
+        type HWND = *mut c_void;
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        const TOKEN_QUERY: u32 = 0x0008;
+        const TOKEN_ELEVATION_CLASS: u32 = 20;
+
+        #[repr(C)]
+        struct TokenElevation {
+            token_is_elevated: u32,
+        }
+
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetForegroundWindow() -> HWND;
+            fn GetWindowThreadProcessId(hWnd: HWND, lpdwProcessId: *mut u32) -> u32;
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) -> HANDLE;
+            fn CloseHandle(hObject: HANDLE) -> i32;
+        }
+        #[link(name = "advapi32")]
+        extern "system" {
+            fn OpenProcessToken(
+                process_handle: HANDLE,
+                desired_access: u32,
+                token_handle: *mut HANDLE,
+            ) -> i32;
+            fn GetTokenInformation(
+                token_handle: HANDLE,
+                token_information_class: u32,
+                token_information: *mut c_void,
+                token_information_length: u32,
+                return_length: *mut u32,
+            ) -> i32;
+        }
+
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd.is_null() {
+                return false;
+            }
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == 0 || pid == std::process::id() {
+                return false;
+            }
+            let proc_h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if proc_h.is_null() {
+                return true;
+            }
+            let mut token: HANDLE = std::ptr::null_mut();
+            if OpenProcessToken(proc_h, TOKEN_QUERY, &mut token) == 0 {
+                CloseHandle(proc_h);
+                return true;
+            }
+            let mut elev = TokenElevation {
+                token_is_elevated: 0,
+            };
+            let mut ret_len: u32 = 0;
+            let ok = GetTokenInformation(
+                token,
+                TOKEN_ELEVATION_CLASS,
+                &mut elev as *mut TokenElevation as *mut c_void,
+                std::mem::size_of::<TokenElevation>() as u32,
+                &mut ret_len,
+            );
+            CloseHandle(token);
+            CloseHandle(proc_h);
+            ok != 0 && elev.token_is_elevated != 0
+        }
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -208,11 +296,16 @@ mod win32_desktop_mouse {
     pub const VK_UP: u8 = 0x26;
     pub const VK_RIGHT: u8 = 0x27;
     pub const VK_DOWN: u8 = 0x28;
-    pub fn move_by(_dx: i32, _dy: i32) {}
+    pub fn move_by(_dx: i32, _dy: i32) -> bool {
+        true
+    }
     pub fn set_left_button(_down: bool) {}
     pub fn set_right_button(_down: bool) {}
     pub fn scroll_wheel(_delta: i32) {}
     pub fn tap_key(_vk: u8) {}
+    pub fn is_foreground_window_elevated() -> bool {
+        false
+    }
 }
 
 pub struct DualSenseManager {
@@ -749,7 +842,8 @@ fn run_controller_loop(
     let mut enabled = true;
     let mut in_game_low_power = false;
     let mut game_locked = false;
-    let mut desktop_mouse_mode = false;
+    let mut installer_mouse_mode = false;
+    let mut forced_mouse_mode = false;
     let mut dm_left_down = false;
     let mut dm_right_down = false;
     let mut dm_stick_x: f32 = 0.0;
@@ -757,6 +851,11 @@ fn run_controller_loop(
     let mut dm_acc_x: f32 = 0.0;
     let mut dm_acc_y: f32 = 0.0;
     let mut dm_last_move = Instant::now();
+    let self_elevated = crate::system::is_process_elevated();
+    let mut dm_last_uipi_warn = Instant::now() - Duration::from_secs(60);
+    let mut dm_last_uipi_probe = Instant::now() - Duration::from_secs(60);
+    let mut touchpad_held_since: Option<Instant> = None;
+    let mut touchpad_long_fired = false;
     let mut lightbar_rgb: (u8, u8, u8) = (0, 112, 209);
     let mut adaptive_triggers = true;
     let mut active_rumble: Option<((u8, u8), Instant)> = None;
@@ -775,8 +874,21 @@ fn run_controller_loop(
                 DualSenseCommand::SetInGameLowPower(v) => in_game_low_power = v,
                 DualSenseCommand::SetGameLocked(v) => game_locked = v,
                 DualSenseCommand::SetDesktopMouseMode(v) => {
-                    desktop_mouse_mode = v;
-                    if !v {
+                    installer_mouse_mode = v;
+                    if !(installer_mouse_mode || forced_mouse_mode) {
+                        if dm_left_down {
+                            win32_desktop_mouse::set_left_button(false);
+                            dm_left_down = false;
+                        }
+                        if dm_right_down {
+                            win32_desktop_mouse::set_right_button(false);
+                            dm_right_down = false;
+                        }
+                    }
+                }
+                DualSenseCommand::SetForcedMouseMode(v) => {
+                    forced_mouse_mode = v;
+                    if !(installer_mouse_mode || forced_mouse_mode) {
                         if dm_left_down {
                             win32_desktop_mouse::set_left_button(false);
                             dm_left_down = false;
@@ -926,13 +1038,55 @@ fn run_controller_loop(
                         }
                     }
                     DualSenseCommand::SetDesktopMouseMode(v) => {
-                        if desktop_mouse_mode != v {
-                            desktop_mouse_mode = v;
+                        if installer_mouse_mode != v {
+                            installer_mouse_mode = v;
+                            let active = installer_mouse_mode || forced_mouse_mode;
                             crate::logger::info(
                                 "dualsense",
-                                &format!("Desktop Controller-Mouse Mode -> {}", v),
+                                &format!(
+                                    "Installer Controller-Mouse Mode -> {} (effective active={}, forced={})",
+                                    v, active, forced_mouse_mode
+                                ),
                             );
-                            if v {
+                            let _ = app.emit(
+                                "desktop-mouse-mode-changed",
+                                DesktopMouseModePayload {
+                                    active,
+                                    forced: forced_mouse_mode,
+                                },
+                            );
+                            if active {
+                                active_nav_dir = None;
+                                prev_stick_dir = None;
+                                dm_acc_x = 0.0;
+                                dm_acc_y = 0.0;
+                                dm_last_move = Instant::now();
+                            } else {
+                                if dm_left_down {
+                                    win32_desktop_mouse::set_left_button(false);
+                                    dm_left_down = false;
+                                }
+                                if dm_right_down {
+                                    win32_desktop_mouse::set_right_button(false);
+                                    dm_right_down = false;
+                                }
+                            }
+                        }
+                    }
+                    DualSenseCommand::SetForcedMouseMode(v) => {
+                        if forced_mouse_mode != v {
+                            forced_mouse_mode = v;
+                            let active = installer_mouse_mode || forced_mouse_mode;
+                            pending_output = true;
+                            urgent_haptic = true;
+                            let _ = app.emit(
+                                "desktop-mouse-mode-changed",
+                                DesktopMouseModePayload {
+                                    active,
+                                    forced: forced_mouse_mode,
+                                },
+                            );
+                            if active {
                                 active_nav_dir = None;
                                 prev_stick_dir = None;
                                 dm_acc_x = 0.0;
@@ -972,7 +1126,8 @@ fn run_controller_loop(
                     ps_long_fired = true;
                     in_game_low_power = false;
                     game_locked = false;
-                    desktop_mouse_mode = false;
+                    installer_mouse_mode = false;
+                    forced_mouse_mode = false;
                     if dm_left_down {
                         win32_desktop_mouse::set_left_button(false);
                         dm_left_down = false;
@@ -981,6 +1136,13 @@ fn run_controller_loop(
                         win32_desktop_mouse::set_right_button(false);
                         dm_right_down = false;
                     }
+                    let _ = app.emit(
+                        "desktop-mouse-mode-changed",
+                        DesktopMouseModePayload {
+                            active: false,
+                            forced: false,
+                        },
+                    );
                     active_rumble = Some(((95, 95), Instant::now() + Duration::from_millis(95)));
                     pending_output = true;
                     if let Some(win) = app.get_webview_window("main") {
@@ -1005,6 +1167,65 @@ fn run_controller_loop(
                 ps_long_fired = false;
             }
 
+            // 3-SECOND TOUCHPAD CLICK LONG-PRESS -> GLOBAL FORCED CONTROLLER-MOUSE TOGGLE!
+            // Works ANYWHERE, ANYTIME (installers, Windows desktop, browser, games) and NEVER auto-cancels
+            // until the user holds Touchpad Click for 3 seconds again!
+            if prev_buttons.touchpad {
+                let started = touchpad_held_since.get_or_insert_with(Instant::now);
+                if !touchpad_long_fired && started.elapsed() >= Duration::from_secs(3) {
+                    touchpad_long_fired = true;
+                    forced_mouse_mode = !forced_mouse_mode;
+                    if !forced_mouse_mode {
+                        installer_mouse_mode = false;
+                    }
+                    let active = forced_mouse_mode || installer_mouse_mode;
+                    crate::logger::info(
+                        "dualsense",
+                        &format!(
+                            "3s Touchpad Long-Press toggled FORCED Controller-Mouse Mode -> {}",
+                            forced_mouse_mode
+                        ),
+                    );
+                    if active {
+                        active_nav_dir = None;
+                        prev_stick_dir = None;
+                        dm_acc_x = 0.0;
+                        dm_acc_y = 0.0;
+                        dm_last_move = Instant::now();
+                        active_rumble =
+                            Some(((155, 155), Instant::now() + Duration::from_millis(200)));
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.set_cursor_visible(true);
+                        }
+                    } else {
+                        if dm_left_down {
+                            win32_desktop_mouse::set_left_button(false);
+                            dm_left_down = false;
+                        }
+                        if dm_right_down {
+                            win32_desktop_mouse::set_right_button(false);
+                            dm_right_down = false;
+                        }
+                        active_rumble =
+                            Some(((75, 75), Instant::now() + Duration::from_millis(90)));
+                    }
+                    pending_output = true;
+                    urgent_haptic = true;
+                    let _ = app.emit(
+                        "desktop-mouse-mode-changed",
+                        DesktopMouseModePayload {
+                            active,
+                            forced: forced_mouse_mode,
+                        },
+                    );
+                }
+            } else {
+                touchpad_held_since = None;
+                touchpad_long_fired = false;
+            }
+
+            let desktop_mouse_mode = forced_mouse_mode || installer_mouse_mode;
+
             // ZERO-STALL BLUETOOTH OUTPUT WRITES:
             // On Bluetooth, Windows HID WriteFile can block for 100–500ms waiting for L2CAP ACK.
             // NEVER write lightbar updates while the user is actively navigating! Wait 1200ms after input settles.
@@ -1018,7 +1239,13 @@ fn run_controller_loop(
             };
             if pending_output && bt_full_mode && output_ready {
                 let rumble = active_rumble.map(|(m, _)| m).unwrap_or((0, 0));
-                send_output(&dev, kind, is_bt, lightbar_rgb, rumble, adaptive_triggers);
+                // Glowing bright Cyan lightbar whenever Forced Controller-Mouse Mode is active!
+                let effective_rgb = if forced_mouse_mode {
+                    (0, 229, 255)
+                } else {
+                    lightbar_rgb
+                };
+                send_output(&dev, kind, is_bt, effective_rgb, rumble, adaptive_triggers);
                 pending_output = false;
                 urgent_haptic = false;
                 last_output_write = Instant::now();
@@ -1121,11 +1348,12 @@ fn run_controller_loop(
                         0.0
                     };
 
-                    // 0. NATIVE WINDOWS DESKTOP CONTROLLER-MOUSE MODE (for ISO setup.exe / game installers!)
+                    // 0. NATIVE WINDOWS DESKTOP CONTROLLER-MOUSE MODE (for ISO setup.exe / 3s Touchpad Forced Mode!)
                     // Drives the real OS mouse cursor, Left/Right click, Enter/Escape/Arrows/Wheel at ~125Hz!
+                    // NOTE: Touchpad Click is reserved strictly for the 3-second Forced Mouse toggle (never drags!).
                     if desktop_mouse_mode {
-                        // Left click: Cross OR R2 OR Touchpad press (supports click & drag!)
-                        let want_left = parsed.buttons.cross || r2 > 0.55 || parsed.buttons.touchpad;
+                        // Left click: Cross OR R2 (supports click & drag!)
+                        let want_left = parsed.buttons.cross || r2 > 0.55;
                         if want_left != dm_left_down {
                             dm_left_down = want_left;
                             win32_desktop_mouse::set_left_button(want_left);
@@ -1183,7 +1411,18 @@ fn run_controller_loop(
                                 let dx = ((tx as f32 - px as f32) * 0.85) as i32;
                                 let dy = ((ty as f32 - py as f32) * 0.85) as i32;
                                 if dx.abs() > 1 || dy.abs() > 1 {
-                                    win32_desktop_mouse::move_by(dx, dy);
+                                    let moved = win32_desktop_mouse::move_by(dx, dy);
+                                    if !moved
+                                        && !self_elevated
+                                        && dm_last_uipi_warn.elapsed() >= Duration::from_secs(20)
+                                    {
+                                        dm_last_uipi_warn = Instant::now();
+                                        crate::logger::warn(
+                                            "dualsense",
+                                            "Touchpad SetCursorPos blocked by Windows UIPI (elevated foreground window)",
+                                        );
+                                        let _ = app.emit("desktop-mouse-uipi-blocked", true);
+                                    }
                                     prev_touch = Some((tx, ty));
                                 }
                             } else {
@@ -1361,7 +1600,25 @@ fn run_controller_loop(
                     if step_x != 0 || step_y != 0 {
                         dm_acc_x -= step_x as f32;
                         dm_acc_y -= step_y as f32;
-                        win32_desktop_mouse::move_by(step_x, step_y);
+                        let moved = win32_desktop_mouse::move_by(step_x, step_y);
+                        if !self_elevated && dm_last_uipi_warn.elapsed() >= Duration::from_secs(20) {
+                            let uipi_blocked = if !moved {
+                                true
+                            } else if dm_last_uipi_probe.elapsed() >= Duration::from_millis(1500) {
+                                dm_last_uipi_probe = Instant::now();
+                                win32_desktop_mouse::is_foreground_window_elevated()
+                            } else {
+                                false
+                            };
+                            if uipi_blocked {
+                                dm_last_uipi_warn = Instant::now();
+                                crate::logger::warn(
+                                    "dualsense",
+                                    "Foreground window is running as Administrator while PrimeStation is unelevated (Windows UIPI blocks synthetic mouse/clicks!)",
+                                );
+                                let _ = app.emit("desktop-mouse-uipi-blocked", true);
+                            }
+                        }
                     }
                 }
             } else {

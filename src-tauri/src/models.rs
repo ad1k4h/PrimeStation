@@ -715,6 +715,8 @@ pub struct SystemInfo {
     #[serde(default)]
     pub build_sha: String,
     pub platform: String,
+    #[serde(default)]
+    pub is_elevated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

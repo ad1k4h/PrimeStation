@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { AnimatePresence, MotionConfig } from "framer-motion";
 import { AddGameModal } from "./components/AddGameModal";
 import { AmbientBackdrop } from "./components/AmbientBackdrop";
@@ -43,7 +43,12 @@ export function App() {
   const runningGame = usePrimeStore((s) => s.runningGame);
   const runningInstaller = usePrimeStore((s) => s.runningInstaller);
   const stopRunningInstaller = usePrimeStore((s) => s.stopRunningInstaller);
+  const systemInfo = usePrimeStore((s) => s.systemInfo);
   const inGameUiUnlocked = usePrimeStore((s) => s.inGameUiUnlocked);
+  const [desktopMouse, setDesktopMouse] = useState<{ active: boolean; forced: boolean }>({
+    active: false,
+    forced: false,
+  });
   const returnToGame = usePrimeStore((s) => s.returnToGame);
   const openInGameOverlay = usePrimeStore((s) => s.openInGameOverlay);
   const controlCenterOpen = usePrimeStore((s) => s.controlCenterOpen);
@@ -111,8 +116,8 @@ export function App() {
     let mouseTravel = 0;
 
     const applyCursorHidden = (hide: boolean) => {
-      // NEVER hide the Windows mouse cursor while an ISO installer is running in Controller-Mouse Mode!
-      const effectiveHide = hide && !usePrimeStore.getState().runningInstaller;
+      // NEVER hide the Windows mouse cursor while an ISO installer OR 3s Touchpad Forced Controller-Mouse is active!
+      const effectiveHide = hide && !usePrimeStore.getState().runningInstaller && !desktopMouse.active;
       if (cursorHidden === effectiveHide) return;
       cursorHidden = effectiveHide;
       document.documentElement.classList.toggle("ps5-cursor-hidden", effectiveHide);
@@ -121,7 +126,7 @@ export function App() {
       }
     };
 
-    if (runningInstaller) {
+    if (runningInstaller || desktopMouse.active) {
       applyCursorHidden(false);
     } else if (controllerConnected) {
       applyCursorHidden(true);
@@ -185,7 +190,7 @@ export function App() {
       document.documentElement.classList.remove("ps5-cursor-hidden");
       if (isTauriRuntime()) void api.setCursorVisible(true);
     };
-  }, [controllerConnected, runningInstaller]);
+  }, [controllerConnected, runningInstaller, desktopMouse.active]);
 
   // Forward uncaught frontend errors & promise rejections into local diagnostic log (`primestation.log`)
   useEffect(() => {
@@ -336,6 +341,43 @@ export function App() {
 
     void safeListen<boolean>("ps-long-overlay", () => {
       usePrimeStore.getState().openInGameOverlay();
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<{ active: boolean; forced: boolean }>(
+      "desktop-mouse-mode-changed",
+      (payload) => {
+        setDesktopMouse(payload);
+        const st = usePrimeStore.getState();
+        const isHu = st.settings.language === "hu";
+        if (payload.forced) {
+          st.pushToast({
+            title: isHu ? "Kényszerített Kontroller-Egér AKTÍV" : "Forced Controller-Mouse ACTIVE",
+            subtitle: isHu
+              ? "Karok/Touchpad = Egér • ✕/R2 = Bal klikk • Touchpad 3mp = Ki"
+              : "Sticks/Touchpad = Cursor • ✕/R2 = Left Click • Hold Touchpad 3s = Off",
+            kind: "controller",
+          });
+        } else if (!payload.active) {
+          st.pushToast({
+            title: isHu ? "Kontroller-Egér kikapcsolva" : "Controller-Mouse disabled",
+            kind: "controller",
+          });
+        }
+      },
+    ).then((u) => unlisteners.push(u));
+
+    void safeListen<boolean>("desktop-mouse-uipi-blocked", () => {
+      const st = usePrimeStore.getState();
+      const isHu = st.settings.language === "hu";
+      st.pushToast({
+        title: isHu
+          ? "Admin telepítő blokkolja az egérvezérlést (Windows UIPI)"
+          : "Admin installer blocking mouse input (Windows UIPI)",
+        subtitle: isHu
+          ? "Indítsd újra a PrimeStationt Rendszergazdaként a Beállításokban vagy az ISO ablakban!"
+          : "Restart PrimeStation as Administrator from Settings or the ISO modal!",
+        kind: "warning",
+      });
     }).then((u) => unlisteners.push(u));
 
     void safeListen<string>("torrent-completed", (torrentName) => {
@@ -576,22 +618,45 @@ export function App() {
         </div>
       )}
 
-      {/* Active ISO Installer Controller-Mouse Guide Banner */}
-      {runningInstaller && !controlCenterOpen && (
-        <div className="fixed bottom-12 left-1/2 -translate-x-1/2 z-[112] flex items-center gap-3 px-5 py-2.5 rounded-full bg-[#091124]/95 border border-sky-400/50 shadow-[0_12px_40px_rgba(0,0,0,0.85)]">
-          <span className="w-2.5 h-2.5 rounded-full bg-sky-400 animate-pulse shrink-0" />
-          <span className="text-xs font-semibold text-white whitespace-nowrap">
-            {runningInstaller.title} •{" "}
-            {settings.language === "hu"
-              ? "Kontroller Egér aktív: Karok = Egér • ✕ = Bal klikk • □ = Jobb klikk • △ = Enter • L1/R1 = Görgő"
-              : "Controller Mouse Active: Sticks = Cursor • ✕ = Left Click • □ = Right Click • △ = Enter • L1/R1 = Wheel"}
+      {/* Active ISO Installer / 3-Second Touchpad Forced Controller-Mouse Guide Banner */}
+      {(runningInstaller || desktopMouse.active) && !controlCenterOpen && (
+        <div className="fixed bottom-12 left-1/2 -translate-x-1/2 z-[112] flex items-center gap-3 px-5 py-2.5 rounded-full bg-[#091124]/95 border border-cyan-400/55 shadow-[0_12px_40px_rgba(0,0,0,0.85)] max-w-[95vw]">
+          <span className="w-2.5 h-2.5 rounded-full bg-cyan-400 animate-pulse shrink-0" />
+          <span className="text-xs font-semibold text-white truncate">
+            {desktopMouse.forced
+              ? settings.language === "hu"
+                ? "FORCED Egér mód • Karok/Touchpad = Egér • ✕/R2 = Bal klikk • □/L2 = Jobb • △ = Enter • Touchpad 3mp = Ki"
+                : "FORCED Mouse Mode • Sticks/Touchpad = Cursor • ✕/R2 = Left • □/L2 = Right • △ = Enter • Touchpad 3s = Off"
+              : `${runningInstaller?.title || "Setup"} • ${
+                  settings.language === "hu"
+                    ? "Kontroller Egér aktív • Karok = Egér • ✕/R2 = Klikk • Touchpad 3mp = Forced mód"
+                    : "Controller Mouse Active • Sticks = Cursor • ✕/R2 = Click • Hold Touchpad 3s = Forced"
+                }`}
           </span>
-          <button
-            onClick={() => void stopRunningInstaller()}
-            className="px-3 py-1 rounded-full bg-rose-500/25 hover:bg-rose-500 border border-rose-400/45 text-rose-100 hover:text-white text-[11px] font-semibold cursor-pointer transition shrink-0"
-          >
-            {settings.language === "hu" ? "Leállítás" : "Stop"}
-          </button>
+          {!systemInfo?.isElevated && systemInfo?.platform === "windows" && (
+            <button
+              onClick={() => isTauriRuntime() && void api.restartAsAdmin()}
+              className="px-3 py-1 rounded-full bg-amber-400/25 hover:bg-amber-400 border border-amber-400/50 text-amber-100 hover:text-slate-950 text-[11px] font-semibold cursor-pointer transition shrink-0"
+            >
+              {settings.language === "hu" ? "Admin mód" : "Run as Admin"}
+            </button>
+          )}
+          {desktopMouse.forced && (
+            <button
+              onClick={() => isTauriRuntime() && void api.setForcedMouseMode(false)}
+              className="px-3 py-1 rounded-full bg-white/15 hover:bg-white text-white hover:text-slate-950 text-[11px] font-semibold cursor-pointer transition shrink-0"
+            >
+              {settings.language === "hu" ? "Egér Ki" : "Exit Mouse"}
+            </button>
+          )}
+          {runningInstaller && (
+            <button
+              onClick={() => void stopRunningInstaller()}
+              className="px-3 py-1 rounded-full bg-rose-500/25 hover:bg-rose-500 border border-rose-400/45 text-rose-100 hover:text-white text-[11px] font-semibold cursor-pointer transition shrink-0"
+            >
+              {settings.language === "hu" ? "Leállítás" : "Stop"}
+            </button>
+          )}
         </div>
       )}
       </div>

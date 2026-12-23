@@ -132,6 +132,32 @@ fn set_cursor_visible_cmd(app: AppHandle, visible: bool) {
 }
 
 #[tauri::command]
+fn set_forced_mouse_mode_cmd(state: State<AppState>, active: bool) {
+    state
+        .dualsense
+        .send(DualSenseCommand::SetForcedMouseMode(active));
+}
+
+#[tauri::command]
+fn restart_as_admin_cmd(app: AppHandle, state: State<AppState>) -> Result<(), String> {
+    logger::info("app", "restart_as_admin_cmd invoked — requesting UAC elevation");
+    let _ = browser::close(&app);
+    state.transmission.shutdown_daemon();
+    system::restart_as_administrator()?;
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_cursor_visible(true);
+        let _ = win.set_always_on_top(false);
+        let _ = win.hide();
+    }
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        std::process::exit(0);
+    });
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
 fn exit_app(app: AppHandle, state: State<AppState>) {
     logger::info("app", "exit_app invoked — shutting down PrimeStation cleanly");
     // Guaranteed unstoppable exit (<= 300ms): close embedded browser, drop Always-on-Top,
@@ -1438,6 +1464,8 @@ pub fn run() {
             save_settings,
             set_fullscreen,
             set_cursor_visible_cmd,
+            set_forced_mouse_mode_cmd,
+            restart_as_admin_cmd,
             minimize_app,
             return_to_running_game,
             exit_app,

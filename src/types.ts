@@ -407,6 +407,7 @@ export interface SystemInfo {
   buildNumber?: number;
   buildSha?: string;
   platform: string;
+  isElevated?: boolean;
 }
 
 export interface DiagnosticLogsInfo {

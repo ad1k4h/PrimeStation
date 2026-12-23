@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
-#[cfg(target_os = "windows")]
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use sysinfo::{ProcessesToUpdate, System};
 use tauri::{AppHandle, Emitter, Manager};
 
 static RUNNING_INSTALLER_PID: AtomicU32 = AtomicU32::new(0);
@@ -124,6 +124,14 @@ pub fn launch_iso_installer(
         let _ = win.set_cursor_visible(true);
     }
 
+    // Snapshot running PIDs BEFORE launch so we can keep tracking Inno Setup / self-extractor
+    // child processes (e.g. `setup.tmp` in %TEMP%\is-XXXX.tmp) even if parent `setup.exe` exits early!
+    let before_pids: HashSet<u32> = {
+        let mut sys = System::new();
+        sys.refresh_processes(ProcessesToUpdate::All, true);
+        sys.processes().keys().map(|p| p.as_u32()).collect()
+    };
+
     // Activate Native OS Controller-Mouse Mode on DualSense so the user can navigate setup.exe with controller!
     if let Some(st) = app.try_state::<AppState>() {
         st.dualsense.send(DualSenseCommand::SetDesktopMouseMode(true));
@@ -197,8 +205,70 @@ if ($wd -and (Test-Path -LiteralPath $wd)) {
     thread::spawn(move || {
         let mut c = child;
         let _ = c.wait();
+
+        // CRITICAL FIX FOR INNO SETUP / FITGIRL / RUNE / INSTALLSHIELD INSTALLERS:
+        // Many setup.exe bootstrappers unpack `setup.tmp` into %TEMP%\is-XXXX.tmp\ and exit in 2–5s!
+        // Keep tracking any newly spawned installer processes so Controller-Mouse Mode stays active
+        // for the ENTIRE installation instead of turning off right after unpacking!
+        let mut sys = System::new();
+        let mut tracked_installer_pids: HashSet<u32> = HashSet::new();
+        let wait_started = Instant::now();
+        let mut empty_polls = 0u32;
+
+        loop {
+            if RUNNING_INSTALLER_PID.load(Ordering::SeqCst) == 0 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(900));
+            sys.refresh_processes(ProcessesToUpdate::All, true);
+
+            let mut any_live = false;
+            for (pid_obj, proc_) in sys.processes() {
+                let p_u32 = pid_obj.as_u32();
+                if before_pids.contains(&p_u32) {
+                    continue;
+                }
+                if tracked_installer_pids.contains(&p_u32) {
+                    any_live = true;
+                    continue;
+                }
+                let pname = proc_.name().to_string_lossy().to_lowercase();
+                let exe_s = proc_
+                    .exe()
+                    .map(|p| p.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                let is_installer_child = pname.contains("setup")
+                    || pname.contains("install")
+                    || pname.contains("msiexec")
+                    || pname.ends_with(".tmp")
+                    || exe_s.contains("\\is-")
+                    || exe_s.contains("setup.tmp");
+                if is_installer_child {
+                    tracked_installer_pids.insert(p_u32);
+                    any_live = true;
+                    logger::info(
+                        "iso",
+                        &format!(
+                            "Tracking child installer process PID={} ({}) — keeping Controller-Mouse active",
+                            p_u32, pname
+                        ),
+                    );
+                }
+            }
+
+            if any_live {
+                empty_polls = 0;
+            } else {
+                empty_polls += 1;
+                // Wait at least 3s grace right after parent setup.exe exits in case child is still spawning
+                if empty_polls >= 3 && wait_started.elapsed() >= Duration::from_secs(3) {
+                    break;
+                }
+            }
+        }
+
         RUNNING_INSTALLER_PID.store(0, Ordering::SeqCst);
-        logger::info("iso", &format!("ISO installer '{}' exited", installer_name));
+        logger::info("iso", &format!("ISO installer '{}' fully exited", installer_name));
         if let Some(st) = app_clone.try_state::<AppState>() {
             st.dualsense
                 .send(DualSenseCommand::SetDesktopMouseMode(false));

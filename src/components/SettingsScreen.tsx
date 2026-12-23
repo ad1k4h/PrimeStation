@@ -3121,7 +3121,29 @@ export const SettingsScreen: React.FC = () => {
 
               {systemInfo && (
                 <div className="p-6 rounded-2xl bg-white/[0.06] border border-white/10 space-y-4">
-                  <p className="text-base font-semibold text-white">{t.settings.systemInfo}</p>
+                  <div className="flex items-center justify-between gap-3 flex-wrap">
+                    <div className="flex items-center gap-2.5">
+                      <p className="text-base font-semibold text-white">{t.settings.systemInfo}</p>
+                      {systemInfo.isElevated && (
+                        <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[11px] font-bold">
+                          ADMIN
+                        </span>
+                      )}
+                    </div>
+                    {!systemInfo.isElevated && systemInfo.platform === "windows" && (
+                      <button
+                        onClick={() => {
+                          ps5Audio.playSelect();
+                          if (isTauriRuntime()) void api.restartAsAdmin();
+                        }}
+                        className="px-4 py-1.5 rounded-full bg-amber-400/20 hover:bg-amber-400 border border-amber-400/45 text-amber-100 hover:text-slate-950 text-xs font-semibold cursor-pointer transition"
+                      >
+                        {settings.language === "hu"
+                          ? "Újraindítás Rendszergazdaként (Admin telepítőkhöz)"
+                          : "Restart as Administrator (for Admin Installers)"}
+                      </button>
+                    )}
+                  </div>
                   <div className="grid grid-cols-2 gap-3 text-xs">
                     <div className="p-3 rounded-xl bg-black/30">
                       <span className="text-white/50 block">OS</span>
