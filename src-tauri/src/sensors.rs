@@ -512,7 +512,7 @@ pub fn parse_aida64_xml(xml: &str) -> Option<CpuTempSample> {
 pub fn detect_cpu_identity() -> CpuIdentity {
     #[cfg(target_arch = "x86_64")]
     {
-        // SAFETY: CPUID leaf 0 and leaf 1 are universally available on all x86_64 CPUs.
+        #[allow(unused_unsafe)]
         unsafe {
             let l0 = std::arch::x86_64::__cpuid(0);
             let mut vendor_bytes = [0u8; 12];
@@ -601,7 +601,7 @@ pub async fn install_pawnio_driver() -> Result<String, String> {
         ];
 
         crate::logger::info("sensors", "Downloading official WHQL-signed PawnIO_setup.exe...");
-        let client = crate::cache::http_client();
+        let client = crate::cache::shared_http_client();
         let mut bytes_opt: Option<Vec<u8>> = None;
         let mut last_err = String::new();
         for url in urls {
