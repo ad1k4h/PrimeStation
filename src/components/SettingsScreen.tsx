@@ -2292,15 +2292,26 @@ export const SettingsScreen: React.FC = () => {
                     </p>
                   )}
                 </div>
-                <button
-                  onClick={() => {
-                    ps5Audio.playLaunch();
-                    if (isTauriRuntime()) void api.triggerDualSenseHaptic(180, 150, 260);
-                  }}
-                  className="px-5 py-2.5 rounded-full bg-white text-slate-950 text-xs font-semibold cursor-pointer shrink-0"
-                >
-                  {t.controlCenter.testRumble}
-                </button>
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                  <button
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      if (isTauriRuntime()) void api.setForcedMouseMode(true);
+                    }}
+                    className="px-4 py-2.5 rounded-full bg-cyan-500/20 hover:bg-cyan-400 border border-cyan-400/45 text-cyan-100 hover:text-slate-950 text-xs font-semibold cursor-pointer transition shrink-0"
+                  >
+                    {settings.language === "hu" ? "Egér mód (3mp Touchpad)" : "Mouse Mode (3s Touchpad)"}
+                  </button>
+                  <button
+                    onClick={() => {
+                      ps5Audio.playLaunch();
+                      if (isTauriRuntime()) void api.triggerDualSenseHaptic(180, 150, 260);
+                    }}
+                    className="px-5 py-2.5 rounded-full bg-white text-slate-950 text-xs font-semibold cursor-pointer shrink-0"
+                  >
+                    {t.controlCenter.testRumble}
+                  </button>
+                </div>
               </div>
 
               {/* Windows-only Official PlayStation Accessories Installer & Firmware Updater */}

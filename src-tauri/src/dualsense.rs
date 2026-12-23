@@ -263,10 +263,15 @@ mod win32_desktop_mouse {
                 0,
                 MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
             );
-            if !sent {
-                return SetCursorPos(nx, ny) != 0;
+            let ok = if !sent {
+                SetCursorPos(nx, ny) != 0
+            } else {
+                true
+            };
+            if ok {
+                crate::overlay_hud::sync_cursor_now();
             }
-            true
+            ok
         }
     }
 
@@ -989,6 +994,7 @@ fn run_controller_loop(
     let mut touchpad_held_since: Option<Instant> = None;
     let mut touchpad_long_fired = false;
     let mut touchpad_tick_stage: u8 = 0;
+    let mut touchpad_osd_last_pct: u8 = 0;
     let mut lightbar_rgb: (u8, u8, u8) = (0, 112, 209);
     let mut adaptive_triggers = true;
     let mut active_rumble: Option<((u8, u8), Instant)> = None;
@@ -1197,13 +1203,15 @@ fn run_controller_loop(
                                 dm_acc_y = 0.0;
                                 dm_last_move = Instant::now();
                                 crate::set_main_cursor_visible(&app, true);
+                                crate::overlay_hud::set_cursor_overlay(true);
                                 if let Some(win) = app.get_webview_window("main") {
                                     let _ = win.set_always_on_top(false);
                                 }
                                 if !prev_active {
-                                    notify_os_mode_change_if_hidden(&app, true);
+                                    show_native_mode_osd(&app, true);
                                 }
                             } else {
+                                crate::overlay_hud::set_cursor_overlay(false);
                                 if dm_left_down {
                                     win32_desktop_mouse::set_left_button(false);
                                     dm_left_down = false;
@@ -1214,6 +1222,9 @@ fn run_controller_loop(
                                 }
                                 if !game_locked {
                                     crate::restore_main_window_from_taskbar(&app);
+                                }
+                                if prev_active {
+                                    show_native_mode_osd(&app, false);
                                 }
                             }
                         }
@@ -1243,13 +1254,15 @@ fn run_controller_loop(
                                 dm_acc_y = 0.0;
                                 dm_last_move = Instant::now();
                                 crate::set_main_cursor_visible(&app, true);
+                                crate::overlay_hud::set_cursor_overlay(true);
                                 if let Some(win) = app.get_webview_window("main") {
                                     let _ = win.set_always_on_top(false);
                                 }
                                 if !prev_active {
-                                    notify_os_mode_change_if_hidden(&app, true);
+                                    show_native_mode_osd(&app, true);
                                 }
                             } else {
+                                crate::overlay_hud::set_cursor_overlay(false);
                                 if dm_left_down {
                                     win32_desktop_mouse::set_left_button(false);
                                     dm_left_down = false;
@@ -1260,6 +1273,9 @@ fn run_controller_loop(
                                 }
                                 if !game_locked {
                                     crate::restore_main_window_from_taskbar(&app);
+                                }
+                                if prev_active {
+                                    show_native_mode_osd(&app, false);
                                 }
                             }
                         }
@@ -1290,6 +1306,7 @@ fn run_controller_loop(
                     installer_mouse_mode = false;
                     forced_mouse_mode = false;
                     DESKTOP_MOUSE_ACTIVE.store(false, Ordering::SeqCst);
+                    crate::overlay_hud::set_cursor_overlay(false);
                     if dm_left_down {
                         win32_desktop_mouse::set_left_button(false);
                         dm_left_down = false;
@@ -1299,6 +1316,7 @@ fn run_controller_loop(
                         dm_right_down = false;
                     }
                     if was_mouse_active {
+                        show_native_mode_osd(&app, false);
                         let _ = app.emit(
                             "desktop-mouse-mode-changed",
                             DesktopMouseModePayload {
@@ -1332,6 +1350,18 @@ fn run_controller_loop(
             if prev_buttons.touchpad {
                 let started = touchpad_held_since.get_or_insert_with(Instant::now);
                 let held_ms = started.elapsed().as_millis();
+                // Show live native Always-on-Top OSD progress bar after 350ms so the user SEES the 3s hold!
+                if !touchpad_long_fired && held_ms >= 350 && held_ms < 3000 {
+                    let pct = ((held_ms as u64 * 100) / 3000).clamp(10, 99) as u8;
+                    if pct.saturating_sub(touchpad_osd_last_pct) >= 8 || touchpad_osd_last_pct == 0 {
+                        touchpad_osd_last_pct = pct;
+                        crate::overlay_hud::show_touchpad_hold_progress(
+                            !forced_mouse_mode,
+                            pct,
+                            is_app_hungarian(&app),
+                        );
+                    }
+                }
                 // Tactile 1s / 2s haptic countdown ticks so the user feels the 3s hold progressing!
                 if !touchpad_long_fired && touchpad_tick_stage == 0 && held_ms >= 1000 {
                     touchpad_tick_stage = 1;
@@ -1347,6 +1377,7 @@ fn run_controller_loop(
                 if !touchpad_long_fired && held_ms >= 3000 {
                     touchpad_long_fired = true;
                     touchpad_tick_stage = 3;
+                    touchpad_osd_last_pct = 0;
                     forced_mouse_mode = !forced_mouse_mode;
                     if !forced_mouse_mode {
                         installer_mouse_mode = false;
@@ -1369,12 +1400,14 @@ fn run_controller_loop(
                         active_rumble =
                             Some(((165, 165), Instant::now() + Duration::from_millis(200)));
                         crate::set_main_cursor_visible(&app, true);
+                        crate::overlay_hud::set_cursor_overlay(true);
                         // Drop Always-on-Top so PrimeStation never floats over desktop/installer windows and swallows clicks!
                         if let Some(win) = app.get_webview_window("main") {
                             let _ = win.set_always_on_top(false);
                         }
-                        notify_os_mode_change_if_hidden(&app, true);
+                        show_native_mode_osd(&app, true);
                     } else {
+                        crate::overlay_hud::set_cursor_overlay(false);
                         if dm_left_down {
                             win32_desktop_mouse::set_left_button(false);
                             dm_left_down = false;
@@ -1389,7 +1422,7 @@ fn run_controller_loop(
                         if !game_locked {
                             crate::restore_main_window_from_taskbar(&app);
                         }
-                        notify_os_mode_change_if_hidden(&app, false);
+                        show_native_mode_osd(&app, false);
                     }
                     pending_output = true;
                     urgent_haptic = true;
@@ -1402,9 +1435,13 @@ fn run_controller_loop(
                     );
                 }
             } else {
+                if touchpad_osd_last_pct > 0 && !touchpad_long_fired {
+                    crate::overlay_hud::hide_osd();
+                }
                 touchpad_held_since = None;
                 touchpad_long_fired = false;
                 touchpad_tick_stage = 0;
+                touchpad_osd_last_pct = 0;
             }
 
             let desktop_mouse_mode = forced_mouse_mode || installer_mouse_mode;
@@ -1833,39 +1870,16 @@ fn run_controller_loop(
     }
 }
 
-/// Fires a native Windows desktop notification when PrimeStation is minimized or in the background
-/// so the user ALWAYS sees confirmation of Mouse Mode <-> Controller Mode switches on the desktop too!
-fn notify_os_mode_change_if_hidden(app: &AppHandle, mouse_mode: bool) {
-    let is_hidden = app
-        .get_webview_window("main")
-        .map(|w| w.is_minimized().unwrap_or(false) || !w.is_focused().unwrap_or(true))
-        .unwrap_or(false);
-    if !is_hidden {
-        return;
-    }
-    let is_hu = app
-        .try_state::<crate::AppState>()
+fn is_app_hungarian(app: &AppHandle) -> bool {
+    app.try_state::<crate::AppState>()
         .and_then(|st| st.settings.lock().ok().map(|s| s.language == "hu"))
-        .unwrap_or(false);
-    let (title, body) = match (mouse_mode, is_hu) {
-        (true, true) => (
-            "PrimeStation — Egér mód aktív",
-            "Karok/Touchpad = Egér • ✕/R2 = Klikk • Touchpad 3mp = Vissza kontroller módba",
-        ),
-        (true, false) => (
-            "PrimeStation — Mouse Mode Active",
-            "Sticks/Touchpad = Cursor • ✕/R2 = Click • Hold Touchpad 3s = Controller Mode",
-        ),
-        (false, true) => (
-            "PrimeStation — Kontroller mód aktív",
-            "Teljes konzol irányítás visszaállítva.",
-        ),
-        (false, false) => (
-            "PrimeStation — Controller Mode Active",
-            "Full console navigation restored.",
-        ),
-    };
-    crate::system::send_windows_desktop_notification(title, body);
+        .unwrap_or(false)
+}
+
+/// Displays the native Win32 Always-on-Top Click-Through OSD Notification Pill in <5ms
+/// (guaranteed visible over PrimeStation, Desktop, installers, and when minimized to taskbar!).
+fn show_native_mode_osd(app: &AppHandle, mouse_mode: bool) {
+    crate::overlay_hud::show_mode_osd(mouse_mode, is_app_hungarian(app));
 }
 
 /// Converts a virtual-desktop screen pixel `(nx, ny)` into the exact Win32 `SendInput`

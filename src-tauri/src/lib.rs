@@ -8,6 +8,7 @@ mod logger;
 mod metadata;
 mod models;
 mod news;
+mod overlay_hud;
 mod scanner;
 mod sensors;
 mod storage;
@@ -227,10 +228,16 @@ fn set_cursor_visible_cmd(app: AppHandle, visible: bool) {
 }
 
 #[tauri::command]
-fn set_forced_mouse_mode_cmd(state: State<AppState>, active: bool) {
+fn set_forced_mouse_mode_cmd(app: AppHandle, state: State<AppState>, active: bool) {
     state
         .dualsense
         .send(DualSenseCommand::SetForcedMouseMode(active));
+    if active {
+        set_main_cursor_visible(&app, true);
+        overlay_hud::set_cursor_overlay(true);
+    } else {
+        overlay_hud::set_cursor_overlay(false);
+    }
 }
 
 #[tauri::command]
@@ -1447,6 +1454,7 @@ pub fn run() {
 
             let storage = Storage::new(app_data);
             logger::init(&storage.base_dir);
+            overlay_hud::init();
             let mut settings = storage.load_settings();
             let mut games = storage.load_games();
             let bookmarks = storage.load_bookmarks();

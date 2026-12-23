@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { safeListen } from "../lib/tauri";
+import { api, isTauriRuntime, safeListen } from "../lib/tauri";
 
 export type ConsoleAction =
   | "up"
@@ -276,6 +276,9 @@ export function startGlobalControllerListeners(
   let gpNextRepeatAt = 0;
   let gpPsHeldSince: number | null = null;
   let gpPsLongFired = false;
+  let gpTpHeldSince: number | null = null;
+  let gpTpLongFired = false;
+  let gpForcedMouse = false;
   let rafId = 0;
   let idleTimeoutId: number | null = null;
   let stopped = false;
@@ -386,6 +389,27 @@ export function startGlobalControllerListeners(
           }
           gpPsHeldSince = null;
           gpPsLongFired = false;
+        }
+        prevButtons.set(idx, pressed);
+        continue;
+      }
+
+      if (action === "touchpad") {
+        if (pressed) {
+          if (gpTpHeldSince === null) gpTpHeldSince = performance.now();
+          if (!gpTpLongFired && performance.now() - gpTpHeldSince >= 3000) {
+            gpTpLongFired = true;
+            gpForcedMouse = !gpForcedMouse;
+            if (isTauriRuntime()) {
+              void api.setForcedMouseMode(gpForcedMouse);
+            }
+          }
+        } else if (wasPressed) {
+          if (!gpTpLongFired) {
+            controllerBus.emit("touchpad", 20);
+          }
+          gpTpHeldSince = null;
+          gpTpLongFired = false;
         }
         prevButtons.set(idx, pressed);
         continue;

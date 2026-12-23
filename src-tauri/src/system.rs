@@ -930,44 +930,6 @@ pub fn set_process_low_priority(low: bool) {
     }
 }
 
-/// Shows a lightweight, non-blocking Windows desktop notification balloon (works on all Windows 10/11
-/// systems without needing MSIX/AUMID registration — visible even when PrimeStation is minimized!).
-pub fn send_windows_desktop_notification(title: &str, body: &str) {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let t = title.to_string();
-        let b = body.to_string();
-        let _ = thread::spawn(move || {
-            let ps = r#"
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-$n = New-Object System.Windows.Forms.NotifyIcon
-$n.Icon = [System.Drawing.SystemIcons]::Information
-$n.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
-$n.BalloonTipTitle = $env:PRIME_NOTIFY_TITLE
-$n.BalloonTipText = $env:PRIME_NOTIFY_BODY
-$n.Visible = $true
-$n.ShowBalloonTip(3200)
-Start-Sleep -Milliseconds 3600
-$n.Visible = $false
-$n.Dispose()
-"#;
-            let _ = Command::new("powershell")
-                .env("PRIME_NOTIFY_TITLE", &t)
-                .env("PRIME_NOTIFY_BODY", &b)
-                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output();
-        });
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = (title, body);
-    }
-}
-
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DualSenseAccessoriesStatus {
@@ -981,66 +943,151 @@ pub const PS_ACCESSORIES_INSTALLER_URL: &str =
 
 /// Detects whether Sony's official **PlayStation Accessories** Windows app (for DualSense firmware updates)
 /// is already installed on this PC.
+/// Handles Sony's real trademarked naming (`PlayStation®Accessories`, `Accessories.exe`, Start Menu `.lnk`,
+/// 64-bit & 32-bit Uninstall Registry, and MSIX/AppX packages)!
 pub fn get_dualsense_accessories_status() -> DualSenseAccessoriesStatus {
     #[cfg(target_os = "windows")]
     {
-        let mut candidates: Vec<PathBuf> = Vec::new();
+        use std::os::windows::process::CommandExt;
+        use winreg::enums::*;
+        use winreg::RegKey;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+        let is_ps_accessories_name = |s: &str| -> bool {
+            let l = s
+                .to_lowercase()
+                .replace('®', " ")
+                .replace('™', " ")
+                .replace("(r)", " ");
+            (l.contains("playstation") && l.contains("accessories"))
+                || l.contains("dualsense")
+                || l.contains("fwupdater")
+        };
+
+        let find_exe_in_dir = |dir: &Path| -> Option<PathBuf> {
+            if !dir.is_dir() {
+                return None;
+            }
+            for preferred in [
+                "PlayStationAccessories.exe",
+                "PlayStation Accessories.exe",
+                "Accessories.exe",
+                "FWUpdater.exe",
+            ] {
+                let p = dir.join(preferred);
+                if p.exists() {
+                    return Some(p);
+                }
+            }
+            if let Ok(entries) = fs::read_dir(dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.is_file() {
+                        let n = p
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("")
+                            .to_lowercase();
+                        if n.ends_with(".exe")
+                            && !n.contains("unins")
+                            && !n.contains("crash")
+                            && !n.contains("setup")
+                            && !n.contains("update")
+                        {
+                            return Some(p);
+                        }
+                    }
+                }
+            }
+            None
+        };
+
+        // 1. Direct scan of Program Files / Program Files (x86) / LocalAppData (including trademarked folder names!)
         for env_key in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
             if let Ok(base) = std::env::var(env_key) {
-                let root = PathBuf::from(base);
-                candidates.push(root.join("PlayStation Accessories").join("PlayStationAccessories.exe"));
-                candidates.push(root.join("Sony").join("PlayStation Accessories").join("PlayStationAccessories.exe"));
-                candidates.push(root.join("Programs").join("PlayStation Accessories").join("PlayStationAccessories.exe"));
-                candidates.push(root.join("Firmware updater for DualSense wireless controller").join("FWUpdater.exe"));
-            }
-        }
-        for c in candidates {
-            if c.exists() {
-                return DualSenseAccessoriesStatus {
-                    installed: true,
-                    exe_path: Some(c.to_string_lossy().to_string()),
-                };
+                let root = PathBuf::from(&base);
+                let search_parents = [
+                    root.clone(),
+                    root.join("Sony"),
+                    root.join("Sony Interactive Entertainment"),
+                    root.join("Programs"),
+                ];
+                for parent in search_parents {
+                    if let Ok(entries) = fs::read_dir(&parent) {
+                        for entry in entries.flatten() {
+                            let p = entry.path();
+                            if !p.is_dir() {
+                                continue;
+                            }
+                            let dir_name = p
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("");
+                            if is_ps_accessories_name(dir_name) {
+                                if let Some(exe) = find_exe_in_dir(&p) {
+                                    crate::logger::info(
+                                        "dualsense",
+                                        &format!("Detected PlayStation Accessories at {}", exe.display()),
+                                    );
+                                    return DualSenseAccessoriesStatus {
+                                        installed: true,
+                                        exe_path: Some(exe.to_string_lossy().to_string()),
+                                    };
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
-        // Also inspect Windows Uninstall registry entries
-        use winreg::enums::*;
-        use winreg::RegKey;
-        for (hive, sub) in [
-            (HKEY_LOCAL_MACHINE, "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
-            (HKEY_LOCAL_MACHINE, "SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
-            (HKEY_CURRENT_USER, "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
+        // 2. Scan Windows Uninstall Registry (both 64-bit & 32-bit views + HKCU)
+        let mut reg_installed_no_exe = false;
+        for (hive, sub, flags) in [
+            (
+                HKEY_LOCAL_MACHINE,
+                "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+                KEY_READ | KEY_WOW64_64KEY,
+            ),
+            (
+                HKEY_LOCAL_MACHINE,
+                "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+                KEY_READ | KEY_WOW64_32KEY,
+            ),
+            (
+                HKEY_CURRENT_USER,
+                "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+                KEY_READ,
+            ),
         ] {
             let root = RegKey::predef(hive);
-            if let Ok(uninstall) = root.open_subkey_with_flags(sub, KEY_READ) {
+            if let Ok(uninstall) = root.open_subkey_with_flags(sub, flags) {
                 for key_name in uninstall.enum_keys().flatten() {
-                    if let Ok(entry) = uninstall.open_subkey_with_flags(&key_name, KEY_READ) {
+                    if let Ok(entry) = uninstall.open_subkey_with_flags(&key_name, flags) {
                         let name: String = entry.get_value("DisplayName").unwrap_or_default();
-                        let nl = name.to_lowercase();
-                        if nl.contains("playstation accessories") || nl.contains("dualsense") {
-                            let loc: String = entry.get_value("InstallLocation").unwrap_or_default();
-                            if !loc.trim().is_empty() {
-                                for exe_name in ["PlayStationAccessories.exe", "PlayStation Accessories.exe", "FWUpdater.exe"] {
-                                    let p = PathBuf::from(loc.trim().trim_matches('"')).join(exe_name);
-                                    if p.exists() {
-                                        return DualSenseAccessoriesStatus {
-                                            installed: true,
-                                            exe_path: Some(p.to_string_lossy().to_string()),
-                                        };
-                                    }
-                                }
-                            }
-                            let icon: String = entry.get_value("DisplayIcon").unwrap_or_default();
-                            let clean_icon = icon.split(',').next().unwrap_or("").trim().trim_matches('"');
-                            if clean_icon.to_lowercase().ends_with(".exe") && Path::new(clean_icon).exists() {
+                        if !is_ps_accessories_name(&name) {
+                            continue;
+                        }
+                        reg_installed_no_exe = true;
+                        let loc: String = entry.get_value("InstallLocation").unwrap_or_default();
+                        if !loc.trim().is_empty() {
+                            if let Some(exe) = find_exe_in_dir(Path::new(loc.trim().trim_matches('"'))) {
+                                crate::logger::info(
+                                    "dualsense",
+                                    &format!("Detected PlayStation Accessories via Uninstall registry: {}", exe.display()),
+                                );
                                 return DualSenseAccessoriesStatus {
                                     installed: true,
-                                    exe_path: Some(clean_icon.to_string()),
+                                    exe_path: Some(exe.to_string_lossy().to_string()),
                                 };
                             }
+                        }
+                        let icon: String = entry.get_value("DisplayIcon").unwrap_or_default();
+                        let clean_icon = icon.split(',').next().unwrap_or("").trim().trim_matches('"');
+                        if clean_icon.to_lowercase().ends_with(".exe") && Path::new(clean_icon).exists() {
                             return DualSenseAccessoriesStatus {
                                 installed: true,
-                                exe_path: None,
+                                exe_path: Some(clean_icon.to_string()),
                             };
                         }
                     }
@@ -1048,8 +1095,51 @@ pub fn get_dualsense_accessories_status() -> DualSenseAccessoriesStatus {
             }
         }
 
+        // 3. Scan Windows Start Menu Shortcuts (.lnk) + resolve target + AppX fallback
+        let ps = r#"
+$ErrorActionPreference = 'SilentlyContinue'
+$roots = @(
+  (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs'),
+  (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs')
+)
+$wsh = New-Object -ComObject WScript.Shell
+foreach ($r in $roots) {
+  if (-not (Test-Path $r)) { continue }
+  $lnks = Get-ChildItem -Path $r -Recurse -Filter '*.lnk' -ErrorAction SilentlyContinue
+  foreach ($l in $lnks) {
+    $norm = ($l.BaseName -replace '[^\w\s]', ' ')
+    if (($norm -match 'PlayStation' -and $norm -match 'Accessories') -or $norm -match 'DualSense') {
+      try {
+        $t = $wsh.CreateShortcut($l.FullName).TargetPath
+        if ($t -and (Test-Path $t)) { Write-Output $t; exit 0 }
+      } catch {}
+      Write-Output $l.FullName; exit 0
+    }
+  }
+}
+$appx = Get-AppxPackage -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'PlayStation.*Accessories|DualSense' } | Select-Object -First 1
+if ($appx) {
+  Write-Output ("APPX:" + $appx.PackageFamilyName)
+}
+"#;
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps])
+            .creation_flags(CREATE_NO_WINDOW);
+        if let Some(out) = crate::cache::run_command_with_timeout(cmd, Duration::from_secs(5)) {
+            if let Some(found) = out.lines().map(|l| l.trim()).find(|l| !l.is_empty()) {
+                crate::logger::info(
+                    "dualsense",
+                    &format!("Detected PlayStation Accessories via Start Menu / AppX: {}", found),
+                );
+                return DualSenseAccessoriesStatus {
+                    installed: true,
+                    exe_path: Some(found.to_string()),
+                };
+            }
+        }
+
         DualSenseAccessoriesStatus {
-            installed: false,
+            installed: reg_installed_no_exe,
             exe_path: None,
         }
     }
@@ -1086,9 +1176,21 @@ pub async fn install_or_launch_dualsense_accessories(
                     st.dualsense
                         .send(crate::dualsense::DualSenseCommand::SetDesktopMouseMode(true));
                 }
-                Command::new(&exe)
-                    .spawn()
-                    .map_err(|e| format!("Failed to launch PlayStation Accessories: {}", e))?;
+                if exe.starts_with("APPX:") {
+                    let family = exe.trim_start_matches("APPX:");
+                    let _ = Command::new("explorer")
+                        .arg(format!("shell:AppsFolder\\{}!App", family))
+                        .spawn();
+                } else if exe.to_lowercase().ends_with(".lnk") {
+                    Command::new("cmd")
+                        .args(["/C", "start", "", &exe])
+                        .spawn()
+                        .map_err(|e| format!("Failed to launch PlayStation Accessories shortcut: {}", e))?;
+                } else {
+                    Command::new(&exe)
+                        .spawn()
+                        .map_err(|e| format!("Failed to launch PlayStation Accessories: {}", e))?;
+                }
                 return Ok("launched".to_string());
             }
         }
