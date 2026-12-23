@@ -42,6 +42,7 @@ import {
   focusFirstIn,
   getCurrentSpatialFocus,
   moveSpatialFocus,
+  resetSpatialMemory,
 } from "../input/spatialNav";
 import { api, isTauriRuntime, resolveAssetUrl } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
@@ -197,7 +198,10 @@ export const ControlCenter: React.FC = () => {
   useEffect(() => {
     if (!open || appMenuTarget) return;
     if (focusArea === "panel") {
-      window.setTimeout(() => focusFirstIn(panelRef.current), 45);
+      window.setTimeout(() => {
+        resetSpatialMemory(panelRef.current);
+        focusFirstIn(panelRef.current);
+      }, 45);
     } else {
       clearSpatialFocus(panelRef.current);
     }
@@ -695,7 +699,7 @@ export const ControlCenter: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-3 sm:grid-cols-4 gap-3 max-h-[260px] overflow-y-auto no-scrollbar">
+                  <div className="grid grid-cols-3 sm:grid-cols-4 gap-3 max-h-[260px] overflow-y-auto no-scrollbar p-2">
                     {bookmarks.map((bm) => (
                       <button
                         key={bm.id}
@@ -1006,6 +1010,7 @@ export const ControlCenter: React.FC = () => {
                       <span>{t.controlCenter.powerTitle}</span>
                     </h3>
                     <button
+                      data-ctrl-skip="true"
                       onClick={handleDismissOverlay}
                       aria-label={t.common.close}
                       className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white/80 hover:text-white transition cursor-pointer"

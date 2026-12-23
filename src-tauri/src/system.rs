@@ -270,25 +270,21 @@ if ($best) {
   [PSCustomObject]@{ name = $best.Name; driver = $best.DriverVersion; vramMb = $vramMb } | ConvertTo-Json -Compress
 }
 "#;
-        if let Ok(out) = Command::new("powershell")
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-        {
-            if out.status.success() {
-                let txt = String::from_utf8_lossy(&out.stdout);
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(txt.trim()) {
-                    let name = v.get("name").and_then(|x| x.as_str()).map(|s| s.trim().to_string());
-                    let vendor = name.as_deref().map(classify_gpu_vendor);
-                    let driver = v.get("driver").and_then(|x| x.as_str()).map(|s| s.trim().to_string());
-                    let vram_total_mb = v.get("vramMb").and_then(|x| x.as_u64()).filter(|&n| n > 0);
-                    return StaticGpuInfo {
-                        vendor,
-                        name,
-                        vram_total_mb,
-                        driver,
-                    };
-                }
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps])
+            .creation_flags(CREATE_NO_WINDOW);
+        if let Some(txt) = crate::cache::run_command_with_timeout(cmd, Duration::from_secs(6)) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(txt.trim()) {
+                let name = v.get("name").and_then(|x| x.as_str()).map(|s| s.trim().to_string());
+                let vendor = name.as_deref().map(classify_gpu_vendor);
+                let driver = v.get("driver").and_then(|x| x.as_str()).map(|s| s.trim().to_string());
+                let vram_total_mb = v.get("vramMb").and_then(|x| x.as_u64()).filter(|&n| n > 0);
+                return StaticGpuInfo {
+                    vendor,
+                    name,
+                    vram_total_mb,
+                    driver,
+                };
             }
         }
         StaticGpuInfo::default()
@@ -354,11 +350,7 @@ fn query_nvidia_smi() -> Option<DynamicGpuSample> {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let out = cmd.output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
+    let text = crate::cache::run_command_with_timeout(cmd, Duration::from_secs(4))?;
     let line = text.lines().next()?.trim();
     let parts: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
     if parts.len() < 5 {
@@ -414,15 +406,10 @@ foreach ($ns in @('root\LibreHardwareMonitor', 'root\OpenHardwareMonitor')) {
 }
 [PSCustomObject]@{ util = $util; vramUsed = $vramUsed; temp = $temp; clock = $clock; power = $power; fan = $fan } | ConvertTo-Json -Compress
 "#;
-        let out = Command::new("powershell")
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .ok()?;
-        if !out.status.success() {
-            return None;
-        }
-        let txt = String::from_utf8_lossy(&out.stdout);
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps])
+            .creation_flags(CREATE_NO_WINDOW);
+        let txt = crate::cache::run_command_with_timeout(cmd, Duration::from_secs(6))?;
         let v = serde_json::from_str::<serde_json::Value>(txt.trim()).ok()?;
         Some(DynamicGpuSample {
             usage_percent: v.get("util").and_then(|x| x.as_f64()).map(|n| n as f32),
@@ -519,28 +506,41 @@ pub fn set_windows_autostart(enabled: bool) -> Result<(), String> {
 pub fn system_power_action(action: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let shutdown_exe = std::env::var("SystemRoot")
+            .map(|r| format!("{}\\System32\\shutdown.exe", r))
+            .unwrap_or_else(|_| "shutdown.exe".to_string());
         match action {
             "shutdown" => {
-                Command::new("shutdown")
-                    .args(["/s", "/t", "0"])
+                // /f forces shutdown cleanly so fullscreen Always-on-Top WebView2 can NEVER block Windows shutdown!
+                Command::new(&shutdown_exe)
+                    .args(["/s", "/f", "/t", "0"])
+                    .creation_flags(CREATE_NO_WINDOW)
                     .spawn()
                     .map_err(|e| e.to_string())?;
             }
             "restart" => {
-                Command::new("shutdown")
-                    .args(["/r", "/t", "0"])
+                Command::new(&shutdown_exe)
+                    .args(["/r", "/f", "/t", "0"])
+                    .creation_flags(CREATE_NO_WINDOW)
                     .spawn()
                     .map_err(|e| e.to_string())?;
             }
             "sleep" | "standby" => {
-                Command::new("rundll32.exe")
+                let rundll = std::env::var("SystemRoot")
+                    .map(|r| format!("{}\\System32\\rundll32.exe", r))
+                    .unwrap_or_else(|_| "rundll32.exe".to_string());
+                Command::new(&rundll)
                     .args(["powrprof.dll,SetSuspendState", "0,1,0"])
+                    .creation_flags(CREATE_NO_WINDOW)
                     .spawn()
                     .map_err(|e| e.to_string())?;
             }
             "hibernate" => {
-                Command::new("shutdown")
+                Command::new(&shutdown_exe)
                     .args(["/h"])
+                    .creation_flags(CREATE_NO_WINDOW)
                     .spawn()
                     .map_err(|e| e.to_string())?;
             }

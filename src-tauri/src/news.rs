@@ -1,14 +1,11 @@
+use crate::cache;
 use crate::models::{CustomNewsFeed, NewsArticle, NewsPortalInfo};
 use futures_util::future::join_all;
 use reqwest::Client;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
 
 fn news_client() -> Client {
-    Client::builder()
-        .timeout(Duration::from_secs(7))
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) PrimeStation/1.0.0")
-        .build()
-        .unwrap_or_else(|_| Client::new())
+    cache::shared_http_client()
 }
 
 pub fn builtin_news_portals() -> Vec<NewsPortalInfo> {
@@ -102,11 +99,54 @@ pub fn builtin_news_portals() -> Vec<NewsPortalInfo> {
     ]
 }
 
+fn attach_cached_news_images(thumb_dir: &Path, mut list: Vec<NewsArticle>) -> Vec<NewsArticle> {
+    for art in &mut list {
+        if let Some(ref url) = art.image_url {
+            if let Some(local) = cache::find_cached_image(thumb_dir, url) {
+                art.image_url = Some(local);
+            }
+        }
+    }
+    list
+}
+
+fn spawn_news_thumb_cache(thumb_dir: PathBuf, urls: Vec<String>) {
+    tauri::async_runtime::spawn(async move {
+        for url in urls.into_iter().take(18) {
+            let _ = cache::download_and_cache_image(&thumb_dir, &url, 800).await;
+        }
+    });
+}
+
 pub async fn fetch_gaming_news(
+    cache_dir: &Path,
     language: &str,
     selected_portals: &[String],
     custom_feeds: &[CustomNewsFeed],
 ) -> Vec<NewsArticle> {
+    let news_cache_dir = cache_dir.join("news");
+    let thumb_dir = news_cache_dir.join("thumbs");
+    let key_src = format!(
+        "{}|{}|{}",
+        language,
+        selected_portals.join(","),
+        custom_feeds
+            .iter()
+            .map(|c| c.url.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let cache_file = news_cache_dir.join(format!("feed_{}.json", cache::url_hash(&key_src)));
+
+    // 1. Instant hit from 25-minute local disk cache (0 network latency, instant Dashboard load!)
+    if let Some(cached) = cache::read_json_cache::<Vec<NewsArticle>>(&cache_file, 25 * 60) {
+        if !cached.is_empty() {
+            let urls: Vec<String> = cached.iter().filter_map(|a| a.image_url.clone()).collect();
+            spawn_news_thumb_cache(thumb_dir.clone(), urls);
+            return attach_cached_news_images(&thumb_dir, cached);
+        }
+    }
+
     let client = news_client();
     let catalog = builtin_news_portals();
 
@@ -159,7 +199,20 @@ pub async fn fetch_gaming_news(
     }
 
     merged.truncate(24);
-    merged
+
+    if merged.is_empty() {
+        // Offline / network failure fallback: ALWAYS return last cached news from disk!
+        if let Some(stale) = cache::read_json_cache::<Vec<NewsArticle>>(&cache_file, u64::MAX) {
+            return attach_cached_news_images(&thumb_dir, stale);
+        }
+        return Vec::new();
+    }
+
+    // Persist news feed to disk & cache all article thumbnails locally in background!
+    cache::write_json_cache(&cache_file, &merged);
+    let urls: Vec<String> = merged.iter().filter_map(|a| a.image_url.clone()).collect();
+    spawn_news_thumb_cache(thumb_dir.clone(), urls);
+    attach_cached_news_images(&thumb_dir, merged)
 }
 
 async fn fetch_single_rss(

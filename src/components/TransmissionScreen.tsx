@@ -29,6 +29,7 @@ import { getTranslations } from "../i18n";
 import { useConsoleInput } from "../input/controllerEngine";
 import {
   activateSpatialFocus,
+  clearSpatialFocus,
   focusFirstIn,
   moveSpatialFocus,
 } from "../input/spatialNav";
@@ -94,10 +95,12 @@ export const TransmissionScreen: React.FC = () => {
   const fileBrowser = usePrimeStore((s) => s.fileBrowser);
 
   const t = getTranslations(settings.language);
+  const [focusZone, setFocusZone] = useState<"header" | "list">("list");
   const [tabIdx, setTabIdx] = useState(0);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [actionMenuTorrent, setActionMenuTorrent] = useState<TorrentItem | null>(null);
   const [actionIdx, setActionIdx] = useState(0);
+  const headerRef = useRef<HTMLDivElement | null>(null);
   const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
   const lastMouse = useRef({ x: -1, y: -1 });
   const lastScrollTs = useRef(0);
@@ -145,6 +148,22 @@ export const TransmissionScreen: React.FC = () => {
 
   const clampedIdx = Math.max(0, Math.min(selectedIdx, Math.max(0, filtered.length - 1)));
   const selectedTorrent = filtered[clampedIdx] ?? null;
+
+  // Automatically focus the Top Header Bar when the torrent list is empty so controller users
+  // can immediately navigate Back, Mount ISO, Add Magnet, Add .torrent, Settings, and Power!
+  useEffect(() => {
+    if (filtered.length === 0 && focusZone === "list") {
+      setFocusZone("header");
+    }
+  }, [filtered.length, focusZone]);
+
+  useEffect(() => {
+    if (focusZone === "header" && !isoModalOpen && !actionMenuTorrent) {
+      focusFirstIn(headerRef.current, true);
+    } else {
+      clearSpatialFocus(headerRef.current);
+    }
+  }, [focusZone, isoModalOpen, actionMenuTorrent]);
 
   const handleMountIsoPath = useCallback(
     async (isoPath: string) => {
@@ -438,9 +457,28 @@ export const TransmissionScreen: React.FC = () => {
           setSelectedIdx(0);
           return true;
         }
+
+        // 100% DualSense Top Header Bar Navigation (Back, Turtle Mode, Mount ISO, Add Magnet, Add .torrent, Settings, Power!)
+        if (focusZone === "header") {
+          if (action === "left" || action === "right") {
+            moveSpatialFocus(headerRef.current, action);
+          } else if (action === "down" && filtered.length > 0) {
+            ps5Audio.playMove();
+            setFocusZone("list");
+          } else if (action === "cross") {
+            activateSpatialFocus(headerRef.current);
+          }
+          return true;
+        }
+
         if (action === "up") {
           ps5Audio.playMove();
-          setSelectedIdx((i) => Math.max(0, i - 1));
+          if (clampedIdx === 0) {
+            // Pressing Up from the top torrent jumps cleanly into the Top Header Bar!
+            setFocusZone("header");
+          } else {
+            setSelectedIdx((i) => Math.max(0, i - 1));
+          }
         } else if (action === "down") {
           ps5Audio.playMove();
           setSelectedIdx((i) => Math.min(Math.max(0, filtered.length - 1), i + 1));
@@ -458,6 +496,8 @@ export const TransmissionScreen: React.FC = () => {
         return true;
       },
       [
+        focusZone,
+        clampedIdx,
         isoModalOpen,
         actionMenuTorrent,
         torrentActions,
@@ -479,8 +519,11 @@ export const TransmissionScreen: React.FC = () => {
       exit={{ opacity: 0, y: 14 }}
       className="relative z-20 flex flex-col h-full w-full px-10 pt-7 pb-16"
     >
-      {/* Header */}
-      <div className="flex items-center justify-between gap-4 mb-6">
+      {/* Header (100% Controller Navigable via Up from list or automatically when list is empty!) */}
+      <div
+        ref={headerRef}
+        className="flex items-center justify-between gap-4 mb-5 px-2 py-2 rounded-2xl"
+      >
         <div className="flex items-center gap-4 min-w-0">
           <button
             onClick={() => {
@@ -689,7 +732,7 @@ export const TransmissionScreen: React.FC = () => {
       </div>
 
       {/* Main Content */}
-      <div className="flex-1 overflow-y-auto no-scrollbar space-y-3 pr-1">
+      <div className="flex-1 overflow-y-auto no-scrollbar space-y-3 p-3">
         {!transmission.connected ? (
           <div className="h-full ps5-glass rounded-3xl p-10 flex flex-col items-center justify-center text-center gap-4">
             <Download className="w-14 h-14 text-sky-400/75" />

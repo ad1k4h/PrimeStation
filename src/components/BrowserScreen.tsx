@@ -16,6 +16,12 @@ import {
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
 import { controllerBus, useConsoleInput } from "../input/controllerEngine";
+import {
+  activateSpatialFocus,
+  clearSpatialFocus,
+  focusFirstIn,
+  moveSpatialFocus,
+} from "../input/spatialNav";
 import { api, isTauriRuntime } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import { BottomHintBar } from "./BottomHintBar";
@@ -41,10 +47,21 @@ export const BrowserScreen: React.FC = () => {
 
   const t = getTranslations(settings.language);
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const toolbarRef = useRef<HTMLDivElement | null>(null);
 
   const [showQuickDial, setShowQuickDial] = useState(!browserInitialUrl && !browserCurrentUrl);
+  const [focusZone, setFocusZone] = useState<"toolbar" | "content">("content");
   const [dialIndex, setDialIndex] = useState(0);
   const [urlInput, setUrlInput] = useState(browserCurrentUrl || browserInitialUrl || "");
+
+  // Sync spatial focus ring whenever entering/leaving the Browser Top Toolbar
+  useEffect(() => {
+    if (focusZone === "toolbar") {
+      focusFirstIn(toolbarRef.current, true);
+    } else {
+      clearSpatialFocus(toolbarRef.current);
+    }
+  }, [focusZone]);
 
   const overlaysBlocking =
     controlCenterOpen ||
@@ -214,11 +231,35 @@ export const BrowserScreen: React.FC = () => {
     activeScreen === "browser" && !overlaysBlocking,
     useCallback(
       (action) => {
+        // 1. TOP TOOLBAR ZONE (100% DualSense / Controller accessible — Home, Back, Forward, Reload, URL, Type, Bookmark, Quick Dial, Close Browser, Power!)
+        if (focusZone === "toolbar") {
+          if (action === "left" || action === "right") {
+            moveSpatialFocus(toolbarRef.current, action);
+            return true;
+          }
+          if (action === "down" || action === "circle" || action === "options" || action === "create") {
+            ps5Audio.playMove();
+            setFocusZone("content");
+            return true;
+          }
+          if (action === "cross") {
+            activateSpatialFocus(toolbarRef.current);
+            return true;
+          }
+          return true;
+        }
+
+        // 2. QUICK DIAL BOOKMARKS ZONE
         if (showQuickDial) {
           if (action === "circle") {
             ps5Audio.playBack();
             if (browserCurrentUrl) setShowQuickDial(false);
             else setActiveScreen("home");
+            return true;
+          }
+          if (action === "options" || action === "create") {
+            ps5Audio.playMove();
+            setFocusZone("toolbar");
             return true;
           }
           if (action === "triangle") {
@@ -236,7 +277,12 @@ export const BrowserScreen: React.FC = () => {
             setDialIndex((i) => Math.min(bookmarks.length - 1, i + 4));
           } else if (action === "up") {
             ps5Audio.playMove();
-            setDialIndex((i) => Math.max(0, i - 4));
+            if (dialIndex < 4) {
+              // Pressing Up from top row of Quick Dial jumps seamlessly into the Top Toolbar!
+              setFocusZone("toolbar");
+            } else {
+              setDialIndex((i) => Math.max(0, i - 4));
+            }
           } else if (action === "cross") {
             const bm = bookmarks[dialIndex];
             if (bm) {
@@ -247,8 +293,12 @@ export const BrowserScreen: React.FC = () => {
           return true;
         }
 
-        // Live embedded webpage mode
-        if (action === "cross" || action === "touchpad") {
+        // 3. LIVE EMBEDDED WEBPAGE MODE
+        // Press OPTIONS or CREATE anytime to jump directly to the Top Toolbar (no mouse needed ever!)
+        if (action === "options" || action === "create") {
+          ps5Audio.playMove();
+          setFocusZone("toolbar");
+        } else if (action === "cross" || action === "touchpad") {
           ps5Audio.playSelect();
           if (isTauriRuntime()) void api.browserControllerAction("click");
         } else if (action === "l1") {
@@ -261,9 +311,6 @@ export const BrowserScreen: React.FC = () => {
           openAddressKeyboard();
         } else if (action === "triangle") {
           openPageTypeKeyboard();
-        } else if (action === "options") {
-          ps5Audio.playTab();
-          setShowQuickDial(true);
         } else if (action === "up") {
           if (isTauriRuntime()) void api.browserControllerAction("scroll", 0, -140);
         } else if (action === "down") {
@@ -275,6 +322,7 @@ export const BrowserScreen: React.FC = () => {
         return true;
       },
       [
+        focusZone,
         showQuickDial,
         browserCurrentUrl,
         bookmarks,
@@ -294,8 +342,15 @@ export const BrowserScreen: React.FC = () => {
       exit={{ opacity: 0 }}
       className="relative z-20 flex flex-col h-full w-full bg-[#070b14]"
     >
-      {/* Sleek PS5 Frosted Browser Top Chrome */}
-      <div className="h-[74px] px-6 flex items-center gap-3 bg-[#0a101e]/95 border-b border-white/12 shrink-0">
+      {/* Sleek PS5 Frosted Browser Top Chrome (100% DualSense Navigable via OPTIONS or Up from Quick Dial!) */}
+      <div
+        ref={toolbarRef}
+        className={`h-[78px] px-6 py-2 flex items-center gap-3 bg-[#0a101e]/95 border-b shrink-0 transition ${
+          focusZone === "toolbar"
+            ? "border-sky-400/75 shadow-[0_6px_30px_rgba(56,189,248,0.22)]"
+            : "border-white/12"
+        }`}
+      >
         <button
           onClick={() => {
             ps5Audio.playBack();
@@ -420,9 +475,9 @@ export const BrowserScreen: React.FC = () => {
                 </button>
               </div>
 
-              <div className="grid grid-cols-4 gap-5">
+              <div className="grid grid-cols-4 gap-5 p-3">
                 {bookmarks.map((bm, idx) => {
-                  const focused = idx === dialIndex;
+                  const focused = focusZone === "content" && idx === dialIndex;
                   return (
                     <button
                       key={bm.id}
@@ -477,7 +532,7 @@ export const BrowserScreen: React.FC = () => {
           </span>
           <span className="flex items-center gap-1.5">
             <PSButtonGlyph button="options" />
-            <span>{t.browser.quickDial}</span>
+            <span>{settings.language === "hu" ? "Felső menüsáv" : "Top Bar"}</span>
           </span>
           <span className="flex items-center gap-1.5">
             <PSButtonGlyph button="circle" />

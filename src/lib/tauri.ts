@@ -125,10 +125,11 @@ export const api = {
   saveBookmarks: (bookmarks: BrowserBookmark[]) =>
     invoke<BrowserBookmark[]>("save_bookmarks", { bookmarks }),
 
-  fetchDynamicWallpapers: (category: string, page = 1) =>
-    invoke<OnlineWallpaper[]>("fetch_dynamic_wallpapers_cmd", { category, page }),
+  fetchDynamicWallpapers: (category: string, page = 1, force = false) =>
+    invoke<OnlineWallpaper[]>("fetch_dynamic_wallpapers_cmd", { category, page, force }),
   applyDynamicWallpaper: (wallpaperId: string, fullUrl: string) =>
     invoke<string>("apply_dynamic_wallpaper_cmd", { wallpaperId, fullUrl }),
+  getCachedFavicon: (url: string) => invoke<string | null>("get_cached_favicon_cmd", { url }),
 
   getNewsPortals: () => invoke<NewsPortalInfo[]>("get_news_portals_cmd"),
   getGamingNews: (language: string) => invoke<NewsArticle[]>("get_gaming_news_cmd", { language }),

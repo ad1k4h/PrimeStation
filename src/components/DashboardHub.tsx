@@ -210,7 +210,7 @@ export const DashboardHub: React.FC<{
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -12 }}
       transition={{ duration: 0.34, ease: [0.22, 1, 0.36, 1] }}
-      className="flex-1 overflow-y-auto no-scrollbar pb-24 pt-2 px-1 space-y-5"
+      className="flex-1 overflow-y-auto no-scrollbar pb-24 pt-3 px-4 space-y-5"
     >
       {/* Dashboard Header Bar */}
       <div className="flex items-center justify-between gap-4 flex-wrap">
@@ -935,7 +935,7 @@ export const DashboardHub: React.FC<{
                         } w-full overflow-hidden bg-black/40 relative`}
                       >
                         <img
-                          src={article.imageUrl}
+                          src={resolveAssetUrl(article.imageUrl) || article.imageUrl}
                           alt={article.title}
                           className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
                           draggable={false}

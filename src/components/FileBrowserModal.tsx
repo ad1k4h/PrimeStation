@@ -194,7 +194,7 @@ export const FileBrowserModal: React.FC = () => {
               </div>
             </div>
 
-            <div ref={listScrollRef} className="flex-1 overflow-y-auto no-scrollbar space-y-1.5 pr-1">
+            <div ref={listScrollRef} className="flex-1 overflow-y-auto no-scrollbar space-y-1.5 p-3">
               {loading ? (
                 <div className="h-full flex items-center justify-center text-sm text-white/50">
                   {t.common.loading}

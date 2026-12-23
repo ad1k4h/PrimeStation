@@ -14,7 +14,7 @@ import {
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
 import { controllerBus, useConsoleInput } from "../input/controllerEngine";
-import { api, isTauriRuntime } from "../lib/tauri";
+import { api, isTauriRuntime, resolveAssetUrl } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import type { MetadataCandidate } from "../types";
 import { PSButtonGlyph } from "./PS5Icons";
@@ -291,7 +291,7 @@ export const MetadataPickerModal: React.FC = () => {
             </form>
 
             {/* Results List */}
-            <div ref={listRef} className="flex-1 overflow-y-auto no-scrollbar space-y-2.5 pr-1">
+            <div ref={listRef} className="flex-1 overflow-y-auto no-scrollbar space-y-2.5 p-3">
               {applyingId ? (
                 <div className="h-full flex flex-col items-center justify-center gap-3 text-sky-200">
                   <Loader2 className="w-9 h-9 animate-spin text-sky-400" />
@@ -340,7 +340,7 @@ export const MetadataPickerModal: React.FC = () => {
                       <div className="w-32 h-14 rounded-xl overflow-hidden bg-slate-900/90 border border-white/15 shrink-0 flex items-center justify-center">
                         {cand.coverUrl ? (
                           <img
-                            src={cand.coverUrl}
+                            src={resolveAssetUrl(cand.coverUrl) || cand.coverUrl}
                             alt={cand.title}
                             className="w-full h-full object-cover"
                             loading="lazy"

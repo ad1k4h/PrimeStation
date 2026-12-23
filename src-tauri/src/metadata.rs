@@ -1,17 +1,32 @@
+use crate::cache;
 use crate::models::{Game, GameSource, GameVideo, MetadataCandidate};
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 fn http_client() -> Client {
-    Client::builder()
-        .timeout(Duration::from_secs(12))
-        .user_agent("PrimeStation/1.0.0 (Windows NT 10.0; Win64; x64)")
-        .build()
-        .unwrap_or_else(|_| Client::new())
+    cache::shared_http_client()
+}
+
+/// Downloads & permanently caches all game screenshot thumbnails locally on disk
+/// so Game Hub renders instantaneously even 100% offline!
+async fn cache_game_screenshots(game: &mut Game, game_cache: &Path) {
+    let shot_dir = game_cache.join("screenshots");
+    let mut cached_list = Vec::with_capacity(game.screenshots.len());
+    for url in game.screenshots.iter().take(6) {
+        if url.starts_with("http://") || url.starts_with("https://") {
+            if let Some(local) = cache::download_and_cache_image(&shot_dir, url, 1024).await {
+                cached_list.push(local);
+            } else {
+                cached_list.push(url.clone());
+            }
+        } else {
+            cached_list.push(url.clone());
+        }
+    }
+    game.screenshots = cached_list;
 }
 
 /// Multi-source automatic artwork & metadata aggregator:
@@ -103,7 +118,10 @@ pub async fn enrich_game_metadata(
         let _ = enrich_from_wikipedia(&client, game, &game_cache).await;
     }
 
-    // 7. Extract dominant vibrant PS5 accent color from cached hero or cover image
+    // 7. Cache all game screenshots locally on disk for instant offline Game Hub browsing!
+    cache_game_screenshots(game, &game_cache).await;
+
+    // 8. Extract dominant vibrant PS5 accent color from cached hero or cover image
     refresh_accent_from_cached(game);
 
     game.metadata_fetched = true;
@@ -113,15 +131,36 @@ pub async fn enrich_game_metadata(
 
 /// Fault-tolerant multi-database search for the interactive Database Match Picker modal.
 /// Queries Steam (with progressive fallback queries for typos/CamelCase/exe names),
-/// Epic Games Store, and GOG in parallel, returning fuzzy-ranked candidates with cover previews!
-pub async fn search_metadata_candidates(raw_query: &str) -> Vec<MetadataCandidate> {
-    let client = http_client();
+/// Epic Games Store, and GOG in parallel, caching BOTH search JSON AND candidate thumbnails on disk!
+pub async fn search_metadata_candidates(artwork_dir: &Path, raw_query: &str) -> Vec<MetadataCandidate> {
     let queries = build_fault_tolerant_queries(raw_query);
     if queries.is_empty() {
         return Vec::new();
     }
     let primary_query = queries[0].clone();
+    let search_cache_dir = artwork_dir.join("metadata_search");
+    let thumb_cache_dir = search_cache_dir.join("thumbs");
+    let cache_file = search_cache_dir.join(format!("q_{}.json", cache::url_hash(&primary_query.to_lowercase())));
 
+    let attach_thumbs = |mut list: Vec<MetadataCandidate>| -> Vec<MetadataCandidate> {
+        for c in &mut list {
+            if let Some(ref u) = c.cover_url {
+                if let Some(local) = cache::find_cached_image(&thumb_cache_dir, u) {
+                    c.cover_url = Some(local);
+                }
+            }
+        }
+        list
+    };
+
+    // 1. Instant 24-hour disk cache hit!
+    if let Some(cached) = cache::read_json_cache::<Vec<MetadataCandidate>>(&cache_file, 24 * 3600) {
+        if !cached.is_empty() {
+            return attach_thumbs(cached);
+        }
+    }
+
+    let client = http_client();
     let (steam_list, epic_list, gog_list) = tokio::join!(
         search_steam_candidates(&client, &queries, &primary_query),
         search_epic_candidates(&client, &primary_query),
@@ -154,7 +193,27 @@ pub async fn search_metadata_candidates(raw_query: &str) -> Vec<MetadataCandidat
         })
     });
 
-    all.into_iter().take(14).collect()
+    let top: Vec<MetadataCandidate> = all.into_iter().take(14).collect();
+    if top.is_empty() {
+        // Offline fallback to any older cached search
+        if let Some(stale) = cache::read_json_cache::<Vec<MetadataCandidate>>(&cache_file, u64::MAX) {
+            return attach_thumbs(stale);
+        }
+        return Vec::new();
+    }
+
+    cache::write_json_cache(&cache_file, &top);
+
+    // Background-cache all candidate thumbnails to disk
+    let bg_thumbs: Vec<String> = top.iter().filter_map(|c| c.cover_url.clone()).collect();
+    let bg_dir = thumb_cache_dir.clone();
+    tauri::async_runtime::spawn(async move {
+        for url in bg_thumbs {
+            let _ = cache::download_and_cache_image(&bg_dir, &url, 512).await;
+        }
+    });
+
+    attach_thumbs(top)
 }
 
 /// Applies a user-selected database candidate directly to a library game:
@@ -279,6 +338,7 @@ pub async fn apply_metadata_candidate(
         }
     }
 
+    cache_game_screenshots(game, &game_cache).await;
     refresh_accent_from_cached(game);
     game.metadata_fetched = true;
     game.metadata_uncertain = false;

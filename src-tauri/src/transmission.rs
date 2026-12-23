@@ -280,6 +280,20 @@ impl TransmissionManager {
         }
     }
 
+    /// Returns true if persisted torrents exist on disk so we only boot the heavy DHT/BitTorrent
+    /// network engine when the user actually has torrents (prevents idle UDP/NAT table exhaustion!).
+    fn has_persisted_torrents(&self) -> bool {
+        let session_json = self.session_dir.join("session.json");
+        if let Ok(raw) = fs::read_to_string(&session_json) {
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                if let Some(obj) = v.get("torrents").and_then(|t| t.as_object()) {
+                    return !obj.is_empty();
+                }
+            }
+        }
+        false
+    }
+
     pub async fn fetch_state(
         &self,
         app: &AppHandle,
@@ -289,28 +303,58 @@ impl TransmissionManager {
             return self.fetch_external_rpc_state(app, settings).await;
         }
 
-        let sess = match self.ensure_builtin_session(settings).await {
-            Ok(s) => s,
-            Err(err) => {
-                return (
-                    TransmissionState {
-                        connected: false,
-                        daemon_managed: true,
-                        daemon_available: true,
-                        engine_name: "PrimeStation BitTorrent".into(),
-                        peer_identity: PEER_ID_PREFIX_LABEL.into(),
-                        version: PEER_CLIENT_NAME.into(),
-                        download_dir: settings.download_dir.clone(),
-                        listen_port: settings.listen_port,
-                        dht_enabled: settings.enable_dht,
-                        peer_limit: settings.peer_limit,
-                        max_active_torrents: settings.max_active_torrents,
-                        worker_threads: settings.worker_threads,
-                        error: Some(err),
-                        ..Default::default()
-                    },
-                    Vec::new(),
-                );
+        // CRITICAL STABILITY FIX:
+        // Do NOT spin up librqbit DHT/uTP/UPnP sockets in the background if the session isn't running
+        // AND there are 0 persisted torrents! This prevents home router NAT/conntrack exhaustion!
+        let existing_sess = self.session.lock().await.clone();
+        let sess = match existing_sess {
+            Some(s) => s,
+            None => {
+                if !self.has_persisted_torrents() {
+                    return (
+                        TransmissionState {
+                            connected: true,
+                            daemon_managed: true,
+                            daemon_available: true,
+                            engine_name: "PrimeStation BitTorrent".into(),
+                            peer_identity: PEER_ID_PREFIX_LABEL.into(),
+                            version: PEER_CLIENT_NAME.into(),
+                            download_dir: settings.download_dir.clone(),
+                            listen_port: settings.listen_port,
+                            dht_enabled: settings.enable_dht,
+                            peer_limit: settings.peer_limit,
+                            max_active_torrents: settings.max_active_torrents,
+                            worker_threads: settings.worker_threads,
+                            error: None,
+                            ..Default::default()
+                        },
+                        Vec::new(),
+                    );
+                }
+                match self.ensure_builtin_session(settings).await {
+                    Ok(s) => s,
+                    Err(err) => {
+                        return (
+                            TransmissionState {
+                                connected: false,
+                                daemon_managed: true,
+                                daemon_available: true,
+                                engine_name: "PrimeStation BitTorrent".into(),
+                                peer_identity: PEER_ID_PREFIX_LABEL.into(),
+                                version: PEER_CLIENT_NAME.into(),
+                                download_dir: settings.download_dir.clone(),
+                                listen_port: settings.listen_port,
+                                dht_enabled: settings.enable_dht,
+                                peer_limit: settings.peer_limit,
+                                max_active_torrents: settings.max_active_torrents,
+                                worker_threads: settings.worker_threads,
+                                error: Some(err),
+                                ..Default::default()
+                            },
+                            Vec::new(),
+                        );
+                    }
+                }
             }
         };
 

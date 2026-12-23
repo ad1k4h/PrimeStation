@@ -84,8 +84,26 @@ impl Storage {
     pub fn load_bookmarks(&self) -> Vec<BrowserBookmark> {
         let path = self.bookmarks_path();
         if let Ok(raw) = fs::read_to_string(&path) {
-            if let Ok(bookmarks) = serde_json::from_str::<Vec<BrowserBookmark>>(&raw) {
+            if let Ok(mut bookmarks) = serde_json::from_str::<Vec<BrowserBookmark>>(&raw) {
                 if !bookmarks.is_empty() {
+                    // Ensure nCore.pro is always included cleanly in the user's bookmarks
+                    let has_ncore = bookmarks
+                        .iter()
+                        .any(|b| b.id == "ncore" || b.url.to_lowercase().contains("ncore.pro"));
+                    if !has_ncore {
+                        bookmarks.insert(
+                            0,
+                            BrowserBookmark {
+                                id: "ncore".into(),
+                                title: "nCore".into(),
+                                url: "https://ncore.pro".into(),
+                                category: "media".into(),
+                                accent: "#10b981".into(),
+                                custom: false,
+                            },
+                        );
+                        let _ = self.save_bookmarks(&bookmarks);
+                    }
                     return bookmarks;
                 }
             }
@@ -103,6 +121,14 @@ impl Storage {
 
 pub fn default_bookmarks() -> Vec<BrowserBookmark> {
     vec![
+        BrowserBookmark {
+            id: "ncore".into(),
+            title: "nCore".into(),
+            url: "https://ncore.pro".into(),
+            category: "media".into(),
+            accent: "#10b981".into(),
+            custom: false,
+        },
         BrowserBookmark {
             id: "yt-tv".into(),
             title: "YouTube".into(),

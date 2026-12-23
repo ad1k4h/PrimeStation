@@ -5,6 +5,7 @@ import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
 import { useConsoleInput } from "../input/controllerEngine";
 import { activateSpatialFocus, focusFirstIn, moveSpatialFocus } from "../input/spatialNav";
+import { resolveAssetUrl } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import type { MetadataCandidate } from "../types";
 
@@ -277,7 +278,7 @@ export const AddGameModal: React.FC = () => {
                 <div className="flex items-center gap-3 px-3.5 py-2.5 rounded-2xl bg-emerald-500/15 border border-emerald-400/35 text-xs text-emerald-200">
                   {selectedMatch.coverUrl && (
                     <img
-                      src={selectedMatch.coverUrl}
+                      src={resolveAssetUrl(selectedMatch.coverUrl) || selectedMatch.coverUrl}
                       alt={selectedMatch.title}
                       className="w-16 h-8 rounded-lg object-cover border border-white/15 shrink-0"
                     />

@@ -4,6 +4,12 @@ import { ArrowLeft, FolderPlus, Gamepad2, Power, RefreshCw, Star } from "lucide-
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
 import { controllerBus, useConsoleInput } from "../input/controllerEngine";
+import {
+  activateSpatialFocus,
+  clearSpatialFocus,
+  focusFirstIn,
+  moveSpatialFocus,
+} from "../input/spatialNav";
 import { resolveAssetUrl } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import { BottomHintBar } from "./BottomHintBar";
@@ -32,8 +38,10 @@ export const GameLibraryScreen: React.FC = () => {
   const fileBrowser = usePrimeStore((s) => s.fileBrowser);
 
   const t = getTranslations(settings.language);
+  const [focusZone, setFocusZone] = useState<"header" | "grid">("grid");
   const [filterIdx, setFilterIdx] = useState(0);
   const [focusedIdx, setFocusedIdx] = useState(0);
+  const headerRef = useRef<HTMLDivElement | null>(null);
   const gridScrollRef = useRef<HTMLDivElement | null>(null);
   const cardRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const lastMousePos = useRef<{ x: number; y: number }>({ x: -1, y: -1 });
@@ -83,6 +91,20 @@ export const GameLibraryScreen: React.FC = () => {
     });
   }, [isActive]);
 
+  useEffect(() => {
+    if (filtered.length === 0 && focusZone === "grid") {
+      setFocusZone("header");
+    }
+  }, [filtered.length, focusZone]);
+
+  useEffect(() => {
+    if (focusZone === "header" && isActive) {
+      focusFirstIn(headerRef.current, true);
+    } else {
+      clearSpatialFocus(headerRef.current);
+    }
+  }, [focusZone, isActive]);
+
   useConsoleInput(
     10,
     isActive,
@@ -90,7 +112,11 @@ export const GameLibraryScreen: React.FC = () => {
       (action) => {
         if (action === "circle") {
           ps5Audio.playBack();
-          setActiveScreen("home");
+          if (focusZone === "header" && filtered.length > 0) {
+            setFocusZone("grid");
+          } else {
+            setActiveScreen("home");
+          }
           return true;
         }
         if (action === "l1") {
@@ -115,6 +141,19 @@ export const GameLibraryScreen: React.FC = () => {
           handleAddExe();
           return true;
         }
+
+        if (focusZone === "header") {
+          if (action === "left" || action === "right") {
+            moveSpatialFocus(headerRef.current, action);
+          } else if (action === "down" && filtered.length > 0) {
+            ps5Audio.playMove();
+            setFocusZone("grid");
+          } else if (action === "cross") {
+            activateSpatialFocus(headerRef.current);
+          }
+          return true;
+        }
+
         if (filtered.length === 0) return true;
 
         if (action === "right") {
@@ -128,7 +167,11 @@ export const GameLibraryScreen: React.FC = () => {
           setFocusedIdx((i) => Math.min(filtered.length - 1, i + COLS));
         } else if (action === "up") {
           ps5Audio.playMove();
-          setFocusedIdx((i) => Math.max(0, i - COLS));
+          if (clampedIdx < COLS) {
+            setFocusZone("header");
+          } else {
+            setFocusedIdx((i) => Math.max(0, i - COLS));
+          }
         } else if (action === "cross") {
           const g = filtered[clampedIdx];
           if (g) void launchGame(g.id);
@@ -142,6 +185,7 @@ export const GameLibraryScreen: React.FC = () => {
         return true;
       },
       [
+        focusZone,
         filtered,
         clampedIdx,
         setActiveScreen,
@@ -161,7 +205,7 @@ export const GameLibraryScreen: React.FC = () => {
       className="relative z-20 flex flex-col h-full w-full px-10 pt-7 pb-16"
     >
       {/* Header */}
-      <div className="flex items-center justify-between mb-6">
+      <div ref={headerRef} className="flex items-center justify-between mb-5 px-2 py-2 rounded-2xl">
         <div className="flex items-center gap-4">
           <button
             onClick={() => {
@@ -237,7 +281,7 @@ export const GameLibraryScreen: React.FC = () => {
       </div>
 
       {/* Game Grid */}
-      <div ref={gridScrollRef} className="flex-1 overflow-y-auto no-scrollbar pr-1 pt-2">
+      <div ref={gridScrollRef} className="flex-1 overflow-y-auto no-scrollbar p-4">
         {filtered.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center ps5-glass rounded-3xl p-12">
             <Gamepad2 className="w-14 h-14 text-white/30 mb-4" />
@@ -245,9 +289,9 @@ export const GameLibraryScreen: React.FC = () => {
             <p className="text-sm text-white/60 mt-2 max-w-md">{t.library.emptyHint}</p>
           </div>
         ) : (
-          <div className="grid grid-cols-5 gap-5 pb-24 px-1">
+          <div className="grid grid-cols-5 gap-5 pb-24 px-2">
             {filtered.map((game, idx) => {
-              const isFocused = idx === clampedIdx;
+              const isFocused = focusZone === "grid" && idx === clampedIdx;
               const cover = resolveAssetUrl(game.coverPath) || resolveAssetUrl(game.heroPath);
 
               return (

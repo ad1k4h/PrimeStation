@@ -96,32 +96,19 @@ impl NetworkMonitor {
 fn run_hidden_ps(script: &str) -> Option<String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
-    let out = Command::new("powershell")
-        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    if out.status.success() {
-        Some(String::from_utf8_lossy(&out.stdout).to_string())
-    } else {
-        None
-    }
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", script])
+        .creation_flags(CREATE_NO_WINDOW);
+    crate::cache::run_command_with_timeout(cmd, Duration::from_secs(7))
 }
 
 #[cfg(target_os = "windows")]
 fn run_hidden_cmd(program: &str, args: &[&str]) -> Option<String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
-    let out = Command::new(program)
-        .args(args)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    if out.status.success() {
-        Some(String::from_utf8_lossy(&out.stdout).to_string())
-    } else {
-        None
-    }
+    let mut cmd = Command::new(program);
+    cmd.args(args).creation_flags(CREATE_NO_WINDOW);
+    crate::cache::run_command_with_timeout(cmd, Duration::from_secs(5))
 }
 
 // =========================================================================

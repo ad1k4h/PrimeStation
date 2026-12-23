@@ -171,16 +171,16 @@ impl Default for TransmissionSettings {
             auto_scan_completed: false,
             max_download_kbps: 0,
             max_upload_kbps: 0,
-            peer_limit: 80,
+            peer_limit: 50,
             max_active_torrents: 3,
-            worker_threads: 4,
+            worker_threads: 2,
             listen_port: 6881,
             enable_dht: true,
-            enable_upnp: true,
-            enable_utp: true,
-            enable_lsd: true,
-            ipv4_only: false,
-            concurrent_init_limit: 4,
+            enable_upnp: false,
+            enable_utp: false,
+            enable_lsd: false,
+            ipv4_only: true,
+            concurrent_init_limit: 2,
         }
     }
 }

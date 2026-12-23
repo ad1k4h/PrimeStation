@@ -192,7 +192,7 @@ export const HomeScreen: React.FC = () => {
         heroUrl =
           resolveAssetUrl(activeGame.heroPath) ||
           resolveAssetUrl(activeGame.coverPath) ||
-          activeGame.screenshots[0] ||
+          resolveAssetUrl(activeGame.screenshots[0]) ||
           null;
         accent = activeGame.accentColor || "#0070d1";
       }
@@ -623,7 +623,7 @@ export const HomeScreen: React.FC = () => {
             <div className="pt-2 shrink-0">
               <div
                 ref={ribbonScrollRef}
-                className="flex items-center gap-4 overflow-x-auto no-scrollbar py-4 px-2"
+                className="flex items-center gap-4 overflow-x-auto no-scrollbar py-5 px-4 -mx-2"
               >
                 {homeTab === "games"
                   ? ribbonItems.map((item, idx) => {
@@ -1233,23 +1233,26 @@ export const HomeScreen: React.FC = () => {
                     <h4 className="text-sm font-semibold uppercase tracking-widest text-white/60">
                       {t.home.screenshots}
                     </h4>
-                    <div className="grid grid-cols-3 gap-4">
-                      {activeGame.screenshots.slice(0, 6).map((shot, i) => (
-                        <button
-                          key={shot}
-                          onClick={() => {
-                            ps5Audio.playSelect();
-                            setLightboxUrl(shot);
-                          }}
-                          className="group relative aspect-video rounded-2xl overflow-hidden border border-white/12 hover:border-white/50 transition cursor-pointer"
-                        >
-                          <img
-                            src={shot}
-                            alt={`${activeGame.title} screenshot ${i + 1}`}
-                            className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
-                          />
-                        </button>
-                      ))}
+                    <div className="grid grid-cols-3 gap-4 p-2">
+                      {activeGame.screenshots.slice(0, 6).map((shot, i) => {
+                        const shotSrc = resolveAssetUrl(shot) || shot;
+                        return (
+                          <button
+                            key={shot}
+                            onClick={() => {
+                              ps5Audio.playSelect();
+                              setLightboxUrl(shotSrc);
+                            }}
+                            className="group relative aspect-video rounded-2xl overflow-hidden border border-white/12 hover:border-white/50 transition cursor-pointer"
+                          >
+                            <img
+                              src={shotSrc}
+                              alt={`${activeGame.title} screenshot ${i + 1}`}
+                              className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
+                            />
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 )}

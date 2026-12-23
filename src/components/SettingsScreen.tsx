@@ -188,27 +188,28 @@ export const SettingsScreen: React.FC = () => {
   const detailRef = useRef<HTMLDivElement | null>(null);
 
   const loadOnlineWallpapers = useCallback(
-    async (category: string, page: number, allowNsfwOverride?: boolean) => {
+    async (category: string, page: number, allowNsfwOverride?: boolean, force = false) => {
       if (!isTauriRuntime()) return;
       const nsfwFlag = allowNsfwOverride ?? Boolean(settings.appearance.allowNsfwWallpapers);
       const cacheKey = `${category}:${nsfwFlag ? "1" : "0"}:p${page}`;
-      const memCached = wpCacheRef.current.get(cacheKey);
-      if (memCached && memCached.length > 0) {
-        setOnlineWallpapers(memCached);
-        setWpError(null);
-        return;
+      if (!force) {
+        const memCached = wpCacheRef.current.get(cacheKey);
+        if (memCached && memCached.length > 0) {
+          setOnlineWallpapers(memCached);
+          setWpError(null);
+          return;
+        }
       }
 
       setWpLoading(true);
       setWpError(null);
       setWpCooldown(true);
-      window.setTimeout(() => setWpCooldown(false), 2800);
+      window.setTimeout(() => setWpCooldown(false), force ? 1200 : 2000);
       try {
-        const list = await api.fetchDynamicWallpapers(category, page);
+        const list = await api.fetchDynamicWallpapers(category, page, force);
         wpCacheRef.current.set(cacheKey, list);
         setOnlineWallpapers(list);
       } catch (e) {
-        // Show calm inline cooldown notice — NEVER retry in a loop or spam error toasts!
         setWpError(String(e));
       } finally {
         setWpLoading(false);
@@ -436,8 +437,8 @@ export const SettingsScreen: React.FC = () => {
 
       {/* Authentic PS5 Two-Column Settings Layout */}
       <div className="flex-1 grid grid-cols-12 gap-7 min-h-0">
-        {/* Left Navigation Column */}
-        <div className="col-span-4 space-y-2 overflow-y-auto no-scrollbar pr-1">
+        {/* Left Navigation Column (generous padding so rounded focus rings NEVER clip!) */}
+        <div className="col-span-4 space-y-2 overflow-y-auto no-scrollbar px-3 py-2">
           {CATEGORIES.map((cat, idx) => {
             const Icon = cat.icon;
             const active = idx === catIdx;
@@ -725,19 +726,31 @@ export const SettingsScreen: React.FC = () => {
                       {t.settings.dynamicWallpapersDesc}
                     </p>
                   </div>
-                  <button
-                    disabled={wpLoading || wpCooldown}
-                    onClick={() => {
-                      ps5Audio.playSelect();
-                      const nextPage = wpPage + 1;
-                      setWpPage(nextPage);
-                      void loadOnlineWallpapers(wpCategory, nextPage);
-                    }}
-                    className="px-4 py-2 rounded-full bg-white/12 hover:bg-white/22 disabled:opacity-45 text-white text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer transition"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${wpLoading ? "animate-spin" : ""}`} />
-                    <span>{t.settings.dynamicWallpapersLoad}</span>
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      disabled={wpLoading}
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        void loadOnlineWallpapers(wpCategory, wpPage, undefined, true);
+                      }}
+                      className="px-4 py-2 rounded-full bg-sky-500/25 hover:bg-sky-500/40 border border-sky-400/40 disabled:opacity-45 text-sky-100 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${wpLoading ? "animate-spin" : ""}`} />
+                      <span>{settings.language === "hu" ? "Erőltetett betöltés" : "Force Load"}</span>
+                    </button>
+                    <button
+                      disabled={wpLoading || wpCooldown}
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        const nextPage = wpPage + 1;
+                        setWpPage(nextPage);
+                        void loadOnlineWallpapers(wpCategory, nextPage, undefined, true);
+                      }}
+                      className="px-4 py-2 rounded-full bg-white/12 hover:bg-white/22 disabled:opacity-45 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition"
+                    >
+                      <span>{t.settings.dynamicWallpapersLoad}</span>
+                    </button>
+                  </div>
                 </div>
 
                 {/* Curated Online Wallpaper Categories (12 SFW + 3 Opt-In 18+ when enabled!) */}
@@ -851,7 +864,7 @@ export const SettingsScreen: React.FC = () => {
                     {t.settings.dynamicWallpapersLoading}
                   </p>
                 ) : onlineWallpapers.length > 0 ? (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 p-1.5">
                     {onlineWallpapers.slice(0, 6).map((wp) => {
                       const applying = wpApplyingId === wp.id;
                       const thumbSrc = resolveAssetUrl(wp.thumbUrl) || wp.thumbUrl;

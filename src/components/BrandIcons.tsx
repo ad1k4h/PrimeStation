@@ -1,4 +1,7 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
+import { api, isTauriRuntime, resolveAssetUrl } from "../lib/tauri";
+
+const faviconMemoryCache = new Map<string, string>();
 
 interface BrandIconProps {
   idOrUrl: string;
@@ -26,7 +29,34 @@ function extractDomain(raw: string): string | null {
  */
 export const BrandIcon: React.FC<BrandIconProps> = ({ idOrUrl, className = "w-10 h-10" }) => {
   const key = idOrUrl.toLowerCase();
+  const domain = extractDomain(idOrUrl);
+  const [cachedSrc, setCachedSrc] = useState<string | null>(() =>
+    domain ? (faviconMemoryCache.get(domain) ?? null) : null,
+  );
   const [faviconStep, setFaviconStep] = useState<0 | 1 | 2>(0);
+
+  useEffect(() => {
+    if (!domain || !isTauriRuntime()) return;
+    if (faviconMemoryCache.has(domain)) {
+      setCachedSrc(faviconMemoryCache.get(domain) ?? null);
+      return;
+    }
+    let alive = true;
+    void api
+      .getCachedFavicon(`https://${domain}`)
+      .then((localPath) => {
+        if (!alive || !localPath) return;
+        const resolved = resolveAssetUrl(localPath);
+        if (resolved) {
+          faviconMemoryCache.set(domain, resolved);
+          setCachedSrc(resolved);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [domain]);
 
   if (key === "browser" || key === "prime-browser") {
     return (
@@ -174,18 +204,24 @@ export const BrandIcon: React.FC<BrandIconProps> = ({ idOrUrl, className = "w-10
     );
   }
 
-  // Real high-res website Favicon for custom bookmarks (e.g. ncore.pro!)
-  const domain = extractDomain(idOrUrl);
-  if (domain && faviconStep < 2) {
+  // Real high-res website Favicon for bookmarks (e.g. ncore.pro) — served from permanent local disk cache!
+  if (domain && (cachedSrc || faviconStep < 2)) {
     const src =
-      faviconStep === 0
+      cachedSrc ||
+      (faviconStep === 0
         ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128`
-        : `https://${domain}/favicon.ico`;
+        : `https://${domain}/favicon.ico`);
     return (
       <img
         src={src}
         alt={domain}
-        onError={() => setFaviconStep((s) => (s + 1) as 0 | 1 | 2)}
+        onError={() => {
+          if (cachedSrc) {
+            setCachedSrc(null);
+          } else {
+            setFaviconStep((s) => (s + 1) as 0 | 1 | 2);
+          }
+        }}
         className={`${className} rounded-xl object-contain bg-white/10 p-1`}
         draggable={false}
       />

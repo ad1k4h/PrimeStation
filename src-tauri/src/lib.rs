@@ -1,4 +1,5 @@
 mod browser;
+mod cache;
 mod connectivity;
 mod dualsense;
 mod iso;
@@ -124,7 +125,18 @@ fn return_to_running_game(app: AppHandle, state: State<AppState>) -> Result<(), 
 
 #[tauri::command]
 fn exit_app(app: AppHandle, state: State<AppState>) {
+    // Guaranteed unstoppable exit (<= 350ms): close embedded browser, drop Always-on-Top,
+    // shut down torrent daemon non-blockingly, and guarantee process exit even if WebView2 hangs!
+    let _ = browser::close(&app);
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_always_on_top(false);
+        let _ = win.hide();
+    }
     state.transmission.shutdown_daemon();
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        std::process::exit(0);
+    });
     app.exit(0);
 }
 
@@ -295,8 +307,12 @@ async fn refresh_game_metadata(
 }
 
 #[tauri::command]
-async fn search_game_metadata_cmd(query: String) -> Result<Vec<MetadataCandidate>, String> {
-    Ok(metadata::search_metadata_candidates(&query).await)
+async fn search_game_metadata_cmd(
+    state: State<'_, AppState>,
+    query: String,
+) -> Result<Vec<MetadataCandidate>, String> {
+    let artwork_dir = state.storage.artwork_dir.clone();
+    Ok(metadata::search_metadata_candidates(&artwork_dir, &query).await)
 }
 
 #[tauri::command]
@@ -923,6 +939,7 @@ async fn fetch_dynamic_wallpapers_cmd(
     state: State<'_, AppState>,
     category: String,
     page: u32,
+    force: Option<bool>,
 ) -> Result<Vec<OnlineWallpaper>, String> {
     let (allow_nsfw, api_key) = state
         .settings
@@ -935,7 +952,24 @@ async fn fetch_dynamic_wallpapers_cmd(
         })
         .unwrap_or((false, String::new()));
     let artwork_dir = state.storage.artwork_dir.clone();
-    wallpapers::fetch_dynamic_wallpapers(&artwork_dir, &category, page, allow_nsfw, &api_key).await
+    wallpapers::fetch_dynamic_wallpapers(
+        &artwork_dir,
+        &category,
+        page,
+        allow_nsfw,
+        &api_key,
+        force.unwrap_or(false),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn get_cached_favicon_cmd(
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<Option<String>, String> {
+    let cache_root = state.storage.base_dir.join("cache");
+    Ok(cache::get_or_cache_favicon(&cache_root, &url).await)
 }
 
 #[tauri::command]
@@ -963,7 +997,8 @@ async fn get_gaming_news_cmd(
         .lock()
         .map(|s| (s.news_portals.clone(), s.custom_news_feeds.clone()))
         .unwrap_or_default();
-    Ok(news::fetch_gaming_news(&language, &selected, &custom).await)
+    let cache_dir = state.storage.base_dir.join("cache");
+    Ok(news::fetch_gaming_news(&cache_dir, &language, &selected, &custom).await)
 }
 
 #[tauri::command]
@@ -1072,8 +1107,21 @@ fn open_os_settings_cmd(app: AppHandle, pane: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn system_power_cmd(action: String) -> Result<(), String> {
-    system::system_power_action(&action)
+fn system_power_cmd(app: AppHandle, state: State<AppState>, action: String) -> Result<(), String> {
+    let _ = browser::close(&app);
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_always_on_top(false);
+    }
+    let res = system::system_power_action(&action);
+    if res.is_ok() && (action == "shutdown" || action == "restart") {
+        state.transmission.shutdown_daemon();
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            std::process::exit(0);
+        });
+        app.exit(0);
+    }
+    res
 }
 
 #[tauri::command]
@@ -1309,6 +1357,7 @@ pub fn run() {
             save_bookmarks,
             fetch_dynamic_wallpapers_cmd,
             apply_dynamic_wallpaper_cmd,
+            get_cached_favicon_cmd,
             get_news_portals_cmd,
             get_gaming_news_cmd,
             get_system_info_cmd,
