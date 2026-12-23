@@ -79,7 +79,7 @@ async fn save_settings(
     if let Some(win) = app.get_webview_window("main") {
         let game_active = state.launcher.get_running().is_some();
         let currently_fs = win.is_fullscreen().unwrap_or(false);
-        let _ = win.set_always_on_top(currently_fs && !game_active);
+        launcher::set_primestation_topmost(&app, currently_fs && !game_active, false);
     }
 
     if let Ok(mut lock) = state.settings.lock() {
@@ -104,7 +104,7 @@ fn set_fullscreen(app: AppHandle, state: State<AppState>, fullscreen: bool) -> R
     if let Some(win) = app.get_webview_window("main") {
         let game_active = state.launcher.get_running().is_some();
         win.set_fullscreen(fullscreen).map_err(|e| e.to_string())?;
-        let _ = win.set_always_on_top(fullscreen && !game_active);
+        launcher::set_primestation_topmost(&app, fullscreen && !game_active, false);
     }
     Ok(())
 }
@@ -114,21 +114,33 @@ static MAIN_CURSOR_VISIBLE: std::sync::atomic::AtomicBool =
 static WAS_FULLSCREEN_BEFORE_MINIMIZE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// Restores PrimeStation cleanly from the Windows taskbar (or background) when exiting Mouse Mode
-/// back to Controller Mode, restoring fullscreen & Always-on-Top if it was fullscreen before minimizing!
+/// Restores PrimeStation cleanly from the Windows taskbar (or background).
+/// STRICT INVARIANT: While a game is running (`game_active == true`), PrimeStation NEVER sets
+/// `WS_EX_TOPMOST` (Always-on-Top) — instead it lifts cleanly via non-sticky foreground focus so
+/// the PS Long-Press Overlay works AND Alt+Tab back to the game ALWAYS stays unobstructed!
 pub fn restore_main_window_from_taskbar(app: &AppHandle) {
     let Some(win) = app.get_webview_window("main") else {
         return;
     };
+    let game_active = app
+        .try_state::<AppState>()
+        .map(|st| st.launcher.get_running().is_some())
+        .unwrap_or(false);
+
+    if game_active {
+        launcher::bring_primestation_over_game_non_sticky(app);
+        return;
+    }
+
     let was_min = win.is_minimized().unwrap_or(false);
     let restore_fs = WAS_FULLSCREEN_BEFORE_MINIMIZE.swap(false, std::sync::atomic::Ordering::SeqCst);
     let _ = win.unminimize();
     let _ = win.show();
     if restore_fs {
         let _ = win.set_fullscreen(true);
-        let _ = win.set_always_on_top(true);
+        launcher::set_primestation_topmost(app, true, false);
     } else if win.is_fullscreen().unwrap_or(false) {
-        let _ = win.set_always_on_top(true);
+        launcher::set_primestation_topmost(app, true, false);
     }
     let _ = win.set_focus();
 
@@ -160,7 +172,7 @@ fn minimize_app(app: AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("main") {
         let was_fs = win.is_fullscreen().unwrap_or(false);
         WAS_FULLSCREEN_BEFORE_MINIMIZE.store(was_fs, std::sync::atomic::Ordering::SeqCst);
-        let _ = win.set_always_on_top(false);
+        launcher::set_primestation_topmost(&app, false, false);
         dualsense::unpark_desktop_cursor_if_parked();
         set_main_cursor_visible(&app, true);
         if was_fs {
@@ -751,7 +763,7 @@ fn launch_game_cmd(
         state.network.set_paused(false);
         if let Some(win) = app.get_webview_window("main") {
             if win.is_fullscreen().unwrap_or(false) {
-                let _ = win.set_always_on_top(true);
+                launcher::set_primestation_topmost(&app, true, false);
             }
         }
     }
@@ -794,9 +806,10 @@ fn stop_running_game_inner(app: &AppHandle, state: &AppState) -> Result<(), Stri
 }
 
 #[tauri::command]
-fn set_in_game_overlay_active(state: State<AppState>, active: bool) {
+fn set_in_game_overlay_active(app: AppHandle, state: State<AppState>, active: bool) {
     let game_running = state.launcher.get_running().is_some();
     if !game_running {
+        state.launcher.set_overlay_active(false);
         system::set_process_low_priority(false);
         state.dualsense.send(DualSenseCommand::SetGameLocked(false));
         state.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
@@ -804,20 +817,25 @@ fn set_in_game_overlay_active(state: State<AppState>, active: bool) {
         state.network.set_paused(false);
         return;
     }
+    state.launcher.set_overlay_active(active);
     let perf = state
         .settings
         .lock()
         .map(|s| s.performance.clone())
         .unwrap_or_default();
     if active {
-        // User opened the overlay mid-game or explicitly returned to PrimeStation: unlock input & restore priority
+        // User opened the overlay mid-game or explicitly returned to PrimeStation: unlock input &
+        // lift PrimeStation WITHOUT sticky Always-on-Top so Alt+Tab back to the game still works!
         system::set_process_low_priority(false);
         state.dualsense.send(DualSenseCommand::SetGameLocked(false));
         state.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
         state.telemetry.set_paused(false);
         state.network.set_paused(false);
+        launcher::bring_primestation_over_game_non_sticky(&app);
     } else {
-        // User returned to the game: strictly lock PrimeStation input & re-engage throttling!
+        // User returned to the game: strictly strip WS_EX_TOPMOST, drop PrimeStation to HWND_BOTTOM,
+        // lock PrimeStation input & re-engage Game Performance Mode!
+        launcher::set_primestation_topmost(&app, false, true);
         state.dualsense.send(DualSenseCommand::SetGameLocked(true));
         if perf.game_mode_enabled {
             if perf.lower_process_priority_in_game {
@@ -1587,6 +1605,12 @@ pub fn run() {
                 tauri::WindowEvent::Focused(true) => {
                     if !dualsense::is_desktop_mouse_active() {
                         set_main_cursor_visible(window.app_handle(), false);
+                    }
+                    // Double-guarantee: while a game is running, PrimeStation must NEVER become WS_EX_TOPMOST!
+                    if let Some(state) = window.try_state::<AppState>() {
+                        if state.launcher.get_running().is_some() {
+                            launcher::set_primestation_topmost(window.app_handle(), false, false);
+                        }
                     }
                 }
                 tauri::WindowEvent::CloseRequested { .. } => {

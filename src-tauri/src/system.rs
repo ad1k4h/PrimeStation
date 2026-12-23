@@ -1168,9 +1168,7 @@ pub async fn install_or_launch_dualsense_accessories(
             let status = get_dualsense_accessories_status();
             if let Some(exe) = status.exe_path {
                 crate::logger::info("dualsense", &format!("Launching installed PlayStation Accessories: {}", exe));
-                if let Some(win) = app.get_webview_window("main") {
-                    let _ = win.set_always_on_top(false);
-                }
+                crate::launcher::set_primestation_topmost(app, false, false);
                 crate::set_main_cursor_visible(app, true);
                 if let Some(st) = app.try_state::<crate::AppState>() {
                     st.dualsense
@@ -1236,10 +1234,8 @@ pub async fn install_or_launch_dualsense_accessories(
         drop(file);
         let _ = app.emit("accessories-download-progress", 100u8);
 
-        // Drop Always-on-Top & enable Controller-Mouse Mode so user can click through the Sony installer with controller!
-        if let Some(win) = app.get_webview_window("main") {
-            let _ = win.set_always_on_top(false);
-        }
+        // Drop Always-on-Top synchronously & enable Controller-Mouse Mode so user can click through the Sony installer with controller!
+        crate::launcher::set_primestation_topmost(app, false, false);
         crate::set_main_cursor_visible(app, true);
         if let Some(st) = app.try_state::<crate::AppState>() {
             st.dualsense

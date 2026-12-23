@@ -280,9 +280,7 @@ pub fn launch_iso_installer(
 
     logger::info("iso", &format!("Launching ISO installer: {}", installer_path));
 
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.set_always_on_top(false);
-    }
+    crate::launcher::set_primestation_topmost(app, false, false);
     crate::set_main_cursor_visible(app, true);
 
     // Snapshot running PIDs BEFORE launch so we can keep tracking Inno Setup / self-extractor
@@ -435,13 +433,20 @@ if ($wd -and (Test-Path -LiteralPath $wd)) {
                 .send(DualSenseCommand::SetDesktopMouseMode(false));
         }
         let _ = app_clone.emit("iso-installer-finished", iso_owned);
-        if let Some(win) = app_clone.get_webview_window("main") {
-            let _ = win.unminimize();
-            let _ = win.show();
-            if win.is_fullscreen().unwrap_or(false) {
-                let _ = win.set_always_on_top(true);
+        let game_active = app_clone
+            .try_state::<AppState>()
+            .map(|st| st.launcher.get_running().is_some())
+            .unwrap_or(false);
+        if !game_active {
+            if let Some(win) = app_clone.get_webview_window("main") {
+                let is_fs = win.is_fullscreen().unwrap_or(false);
+                let _ = win.unminimize();
+                let _ = win.show();
+                if is_fs {
+                    crate::launcher::set_primestation_topmost(&app_clone, true, false);
+                }
+                let _ = win.set_focus();
             }
-            let _ = win.set_focus();
         }
     });
 

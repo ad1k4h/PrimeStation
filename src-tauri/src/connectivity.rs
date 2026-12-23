@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use sysinfo::Networks;
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 /// Zero-stall asynchronous background network monitor.
 /// Runs `netsh` / `powershell` / OS adapter queries on a dedicated background thread every 10s
@@ -1044,9 +1044,7 @@ pub fn set_system_muted(muted: bool) -> Result<(), String> {
 /// Opens native Windows/macOS settings panels (Bluetooth pairing wizard, Sound mixer, Network)
 /// while dropping Always-on-Top so the OS dialog is immediately visible on top.
 pub fn open_os_settings(app: &AppHandle, pane: &str) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.set_always_on_top(false);
-    }
+    crate::launcher::set_primestation_topmost(app, false, false);
 
     #[cfg(target_os = "windows")]
     {

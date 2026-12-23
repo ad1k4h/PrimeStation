@@ -1240,9 +1240,7 @@ fn run_controller_loop(
                                 win32_desktop_mouse::unpark_cursor_if_parked();
                                 crate::set_main_cursor_visible(&app, true);
                                 crate::overlay_hud::set_cursor_overlay(true);
-                                if let Some(win) = app.get_webview_window("main") {
-                                    let _ = win.set_always_on_top(false);
-                                }
+                                crate::launcher::set_primestation_topmost(&app, false, false);
                                 if !prev_active {
                                     show_native_mode_osd(&app, true);
                                 }
@@ -1258,7 +1256,11 @@ fn run_controller_loop(
                                     win32_desktop_mouse::set_right_button(false);
                                     dm_right_down = false;
                                 }
-                                if !game_locked {
+                                let game_active = app
+                                    .try_state::<crate::AppState>()
+                                    .map(|st| st.launcher.get_running().is_some())
+                                    .unwrap_or(false);
+                                if !game_locked && !game_active {
                                     crate::restore_main_window_from_taskbar(&app);
                                 }
                                 if prev_active {
@@ -1294,9 +1296,7 @@ fn run_controller_loop(
                                 win32_desktop_mouse::unpark_cursor_if_parked();
                                 crate::set_main_cursor_visible(&app, true);
                                 crate::overlay_hud::set_cursor_overlay(true);
-                                if let Some(win) = app.get_webview_window("main") {
-                                    let _ = win.set_always_on_top(false);
-                                }
+                                crate::launcher::set_primestation_topmost(&app, false, false);
                                 if !prev_active {
                                     show_native_mode_osd(&app, true);
                                 }
@@ -1312,7 +1312,11 @@ fn run_controller_loop(
                                     win32_desktop_mouse::set_right_button(false);
                                     dm_right_down = false;
                                 }
-                                if !game_locked {
+                                let game_active = app
+                                    .try_state::<crate::AppState>()
+                                    .map(|st| st.launcher.get_running().is_some())
+                                    .unwrap_or(false);
+                                if !game_locked && !game_active {
                                     crate::restore_main_window_from_taskbar(&app);
                                 }
                                 if prev_active {
@@ -1368,6 +1372,11 @@ fn run_controller_loop(
                     }
                     active_rumble = Some(((95, 95), Instant::now() + Duration::from_millis(95)));
                     pending_output = true;
+                    if let Some(st) = app.try_state::<crate::AppState>() {
+                        if st.launcher.get_running().is_some() {
+                            st.launcher.set_overlay_active(true);
+                        }
+                    }
                     crate::restore_main_window_from_taskbar(&app);
                     let _ = app.emit("ps-long-overlay", true);
                 }
@@ -1443,10 +1452,8 @@ fn run_controller_loop(
                         win32_desktop_mouse::unpark_cursor_if_parked();
                         crate::set_main_cursor_visible(&app, true);
                         crate::overlay_hud::set_cursor_overlay(true);
-                        // Drop Always-on-Top so PrimeStation never floats over desktop/installer windows and swallows clicks!
-                        if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.set_always_on_top(false);
-                        }
+                        // Drop Always-on-Top synchronously so PrimeStation never floats over desktop/installer windows and swallows clicks!
+                        crate::launcher::set_primestation_topmost(&app, false, false);
                         show_native_mode_osd(&app, true);
                     } else {
                         crate::overlay_hud::set_cursor_overlay(false);
@@ -1462,8 +1469,13 @@ fn run_controller_loop(
                         }
                         active_rumble =
                             Some(((75, 75), Instant::now() + Duration::from_millis(90)));
-                        // Returning to Controller Mode automatically brings PrimeStation back up from taskbar!
-                        if !game_locked {
+                        // Returning to Controller Mode automatically brings PrimeStation back up from taskbar
+                        // (unless a game is actively running)!
+                        let game_active = app
+                            .try_state::<crate::AppState>()
+                            .map(|st| st.launcher.get_running().is_some())
+                            .unwrap_or(false);
+                        if !game_locked && !game_active {
                             crate::restore_main_window_from_taskbar(&app);
                         }
                         show_native_mode_osd(&app, false);
