@@ -14,6 +14,14 @@ pub fn is_desktop_mouse_active() -> bool {
 pub fn wake_desktop_cursor() {
     win32_desktop_mouse::wake_cursor_visible();
 }
+
+pub fn park_desktop_cursor_corner() {
+    win32_desktop_mouse::park_cursor_corner();
+}
+
+pub fn unpark_desktop_cursor_if_parked() {
+    win32_desktop_mouse::unpark_cursor_if_parked();
+}
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
@@ -152,6 +160,8 @@ mod win32_desktop_mouse {
     const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
     const KEYEVENTF_KEYUP: u32 = 0x0002;
 
+    const SM_CXSCREEN: i32 = 0;
+    const SM_CYSCREEN: i32 = 1;
     const SM_XVIRTUALSCREEN: i32 = 76;
     const SM_YVIRTUALSCREEN: i32 = 77;
     const SM_CXVIRTUALSCREEN: i32 = 78;
@@ -272,6 +282,29 @@ mod win32_desktop_mouse {
                 crate::overlay_hud::sync_cursor_now();
             }
             ok
+        }
+    }
+
+    /// Parks the idle Windows OS mouse cursor at the invisible bottom-right 1px edge so no stray
+    /// arrow ever sits in the middle of the console UI at startup or in Controller Mode.
+    pub fn park_cursor_corner() {
+        unsafe {
+            let sw = GetSystemMetrics(SM_CXSCREEN).max(640);
+            let sh = GetSystemMetrics(SM_CYSCREEN).max(480);
+            let _ = SetCursorPos(sw - 1, sh - 1);
+        }
+    }
+
+    /// If the cursor was parked in the bottom-right corner, moves it cleanly to screen center
+    /// right when Mouse Mode is activated so the pointer appears immediately in front of the user!
+    pub fn unpark_cursor_if_parked() {
+        unsafe {
+            let sw = GetSystemMetrics(SM_CXSCREEN).max(640);
+            let sh = GetSystemMetrics(SM_CYSCREEN).max(480);
+            let mut pt = POINT::default();
+            if GetCursorPos(&mut pt) != 0 && pt.x >= sw - 16 && pt.y >= sh - 16 {
+                let _ = SetCursorPos(sw / 2, sh / 2);
+            }
         }
     }
 
@@ -436,6 +469,8 @@ mod win32_desktop_mouse {
         true
     }
     pub fn wake_cursor_visible() {}
+    pub fn park_cursor_corner() {}
+    pub fn unpark_cursor_if_parked() {}
     pub fn set_left_button(_down: bool) {}
     pub fn set_right_button(_down: bool) {}
     pub fn scroll_wheel(_delta: i32) {}
@@ -1202,6 +1237,7 @@ fn run_controller_loop(
                                 dm_acc_x = 0.0;
                                 dm_acc_y = 0.0;
                                 dm_last_move = Instant::now();
+                                win32_desktop_mouse::unpark_cursor_if_parked();
                                 crate::set_main_cursor_visible(&app, true);
                                 crate::overlay_hud::set_cursor_overlay(true);
                                 if let Some(win) = app.get_webview_window("main") {
@@ -1212,6 +1248,8 @@ fn run_controller_loop(
                                 }
                             } else {
                                 crate::overlay_hud::set_cursor_overlay(false);
+                                crate::set_main_cursor_visible(&app, false);
+                                win32_desktop_mouse::park_cursor_corner();
                                 if dm_left_down {
                                     win32_desktop_mouse::set_left_button(false);
                                     dm_left_down = false;
@@ -1253,6 +1291,7 @@ fn run_controller_loop(
                                 dm_acc_x = 0.0;
                                 dm_acc_y = 0.0;
                                 dm_last_move = Instant::now();
+                                win32_desktop_mouse::unpark_cursor_if_parked();
                                 crate::set_main_cursor_visible(&app, true);
                                 crate::overlay_hud::set_cursor_overlay(true);
                                 if let Some(win) = app.get_webview_window("main") {
@@ -1263,6 +1302,8 @@ fn run_controller_loop(
                                 }
                             } else {
                                 crate::overlay_hud::set_cursor_overlay(false);
+                                crate::set_main_cursor_visible(&app, false);
+                                win32_desktop_mouse::park_cursor_corner();
                                 if dm_left_down {
                                     win32_desktop_mouse::set_left_button(false);
                                     dm_left_down = false;
@@ -1399,6 +1440,7 @@ fn run_controller_loop(
                         dm_last_move = Instant::now();
                         active_rumble =
                             Some(((165, 165), Instant::now() + Duration::from_millis(200)));
+                        win32_desktop_mouse::unpark_cursor_if_parked();
                         crate::set_main_cursor_visible(&app, true);
                         crate::overlay_hud::set_cursor_overlay(true);
                         // Drop Always-on-Top so PrimeStation never floats over desktop/installer windows and swallows clicks!
@@ -1408,6 +1450,8 @@ fn run_controller_loop(
                         show_native_mode_osd(&app, true);
                     } else {
                         crate::overlay_hud::set_cursor_overlay(false);
+                        crate::set_main_cursor_visible(&app, false);
+                        win32_desktop_mouse::park_cursor_corner();
                         if dm_left_down {
                             win32_desktop_mouse::set_left_button(false);
                             dm_left_down = false;

@@ -161,6 +161,7 @@ fn minimize_app(app: AppHandle) -> Result<(), String> {
         let was_fs = win.is_fullscreen().unwrap_or(false);
         WAS_FULLSCREEN_BEFORE_MINIMIZE.store(was_fs, std::sync::atomic::Ordering::SeqCst);
         let _ = win.set_always_on_top(false);
+        dualsense::unpark_desktop_cursor_if_parked();
         set_main_cursor_visible(&app, true);
         if was_fs {
             let _ = win.set_fullscreen(false);
@@ -233,10 +234,13 @@ fn set_forced_mouse_mode_cmd(app: AppHandle, state: State<AppState>, active: boo
         .dualsense
         .send(DualSenseCommand::SetForcedMouseMode(active));
     if active {
+        dualsense::unpark_desktop_cursor_if_parked();
         set_main_cursor_visible(&app, true);
         overlay_hud::set_cursor_overlay(true);
     } else {
         overlay_hud::set_cursor_overlay(false);
+        set_main_cursor_visible(&app, false);
+        dualsense::park_desktop_cursor_corner();
     }
 }
 
@@ -302,6 +306,8 @@ fn exit_app(app: AppHandle, state: State<AppState>) {
     // Guaranteed unstoppable exit (<= 300ms): close embedded browser, drop Always-on-Top,
     // shut down torrent daemon non-blockingly, and guarantee process exit even if WebView2 hangs!
     let _ = browser::close(&app);
+    overlay_hud::set_cursor_overlay(false);
+    dualsense::unpark_desktop_cursor_if_parked();
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.set_cursor_visible(true);
         let _ = win.set_always_on_top(false);
@@ -1492,6 +1498,12 @@ pub fn run() {
                 let _ = win.set_always_on_top(false);
             }
 
+            // Strict Controller-First Startup: hide & park the OS mouse cursor immediately on boot
+            // so no idle arrow sits in the middle of the console UI until Mouse Mode is activated!
+            overlay_hud::set_cursor_overlay(false);
+            set_main_cursor_visible(app.handle(), false);
+            dualsense::park_desktop_cursor_corner();
+
             let games_arc = Arc::new(Mutex::new(games));
             let settings_arc = Arc::new(Mutex::new(settings));
 
@@ -1572,12 +1584,19 @@ pub fn run() {
                 return;
             }
             match event {
+                tauri::WindowEvent::Focused(true) => {
+                    if !dualsense::is_desktop_mouse_active() {
+                        set_main_cursor_visible(window.app_handle(), false);
+                    }
+                }
                 tauri::WindowEvent::CloseRequested { .. } => {
                     // When the user closes PrimeStation from Windows (Alt+F4, Taskbar close, Window X),
                     // ALWAYS guarantee full immediate termination with ZERO zombie background process!
                     logger::info("app", "Main window CloseRequested from OS — terminating PrimeStation");
                     let app_handle = window.app_handle().clone();
                     let _ = browser::close(&app_handle);
+                    overlay_hud::set_cursor_overlay(false);
+                    dualsense::unpark_desktop_cursor_if_parked();
                     let _ = window.set_cursor_visible(true);
                     let _ = window.set_always_on_top(false);
                     let _ = window.hide();
