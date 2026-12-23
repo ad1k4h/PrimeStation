@@ -128,12 +128,23 @@ mod win32_desktop_mouse {
         y: i32,
     }
 
+    const INPUT_MOUSE: u32 = 0;
+    const INPUT_KEYBOARD: u32 = 1;
+
+    const MOUSEEVENTF_MOVE: u32 = 0x0001;
     const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
     const MOUSEEVENTF_LEFTUP: u32 = 0x0004;
     const MOUSEEVENTF_RIGHTDOWN: u32 = 0x0008;
     const MOUSEEVENTF_RIGHTUP: u32 = 0x0010;
     const MOUSEEVENTF_WHEEL: u32 = 0x0800;
+    const MOUSEEVENTF_VIRTUALDESK: u32 = 0x4000;
+    const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
     const KEYEVENTF_KEYUP: u32 = 0x0002;
+
+    const SM_XVIRTUALSCREEN: i32 = 76;
+    const SM_YVIRTUALSCREEN: i32 = 77;
+    const SM_CXVIRTUALSCREEN: i32 = 78;
+    const SM_CYVIRTUALSCREEN: i32 = 79;
 
     pub const VK_TAB: u8 = 0x09;
     pub const VK_RETURN: u8 = 0x0D;
@@ -143,69 +154,171 @@ mod win32_desktop_mouse {
     pub const VK_RIGHT: u8 = 0x27;
     pub const VK_DOWN: u8 = 0x28;
 
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct MOUSEINPUT {
+        dx: i32,
+        dy: i32,
+        mouse_data: u32,
+        dw_flags: u32,
+        time: u32,
+        dw_extra_info: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct KEYBDINPUT {
+        w_vk: u16,
+        w_scan: u16,
+        dw_flags: u32,
+        time: u32,
+        dw_extra_info: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct HARDWAREINPUT {
+        u_msg: u32,
+        w_param_l: u16,
+        w_param_h: u16,
+    }
+
+    #[repr(C)]
+    union INPUT_UNION {
+        mi: MOUSEINPUT,
+        ki: KEYBDINPUT,
+        hi: HARDWAREINPUT,
+    }
+
+    #[repr(C)]
+    struct INPUT {
+        r#type: u32,
+        u: INPUT_UNION,
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    const _: () = assert!(std::mem::size_of::<INPUT>() == 40);
+
     #[link(name = "user32")]
     extern "system" {
         fn GetCursorPos(lpPoint: *mut POINT) -> i32;
         fn SetCursorPos(x: i32, y: i32) -> i32;
-        fn mouse_event(dwFlags: u32, dx: u32, dy: u32, dwData: i32, dwExtraInfo: usize);
-        fn keybd_event(bVk: u8, bScan: u8, dwFlags: u32, dwExtraInfo: usize);
+        fn GetSystemMetrics(nIndex: i32) -> i32;
+        fn MapVirtualKeyW(uCode: u32, uMapType: u32) -> u32;
+        fn SendInput(cInputs: u32, pInputs: *const INPUT, cbSize: i32) -> u32;
     }
 
+    fn send_mouse_input(dx: i32, dy: i32, mouse_data: u32, dw_flags: u32) -> bool {
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            u: INPUT_UNION {
+                mi: MOUSEINPUT {
+                    dx,
+                    dy,
+                    mouse_data,
+                    dw_flags,
+                    time: 0,
+                    dw_extra_info: 0,
+                },
+            },
+        };
+        unsafe { SendInput(1, &input, std::mem::size_of::<INPUT>() as i32) == 1 }
+    }
+
+    /// Moves the real Windows cursor smoothly via modern Win32 `SendInput` (virtual-desk absolute coords)
+    /// so every elevated installer, multi-monitor desktop, WPF/Win32 dialog, and hover state responds natively!
     pub fn move_by(dx: i32, dy: i32) -> bool {
         if dx == 0 && dy == 0 {
             return true;
         }
         unsafe {
             let mut pt = POINT::default();
-            if GetCursorPos(&mut pt) != 0 {
-                return SetCursorPos(pt.x.saturating_add(dx), pt.y.saturating_add(dy)) != 0;
+            if GetCursorPos(&mut pt) == 0 {
+                return false;
             }
-            false
+            let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1);
+            let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1);
+
+            let nx = pt.x.saturating_add(dx).clamp(vx, vx + vw - 1);
+            let ny = pt.y.saturating_add(dy).clamp(vy, vy + vh - 1);
+
+            let (abs_x, abs_y) = super::virtual_desk_pixel_to_abs(nx, ny, vx, vy, vw, vh);
+
+            let sent = send_mouse_input(
+                abs_x,
+                abs_y,
+                0,
+                MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+            );
+            if !sent {
+                return SetCursorPos(nx, ny) != 0;
+            }
+            true
         }
     }
 
     pub fn set_left_button(down: bool) {
-        unsafe {
-            mouse_event(
-                if down {
-                    MOUSEEVENTF_LEFTDOWN
-                } else {
-                    MOUSEEVENTF_LEFTUP
-                },
-                0,
-                0,
-                0,
-                0,
-            );
-        }
+        let _ = send_mouse_input(
+            0,
+            0,
+            0,
+            if down {
+                MOUSEEVENTF_LEFTDOWN
+            } else {
+                MOUSEEVENTF_LEFTUP
+            },
+        );
     }
 
     pub fn set_right_button(down: bool) {
-        unsafe {
-            mouse_event(
-                if down {
-                    MOUSEEVENTF_RIGHTDOWN
-                } else {
-                    MOUSEEVENTF_RIGHTUP
-                },
-                0,
-                0,
-                0,
-                0,
-            );
-        }
+        let _ = send_mouse_input(
+            0,
+            0,
+            0,
+            if down {
+                MOUSEEVENTF_RIGHTDOWN
+            } else {
+                MOUSEEVENTF_RIGHTUP
+            },
+        );
     }
 
     pub fn scroll_wheel(delta: i32) {
-        unsafe {
-            mouse_event(MOUSEEVENTF_WHEEL, 0, 0, delta, 0);
-        }
+        let _ = send_mouse_input(0, 0, delta as u32, MOUSEEVENTF_WHEEL);
     }
 
     pub fn tap_key(vk: u8) {
+        let scan = unsafe { MapVirtualKeyW(vk as u32, 0) as u16 };
+        let inputs = [
+            INPUT {
+                r#type: INPUT_KEYBOARD,
+                u: INPUT_UNION {
+                    ki: KEYBDINPUT {
+                        w_vk: vk as u16,
+                        w_scan: scan,
+                        dw_flags: 0,
+                        time: 0,
+                        dw_extra_info: 0,
+                    },
+                },
+            },
+            INPUT {
+                r#type: INPUT_KEYBOARD,
+                u: INPUT_UNION {
+                    ki: KEYBDINPUT {
+                        w_vk: vk as u16,
+                        w_scan: scan,
+                        dw_flags: KEYEVENTF_KEYUP,
+                        time: 0,
+                        dw_extra_info: 0,
+                    },
+                },
+            },
+        ];
         unsafe {
-            keybd_event(vk, 0, 0, 0);
-            keybd_event(vk, 0, KEYEVENTF_KEYUP, 0);
+            let _ = SendInput(2, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32);
         }
     }
 
@@ -856,6 +969,7 @@ fn run_controller_loop(
     let mut dm_last_uipi_probe = Instant::now() - Duration::from_secs(60);
     let mut touchpad_held_since: Option<Instant> = None;
     let mut touchpad_long_fired = false;
+    let mut touchpad_tick_stage: u8 = 0;
     let mut lightbar_rgb: (u8, u8, u8) = (0, 112, 209);
     let mut adaptive_triggers = true;
     let mut active_rumble: Option<((u8, u8), Instant)> = None;
@@ -1061,6 +1175,10 @@ fn run_controller_loop(
                                 dm_acc_x = 0.0;
                                 dm_acc_y = 0.0;
                                 dm_last_move = Instant::now();
+                                crate::set_main_cursor_visible(&app, true);
+                                if let Some(win) = app.get_webview_window("main") {
+                                    let _ = win.set_always_on_top(false);
+                                }
                             } else {
                                 if dm_left_down {
                                     win32_desktop_mouse::set_left_button(false);
@@ -1069,6 +1187,13 @@ fn run_controller_loop(
                                 if dm_right_down {
                                     win32_desktop_mouse::set_right_button(false);
                                     dm_right_down = false;
+                                }
+                                if !game_locked {
+                                    if let Some(win) = app.get_webview_window("main") {
+                                        if win.is_fullscreen().unwrap_or(false) {
+                                            let _ = win.set_always_on_top(true);
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1092,6 +1217,10 @@ fn run_controller_loop(
                                 dm_acc_x = 0.0;
                                 dm_acc_y = 0.0;
                                 dm_last_move = Instant::now();
+                                crate::set_main_cursor_visible(&app, true);
+                                if let Some(win) = app.get_webview_window("main") {
+                                    let _ = win.set_always_on_top(false);
+                                }
                             } else {
                                 if dm_left_down {
                                     win32_desktop_mouse::set_left_button(false);
@@ -1100,6 +1229,13 @@ fn run_controller_loop(
                                 if dm_right_down {
                                     win32_desktop_mouse::set_right_button(false);
                                     dm_right_down = false;
+                                }
+                                if !game_locked {
+                                    if let Some(win) = app.get_webview_window("main") {
+                                        if win.is_fullscreen().unwrap_or(false) {
+                                            let _ = win.set_always_on_top(true);
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1172,8 +1308,22 @@ fn run_controller_loop(
             // until the user holds Touchpad Click for 3 seconds again!
             if prev_buttons.touchpad {
                 let started = touchpad_held_since.get_or_insert_with(Instant::now);
-                if !touchpad_long_fired && started.elapsed() >= Duration::from_secs(3) {
+                let held_ms = started.elapsed().as_millis();
+                // Tactile 1s / 2s haptic countdown ticks so the user feels the 3s hold progressing!
+                if !touchpad_long_fired && touchpad_tick_stage == 0 && held_ms >= 1000 {
+                    touchpad_tick_stage = 1;
+                    active_rumble = Some(((45, 45), Instant::now() + Duration::from_millis(35)));
+                    pending_output = true;
+                    urgent_haptic = true;
+                } else if !touchpad_long_fired && touchpad_tick_stage == 1 && held_ms >= 2000 {
+                    touchpad_tick_stage = 2;
+                    active_rumble = Some(((80, 80), Instant::now() + Duration::from_millis(45)));
+                    pending_output = true;
+                    urgent_haptic = true;
+                }
+                if !touchpad_long_fired && held_ms >= 3000 {
                     touchpad_long_fired = true;
+                    touchpad_tick_stage = 3;
                     forced_mouse_mode = !forced_mouse_mode;
                     if !forced_mouse_mode {
                         installer_mouse_mode = false;
@@ -1193,9 +1343,11 @@ fn run_controller_loop(
                         dm_acc_y = 0.0;
                         dm_last_move = Instant::now();
                         active_rumble =
-                            Some(((155, 155), Instant::now() + Duration::from_millis(200)));
+                            Some(((165, 165), Instant::now() + Duration::from_millis(200)));
+                        crate::set_main_cursor_visible(&app, true);
+                        // Drop Always-on-Top so PrimeStation never floats over desktop/installer windows and swallows clicks!
                         if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.set_cursor_visible(true);
+                            let _ = win.set_always_on_top(false);
                         }
                     } else {
                         if dm_left_down {
@@ -1208,6 +1360,13 @@ fn run_controller_loop(
                         }
                         active_rumble =
                             Some(((75, 75), Instant::now() + Duration::from_millis(90)));
+                        if !game_locked {
+                            if let Some(win) = app.get_webview_window("main") {
+                                if win.is_fullscreen().unwrap_or(false) {
+                                    let _ = win.set_always_on_top(true);
+                                }
+                            }
+                        }
                     }
                     pending_output = true;
                     urgent_haptic = true;
@@ -1222,6 +1381,7 @@ fn run_controller_loop(
             } else {
                 touchpad_held_since = None;
                 touchpad_long_fired = false;
+                touchpad_tick_stage = 0;
             }
 
             let desktop_mouse_mode = forced_mouse_mode || installer_mouse_mode;
@@ -1650,6 +1810,26 @@ fn run_controller_loop(
     }
 }
 
+/// Converts a virtual-desktop screen pixel `(nx, ny)` into the exact Win32 `SendInput`
+/// `MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK` center-of-pixel coordinate `[0..=65535]`.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn virtual_desk_pixel_to_abs(
+    nx: i32,
+    ny: i32,
+    vx: i32,
+    vy: i32,
+    vw: i32,
+    vh: i32,
+) -> (i32, i32) {
+    let w = vw.max(1) as i64;
+    let h = vh.max(1) as i64;
+    let rel_x = (nx.saturating_sub(vx) as i64).clamp(0, w - 1);
+    let rel_y = (ny.saturating_sub(vy) as i64).clamp(0, h - 1);
+    let abs_x = ((rel_x * 65_536 + 32_768) / w).clamp(0, 65_535) as i32;
+    let abs_y = ((rel_y * 65_536 + 32_768) / h).clamp(0, 65_535) as i32;
+    (abs_x, abs_y)
+}
+
 pub fn parse_hex_rgb(hex: &str) -> (u8, u8, u8) {
     let clean = hex.trim().trim_start_matches('#');
     if clean.len() == 6 {
@@ -1738,5 +1918,22 @@ mod tests {
         let (s3, st3) = compute_hardware_dir(ButtonSnapshot::default(), 0.20, 0.0, st2);
         assert_eq!(s3, None);
         assert_eq!(st3, None);
+    }
+
+    #[test]
+    fn virtual_desk_abs_coords_never_stall_at_1px_on_4k_or_multimonitor() {
+        // Exhaustively verify EVERY single x pixel on a 4K (3840x2160) monitor round-trips
+        // through Windows' `pixel = (abs * vw) / 65536` inverse formula with ZERO 1-pixel stalls!
+        for x in 0..3840 {
+            let (ax, _) = virtual_desk_pixel_to_abs(x, 1080, 0, 0, 3840, 2160);
+            let mapped = ((ax as i64 * 3840) / 65_536) as i32;
+            assert_eq!(mapped, x, "4K pixel x={} stalled (abs={})", x, ax);
+        }
+        // Negative-origin multi-monitor setup (left monitor at -1920..0, primary at 0..1920)
+        for x in [-1920, -1919, -1, 0, 1, 1918, 1919] {
+            let (ax, _) = virtual_desk_pixel_to_abs(x, 540, -1920, 0, 3840, 1080);
+            let mapped = -1920 + ((ax as i64 * 3840) / 65_536) as i32;
+            assert_eq!(mapped, x);
+        }
     }
 }

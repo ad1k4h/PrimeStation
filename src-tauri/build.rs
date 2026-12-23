@@ -34,5 +34,34 @@ fn main() {
     println!("cargo:rerun-if-env-changed=GITHUB_RUN_NUMBER");
     println!("cargo:rerun-if-env-changed=GITHUB_SHA");
 
-    tauri_build::build()
+    // Embed official Windows Application Manifest requesting Administrator privileges (`requireAdministrator`)
+    // so PrimeStation starts elevated out-of-the-box:
+    // 1. Windows UIPI never blocks DualSense Controller-Mouse / SendInput over elevated setup.exe installers.
+    // 2. Direct hardware CPU sensors (PawnIO AMD Ryzen 5800X3D SMU / Intel MSR) work immediately on startup.
+    let windows = tauri_build::WindowsAttributes::new().app_manifest(
+        r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity
+        type="win32"
+        name="Microsoft.Windows.Common-Controls"
+        version="6.0.0.0"
+        processorArchitecture="*"
+        publicKeyToken="6595b64144ccf1df"
+        language="*"
+      />
+    </dependentAssembly>
+  </dependency>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="requireAdministrator" uiAccess="false" />
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+</assembly>"#,
+    );
+
+    tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(windows))
+        .expect("failed to run tauri-build");
 }

@@ -125,11 +125,23 @@ fn return_to_running_game(app: AppHandle, state: State<AppState>) -> Result<(), 
     Ok(())
 }
 
+static MAIN_CURSOR_VISIBLE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
+/// Strictly idempotent main-window cursor visibility helper so Win32 `ShowCursor` internal ref-count
+/// can NEVER underflow and hide the mouse cursor permanently!
+pub fn set_main_cursor_visible(app: &AppHandle, visible: bool) {
+    let prev = MAIN_CURSOR_VISIBLE.swap(visible, std::sync::atomic::Ordering::SeqCst);
+    if prev != visible {
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.set_cursor_visible(visible);
+        }
+    }
+}
+
 #[tauri::command]
 fn set_cursor_visible_cmd(app: AppHandle, visible: bool) {
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.set_cursor_visible(visible);
-    }
+    set_main_cursor_visible(&app, visible);
 }
 
 #[tauri::command]

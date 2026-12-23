@@ -647,19 +647,58 @@ pub fn restart_as_administrator() -> Result<(), String> {
 pub fn set_windows_autostart(enabled: bool) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
         use winreg::enums::*;
         use winreg::RegKey;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        let (key, _) = hkcu
+        let run_key = hkcu
             .create_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Run")
-            .map_err(|e| e.to_string())?;
+            .ok()
+            .map(|(k, _)| k);
+
         if enabled {
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            let val = format!("\"{}\"", exe.to_string_lossy());
-            key.set_value("PrimeStation", &val)
-                .map_err(|e| e.to_string())?;
+            let exe_quoted = format!("\"{}\"", exe.to_string_lossy());
+
+            // Because PrimeStation's manifest specifies `requireAdministrator`, Windows silently skips
+            // HKCU\...\Run entries at logon. Use standard Windows Task Scheduler (`/SC ONLOGON /RL HIGHEST`)
+            // so PrimeStation starts automatically as Administrator at logon!
+            let task_ok = Command::new("schtasks")
+                .args([
+                    "/Create",
+                    "/TN",
+                    "PrimeStation",
+                    "/TR",
+                    &exe_quoted,
+                    "/SC",
+                    "ONLOGON",
+                    "/RL",
+                    "HIGHEST",
+                    "/F",
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+
+            if task_ok {
+                if let Some(key) = run_key {
+                    let _ = key.delete_value("PrimeStation");
+                }
+            } else if let Some(key) = run_key {
+                key.set_value("PrimeStation", &exe_quoted)
+                    .map_err(|e| e.to_string())?;
+            }
         } else {
-            let _ = key.delete_value("PrimeStation");
+            let _ = Command::new("schtasks")
+                .args(["/Delete", "/TN", "PrimeStation", "/F"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+            if let Some(key) = run_key {
+                let _ = key.delete_value("PrimeStation");
+            }
         }
     }
     #[cfg(not(target_os = "windows"))]

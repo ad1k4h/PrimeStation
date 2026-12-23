@@ -121,8 +121,8 @@ pub fn launch_iso_installer(
 
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.set_always_on_top(false);
-        let _ = win.set_cursor_visible(true);
     }
+    crate::set_main_cursor_visible(app, true);
 
     // Snapshot running PIDs BEFORE launch so we can keep tracking Inno Setup / self-extractor
     // child processes (e.g. `setup.tmp` in %TEMP%\is-XXXX.tmp) even if parent `setup.exe` exits early!
