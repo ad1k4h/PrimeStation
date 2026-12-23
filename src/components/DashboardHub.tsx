@@ -118,6 +118,7 @@ export const DashboardHub: React.FC<{
   const runningGame = usePrimeStore((s) => s.runningGame);
   const controlCenterOpen = usePrimeStore((s) => s.controlCenterOpen);
   const returnToGame = usePrimeStore((s) => s.returnToGame);
+  const pushToast = usePrimeStore((s) => s.pushToast);
 
   const t = getTranslations(settings.language);
   const w = settings.widgets;
@@ -129,6 +130,60 @@ export const DashboardHub: React.FC<{
     (perf?.suspendDashboardInGame ?? true);
   const [editing, setEditing] = useState(false);
   const [newsSourceFilter, setNewsSourceFilter] = useState<string>("all");
+  const [installingSensor, setInstallingSensor] = useState(false);
+
+  const handleActivateCpuSensor = async () => {
+    if (!isTauriRuntime() || installingSensor) return;
+    ps5Audio.playSelect();
+    if (telemetry?.cpuSensorHint === "need_admin") {
+      try {
+        await api.restartAsAdmin();
+      } catch (e) {
+        pushToast({ kind: "warning", title: "Admin", subtitle: String(e) });
+      }
+      return;
+    }
+    setInstallingSensor(true);
+    pushToast({
+      kind: "info",
+      title: settings.language === "hu" ? "CPU Szenzor (PawnIO)" : "CPU Sensor (PawnIO)",
+      subtitle:
+        settings.language === "hu"
+          ? "Hivatalos PawnIO driver letöltése és telepítése (Ryzen / Intel)..."
+          : "Downloading & installing official PawnIO sensor driver (Ryzen / Intel)...",
+    });
+    try {
+      const res = await api.installCpuSensorDriver();
+      if (res.needsAdminRelaunch) {
+        pushToast({
+          kind: "success",
+          title: settings.language === "hu" ? "PawnIO telepítve!" : "PawnIO Installed!",
+          subtitle:
+            settings.language === "hu"
+              ? "Újraindítás Rendszergazda módban a CPU hőfok aktiválásához..."
+              : "Relaunching as Administrator to activate live CPU temperature...",
+        });
+        await api.restartAsAdmin();
+      } else {
+        pushToast({
+          kind: "success",
+          title: settings.language === "hu" ? "CPU szenzor aktív!" : "CPU Sensor Active!",
+          subtitle:
+            settings.language === "hu"
+              ? "PawnIO telepítve — élő hőmérséklet olvasása aktív."
+              : "PawnIO installed — live temperature active.",
+        });
+      }
+    } catch (e) {
+      pushToast({
+        kind: "warning",
+        title: settings.language === "hu" ? "Szenzor telepítés sikertelen" : "Sensor Install Failed",
+        subtitle: String(e),
+      });
+    } finally {
+      setInstallingSensor(false);
+    }
+  };
 
   const newsSources = Array.from(new Set(news.map((a) => a.source)));
   const filteredNews =
@@ -398,6 +453,7 @@ export const DashboardHub: React.FC<{
                     CPU
                   </span>
                   <span
+                    title={telemetry?.cpuTempSource || undefined}
                     className={`font-bold tabular-nums flex items-center gap-0.5 ${tempColor(telemetry?.cpuTempC ?? null)}`}
                   >
                     <Thermometer className="w-3 h-3" />
@@ -413,6 +469,25 @@ export const DashboardHub: React.FC<{
                     style={{ width: `${Math.min(100, telemetry?.cpuUsagePercent ?? 0)}%` }}
                   />
                 </div>
+                {telemetry?.cpuTempC == null && telemetry?.cpuSensorHint && (
+                  <button
+                    onClick={() => void handleActivateCpuSensor()}
+                    disabled={installingSensor}
+                    className="w-full mt-1 px-2.5 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500 border border-sky-400/40 text-sky-100 hover:text-white text-[11px] font-semibold transition cursor-pointer disabled:opacity-50 truncate"
+                  >
+                    {installingSensor
+                      ? settings.language === "hu"
+                        ? "Szenzor telepítése..."
+                        : "Installing sensor..."
+                      : telemetry.cpuSensorHint === "need_admin"
+                        ? settings.language === "hu"
+                          ? "Admin mód (CPU °C aktiválás)"
+                          : "Admin Mode (Enable CPU °C)"
+                        : settings.language === "hu"
+                          ? "CPU szenzor telepítése (Ryzen)"
+                          : "Install CPU Sensor (Ryzen)"}
+                  </button>
+                )}
               </div>
 
               {/* RAM */}

@@ -9,6 +9,7 @@ mod metadata;
 mod models;
 mod news;
 mod scanner;
+mod sensors;
 mod storage;
 mod system;
 mod transmission;
@@ -155,6 +156,28 @@ fn restart_as_admin_cmd(app: AppHandle, state: State<AppState>) -> Result<(), St
     });
     app.exit(0);
     Ok(())
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CpuSensorInstallResult {
+    installed: bool,
+    needs_admin_relaunch: bool,
+    message: String,
+}
+
+#[tauri::command]
+async fn install_cpu_sensor_driver_cmd(
+    state: State<'_, AppState>,
+) -> Result<CpuSensorInstallResult, String> {
+    let msg = sensors::install_pawnio_driver().await?;
+    state.telemetry.force_sensor_reprobe();
+    let elevated = system::is_process_elevated();
+    Ok(CpuSensorInstallResult {
+        installed: true,
+        needs_admin_relaunch: !elevated,
+        message: msg,
+    })
 }
 
 #[tauri::command]
@@ -1466,6 +1489,7 @@ pub fn run() {
             set_cursor_visible_cmd,
             set_forced_mouse_mode_cmd,
             restart_as_admin_cmd,
+            install_cpu_sensor_driver_cmd,
             minimize_app,
             return_to_running_game,
             exit_app,

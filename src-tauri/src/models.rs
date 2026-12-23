@@ -618,6 +618,9 @@ pub struct SensorReading {
 pub struct HardwareTelemetry {
     pub cpu_usage_percent: f32,
     pub cpu_temp_c: Option<f32>,
+    pub cpu_temp_source: Option<String>,
+    pub pawnio_installed: bool,
+    pub cpu_sensor_hint: Option<String>,
     pub gpu_vendor: Option<String>,
     pub gpu_name: Option<String>,
     pub gpu_usage_percent: Option<f32>,

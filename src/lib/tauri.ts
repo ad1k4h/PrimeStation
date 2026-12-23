@@ -58,6 +58,10 @@ export const api = {
   setCursorVisible: (visible: boolean) => invoke<void>("set_cursor_visible_cmd", { visible }),
   setForcedMouseMode: (active: boolean) => invoke<void>("set_forced_mouse_mode_cmd", { active }),
   restartAsAdmin: () => invoke<void>("restart_as_admin_cmd"),
+  installCpuSensorDriver: () =>
+    invoke<{ installed: boolean; needsAdminRelaunch: boolean; message: string }>(
+      "install_cpu_sensor_driver_cmd",
+    ),
   minimizeApp: () => invoke<void>("minimize_app"),
   returnToRunningGame: () => invoke<void>("return_to_running_game"),
   exitApp: () => invoke<void>("exit_app"),

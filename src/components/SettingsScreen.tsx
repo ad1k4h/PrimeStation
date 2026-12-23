@@ -183,6 +183,7 @@ export const SettingsScreen: React.FC = () => {
   const [scanningWifi, setScanningWifi] = useState(false);
   const [btLoading, setBtLoading] = useState(false);
   const [btForgetConfirmId, setBtForgetConfirmId] = useState<string | null>(null);
+  const [installingCpuSensor, setInstallingCpuSensor] = useState(false);
   const [wpCategory, setWpCategory] = useState<string>("gaming");
   const [wpPage, setWpPage] = useState(1);
   const [onlineWallpapers, setOnlineWallpapers] = useState<OnlineWallpaper[]>([]);
@@ -3139,8 +3140,8 @@ export const SettingsScreen: React.FC = () => {
                         className="px-4 py-1.5 rounded-full bg-amber-400/20 hover:bg-amber-400 border border-amber-400/45 text-amber-100 hover:text-slate-950 text-xs font-semibold cursor-pointer transition"
                       >
                         {settings.language === "hu"
-                          ? "Újraindítás Rendszergazdaként (Admin telepítőkhöz)"
-                          : "Restart as Administrator (for Admin Installers)"}
+                          ? "Újraindítás Rendszergazdaként (CPU °C & Admin telepítők)"
+                          : "Restart as Administrator (CPU °C & Admin Installers)"}
                       </button>
                     )}
                   </div>
@@ -3157,11 +3158,104 @@ export const SettingsScreen: React.FC = () => {
                         {systemInfo.usedMemoryGb} / {systemInfo.totalMemoryGb} GB
                       </span>
                     </div>
-                    <div className="col-span-2 p-3 rounded-xl bg-black/30">
-                      <span className="text-white/50 block">CPU</span>
-                      <span className="text-white font-medium mt-0.5 block">
-                        {systemInfo.cpuBrand}
-                      </span>
+                    <div className="col-span-2 p-3 rounded-xl bg-black/30 flex items-center justify-between gap-3 flex-wrap">
+                      <div className="min-w-0">
+                        <span className="text-white/50 block">CPU</span>
+                        <span className="text-white font-medium mt-0.5 block">
+                          {systemInfo.cpuBrand}
+                        </span>
+                        {telemetry?.cpuTempC != null ? (
+                          <span className="text-[11px] text-emerald-300 mt-1 block">
+                            {settings.language === "hu" ? "Szenzor aktív" : "Sensor active"}:{" "}
+                            {telemetry.cpuTempSource || "Hardware"} • {Math.round(telemetry.cpuTempC)}°C
+                          </span>
+                        ) : (
+                          systemInfo.platform === "windows" && (
+                            <span className="text-[11px] text-amber-200/80 mt-1 block">
+                              {telemetry?.pawnioInstalled
+                                ? settings.language === "hu"
+                                  ? "PawnIO telepítve — Rendszergazda mód (vagy futó HWiNFO64) szükséges a Ryzen/Intel hőfokhoz."
+                                  : "PawnIO installed — Administrator mode (or running HWiNFO64) is needed for Ryzen/Intel temp."
+                                : settings.language === "hu"
+                                  ? "AMD Ryzen (pl. 5800X3D) / Intel CPU hőfokhoz telepítsd a hivatalos WHQL PawnIO szenzort (vagy futtass HWiNFO64 / Afterburnert)."
+                                  : "For AMD Ryzen (e.g. 5800X3D) / Intel CPU temps, install the official WHQL PawnIO sensor (or run HWiNFO64 / Afterburner)."}
+                            </span>
+                          )
+                        )}
+                      </div>
+                      {systemInfo.platform === "windows" && telemetry?.cpuTempC == null && (
+                        <button
+                          disabled={installingCpuSensor}
+                          onClick={async () => {
+                            if (!isTauriRuntime()) return;
+                            ps5Audio.playSelect();
+                            if (telemetry?.pawnioInstalled && !systemInfo.isElevated) {
+                              try {
+                                await api.restartAsAdmin();
+                              } catch (e) {
+                                pushToast({ kind: "warning", title: "Admin", subtitle: String(e) });
+                              }
+                              return;
+                            }
+                            setInstallingCpuSensor(true);
+                            pushToast({
+                              kind: "info",
+                              title: settings.language === "hu" ? "CPU Szenzor (PawnIO)" : "CPU Sensor (PawnIO)",
+                              subtitle:
+                                settings.language === "hu"
+                                  ? "Hivatalos PawnIO driver letöltése és telepítése..."
+                                  : "Downloading & installing official PawnIO sensor driver...",
+                            });
+                            try {
+                              const res = await api.installCpuSensorDriver();
+                              if (res.needsAdminRelaunch) {
+                                pushToast({
+                                  kind: "success",
+                                  title: settings.language === "hu" ? "PawnIO telepítve!" : "PawnIO Installed!",
+                                  subtitle:
+                                    settings.language === "hu"
+                                      ? "Újraindítás Admin módban a CPU hőmérséklethez..."
+                                      : "Relaunching as Admin for live CPU temp...",
+                                });
+                                await api.restartAsAdmin();
+                              } else {
+                                pushToast({
+                                  kind: "success",
+                                  title: settings.language === "hu" ? "CPU szenzor aktív!" : "CPU Sensor Active!",
+                                  subtitle:
+                                    settings.language === "hu"
+                                      ? "PawnIO telepítve — CPU hőfok aktív!"
+                                      : "PawnIO installed — live CPU temp active!",
+                                });
+                              }
+                            } catch (e) {
+                              pushToast({
+                                kind: "warning",
+                                title:
+                                  settings.language === "hu"
+                                    ? "Szenzor telepítés sikertelen"
+                                    : "Sensor Install Failed",
+                                subtitle: String(e),
+                              });
+                            } finally {
+                              setInstallingCpuSensor(false);
+                            }
+                          }}
+                          className="px-3.5 py-2 rounded-xl bg-sky-500/20 hover:bg-sky-500 border border-sky-400/45 text-sky-100 hover:text-white text-xs font-semibold cursor-pointer transition shrink-0 disabled:opacity-50"
+                        >
+                          {installingCpuSensor
+                            ? settings.language === "hu"
+                              ? "Telepítés..."
+                              : "Installing..."
+                            : telemetry?.pawnioInstalled && !systemInfo.isElevated
+                              ? settings.language === "hu"
+                                ? "Admin mód aktiválása (°C)"
+                                : "Enable Admin Mode (°C)"
+                              : settings.language === "hu"
+                                ? "PawnIO Szenzor telepítése"
+                                : "Install PawnIO Sensor"}
+                        </button>
+                      )}
                     </div>
                     {telemetry?.gpuName && (
                       <div className="col-span-2 p-3 rounded-xl bg-black/30 flex items-center justify-between gap-3">

@@ -326,6 +326,9 @@ export interface SensorReading {
 export interface HardwareTelemetry {
   cpuUsagePercent: number;
   cpuTempC: number | null;
+  cpuTempSource?: string | null;
+  pawnioInstalled?: boolean;
+  cpuSensorHint?: "install_pawnio" | "need_admin" | string | null;
   gpuVendor: string | null;
   gpuName: string | null;
   gpuUsagePercent: number | null;

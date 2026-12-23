@@ -38,15 +38,18 @@ struct DynamicGpuSample {
 pub struct TelemetryMonitor {
     cached: Arc<Mutex<HardwareTelemetry>>,
     paused: Arc<AtomicBool>,
+    reprobe: Arc<AtomicBool>,
 }
 
 impl TelemetryMonitor {
     pub fn new() -> Self {
         let cached = Arc::new(Mutex::new(HardwareTelemetry::default()));
         let paused = Arc::new(AtomicBool::new(false));
+        let reprobe = Arc::new(AtomicBool::new(false));
 
         let cached_bg = Arc::clone(&cached);
         let paused_bg = Arc::clone(&paused);
+        let reprobe_bg = Arc::clone(&reprobe);
 
         thread::Builder::new()
             .name("primestation-telemetry".into())
@@ -57,6 +60,16 @@ impl TelemetryMonitor {
                         .with_memory(MemoryRefreshKind::everything()),
                 );
                 sys.refresh_cpu_usage();
+                let cpu_brand = sys
+                    .cpus()
+                    .first()
+                    .map(|c| c.brand().trim().to_string())
+                    .unwrap_or_default();
+                let mut win_sensors = crate::sensors::WindowsSensorEngine::new(cpu_brand);
+                #[cfg(target_os = "windows")]
+                let is_elevated = is_process_elevated();
+                let mut pawnio_installed = crate::sensors::is_pawnio_installed();
+                let mut last_pawnio_check = Instant::now();
                 let mut components = Components::new_with_refreshed_list();
                 let mut disks = Disks::new_with_refreshed_list();
                 let mut static_gpu: Option<StaticGpuInfo> = None;
@@ -75,6 +88,15 @@ impl TelemetryMonitor {
                         continue;
                     }
 
+                    if reprobe_bg.swap(false, Ordering::SeqCst) {
+                        pawnio_installed = crate::sensors::is_pawnio_installed();
+                        last_pawnio_check = Instant::now();
+                        win_sensors.force_reprobe();
+                    } else if !pawnio_installed && last_pawnio_check.elapsed() >= Duration::from_secs(20) {
+                        pawnio_installed = crate::sensors::is_pawnio_installed();
+                        last_pawnio_check = Instant::now();
+                    }
+
                     sys.refresh_cpu_usage();
                     sys.refresh_memory();
                     let cpu_usage = (sys.global_cpu_usage() * 10.0).round() / 10.0;
@@ -89,10 +111,27 @@ impl TelemetryMonitor {
                     };
 
                     let mut cpu_temp_c: Option<f32> = None;
+                    let mut cpu_temp_source: Option<String> = None;
                     let mut gpu_temp_c: Option<f32> = None;
                     let mut sensors: Vec<SensorReading> = Vec::new();
 
+                    // Priority 1 (Windows): 6-tier native AMD Ryzen 5800X3D / Intel CPU sensor engine
+                    // (PawnIO direct SMU/MSR -> HWiNFO64 -> Afterburner -> CoreTemp -> AIDA64 -> LHM/OHM/ACPI WMI)
+                    if let Some(ws) = win_sensors.poll() {
+                        if let Some(t) = ws.cpu_temp_c {
+                            cpu_temp_c = Some(t);
+                            cpu_temp_source = ws.source.clone();
+                        }
+                        if let Some(gt) = ws.gpu_temp_c {
+                            gpu_temp_c = Some(gt);
+                        }
+                        for s in ws.extra_sensors {
+                            sensors.push(s);
+                        }
+                    }
+
                     components.refresh(true);
+                    let mut best_sysinfo_cpu: Option<(u32, f32)> = None;
                     for c in components.list() {
                         if let Some(temp) = c.temperature() {
                             if !temp.is_finite() || temp <= 0.0 || temp > 130.0 {
@@ -101,20 +140,25 @@ impl TelemetryMonitor {
                             let label = c.label().to_string();
                             let lower = label.to_lowercase();
                             let rounded = (temp * 10.0).round() / 10.0;
-                            sensors.push(SensorReading {
-                                label: label.clone(),
-                                temp_c: rounded,
-                            });
+                            if !sensors.iter().any(|s| s.label.eq_ignore_ascii_case(&label)) {
+                                sensors.push(SensorReading {
+                                    label: label.clone(),
+                                    temp_c: rounded,
+                                });
+                            }
 
-                            if cpu_temp_c.is_none()
-                                && (lower.contains("cpu")
-                                    || lower.contains("package")
-                                    || lower.contains("tctl")
-                                    || lower.contains("tdie")
-                                    || lower.contains("soc")
-                                    || lower.contains("pcore"))
-                            {
-                                cpu_temp_c = Some(rounded);
+                            if cpu_temp_c.is_none() {
+                                let sc = crate::sensors::score_cpu_temp_label(&label);
+                                if sc > 0
+                                    && best_sysinfo_cpu.map(|(bs, _)| sc > bs).unwrap_or(true)
+                                {
+                                    best_sysinfo_cpu = Some((sc, rounded));
+                                } else if sc == 0
+                                    && (lower.contains("soc") || lower.contains("pcore"))
+                                    && best_sysinfo_cpu.is_none()
+                                {
+                                    best_sysinfo_cpu = Some((40, rounded));
+                                }
                             }
                             if gpu_temp_c.is_none() && lower.contains("gpu") {
                                 gpu_temp_c = Some(rounded);
@@ -122,8 +166,29 @@ impl TelemetryMonitor {
                         }
                     }
                     if cpu_temp_c.is_none() {
-                        cpu_temp_c = sensors.first().map(|s| s.temp_c);
+                        if let Some((_, t)) = best_sysinfo_cpu {
+                            cpu_temp_c = Some(t);
+                            cpu_temp_source = Some("Hardware Sensors".to_string());
+                        } else if !cfg!(target_os = "windows") {
+                            if let Some(first) = sensors.first() {
+                                cpu_temp_c = Some(first.temp_c);
+                                cpu_temp_source = Some("Hardware Sensors".to_string());
+                            }
+                        }
                     }
+
+                    #[cfg(target_os = "windows")]
+                    let cpu_sensor_hint = if cpu_temp_c.is_some() {
+                        None
+                    } else if !pawnio_installed {
+                        Some("install_pawnio".to_string())
+                    } else if !is_elevated {
+                        Some("need_admin".to_string())
+                    } else {
+                        None
+                    };
+                    #[cfg(not(target_os = "windows"))]
+                    let cpu_sensor_hint: Option<String> = None;
 
                     if static_gpu.is_none() {
                         static_gpu = Some(detect_static_gpu_info());
@@ -195,6 +260,9 @@ impl TelemetryMonitor {
                     let snap = HardwareTelemetry {
                         cpu_usage_percent: cpu_usage,
                         cpu_temp_c,
+                        cpu_temp_source,
+                        pawnio_installed,
+                        cpu_sensor_hint,
                         gpu_vendor: gpu.vendor,
                         gpu_name: gpu.name,
                         gpu_usage_percent: gpu.usage_percent,
@@ -223,11 +291,19 @@ impl TelemetryMonitor {
             })
             .ok();
 
-        Self { cached, paused }
+        Self {
+            cached,
+            paused,
+            reprobe,
+        }
     }
 
     pub fn set_paused(&self, paused: bool) {
         self.paused.store(paused, Ordering::Relaxed);
+    }
+
+    pub fn force_sensor_reprobe(&self) {
+        self.reprobe.store(true, Ordering::SeqCst);
     }
 
     pub fn snapshot(&self) -> HardwareTelemetry {
