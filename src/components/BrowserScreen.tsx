@@ -60,6 +60,7 @@ export const BrowserScreen: React.FC = () => {
   const isHu = settings.language === "hu";
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const lastTypedUserRef = useRef<{ host: string; username: string }>({ host: "", username: "" });
 
   const [showQuickDial, setShowQuickDial] = useState(!browserInitialUrl && !browserCurrentUrl);
   const [focusZone, setFocusZone] = useState<"toolbar" | "content">("content");
@@ -105,6 +106,25 @@ export const BrowserScreen: React.FC = () => {
         mode: isPassword ? "password" : "text",
         onSubmit: (val) => {
           if (isTauriRuntime()) {
+            // Save website credentials cleanly via direct Rust IPC (ZERO webpage navigation interference!)
+            try {
+              const curUrl = usePrimeStore.getState().browserCurrentUrl || "";
+              const host = curUrl ? new URL(curUrl).hostname.toLowerCase() : "";
+              if (host) {
+                if (!isPassword && val.trim()) {
+                  lastTypedUserRef.current = { host, username: val.trim() };
+                } else if (
+                  isPassword &&
+                  val &&
+                  lastTypedUserRef.current.host === host &&
+                  lastTypedUserRef.current.username
+                ) {
+                  void api.saveBrowserCredential(host, lastTypedUserRef.current.username, val);
+                }
+              }
+            } catch {
+              // ignore invalid URL
+            }
             // Delay 90ms so WebView2 restores cleanly before typing into the saved target <input>
             window.setTimeout(() => {
               void api.browserControllerAction("type", req.singleField ? 1 : 0, 0, val);

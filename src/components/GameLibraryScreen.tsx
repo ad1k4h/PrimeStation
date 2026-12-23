@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
-import { ArrowLeft, FolderPlus, Gamepad2, Power, RefreshCw, Star } from "lucide-react";
+import { ArrowLeft, FolderPlus, Gamepad2, Play, Power, RefreshCw, Square, Star } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
 import { controllerBus, useConsoleInput } from "../input/controllerEngine";
@@ -25,6 +25,9 @@ export const GameLibraryScreen: React.FC = () => {
   const games = usePrimeStore((s) => s.games);
   const setActiveScreen = usePrimeStore((s) => s.setActiveScreen);
   const launchGame = usePrimeStore((s) => s.launchGame);
+  const runningGame = usePrimeStore((s) => s.runningGame);
+  const returnToGame = usePrimeStore((s) => s.returnToGame);
+  const stopRunningGame = usePrimeStore((s) => s.stopRunningGame);
   const setGameOptionsGameId = usePrimeStore((s) => s.setGameOptionsGameId);
   const scanLibrary = usePrimeStore((s) => s.scanLibrary);
   const isScanning = usePrimeStore((s) => s.isScanning);
@@ -174,7 +177,10 @@ export const GameLibraryScreen: React.FC = () => {
           }
         } else if (action === "cross") {
           const g = filtered[clampedIdx];
-          if (g) void launchGame(g.id);
+          if (g) {
+            if (runningGame?.gameId === g.id) void returnToGame();
+            else void launchGame(g.id);
+          }
         } else if (action === "options") {
           const g = filtered[clampedIdx];
           if (g) {
@@ -192,6 +198,8 @@ export const GameLibraryScreen: React.FC = () => {
         scanLibrary,
         handleAddExe,
         launchGame,
+        runningGame,
+        returnToGame,
         setGameOptionsGameId,
       ],
     ),
@@ -227,6 +235,25 @@ export const GameLibraryScreen: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-3">
+          {runningGame && (
+            <>
+              <button
+                onClick={() => void returnToGame()}
+                className="h-11 px-5 rounded-full bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-sm font-semibold flex items-center gap-2 transition cursor-pointer shadow-lg"
+              >
+                <Play className="w-4 h-4 fill-current" />
+                <span className="max-w-[180px] truncate">{t.controlCenter.returnToGame}</span>
+              </button>
+              <button
+                onClick={() => void stopRunningGame()}
+                className="h-11 px-4 rounded-full bg-rose-500/22 hover:bg-rose-500 border border-rose-400/40 text-rose-100 hover:text-white text-sm font-semibold flex items-center gap-2 transition cursor-pointer"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+                <span>{t.common.stopGame}</span>
+              </button>
+            </>
+          )}
+
           <button
             onClick={() => void scanLibrary()}
             className="h-11 px-5 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-sm font-medium flex items-center gap-2 transition cursor-pointer"
@@ -292,6 +319,7 @@ export const GameLibraryScreen: React.FC = () => {
           <div className="grid grid-cols-5 gap-5 pb-24 px-2">
             {filtered.map((game, idx) => {
               const isFocused = focusZone === "grid" && idx === clampedIdx;
+              const isRunningThis = runningGame?.gameId === game.id;
               const cover = resolveAssetUrl(game.coverPath) || resolveAssetUrl(game.heroPath);
 
               return (
@@ -310,7 +338,10 @@ export const GameLibraryScreen: React.FC = () => {
                       if (clampedIdx !== idx) setFocusedIdx(idx);
                     }
                   }}
-                  onClick={() => void launchGame(game.id)}
+                  onClick={() => {
+                    if (isRunningThis) void returnToGame();
+                    else void launchGame(game.id);
+                  }}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     setGameOptionsGameId(game.id);
@@ -324,6 +355,12 @@ export const GameLibraryScreen: React.FC = () => {
                     background: `linear-gradient(155deg, ${game.accentColor}88 0%, #090e1d 100%)`,
                   }}
                 >
+                  {isRunningThis && (
+                    <div className="absolute top-2.5 left-2.5 z-20 px-2.5 py-1 rounded-full bg-emerald-400 text-slate-950 text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5 shadow-lg">
+                      <span className="w-1.5 h-1.5 rounded-full bg-slate-950 animate-pulse" />
+                      <span>{settings.language === "hu" ? "FUT • Visszalépés" : "RUNNING • Resume"}</span>
+                    </div>
+                  )}
                   {cover ? (
                     <img
                       src={cover}
@@ -356,7 +393,13 @@ export const GameLibraryScreen: React.FC = () => {
 
       <BottomHintBar
         hints={[
-          { button: "cross", label: t.common.play },
+          {
+            button: "cross",
+            label:
+              filtered[clampedIdx] && runningGame?.gameId === filtered[clampedIdx].id
+                ? t.controlCenter.returnToGame
+                : t.common.play,
+          },
           { button: "options", label: t.hints.options },
           { button: "triangle", label: t.library.scanAll },
           { button: "circle", label: t.hints.back },

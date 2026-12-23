@@ -318,16 +318,6 @@ export function App() {
       });
     }).then((u) => unlisteners.push(u));
 
-    void safeListen<string>("browser-autofill-applied", (host) => {
-      const st = usePrimeStore.getState();
-      const isHu = st.settings.language === "hu";
-      st.pushToast({
-        title: isHu ? "Mentett jelszó kitöltve" : "Saved password auto-filled",
-        subtitle: host,
-        kind: "info",
-      });
-    }).then((u) => unlisteners.push(u));
-
     void safeListen<string>("game-auto-imported", (gameTitle) => {
       const st = usePrimeStore.getState();
       const t = getTranslations(st.settings.language);

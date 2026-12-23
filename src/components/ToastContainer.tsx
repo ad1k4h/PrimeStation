@@ -11,6 +11,14 @@ import { usePrimeStore } from "../store/usePrimeStore";
 export const ToastContainer: React.FC = () => {
   const toasts = usePrimeStore((s) => s.toasts);
   const lang = usePrimeStore((s) => s.settings.language);
+  const activeScreen = usePrimeStore((s) => s.activeScreen);
+  const browserRunning = usePrimeStore((s) => s.browserRunning);
+
+  // While the native child WebView2 browser sits on top of the viewport, suppress main-window
+  // background toasts so they NEVER peek/flicker behind the browser pane!
+  if (activeScreen === "browser" && browserRunning) {
+    return null;
+  }
 
   return (
     <div className="fixed top-6 right-7 z-[220] flex flex-col gap-3 pointer-events-none w-[395px] max-w-[92vw]">

@@ -893,6 +893,16 @@ fn get_saved_browser_logins_cmd(state: State<AppState>) -> Vec<crate::models::Sa
 }
 
 #[tauri::command]
+fn save_browser_credential_cmd(
+    state: State<AppState>,
+    host: String,
+    username: String,
+    password: String,
+) {
+    browser::save_credential(&state.storage.base_dir, &host, &username, &password);
+}
+
+#[tauri::command]
 fn delete_saved_browser_login_cmd(state: State<AppState>, host: String) -> Result<(), String> {
     browser::delete_saved_login(&state.storage.base_dir, &host)
 }
@@ -1437,6 +1447,7 @@ pub fn run() {
             transmission_set_options,
             browser_open,
             get_saved_browser_logins_cmd,
+            save_browser_credential_cmd,
             delete_saved_browser_login_cmd,
             browser_set_bounds,
             browser_set_visible,

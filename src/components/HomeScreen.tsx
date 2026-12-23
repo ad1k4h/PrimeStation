@@ -78,6 +78,7 @@ export const HomeScreen: React.FC = () => {
   const addCustomBookmark = usePrimeStore((s) => s.addCustomBookmark);
   const removeBookmark = usePrimeStore((s) => s.removeBookmark);
   const launchGame = usePrimeStore((s) => s.launchGame);
+  const returnToGame = usePrimeStore((s) => s.returnToGame);
   const stopRunningGame = usePrimeStore((s) => s.stopRunningGame);
   const runningGame = usePrimeStore((s) => s.runningGame);
   const isScanning = usePrimeStore((s) => s.isScanning);
@@ -338,14 +339,25 @@ export const HomeScreen: React.FC = () => {
       return;
     }
     if (activeGame) {
-      if (heroBtnIndex === 1) {
-        setGameOptionsGameId(activeGame.id);
-      } else if (heroBtnIndex === 2 && activeGame.videos[0]) {
-        setActiveVideo(activeGame.videos[0]);
-      } else if (runningGame?.gameId === activeGame.id) {
-        void stopRunningGame();
+      const isThisRunning = runningGame?.gameId === activeGame.id;
+      if (isThisRunning) {
+        if (heroBtnIndex === 0) {
+          void returnToGame();
+        } else if (heroBtnIndex === 1) {
+          void stopRunningGame();
+        } else if (heroBtnIndex === 2) {
+          setGameOptionsGameId(activeGame.id);
+        } else if (heroBtnIndex === 3 && activeGame.videos[0]) {
+          setActiveVideo(activeGame.videos[0]);
+        }
       } else {
-        void launchGame(activeGame.id);
+        if (heroBtnIndex === 1) {
+          setGameOptionsGameId(activeGame.id);
+        } else if (heroBtnIndex === 2 && activeGame.videos[0]) {
+          setActiveVideo(activeGame.videos[0]);
+        } else {
+          void launchGame(activeGame.id);
+        }
       }
     }
   }, [
@@ -358,9 +370,10 @@ export const HomeScreen: React.FC = () => {
     setActiveScreen,
     openBrowserWithUrl,
     openAddBookmarkModal,
-    setGameOptionsGameId,
+    returnToGame,
     stopRunningGame,
     launchGame,
+    setGameOptionsGameId,
   ]);
 
   const isInputActive =
@@ -491,7 +504,16 @@ export const HomeScreen: React.FC = () => {
 
       if (focusZone === "hero") {
         const hasVideo = Boolean(activeGame?.videos?.length);
-        const maxBtn = activeGame ? (hasVideo ? 2 : 1) : 0;
+        const isThisRunning = Boolean(activeGame && runningGame?.gameId === activeGame.id);
+        const maxBtn = activeGame
+          ? isThisRunning
+            ? hasVideo
+              ? 3
+              : 2
+            : hasVideo
+              ? 2
+              : 1
+          : 0;
         if (action === "up") {
           ps5Audio.playMove();
           setFocusZone("ribbon");
@@ -999,32 +1021,47 @@ export const HomeScreen: React.FC = () => {
                     </p>
 
                     <div className="mt-7 flex items-center gap-3.5 flex-wrap">
-                      <button
-                        onClick={() => {
-                          if (runningGame?.gameId === activeGame.id) {
-                            void stopRunningGame();
-                          } else {
-                            void launchGame(activeGame.id);
-                          }
-                        }}
-                        className={`ps5-pill-btn h-13 px-10 rounded-full font-semibold text-base flex items-center gap-2.5 cursor-pointer ${
-                          focusZone === "hero" && heroBtnIndex === 0
-                            ? "bg-white text-slate-950 ps5-focus-ring scale-105"
-                            : "bg-white/92 text-slate-950 hover:bg-white"
-                        }`}
-                      >
-                        {runningGame?.gameId === activeGame.id ? (
-                          <>
-                            <Square className="w-4 h-4 fill-current" />
-                            {t.common.stopGame}
-                          </>
-                        ) : (
-                          <>
+                      {runningGame?.gameId === activeGame.id ? (
+                        <>
+                          {/* Primary: Return to Running Game */}
+                          <button
+                            onClick={() => void returnToGame()}
+                            className={`ps5-pill-btn h-13 px-9 rounded-full font-semibold text-base flex items-center gap-2.5 cursor-pointer ${
+                              focusZone === "hero" && heroBtnIndex === 0
+                                ? "bg-emerald-400 text-slate-950 ps5-focus-ring scale-105"
+                                : "bg-emerald-400/92 text-slate-950 hover:bg-emerald-300"
+                            }`}
+                          >
                             <Play className="w-4 h-4 fill-current" />
-                            {t.common.play}
-                          </>
-                        )}
-                      </button>
+                            <span>{t.controlCenter.returnToGame}</span>
+                          </button>
+
+                          {/* Secondary: Stop Running Game */}
+                          <button
+                            onClick={() => void stopRunningGame()}
+                            className={`ps5-pill-btn h-13 px-7 rounded-full font-semibold text-sm flex items-center gap-2 cursor-pointer ${
+                              focusZone === "hero" && heroBtnIndex === 1
+                                ? "bg-rose-500 text-white ps5-focus-ring scale-105"
+                                : "bg-rose-500/22 text-rose-100 border border-rose-400/40 hover:bg-rose-500 hover:text-white"
+                            }`}
+                          >
+                            <Square className="w-4 h-4 fill-current" />
+                            <span>{t.common.stopGame}</span>
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          onClick={() => void launchGame(activeGame.id)}
+                          className={`ps5-pill-btn h-13 px-10 rounded-full font-semibold text-base flex items-center gap-2.5 cursor-pointer ${
+                            focusZone === "hero" && heroBtnIndex === 0
+                              ? "bg-white text-slate-950 ps5-focus-ring scale-105"
+                              : "bg-white/92 text-slate-950 hover:bg-white"
+                          }`}
+                        >
+                          <Play className="w-4 h-4 fill-current" />
+                          {t.common.play}
+                        </button>
+                      )}
 
                       <button
                         onClick={() => {
@@ -1033,7 +1070,8 @@ export const HomeScreen: React.FC = () => {
                         }}
                         aria-label={t.common.options}
                         className={`ps5-pill-btn w-13 h-13 rounded-full flex items-center justify-center cursor-pointer ${
-                          focusZone === "hero" && heroBtnIndex === 1
+                          focusZone === "hero" &&
+                          heroBtnIndex === (runningGame?.gameId === activeGame.id ? 2 : 1)
                             ? "bg-white text-slate-950 ps5-focus-ring scale-110"
                             : "bg-white/14 text-white border border-white/20 hover:bg-white/24 backdrop-blur-md"
                         }`}
@@ -1048,7 +1086,8 @@ export const HomeScreen: React.FC = () => {
                             setActiveVideo(activeGame.videos[0]);
                           }}
                           className={`ps5-pill-btn h-13 px-6 rounded-full font-semibold text-sm flex items-center gap-2 cursor-pointer ${
-                            focusZone === "hero" && heroBtnIndex === 2
+                            focusZone === "hero" &&
+                            heroBtnIndex === (runningGame?.gameId === activeGame.id ? 3 : 2)
                               ? "bg-white text-slate-950 ps5-focus-ring scale-105"
                               : "bg-white/14 text-white border border-white/20 hover:bg-white/24 backdrop-blur-md"
                           }`}

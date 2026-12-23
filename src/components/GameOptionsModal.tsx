@@ -9,6 +9,7 @@ import {
   RefreshCw,
   Search,
   Shield,
+  Square,
   Star,
   Terminal,
   Trash2,
@@ -25,6 +26,9 @@ export const GameOptionsModal: React.FC = () => {
   const gameId = usePrimeStore((s) => s.gameOptionsGameId);
   const setGameOptionsGameId = usePrimeStore((s) => s.setGameOptionsGameId);
   const launchGame = usePrimeStore((s) => s.launchGame);
+  const runningGame = usePrimeStore((s) => s.runningGame);
+  const returnToGame = usePrimeStore((s) => s.returnToGame);
+  const stopRunningGame = usePrimeStore((s) => s.stopRunningGame);
   const refreshMetadata = usePrimeStore((s) => s.refreshMetadata);
   const setCustomArtwork = usePrimeStore((s) => s.setCustomArtwork);
   const saveGameChanges = usePrimeStore((s) => s.saveGameChanges);
@@ -43,17 +47,43 @@ export const GameOptionsModal: React.FC = () => {
 
   const items = useMemo(() => {
     if (!game) return [];
+    const isRunningThis = runningGame?.gameId === game.id;
     return [
-      {
-        id: "play",
-        label: t.gameOptions.playGame,
-        icon: Play,
-        danger: false,
-        action: () => {
-          setGameOptionsGameId(null);
-          void launchGame(game.id);
-        },
-      },
+      ...(isRunningThis
+        ? [
+            {
+              id: "resume",
+              label: t.controlCenter.returnToGame,
+              icon: Play,
+              danger: false,
+              action: () => {
+                setGameOptionsGameId(null);
+                void returnToGame();
+              },
+            },
+            {
+              id: "stop",
+              label: t.common.stopGame,
+              icon: Square,
+              danger: true,
+              action: () => {
+                setGameOptionsGameId(null);
+                void stopRunningGame();
+              },
+            },
+          ]
+        : [
+            {
+              id: "play",
+              label: t.gameOptions.playGame,
+              icon: Play,
+              danger: false,
+              action: () => {
+                setGameOptionsGameId(null);
+                void launchGame(game.id);
+              },
+            },
+          ]),
       {
         id: "fav",
         label: `${t.gameOptions.toggleFavorite} (${game.favorite ? t.common.on : t.common.off})`,
@@ -202,6 +232,9 @@ export const GameOptionsModal: React.FC = () => {
     ];
   }, [
     game,
+    runningGame,
+    returnToGame,
+    stopRunningGame,
     t,
     setGameOptionsGameId,
     launchGame,

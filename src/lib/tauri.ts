@@ -122,6 +122,8 @@ export const api = {
   browserOpen: (url: string, x: number, y: number, width: number, height: number) =>
     invoke<string>("browser_open", { url, x, y, width, height }),
   getSavedBrowserLogins: () => invoke<SavedBrowserLoginInfo[]>("get_saved_browser_logins_cmd"),
+  saveBrowserCredential: (host: string, username: string, password: string) =>
+    invoke<void>("save_browser_credential_cmd", { host, username, password }),
   deleteSavedBrowserLogin: (host: string) =>
     invoke<void>("delete_saved_browser_login_cmd", { host }),
   browserSetBounds: (x: number, y: number, width: number, height: number) =>

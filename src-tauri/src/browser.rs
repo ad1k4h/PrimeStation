@@ -5,7 +5,9 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tauri::webview::{
     DownloadEvent, NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse,
 };
@@ -619,12 +621,7 @@ const CONTROLLER_BRIDGE_SCRIPT: &str = r#"
       return;
     }
 
-    // 3. Normal button / link / checkbox click
-    // If clicking a submit/login button, capture any filled username+password right before submit!
-    var btn = target.closest ? target.closest('button, input[type="submit"], input[type="button"], a') : null;
-    if (btn) {
-      captureAndSaveCredentials(btn.form || (btn.closest ? btn.closest('form') : null) || document);
-    }
+    // 3. Normal button / link / checkbox click (ZERO bridge navigation interference with form submit!)
     if (typeof target.focus === 'function') {
       try { target.focus({ preventScroll: true }); } catch (_) {}
     }
@@ -633,7 +630,6 @@ const CONTROLLER_BRIDGE_SCRIPT: &str = r#"
     target.click();
   };
 
-  var lastSavedSig = '';
   function findLoginPair(root) {
     try {
       var scope = root || document;
@@ -649,7 +645,6 @@ const CONTROLLER_BRIDGE_SCRIPT: &str = r#"
         return !el.disabled && el.offsetParent !== null;
       });
       if (textInputs.length === 0) return null;
-      // Pick the text/email input right before the password field if possible
       var allInputs = Array.prototype.slice.call(form.querySelectorAll('input'));
       var pwIdx = allInputs.indexOf(pw);
       var user = textInputs[0];
@@ -665,26 +660,6 @@ const CONTROLLER_BRIDGE_SCRIPT: &str = r#"
     }
   }
 
-  function captureAndSaveCredentials(root) {
-    try {
-      var pair = findLoginPair(root);
-      if (!pair) return;
-      var u = (pair.user.value || '').trim();
-      var p = (pair.pw.value || '');
-      if (!u || !p) return;
-      var host = (window.location.hostname || '').toLowerCase();
-      if (!host) return;
-      var sig = host + '|' + u + '|' + p.length;
-      if (sig === lastSavedSig) return;
-      lastSavedSig = sig;
-      sendBridge('save_cred', { host: host, username: u.slice(0, 160), password: p.slice(0, 200) });
-    } catch (_) {}
-  }
-
-  document.addEventListener('submit', function(ev) {
-    captureAndSaveCredentials(ev.target || document);
-  }, true);
-
   function setNativeValue(el, val) {
     var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     var setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
@@ -694,24 +669,22 @@ const CONTROLLER_BRIDGE_SCRIPT: &str = r#"
     el.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
-  // Automatically fills saved login credentials on page load & snaps cursor to Login button!
+  // Strictly runs AT MOST ONCE per loaded document, ONLY fills empty fields, and NEVER triggers any bridge navigation!
   window.__primeAutofillLogin = function(username, password) {
-    var applied = false;
+    if (window.__primeAutofilledOnce) return;
     function tryFill() {
-      if (applied) return;
+      if (window.__primeAutofilledOnce) return;
       var pair = findLoginPair(document);
       if (!pair) return;
-      applied = true;
-      suppressClickUntil = Date.now() + 500;
-      setNativeValue(pair.user, username);
-      setNativeValue(pair.pw, password);
-      // Auto-check "Remember me" / "Maradjak belépve" checkbox inside the login form if present
+      window.__primeAutofilledOnce = true;
+      if (!pair.user.value) setNativeValue(pair.user, username);
+      if (!pair.pw.value) setNativeValue(pair.pw, password);
       try {
         var cbs = pair.form.querySelectorAll('input[type="checkbox"]');
         for (var i = 0; i < cbs.length; i++) {
           var cb = cbs[i];
           var hint = ((cb.name || '') + ' ' + (cb.id || '') + ' ' + ((cb.closest && cb.closest('label')) ? cb.closest('label').textContent : '')).toLowerCase();
-          if (!cb.checked && (hint.indexOf('remember') >= 0 || hint.indexOf('keep') >= 0 || hint.indexOf('marad') >= 0 || hint.indexOf('belep') >= 0 || hint.indexOf('stay') >= 0 || hint.indexOf('set_lang') < 0 && cbs.length === 1)) {
+          if (!cb.checked && (hint.indexOf('remember') >= 0 || hint.indexOf('keep') >= 0 || hint.indexOf('marad') >= 0 || hint.indexOf('belep') >= 0 || hint.indexOf('stay') >= 0 || (hint.indexOf('set_lang') < 0 && cbs.length === 1))) {
             cb.checked = true;
             cb.dispatchEvent(new Event('change', { bubbles: true }));
           }
@@ -719,12 +692,9 @@ const CONTROLLER_BRIDGE_SCRIPT: &str = r#"
         var submitBtn = pair.form.querySelector('input[type="submit"], button[type="submit"], button:not([type="button"])');
         if (submitBtn) snapCursorToElement(submitBtn);
       } catch (_) {}
-      lastSavedSig = (window.location.hostname || '').toLowerCase() + '|' + username + '|' + password.length;
-      sendBridge('autofilled', { host: window.location.hostname || '' });
     }
     tryFill();
-    setTimeout(tryFill, 350);
-    setTimeout(tryFill, 950);
+    setTimeout(tryFill, 450);
   };
 
   window.__primeScroll = function(dx, dy) {
@@ -758,13 +728,6 @@ const CONTROLLER_BRIDGE_SCRIPT: &str = r#"
       else active.value = text;
       active.dispatchEvent(new Event('input', { bubbles: true }));
       active.dispatchEvent(new Event('change', { bubbles: true }));
-    }
-
-    // If user just finished typing a password and username is already present, auto-save login right away!
-    if ((active.type || '').toLowerCase() === 'password' && text) {
-      setTimeout(function() {
-        captureAndSaveCredentials(active.form || document);
-      }, 60);
     }
 
     // Smart Console Form Behavior:
@@ -1269,6 +1232,12 @@ pub fn open_or_navigate(
     let app_for_dl = app.clone();
     let dl_dir_for_cb = downloads_dir.clone();
     let pending_dl_paths: Arc<Mutex<HashMap<String, PathBuf>>> = Arc::new(Mutex::new(HashMap::new()));
+    // CRITICAL: Cancelling a bridge navigation (`__primestation_bridge__.invalid`) causes WebView2 to emit
+    // a synthetic PageLoadEvent::Finished for the current URL. Track & skip it so autofill NEVER loops!
+    let skip_next_page_load = Arc::new(AtomicBool::new(false));
+    let skip_for_nav = Arc::clone(&skip_next_page_load);
+    let skip_for_load = Arc::clone(&skip_next_page_load);
+    let last_autofill_guard: Arc<Mutex<Option<(String, Instant)>>> = Arc::new(Mutex::new(None));
 
     #[allow(unused_mut)]
     let mut builder = WebviewBuilder::new(BROWSER_LABEL, WebviewUrl::External(parsed.clone()))
@@ -1277,21 +1246,27 @@ pub fn open_or_navigate(
         .initialization_script(CONTROLLER_BRIDGE_SCRIPT)
         .on_navigation(move |nav_url| {
             if nav_url.host_str() == Some(BRIDGE_HOST) {
+                skip_for_nav.store(true, Ordering::SeqCst);
                 handle_bridge_url(&app_for_nav, &base_for_nav, nav_url);
                 return false;
             }
             let scheme = nav_url.scheme();
             logger::info("browser", &format!("on_navigation: {}", nav_url));
             if scheme.eq_ignore_ascii_case("magnet") {
+                skip_for_nav.store(true, Ordering::SeqCst);
                 let _ = app_for_nav.emit("browser-magnet", nav_url.to_string());
                 return false;
             }
             if scheme == "http" || scheme == "https" {
+                skip_for_nav.store(false, Ordering::SeqCst);
                 let _ = app_for_nav.emit("browser-url-changed", nav_url.to_string());
             }
             true
         })
         .on_page_load(move |wv, payload| {
+            if skip_for_load.swap(false, Ordering::SeqCst) {
+                return;
+            }
             let url_str = payload.url().to_string();
             match payload.event() {
                 PageLoadEvent::Started => {
@@ -1315,16 +1290,27 @@ pub fn open_or_navigate(
                             error: None,
                         },
                     );
-                    // Auto-fill saved login credentials whenever visiting a site with stored credentials!
+                    // Auto-fill saved login credentials at most once per page load (cooldown 8s per URL!)
                     if let Some(host) = payload.url().host_str() {
-                        if let Some((user, pass)) = load_credential_for_host(&base_for_load, host) {
-                            let u_json = serde_json::to_string(&user).unwrap_or_else(|_| "\"\"".into());
-                            let p_json = serde_json::to_string(&pass).unwrap_or_else(|_| "\"\"".into());
-                            logger::info("browser", &format!("Injecting saved login autofill for '{}'", host));
-                            let _ = wv.eval(&format!(
-                                "window.__primeAutofillLogin && window.__primeAutofillLogin({}, {});",
-                                u_json, p_json
-                            ));
+                        let recently_filled = last_autofill_guard
+                            .lock()
+                            .ok()
+                            .and_then(|g| g.clone())
+                            .map(|(u, ts)| u == url_str && ts.elapsed() < Duration::from_secs(8))
+                            .unwrap_or(false);
+                        if !recently_filled {
+                            if let Some((user, pass)) = load_credential_for_host(&base_for_load, host) {
+                                if let Ok(mut g) = last_autofill_guard.lock() {
+                                    *g = Some((url_str.clone(), Instant::now()));
+                                }
+                                let u_json = serde_json::to_string(&user).unwrap_or_else(|_| "\"\"".into());
+                                let p_json = serde_json::to_string(&pass).unwrap_or_else(|_| "\"\"".into());
+                                logger::info("browser", &format!("Injecting saved login autofill for '{}'", host));
+                                let _ = wv.eval(&format!(
+                                    "window.__primeAutofillLogin && window.__primeAutofillLogin({}, {});",
+                                    u_json, p_json
+                                ));
+                            }
                         }
                     }
                 }

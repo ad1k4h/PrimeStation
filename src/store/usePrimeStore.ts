@@ -839,6 +839,11 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   },
 
   launchGame: async (gameId) => {
+    // If this exact game is ALREADY running, seamlessly return into the running game instead of relaunching!
+    if (get().runningGame?.gameId === gameId) {
+      await get().returnToGame();
+      return;
+    }
     const game = get().games.find((g) => g.id === gameId);
     if (!game) return;
     ps5Audio.playLaunch();
