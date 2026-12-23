@@ -246,13 +246,240 @@ fn extract_drive_letter(raw: &str) -> Option<char> {
     None
 }
 
+#[allow(dead_code)]
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct RmFileTime {
+    low_date_time: u32,
+    high_date_time: u32,
+}
+
+#[allow(dead_code)]
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct RmUniqueProcess {
+    dw_process_id: u32,
+    process_start_time: RmFileTime,
+}
+
+#[allow(dead_code)]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct RmProcessInfo {
+    process: RmUniqueProcess,
+    str_app_name: [u16; 256],
+    str_service_short_name: [u16; 64],
+    application_type: i32,
+    app_status: u32,
+    ts_session_id: u32,
+    b_restartable: i32,
+}
+
+impl Default for RmProcessInfo {
+    fn default() -> Self {
+        Self {
+            process: RmUniqueProcess::default(),
+            str_app_name: [0u16; 256],
+            str_service_short_name: [0u16; 64],
+            application_type: 0,
+            app_status: 0,
+            ts_session_id: 0,
+            b_restartable: 0,
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod win32_unlock {
+    use super::RmProcessInfo;
+    use crate::logger;
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::process::CommandExt;
+    use std::path::Path;
+    use std::process::Command;
+
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    const ERROR_MORE_DATA: u32 = 234;
+
+    type HMODULE = *mut c_void;
+    type FARPROC = *const c_void;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LoadLibraryA(lpLibFileName: *const u8) -> HMODULE;
+        fn GetProcAddress(hModule: HMODULE, lpProcName: *const u8) -> FARPROC;
+        fn FreeLibrary(hLibModule: HMODULE) -> i32;
+    }
+
+    type FnRmStartSession = unsafe extern "system" fn(*mut u32, u32, *mut u16) -> u32;
+    type FnRmRegisterResources = unsafe extern "system" fn(
+        u32,
+        u32,
+        *const *const u16,
+        u32,
+        *const c_void,
+        u32,
+        *const *const u16,
+    ) -> u32;
+    type FnRmGetList =
+        unsafe extern "system" fn(u32, *mut u32, *mut u32, *mut RmProcessInfo, *mut u32) -> u32;
+    type FnRmEndSession = unsafe extern "system" fn(u32) -> u32;
+
+    fn is_protected_system_app(name_lower: &str) -> bool {
+        [
+            "explorer",
+            "system",
+            "svchost",
+            "csrss",
+            "lsass",
+            "wininit",
+            "winlogon",
+            "dwm",
+            "smss",
+            "services",
+            "msmpeng",
+            "defender",
+            "antimalware",
+            "primestation",
+        ]
+        .iter()
+        .any(|p| name_lower.contains(p))
+    }
+
+    /// Uses Windows Restart Manager (`rstrtmgr.dll`) dynamically to find EVERY external process
+    /// currently holding a file lock on `iso_path` and terminates non-system lockers cleanly!
+    pub fn terminate_external_file_lockers(iso_path: &str) -> usize {
+        let mut killed = 0usize;
+        unsafe {
+            let hmod = LoadLibraryA(b"rstrtmgr.dll\0".as_ptr());
+            if hmod.is_null() {
+                return 0;
+            }
+            let p_start = GetProcAddress(hmod, b"RmStartSession\0".as_ptr());
+            let p_reg = GetProcAddress(hmod, b"RmRegisterResources\0".as_ptr());
+            let p_list = GetProcAddress(hmod, b"RmGetList\0".as_ptr());
+            let p_end = GetProcAddress(hmod, b"RmEndSession\0".as_ptr());
+
+            if p_start.is_null() || p_reg.is_null() || p_list.is_null() || p_end.is_null() {
+                FreeLibrary(hmod);
+                return 0;
+            }
+
+            let rm_start: FnRmStartSession = std::mem::transmute(p_start);
+            let rm_reg: FnRmRegisterResources = std::mem::transmute(p_reg);
+            let rm_list: FnRmGetList = std::mem::transmute(p_list);
+            let rm_end: FnRmEndSession = std::mem::transmute(p_end);
+
+            let mut session: u32 = 0;
+            let mut key_buf = [0u16; 64];
+            if rm_start(&mut session, 0, key_buf.as_mut_ptr()) == 0 {
+                let wide_path: Vec<u16> = Path::new(iso_path)
+                    .as_os_str()
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+                let ptrs = [wide_path.as_ptr()];
+                if rm_reg(session, 1, ptrs.as_ptr(), 0, std::ptr::null(), 0, std::ptr::null()) == 0
+                {
+                    let mut needed: u32 = 0;
+                    let mut count: u32 = 0;
+                    let mut reason: u32 = 0;
+                    let r1 = rm_list(
+                        session,
+                        &mut needed,
+                        &mut count,
+                        std::ptr::null_mut(),
+                        &mut reason,
+                    );
+                    if r1 == ERROR_MORE_DATA && needed > 0 {
+                        let mut infos = vec![RmProcessInfo::default(); needed as usize];
+                        count = needed;
+                        let r2 = rm_list(
+                            session,
+                            &mut needed,
+                            &mut count,
+                            infos.as_mut_ptr(),
+                            &mut reason,
+                        );
+                        if r2 == 0 {
+                            let self_pid = std::process::id();
+                            for info in infos.iter().take(count as usize) {
+                                let pid = info.process.dw_process_id;
+                                let name_end = info
+                                    .str_app_name
+                                    .iter()
+                                    .position(|&c| c == 0)
+                                    .unwrap_or(info.str_app_name.len());
+                                let app_name =
+                                    String::from_utf16_lossy(&info.str_app_name[..name_end]);
+                                let lower = app_name.to_lowercase();
+                                if pid <= 4 || pid == self_pid || is_protected_system_app(&lower) {
+                                    logger::info(
+                                        "iso",
+                                        &format!(
+                                            "RestartManager saw protected/self locker PID={} ({}) — skipping",
+                                            pid, app_name
+                                        ),
+                                    );
+                                    continue;
+                                }
+                                logger::warn(
+                                    "iso",
+                                    &format!(
+                                        "Breaking external ISO file lock: terminating PID={} ({})",
+                                        pid, app_name
+                                    ),
+                                );
+                                let _ = Command::new("taskkill")
+                                    .args(["/PID", &pid.to_string(), "/F"])
+                                    .creation_flags(CREATE_NO_WINDOW)
+                                    .output();
+                                killed += 1;
+                            }
+                        }
+                    }
+                }
+                let _ = rm_end(session);
+            }
+            FreeLibrary(hmod);
+        }
+        killed
+    }
+
+    /// Dismounts any stale mount, kills external processes locking the ISO via Restart Manager,
+    /// and clears NTFS sparse flag (if set by a torrent client) so Mount-DiskImage succeeds cleanly!
+    pub fn force_release_iso_locks(iso_path: &str) {
+        logger::info("iso", &format!("force_release_iso_locks for {}", iso_path));
+        // 1. Clear any stale virtual disk attachment on this ISO
+        let _ = Command::new("powershell")
+            .env("PRIME_ISO_PATH", iso_path)
+            .args([
+                "-NoProfile",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                "$p=[System.IO.Path]::GetFullPath($env:PRIME_ISO_PATH); Dismount-DiskImage -ImagePath $p -ErrorAction SilentlyContinue | Out-Null",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+
+        // 2. Kill external non-system processes locking the .iso file
+        let _ = terminate_external_file_lockers(iso_path);
+
+        // 3. Clear NTFS sparse flag if torrent client marked the ISO sparse (prevents VDS mount error!)
+        let _ = Command::new("fsutil")
+            .args(["sparse", "setflag", iso_path, "0"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    }
+}
+
 fn mount_iso_os(iso_path: &str) -> Result<PathBuf, String> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
-
-        let before_drives = snapshot_windows_drives();
 
         // Pass path strictly via env var ($env:PRIME_ISO_PATH) so brackets [ ], apostrophes,
         // spaces, and Unicode characters NEVER break PowerShell parsing!
@@ -282,36 +509,68 @@ for ($i = 0; $i -lt 36; $i++) {
   Start-Sleep -Milliseconds 250
 }
 "#;
-        let out = Command::new("powershell")
-            .env("PRIME_ISO_PATH", iso_path)
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| e.to_string())?;
 
-        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let mut last_stderr = String::new();
 
-        if let Some(letter) = extract_drive_letter(&stdout) {
-            let root = PathBuf::from(format!("{}:\\", letter));
-            if root.exists() {
-                logger::info("iso", &format!("PowerShell detected mounted drive {}:\\", letter));
-                return Ok(root);
+        for attempt in 1..=3 {
+            let before_drives = snapshot_windows_drives();
+
+            let out = Command::new("powershell")
+                .env("PRIME_ISO_PATH", iso_path)
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(|e| e.to_string())?;
+
+            let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+
+            if let Some(letter) = extract_drive_letter(&stdout) {
+                let root = PathBuf::from(format!("{}:\\", letter));
+                if root.exists() {
+                    logger::info(
+                        "iso",
+                        &format!(
+                            "PowerShell detected mounted drive {}:\\ (attempt {})",
+                            letter, attempt
+                        ),
+                    );
+                    return Ok(root);
+                }
             }
-        }
 
-        // Fallback Tier 2: Direct Rust filesystem diff of A:\..Z:\ (works even when Win11 WMI Get-Volume returns empty!)
-        for _ in 0..12 {
-            let after = snapshot_windows_drives();
-            if let Some(&new_letter) = after.difference(&before_drives).next() {
-                let root = PathBuf::from(format!("{}:\\", new_letter));
-                logger::info(
-                    "iso",
-                    &format!("Drive diff detected newly mounted ISO drive {}:\\", new_letter),
-                );
-                return Ok(root);
+            // Fallback Tier 2: Direct Rust filesystem diff of A:\..Z:\ (works even when Win11 WMI Get-Volume returns empty!)
+            if out.status.success() {
+                for _ in 0..10 {
+                    let after = snapshot_windows_drives();
+                    if let Some(&new_letter) = after.difference(&before_drives).next() {
+                        let root = PathBuf::from(format!("{}:\\", new_letter));
+                        logger::info(
+                            "iso",
+                            &format!(
+                                "Drive diff detected newly mounted ISO drive {}:\\ (attempt {})",
+                                new_letter, attempt
+                            ),
+                        );
+                        return Ok(root);
+                    }
+                    thread::sleep(Duration::from_millis(250));
+                }
             }
-            thread::sleep(Duration::from_millis(250));
+
+            last_stderr = stderr.clone();
+            logger::warn(
+                "iso",
+                &format!(
+                    "ISO mount attempt {} did not complete cleanly (err='{}') — forcing lock release & retry",
+                    attempt, last_stderr
+                ),
+            );
+
+            if attempt < 3 {
+                win32_unlock::force_release_iso_locks(iso_path);
+                thread::sleep(Duration::from_millis(550 * attempt as u64));
+            }
         }
 
         // Fallback Tier 3: Check any currently loaded optical drive (e.g. if ISO was already mounted before!)
@@ -331,10 +590,10 @@ for ($i = 0; $i -lt 36; $i++) {
             }
         }
 
-        let err_msg = if !stderr.is_empty() {
-            format!("Failed to mount ISO: {}", stderr)
+        let err_msg = if !last_stderr.is_empty() {
+            format!("Failed to mount ISO: {}", last_stderr)
         } else {
-            "Mounted ISO did not return a drive letter (try unmounting other ISOs or checking if the file is locked by PrimeTorrent).".to_string()
+            "Mounted ISO did not return a drive letter.".to_string()
         };
         logger::error("iso", &err_msg);
         Err(err_msg)
@@ -456,5 +715,7 @@ mod tests {
         assert_eq!(extract_drive_letter("  f:\\  "), Some('F'));
         assert_eq!(extract_drive_letter("G:"), Some('G'));
         assert_eq!(extract_drive_letter("error message here"), None);
+        // Verify exact Win32 RestartManager RM_PROCESS_INFO ABI size (668 bytes)
+        assert_eq!(std::mem::size_of::<RmProcessInfo>(), 668);
     }
 }

@@ -766,17 +766,46 @@ fn transmission_move_queue(
 }
 
 #[tauri::command]
-async fn mount_iso_cmd(iso_path: String) -> Result<IsoMountInfo, String> {
-    tauri::async_runtime::spawn_blocking(move || iso::mount_and_inspect_iso(&iso_path))
+async fn mount_iso_cmd(state: State<'_, AppState>, iso_path: String) -> Result<IsoMountInfo, String> {
+    let tx_settings = state
+        .settings
+        .lock()
+        .map(|s| s.transmission.clone())
+        .unwrap_or_default();
+
+    // 1. FIRST release ALL of PrimeStation's own librqbit file handles on the .iso!
+    // (Prevents HRESULT 0x80070020 ERROR_SHARING_VIOLATION when seeding an ISO we want to mount!)
+    state.transmission.suspend_for_iso(&tx_settings).await;
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+
+    let iso_owned = iso_path.clone();
+    let mount_res = tauri::async_runtime::spawn_blocking(move || iso::mount_and_inspect_iso(&iso_owned))
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+
+    if mount_res.is_err() {
+        // Restore PrimeTorrent automatically if mount still failed
+        state.transmission.resume_after_iso(&tx_settings).await;
+    }
+
+    mount_res
 }
 
 #[tauri::command]
-async fn unmount_iso_cmd(iso_path: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || iso::unmount_iso(&iso_path))
+async fn unmount_iso_cmd(state: State<'_, AppState>, iso_path: String) -> Result<(), String> {
+    let tx_settings = state
+        .settings
+        .lock()
+        .map(|s| s.transmission.clone())
+        .unwrap_or_default();
+
+    let res = tauri::async_runtime::spawn_blocking(move || iso::unmount_iso(&iso_path))
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+
+    // Seamlessly resume PrimeTorrent seeding once the ISO is dismounted!
+    state.transmission.resume_after_iso(&tx_settings).await;
+    res
 }
 
 #[tauri::command]

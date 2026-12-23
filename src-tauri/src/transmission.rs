@@ -15,6 +15,7 @@ use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
@@ -31,6 +32,8 @@ pub struct TransmissionManager {
     rpc_session_id: Arc<Mutex<String>>,
     completed_hashes: Arc<Mutex<HashSet<String>>>,
     paused_for_game_ids: Arc<Mutex<Vec<usize>>>,
+    suspended_for_iso: Arc<AtomicBool>,
+    last_cached_state: Arc<Mutex<Option<TransmissionState>>>,
     client: Client,
     alt_speed_flag: Arc<Mutex<bool>>,
 }
@@ -60,8 +63,52 @@ impl TransmissionManager {
             rpc_session_id: Arc::new(Mutex::new(String::new())),
             completed_hashes: Arc::new(Mutex::new(HashSet::new())),
             paused_for_game_ids: Arc::new(Mutex::new(Vec::new())),
+            suspended_for_iso: Arc::new(AtomicBool::new(false)),
+            last_cached_state: Arc::new(Mutex::new(None)),
             client,
             alt_speed_flag: Arc::new(Mutex::new(false)),
+        }
+    }
+
+    /// Cleanly suspends the built-in librqbit session and drops ALL OS file handles
+    /// so Windows `Mount-DiskImage` NEVER fails with `HRESULT 0x80070020` (file in use by another process)!
+    pub async fn suspend_for_iso(&self, settings: &TransmissionSettings) {
+        self.suspended_for_iso.store(true, Ordering::SeqCst);
+        crate::logger::info(
+            "torrent",
+            "Suspending PrimeTorrent engine to release ALL OS file handles for ISO mount...",
+        );
+        if settings.engine_mode == "external_rpc" {
+            let _ = self
+                .rpc_call(settings, "torrent-stop", serde_json::json!({}))
+                .await;
+            return;
+        }
+        let old = {
+            let mut guard = self.session.lock().await;
+            guard.take()
+        };
+        if let Some(sess) = old {
+            sess.stop().await;
+            drop(sess);
+            crate::logger::info("torrent", "PrimeTorrent session stopped & ISO file handles released cleanly");
+        }
+    }
+
+    /// Resumes PrimeTorrent cleanly from fastresume after the ISO is unmounted (or if mount failed).
+    pub async fn resume_after_iso(&self, settings: &TransmissionSettings) {
+        if !self.suspended_for_iso.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        crate::logger::info("torrent", "Resuming PrimeTorrent engine after ISO unmount");
+        if settings.engine_mode == "external_rpc" {
+            let _ = self
+                .rpc_call(settings, "torrent-start", serde_json::json!({}))
+                .await;
+            return;
+        }
+        if self.has_persisted_torrents() {
+            let _ = self.ensure_builtin_session(settings).await;
         }
     }
 
@@ -321,6 +368,42 @@ impl TransmissionManager {
     ) -> (TransmissionState, Vec<String>) {
         if settings.engine_mode == "external_rpc" {
             return self.fetch_external_rpc_state(app, settings).await;
+        }
+
+        // While an ISO is mounted, keep librqbit stopped so it NEVER re-locks the mounted .iso file!
+        if self.suspended_for_iso.load(Ordering::SeqCst) {
+            if let Ok(guard) = self.last_cached_state.lock() {
+                if let Some(mut cached) = guard.clone() {
+                    cached.download_speed = 0;
+                    cached.upload_speed = 0;
+                    cached.active_count = 0;
+                    for t in &mut cached.torrents {
+                        t.status = 0;
+                        t.rate_download = 0;
+                        t.rate_upload = 0;
+                    }
+                    return (cached, Vec::new());
+                }
+            }
+            return (
+                TransmissionState {
+                    connected: true,
+                    daemon_managed: true,
+                    daemon_available: true,
+                    engine_name: "PrimeStation BitTorrent".into(),
+                    peer_identity: PEER_ID_PREFIX_LABEL.into(),
+                    version: PEER_CLIENT_NAME.into(),
+                    download_dir: settings.download_dir.clone(),
+                    listen_port: settings.listen_port,
+                    dht_enabled: settings.enable_dht,
+                    peer_limit: settings.peer_limit,
+                    max_active_torrents: settings.max_active_torrents,
+                    worker_threads: settings.worker_threads,
+                    error: None,
+                    ..Default::default()
+                },
+                Vec::new(),
+            );
         }
 
         // CRITICAL STABILITY FIX:
@@ -583,6 +666,10 @@ impl TransmissionManager {
             torrents,
         };
 
+        if let Ok(mut cached) = self.last_cached_state.lock() {
+            *cached = Some(state.clone());
+        }
+
         (state, newly_completed_dirs)
     }
 
@@ -592,6 +679,7 @@ impl TransmissionManager {
         magnet_or_url: &str,
         download_dir: Option<String>,
     ) -> Result<(), String> {
+        self.suspended_for_iso.store(false, Ordering::SeqCst);
         if settings.engine_mode == "external_rpc" {
             let mut args = json!({ "filename": magnet_or_url.trim() });
             if let Some(dir) = download_dir.filter(|d| !d.trim().is_empty()) {
@@ -627,6 +715,7 @@ impl TransmissionManager {
         download_dir: Option<String>,
         only_files: Option<Vec<usize>>,
     ) -> Result<(), String> {
+        self.suspended_for_iso.store(false, Ordering::SeqCst);
         let bytes = fs::read(file_path).map_err(|e| e.to_string())?;
         let selected_files = only_files.filter(|v| !v.is_empty());
 
@@ -695,6 +784,10 @@ impl TransmissionManager {
             return self
                 .control_external_rpc(settings, id, action, delete_local_data)
                 .await;
+        }
+
+        if matches!(action, "start" | "start-now" | "start-all") {
+            self.suspended_for_iso.store(false, Ordering::SeqCst);
         }
 
         let sess = self.ensure_builtin_session(settings).await?;
