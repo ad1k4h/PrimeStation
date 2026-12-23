@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Activity, Clock, Cpu, Flame, MemoryStick, Thermometer, X } from "lucide-react";
+import { Activity, Clock, Cpu, Flame, Gauge, MemoryStick, Thermometer, X } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
 import { useConsoleInput } from "../input/controllerEngine";
@@ -532,6 +532,18 @@ export const TelemetryHistoryModal: React.FC = () => {
                   {activePoint?.cpuTempC != null ? `${Math.round(activePoint.cpuTempC)}°C` : "—"} (
                   {activePoint ? `${Math.round(activePoint.cpuUsagePercent)}%` : "—"})
                 </span>
+                {(activePoint?.cpuClockMhz || telemetry?.cpuBoostClockMhz || telemetry?.cpuClockMhz) && (
+                  <span className="flex items-center gap-1.5 text-cyan-300 font-semibold">
+                    <Gauge className="w-3.5 h-3.5" />
+                    {(
+                      (activePoint?.cpuClockMhz ??
+                        telemetry?.cpuBoostClockMhz ??
+                        telemetry?.cpuClockMhz ??
+                        0) / 1000
+                    ).toFixed(2)}{" "}
+                    GHz
+                  </span>
+                )}
                 <span className="flex items-center gap-1.5 text-orange-300 font-semibold">
                   <Flame className="w-3.5 h-3.5" />
                   GPU{" "}
@@ -929,6 +941,88 @@ export const TelemetryHistoryModal: React.FC = () => {
                     )}
                   </svg>
                 </div>
+
+                {/* PANEL 3: LIVE PER-CORE CPU CLOCKS (GHz / MHz) */}
+                {telemetry &&
+                  ((telemetry.cpuCoreClocksMhz && telemetry.cpuCoreClocksMhz.length > 0) ||
+                    telemetry.cpuClockMhz != null) && (
+                    <div className="rounded-3xl bg-white/[0.04] border border-white/10 p-4 space-y-3">
+                      <div className="flex items-center justify-between gap-3 flex-wrap px-1">
+                        <div className="flex items-center gap-2">
+                          <Gauge className="w-4 h-4 text-cyan-300" />
+                          <h3 className="text-sm font-semibold text-white">
+                            {t.dashboard.cpuClocksTitle}
+                          </h3>
+                        </div>
+                        <div className="flex items-center gap-2.5 flex-wrap text-[11px] tabular-nums">
+                          {telemetry.cpuBoostClockMhz != null && (
+                            <span className="px-2.5 py-1 rounded-lg bg-cyan-500/15 border border-cyan-400/30 text-cyan-200">
+                              <strong>{t.dashboard.cpuClockBoost}:</strong>{" "}
+                              {(telemetry.cpuBoostClockMhz / 1000).toFixed(2)} GHz (
+                              {telemetry.cpuBoostClockMhz} MHz)
+                            </span>
+                          )}
+                          {telemetry.cpuClockMhz != null && (
+                            <span className="px-2.5 py-1 rounded-lg bg-sky-500/12 border border-sky-400/25 text-sky-200">
+                              <strong>{t.dashboard.cpuClockAvg}:</strong>{" "}
+                              {(telemetry.cpuClockMhz / 1000).toFixed(2)} GHz
+                            </span>
+                          )}
+                          {telemetry.cpuBaseClockMhz != null && (
+                            <span className="px-2.5 py-1 rounded-lg bg-white/[0.06] border border-white/10 text-white/65">
+                              {t.dashboard.cpuClockBase}:{" "}
+                              {(telemetry.cpuBaseClockMhz / 1000).toFixed(2)} GHz
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {telemetry.cpuCoreClocksMhz && telemetry.cpuCoreClocksMhz.length > 0 && (
+                        <div className="grid grid-cols-4 sm:grid-cols-8 gap-2">
+                          {(() => {
+                            const maxScale = Math.max(
+                              telemetry.cpuBoostClockMhz ?? 0,
+                              telemetry.cpuBaseClockMhz ? telemetry.cpuBaseClockMhz * 1.25 : 4600,
+                              3000,
+                            );
+                            return telemetry.cpuCoreClocksMhz.slice(0, 16).map((mhz, idx) => {
+                              const pct = Math.max(12, Math.min(100, (mhz / maxScale) * 100));
+                              const isBoost =
+                                telemetry.cpuBaseClockMhz != null &&
+                                mhz > telemetry.cpuBaseClockMhz + 150;
+                              return (
+                                <div
+                                  key={idx}
+                                  className="rounded-xl bg-black/30 border border-white/8 px-2.5 py-2 space-y-1"
+                                >
+                                  <div className="flex items-center justify-between text-[10px] tabular-nums">
+                                    <span className="text-white/45 font-mono">C{idx}</span>
+                                    <span
+                                      className={`font-bold ${
+                                        isBoost ? "text-cyan-300" : "text-sky-200"
+                                      }`}
+                                    >
+                                      {(mhz / 1000).toFixed(2)}
+                                    </span>
+                                  </div>
+                                  <div className="h-1 rounded-full bg-white/10 overflow-hidden">
+                                    <div
+                                      className={`h-full rounded-full transition-all duration-300 ${
+                                        isBoost
+                                          ? "bg-gradient-to-r from-sky-400 to-cyan-300"
+                                          : "bg-sky-400/70"
+                                      }`}
+                                      style={{ width: `${pct}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              );
+                            });
+                          })()}
+                        </div>
+                      )}
+                    </div>
+                  )}
               </div>
             )}
 

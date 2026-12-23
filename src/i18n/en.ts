@@ -97,6 +97,10 @@ export const en = {
     historyWaiting: "Collecting live telemetry samples — data streams in every 5 seconds.",
     historyScrubHint: "Inspect Time",
     historyResetLive: "Live Follow",
+    cpuClocksTitle: "Live CPU Core Clocks",
+    cpuClockAvg: "Avg",
+    cpuClockBoost: "Boost",
+    cpuClockBase: "Base",
     connectControllerHint: "Connect a DualSense or DUALSHOCK 4 via USB or Bluetooth for live battery & lightbar.",
     noGamesYet: "No games scanned yet",
     noGamesHint: "Press Scan PC to detect Steam, Epic, GOG, Xbox, and standalone .exe games automatically.",
@@ -659,6 +663,8 @@ export const en = {
     controllerBatteryLowSub: "Consider plugging in your controller soon.",
     controllerBatteryCritical: "Critical Controller Battery!",
     controllerBatteryCriticalSub: "Plug in your charger immediately before it powers off!",
+    controllerChargerConnected: "Controller Charging",
+    controllerChargerConnectedSub: "Charger connected — charging started.",
   },
 };
 

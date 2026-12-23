@@ -986,6 +986,20 @@ pub fn show_battery_osd(critical: bool, percent: u8, controller_name: &str, is_h
     }
 }
 
+pub fn show_charger_connected_osd(percent: u8, controller_name: &str, is_hu: bool) {
+    let title = if is_hu {
+        format!("Kontroller töltőre csatlakoztatva ({}%)", percent)
+    } else {
+        format!("Controller Charging ({}%)", percent)
+    };
+    let sub = if is_hu {
+        format!("{} • Töltés elindult", controller_name)
+    } else {
+        format!("{} • Charger connected", controller_name)
+    };
+    win32_hud::show_osd(&title, &sub, (16, 185, 129), Some(percent.clamp(5, 100)), 4000);
+}
+
 pub fn hide_osd() {
     win32_hud::hide_osd();
 }

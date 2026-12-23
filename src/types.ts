@@ -236,6 +236,11 @@ export interface ControllerBatteryAlertPayload {
   controllerName: string;
 }
 
+export interface ControllerChargerPayload {
+  percent: number;
+  controllerName: string;
+}
+
 export interface ControllerStatus {
   connected: boolean;
   name: string;
@@ -350,12 +355,17 @@ export interface TelemetryHistoryPoint {
   cpuUsagePercent: number;
   gpuUsagePercent: number | null;
   ramPercent: number;
+  cpuClockMhz?: number | null;
 }
 
 export interface HardwareTelemetry {
   cpuUsagePercent: number;
   cpuTempC: number | null;
   cpuTempSource?: string | null;
+  cpuClockMhz?: number | null;
+  cpuBoostClockMhz?: number | null;
+  cpuBaseClockMhz?: number | null;
+  cpuCoreClocksMhz?: number[];
   pawnioInstalled?: boolean;
   cpuSensorHint?: "install_pawnio" | "need_admin" | string | null;
   gpuVendor: string | null;

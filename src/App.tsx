@@ -32,6 +32,7 @@ import { usePrimeStore } from "./store/usePrimeStore";
 import type {
   BrowserTorrentDownloadedPayload,
   ControllerBatteryAlertPayload,
+  ControllerChargerPayload,
   ControllerStatus,
   Game,
   RunningGameInfo,
@@ -199,6 +200,17 @@ export function App() {
           kind: "warning",
         });
       }
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<ControllerChargerPayload>("dualsense-charger-connected", (ev) => {
+      const st = usePrimeStore.getState();
+      const t = getTranslations(st.settings.language);
+      ps5Audio.playToast();
+      st.pushToast({
+        title: `${t.toasts.controllerChargerConnected} (${ev.percent}%)`,
+        subtitle: `${ev.controllerName} • ${t.toasts.controllerChargerConnectedSub}`,
+        kind: "success",
+      });
     }).then((u) => unlisteners.push(u));
 
     void safeListen<RunningGameInfo>("game-started", (info) => {

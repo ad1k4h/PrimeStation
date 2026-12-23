@@ -99,6 +99,10 @@ export const hu: TranslationDict = {
     historyWaiting: "Élő telemetria minták gyűjtése — 5 másodpercenként frissül.",
     historyScrubHint: "Időpont vizsgálata",
     historyResetLive: "Élő követés",
+    cpuClocksTitle: "Élő processzor órajelek (magonként)",
+    cpuClockAvg: "Átlag",
+    cpuClockBoost: "Boost",
+    cpuClockBase: "Alap",
     connectControllerHint: "Csatlakoztass DualSense vagy DUALSHOCK 4 kontrollert USB-n vagy Bluetoothon az élő akku- és fénysávkijelzéshez.",
     noGamesYet: "Még nincs felvett játék",
     noGamesHint: "Nyomd meg a PC szkennelése gombot a Steam, Epic, GOG, Xbox és önálló .exe játékok felismeréséhez.",
@@ -661,5 +665,7 @@ export const hu: TranslationDict = {
     controllerBatteryLowSub: "Lassan érdemes töltőre csatlakoztatni a kontrollert.",
     controllerBatteryCritical: "Kritikusan alacsony akkumulátor!",
     controllerBatteryCriticalSub: "Azonnal tedd töltőre a kontrollert, mielőtt kikapcsol!",
+    controllerChargerConnected: "Kontroller töltőre csatlakoztatva",
+    controllerChargerConnectedSub: "Töltés elindult.",
   },
 };

@@ -640,6 +640,8 @@ pub struct TelemetryHistoryPoint {
     pub cpu_usage_percent: f32,
     pub gpu_usage_percent: Option<f32>,
     pub ram_percent: f32,
+    #[serde(default)]
+    pub cpu_clock_mhz: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -648,6 +650,11 @@ pub struct HardwareTelemetry {
     pub cpu_usage_percent: f32,
     pub cpu_temp_c: Option<f32>,
     pub cpu_temp_source: Option<String>,
+    pub cpu_clock_mhz: Option<u32>,
+    pub cpu_boost_clock_mhz: Option<u32>,
+    pub cpu_base_clock_mhz: Option<u32>,
+    #[serde(default)]
+    pub cpu_core_clocks_mhz: Vec<u32>,
     pub pawnio_installed: bool,
     pub cpu_sensor_hint: Option<String>,
     pub gpu_vendor: Option<String>,

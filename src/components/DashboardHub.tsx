@@ -588,15 +588,74 @@ export const DashboardHub: React.FC<{
                     {telemetry?.cpuTempC != null ? `${Math.round(telemetry.cpuTempC)}°C` : "—"}
                   </span>
                 </div>
-                <p className="text-2xl font-semibold text-white tabular-nums">
-                  {telemetry ? `${Math.round(telemetry.cpuUsagePercent)}%` : "—"}
-                </p>
+                <div className="flex items-baseline justify-between gap-2">
+                  <p className="text-2xl font-semibold text-white tabular-nums">
+                    {telemetry ? `${Math.round(telemetry.cpuUsagePercent)}%` : "—"}
+                  </p>
+                  {(telemetry?.cpuBoostClockMhz || telemetry?.cpuClockMhz) && (
+                    <span className="text-xs font-bold text-cyan-300 tabular-nums flex items-center gap-1">
+                      <Gauge className="w-3 h-3 text-cyan-400" />
+                      {((telemetry.cpuBoostClockMhz ?? telemetry.cpuClockMhz ?? 0) / 1000).toFixed(2)}{" "}
+                      GHz
+                    </span>
+                  )}
+                </div>
                 <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
                   <div
                     className="h-full rounded-full bg-gradient-to-r from-sky-500 to-cyan-300 transition-all duration-500"
                     style={{ width: `${Math.min(100, telemetry?.cpuUsagePercent ?? 0)}%` }}
                   />
                 </div>
+                {/* Compact Live Per-Core Clock Spectrum + Avg / Boost MHz */}
+                {(telemetry?.cpuClockMhz || (telemetry?.cpuCoreClocksMhz && telemetry.cpuCoreClocksMhz.length > 0)) && (
+                  <div className="pt-0.5 space-y-1.5">
+                    <div className="flex items-center justify-between text-[10px] text-white/55 tabular-nums">
+                      <span>
+                        {t.dashboard.cpuClockAvg}:{" "}
+                        <strong className="text-white/85">
+                          {telemetry.cpuClockMhz != null
+                            ? `${(telemetry.cpuClockMhz / 1000).toFixed(2)} GHz`
+                            : "—"}
+                        </strong>
+                      </span>
+                      {telemetry.cpuBaseClockMhz != null && (
+                        <span>
+                          {t.dashboard.cpuClockBase}: {(telemetry.cpuBaseClockMhz / 1000).toFixed(2)} GHz
+                        </span>
+                      )}
+                    </div>
+                    {telemetry.cpuCoreClocksMhz && telemetry.cpuCoreClocksMhz.length > 0 && (
+                      <div
+                        className="flex items-end gap-[2px] h-3.5"
+                        title={telemetry.cpuCoreClocksMhz
+                          .map((m, i) => `Core ${i}: ${(m / 1000).toFixed(2)} GHz`)
+                          .join(" • ")}
+                      >
+                        {(() => {
+                          const peakRef = Math.max(
+                            telemetry.cpuBoostClockMhz ?? 0,
+                            telemetry.cpuBaseClockMhz ? telemetry.cpuBaseClockMhz * 1.25 : 4500,
+                            3000,
+                          );
+                          return telemetry.cpuCoreClocksMhz.slice(0, 24).map((mhz, idx) => {
+                            const hPct = Math.max(18, Math.min(100, (mhz / peakRef) * 100));
+                            const isBoosting =
+                              telemetry.cpuBaseClockMhz != null && mhz > telemetry.cpuBaseClockMhz + 150;
+                            return (
+                              <span
+                                key={idx}
+                                className={`flex-1 rounded-t-sm transition-all duration-300 ${
+                                  isBoosting ? "bg-cyan-300/90" : "bg-sky-400/55"
+                                }`}
+                                style={{ height: `${hPct}%` }}
+                              />
+                            );
+                          });
+                        })()}
+                      </div>
+                    )}
+                  </div>
+                )}
                 {telemetry?.cpuTempC == null && telemetry?.cpuSensorHint && (
                   <button
                     onClick={() => void handleActivateCpuSensor()}

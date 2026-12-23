@@ -23,7 +23,7 @@ fn now_unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
-pub(crate) fn push_telemetry_history_point(
+fn push_telemetry_history_point(
     buf: &mut VecDeque<TelemetryHistoryPoint>,
     pt: TelemetryHistoryPoint,
 ) {
@@ -38,6 +38,324 @@ pub(crate) fn push_telemetry_history_point(
     buf.push_back(pt);
     while buf.len() > TELEMETRY_HISTORY_MAX_POINTS {
         buf.pop_front();
+    }
+}
+
+#[derive(Clone, Default)]
+struct CpuClockReading {
+    avg_mhz: Option<u32>,
+    boost_mhz: Option<u32>,
+    base_mhz: Option<u32>,
+    core_clocks_mhz: Vec<u32>,
+}
+
+/// Parses a Windows PDH `\Processor Information(*)` instance name such as `"0,0"`, `"0,15"`, `"1,3"`
+/// into a sortable `(group, core_index)` pair, ignoring aggregate instances like `"_Total"` or `"0,_Total"`.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn parse_pdh_core_instance(name: &str) -> Option<(u32, u32)> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.contains("_Total") {
+        return None;
+    }
+    let (g, c) = trimmed.split_once(',')?;
+    Some((g.parse::<u32>().ok()?, c.parse::<u32>().ok()?))
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn scale_cpu_perf_pct_to_mhz(base_mhz: u32, perf_pct: f64) -> Option<u32> {
+    if base_mhz == 0 || !perf_pct.is_finite() || perf_pct < 5.0 || perf_pct > 300.0 {
+        return None;
+    }
+    let mhz = (base_mhz as f64 * (perf_pct / 100.0)).round() as u32;
+    if (200..=9500).contains(&mhz) {
+        Some(mhz)
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod win32_cpu_clock {
+    use super::{parse_pdh_core_instance, scale_cpu_perf_pct_to_mhz, CpuClockReading};
+    use std::ffi::c_void;
+
+    type PDH_HQUERY = isize;
+    type PDH_HCOUNTER = isize;
+    type PDH_STATUS = i32;
+
+    const PDH_FMT_DOUBLE: u32 = 0x0000_0200;
+    const PDH_MORE_DATA: i32 = -2147481646i32; // 0x800007D2u32 as i32
+    const PDH_CSTATUS_VALID_DATA: u32 = 0x0000_0000;
+    const PDH_CSTATUS_NEW_DATA: u32 = 0x0000_0001;
+    const PROCESSOR_INFORMATION_LEVEL: i32 = 11;
+
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    struct ProcessorPowerInfo {
+        number: u32,
+        max_mhz: u32,
+        current_mhz: u32,
+        mhz_limit: u32,
+        max_idle_state: u32,
+        current_idle_state: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct PdhFmtCounterValueDouble {
+        c_status: u32,
+        _pad: u32,
+        double_value: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct PdhFmtCounterValueItemW {
+        sz_name: *const u16,
+        fmt_value: PdhFmtCounterValueDouble,
+    }
+
+    const _: () = assert!(std::mem::size_of::<ProcessorPowerInfo>() == 24);
+    const _: () = assert!(std::mem::size_of::<PdhFmtCounterValueDouble>() == 16);
+    const _: () = assert!(std::mem::size_of::<PdhFmtCounterValueItemW>() == 24);
+
+    #[link(name = "powrprof")]
+    extern "system" {
+        fn CallNtPowerInformation(
+            information_level: i32,
+            input_buffer: *const c_void,
+            input_buffer_length: u32,
+            output_buffer: *mut c_void,
+            output_buffer_length: u32,
+        ) -> i32;
+    }
+
+    #[link(name = "pdh")]
+    extern "system" {
+        fn PdhOpenQueryW(
+            sz_data_source: *const u16,
+            dw_user_data: usize,
+            ph_query: *mut PDH_HQUERY,
+        ) -> PDH_STATUS;
+        fn PdhAddEnglishCounterW(
+            h_query: PDH_HQUERY,
+            sz_full_counter_path: *const u16,
+            dw_user_data: usize,
+            ph_counter: *mut PDH_HCOUNTER,
+        ) -> PDH_STATUS;
+        fn PdhCollectQueryData(h_query: PDH_HQUERY) -> PDH_STATUS;
+        fn PdhGetFormattedCounterArrayW(
+            h_counter: PDH_HCOUNTER,
+            dw_format: u32,
+            lpdw_buffer_size: *mut u32,
+            lpdw_item_count: *mut u32,
+            item_buffer: *mut PdhFmtCounterValueItemW,
+        ) -> PDH_STATUS;
+        fn PdhCloseQuery(h_query: PDH_HQUERY) -> PDH_STATUS;
+    }
+
+    fn query_power_info(logical_cpus: usize) -> (Option<u32>, Vec<u32>) {
+        let count = logical_cpus.clamp(1, 64);
+        let mut buf = vec![ProcessorPowerInfo::default(); count];
+        let byte_len = (buf.len() * std::mem::size_of::<ProcessorPowerInfo>()) as u32;
+        let status = unsafe {
+            CallNtPowerInformation(
+                PROCESSOR_INFORMATION_LEVEL,
+                std::ptr::null(),
+                0,
+                buf.as_mut_ptr() as *mut c_void,
+                byte_len,
+            )
+        };
+        if status != 0 {
+            return (None, Vec::new());
+        }
+        let base = buf
+            .iter()
+            .map(|p| p.max_mhz)
+            .filter(|&m| m >= 400)
+            .max();
+        let currents: Vec<u32> = buf
+            .iter()
+            .map(|p| if p.current_mhz >= 200 { p.current_mhz } else { p.max_mhz })
+            .filter(|&m| m >= 200)
+            .collect();
+        (base, currents)
+    }
+
+    unsafe fn wide_ptr_to_string(ptr: *const u16) -> String {
+        if ptr.is_null() {
+            return String::new();
+        }
+        let mut len = 0usize;
+        while len < 128 && *ptr.add(len) != 0 {
+            len += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
+    }
+
+    pub struct WinCpuClockMonitor {
+        query: PDH_HQUERY,
+        counter: PDH_HCOUNTER,
+        base_mhz: u32,
+        logical_cpus: usize,
+        primed: bool,
+    }
+
+    impl WinCpuClockMonitor {
+        pub fn new(logical_cpus: usize, sysinfo_freq_mhz: u32) -> Self {
+            let (powr_base, _) = query_power_info(logical_cpus);
+            let base_mhz = powr_base.unwrap_or(sysinfo_freq_mhz);
+            let mut query: PDH_HQUERY = 0;
+            let mut counter: PDH_HCOUNTER = 0;
+            let mut primed = false;
+
+            unsafe {
+                if PdhOpenQueryW(std::ptr::null(), 0, &mut query) == 0 && query != 0 {
+                    // PdhAddEnglishCounterW works identically on Hungarian, English & all Windows locales!
+                    let path: Vec<u16> = "\\Processor Information(*)\\% Processor Performance\0"
+                        .encode_utf16()
+                        .collect();
+                    if PdhAddEnglishCounterW(query, path.as_ptr(), 0, &mut counter) == 0
+                        && counter != 0
+                    {
+                        if PdhCollectQueryData(query) == 0 {
+                            primed = true;
+                        }
+                    } else {
+                        let _ = PdhCloseQuery(query);
+                        query = 0;
+                        counter = 0;
+                    }
+                }
+            }
+
+            Self {
+                query,
+                counter,
+                base_mhz,
+                logical_cpus: logical_cpus.max(1),
+                primed,
+            }
+        }
+
+        pub fn poll(&mut self, fallback_base_mhz: u32) -> CpuClockReading {
+            if self.base_mhz == 0 {
+                let (powr_base, _) = query_power_info(self.logical_cpus);
+                self.base_mhz = powr_base.unwrap_or(fallback_base_mhz);
+            }
+            let base = self.base_mhz;
+
+            if self.query != 0 && self.counter != 0 && base >= 400 {
+                unsafe {
+                    if PdhCollectQueryData(self.query) == 0 {
+                        if !self.primed {
+                            self.primed = true;
+                        } else {
+                            let mut buf_bytes: u32 = 0;
+                            let mut item_count: u32 = 0;
+                            let st = PdhGetFormattedCounterArrayW(
+                                self.counter,
+                                PDH_FMT_DOUBLE,
+                                &mut buf_bytes,
+                                &mut item_count,
+                                std::ptr::null_mut(),
+                            );
+                            if (st == PDH_MORE_DATA || st == 0) && buf_bytes >= 24 && item_count > 0 {
+                                // 8-byte aligned backing allocation for PDH_FMT_COUNTERVALUE_ITEM_W array + trailing strings
+                                let u64_len = (buf_bytes as usize + 7) / 8;
+                                let mut aligned: Vec<u64> = vec![0u64; u64_len];
+                                let mut actual_bytes = buf_bytes;
+                                let mut actual_items = item_count;
+                                if PdhGetFormattedCounterArrayW(
+                                    self.counter,
+                                    PDH_FMT_DOUBLE,
+                                    &mut actual_bytes,
+                                    &mut actual_items,
+                                    aligned.as_mut_ptr() as *mut PdhFmtCounterValueItemW,
+                                ) == 0
+                                    && actual_items > 0
+                                {
+                                    let items = std::slice::from_raw_parts(
+                                        aligned.as_ptr() as *const PdhFmtCounterValueItemW,
+                                        actual_items as usize,
+                                    );
+                                    let mut total_mhz: Option<u32> = None;
+                                    let mut per_core: Vec<((u32, u32), u32)> = Vec::new();
+
+                                    for item in items {
+                                        let cs = item.fmt_value.c_status;
+                                        if cs != PDH_CSTATUS_VALID_DATA && cs != PDH_CSTATUS_NEW_DATA
+                                        {
+                                            continue;
+                                        }
+                                        let Some(mhz) =
+                                            scale_cpu_perf_pct_to_mhz(base, item.fmt_value.double_value)
+                                        else {
+                                            continue;
+                                        };
+                                        let name = wide_ptr_to_string(item.sz_name);
+                                        if name == "_Total" {
+                                            total_mhz = Some(mhz);
+                                        } else if let Some(key) = parse_pdh_core_instance(&name) {
+                                            per_core.push((key, mhz));
+                                        }
+                                    }
+
+                                    per_core.sort_by_key(|(k, _)| *k);
+                                    let core_clocks: Vec<u32> =
+                                        per_core.into_iter().map(|(_, m)| m).take(32).collect();
+                                    let boost_mhz = core_clocks.iter().copied().max().or(total_mhz);
+                                    let avg_mhz = total_mhz.or_else(|| {
+                                        if core_clocks.is_empty() {
+                                            None
+                                        } else {
+                                            let sum: u64 =
+                                                core_clocks.iter().map(|&v| v as u64).sum();
+                                            Some((sum / core_clocks.len() as u64) as u32)
+                                        }
+                                    });
+                                    if avg_mhz.is_some() || !core_clocks.is_empty() {
+                                        return CpuClockReading {
+                                            avg_mhz,
+                                            boost_mhz,
+                                            base_mhz: Some(base),
+                                            core_clocks_mhz: core_clocks,
+                                        };
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Fallback: PowrProf CallNtPowerInformation
+            let (powr_base, currents) = query_power_info(self.logical_cpus);
+            let boost_mhz = currents.iter().copied().max();
+            let avg_mhz = if currents.is_empty() {
+                powr_base
+            } else {
+                let sum: u64 = currents.iter().map(|&v| v as u64).sum();
+                Some((sum / currents.len() as u64) as u32)
+            };
+            CpuClockReading {
+                avg_mhz,
+                boost_mhz,
+                base_mhz: powr_base.or(if base > 0 { Some(base) } else { None }),
+                core_clocks_mhz: currents.into_iter().take(32).collect(),
+            }
+        }
+    }
+
+    impl Drop for WinCpuClockMonitor {
+        fn drop(&mut self) {
+            if self.query != 0 {
+                unsafe {
+                    let _ = PdhCloseQuery(self.query);
+                }
+            }
+        }
     }
 }
 
@@ -99,6 +417,17 @@ impl TelemetryMonitor {
                     .first()
                     .map(|c| c.brand().trim().to_string())
                     .unwrap_or_default();
+                let logical_cpus = sys.cpus().len().max(1);
+                let init_freq_mhz = sys
+                    .cpus()
+                    .first()
+                    .map(|c| c.frequency() as u32)
+                    .unwrap_or(0);
+                #[cfg(target_os = "windows")]
+                let mut win_cpu_clock =
+                    win32_cpu_clock::WinCpuClockMonitor::new(logical_cpus, init_freq_mhz);
+                #[cfg(not(target_os = "windows"))]
+                let _ = (logical_cpus, init_freq_mhz);
                 let mut win_sensors = crate::sensors::WindowsSensorEngine::new(cpu_brand);
                 #[cfg(target_os = "windows")]
                 let is_elevated = is_process_elevated();
@@ -140,8 +469,38 @@ impl TelemetryMonitor {
                     }
 
                     sys.refresh_cpu_usage();
+                    sys.refresh_cpu_frequency();
                     sys.refresh_memory();
                     let cpu_usage = (sys.global_cpu_usage() * 10.0).round() / 10.0;
+
+                    #[cfg(target_os = "windows")]
+                    let cpu_clocks = {
+                        let fb = sys.cpus().first().map(|c| c.frequency() as u32).unwrap_or(0);
+                        win_cpu_clock.poll(fb)
+                    };
+                    #[cfg(not(target_os = "windows"))]
+                    let cpu_clocks = {
+                        let cores: Vec<u32> = sys
+                            .cpus()
+                            .iter()
+                            .map(|c| c.frequency() as u32)
+                            .filter(|&f| f > 0)
+                            .take(32)
+                            .collect();
+                        let boost_mhz = cores.iter().copied().max();
+                        let avg_mhz = if cores.is_empty() {
+                            None
+                        } else {
+                            let sum: u64 = cores.iter().map(|&v| v as u64).sum();
+                            Some((sum / cores.len() as u64) as u32)
+                        };
+                        CpuClockReading {
+                            avg_mhz,
+                            boost_mhz,
+                            base_mhz: avg_mhz,
+                            core_clocks_mhz: cores,
+                        }
+                    };
                     let total = sys.total_memory() as f64;
                     let used = sys.used_memory() as f64;
                     let ram_total_gb = ((total / (1024.0 * 1024.0 * 1024.0)) * 10.0).round() / 10.0;
@@ -310,6 +669,10 @@ impl TelemetryMonitor {
                         cpu_usage_percent: cpu_usage,
                         cpu_temp_c,
                         cpu_temp_source,
+                        cpu_clock_mhz: cpu_clocks.avg_mhz,
+                        cpu_boost_clock_mhz: cpu_clocks.boost_mhz,
+                        cpu_base_clock_mhz: cpu_clocks.base_mhz,
+                        cpu_core_clocks_mhz: cpu_clocks.core_clocks_mhz,
                         pawnio_installed,
                         cpu_sensor_hint,
                         gpu_vendor: gpu.vendor,
@@ -346,6 +709,7 @@ impl TelemetryMonitor {
                             cpu_usage_percent: snap.cpu_usage_percent,
                             gpu_usage_percent: snap.gpu_usage_percent,
                             ram_percent: snap.ram_percent,
+                            cpu_clock_mhz: snap.cpu_boost_clock_mhz.or(snap.cpu_clock_mhz),
                         };
                         if let Ok(mut hlock) = history_bg.lock() {
                             push_telemetry_history_point(&mut hlock, point);
@@ -1360,6 +1724,7 @@ mod tests {
                     cpu_usage_percent: 30.0,
                     gpu_usage_percent: Some(75.0),
                     ram_percent: 58.0,
+                    cpu_clock_mhz: Some(4450),
                 },
             );
         }
@@ -1368,5 +1733,22 @@ mod tests {
         assert!(newest - oldest <= TELEMETRY_HISTORY_WINDOW_MS);
         assert!(buf.len() <= TELEMETRY_HISTORY_MAX_POINTS);
         assert!(buf.len() >= 595 && buf.len() <= 605);
+    }
+
+    #[test]
+    fn parses_pdh_processor_instance_names_and_scales_ryzen_boost_clocks() {
+        assert_eq!(parse_pdh_core_instance("_Total"), None);
+        assert_eq!(parse_pdh_core_instance("0,_Total"), None);
+        assert_eq!(parse_pdh_core_instance("0,0"), Some((0, 0)));
+        assert_eq!(parse_pdh_core_instance("0,15"), Some((0, 15)));
+        assert_eq!(parse_pdh_core_instance("1,7"), Some((1, 7)));
+
+        // Ryzen 7 5800X3D: 3400 MHz base * 130.88% APERF/MPERF perf -> 4450 MHz boost!
+        assert_eq!(scale_cpu_perf_pct_to_mhz(3400, 130.88), Some(4450));
+        // Idle downclock: 3400 * 65% -> 2210 MHz
+        assert_eq!(scale_cpu_perf_pct_to_mhz(3400, 65.0), Some(2210));
+        // Reject bogus values
+        assert_eq!(scale_cpu_perf_pct_to_mhz(0, 100.0), None);
+        assert_eq!(scale_cpu_perf_pct_to_mhz(3400, f64::NAN), None);
     }
 }

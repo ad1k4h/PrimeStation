@@ -22,6 +22,147 @@ struct BatteryAlertEvent {
     controller_name: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChargerConnectedEvent {
+    percent: u8,
+    controller_name: String,
+}
+
+/// Physically accurate DualSense / DualShock 4 battery calibrator that eliminates the famous
+/// Sony ADC voltage-spike bug where plugging a USB charger into a controller at ~75% makes the
+/// raw HID report instantly jump to 95-100% (or charge_status=0x02 Full), only to drop back to
+/// 75% the moment you unplug it!
+///
+/// Also persists across short BT <-> USB hot-plug reconnects (<= 25s) so plugging a Bluetooth
+/// DualSense into a PC USB port preserves the real resting percentage AND cleanly detects the
+/// `discharging -> charging` transition for the Charger Connected alert!
+#[derive(Debug, Default, Clone)]
+struct BatteryCalibrator {
+    last_discharging_percent: Option<u8>,
+    last_discharging_at: Option<Instant>,
+    charging_anchor_percent: Option<u8>,
+    charging_started_at: Option<Instant>,
+    last_known_percent: Option<u8>,
+    last_known_charging: Option<bool>,
+    last_updated_at: Option<Instant>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CalibratedBattery {
+    percent: u8,
+    charging: bool,
+    state_str: &'static str,
+    charger_just_connected: bool,
+}
+
+impl BatteryCalibrator {
+    fn reset_if_stale(&mut self, now: Instant) {
+        if let Some(last) = self.last_updated_at {
+            if now.saturating_duration_since(last) > Duration::from_secs(25) {
+                *self = Self::default();
+            }
+        }
+    }
+
+    fn recent_percent(&self, now: Instant) -> Option<u8> {
+        let last = self.last_updated_at?;
+        if now.saturating_duration_since(last) <= Duration::from_secs(25) {
+            self.last_known_percent
+        } else {
+            None
+        }
+    }
+
+    fn update(
+        &mut self,
+        raw_percent: u8,
+        raw_charging: bool,
+        raw_full: bool,
+        level_raw: u8,
+        now: Instant,
+    ) -> CalibratedBattery {
+        let prev_charging = self.last_known_charging;
+        let charger_just_connected = prev_charging == Some(false) && raw_charging;
+
+        if !raw_charging {
+            // Discharging: hardware resting voltage is accurate — adopt directly and record anchor!
+            self.last_discharging_percent = Some(raw_percent);
+            self.last_discharging_at = Some(now);
+            self.charging_anchor_percent = None;
+            self.charging_started_at = None;
+            self.last_known_percent = Some(raw_percent);
+            self.last_known_charging = Some(false);
+            self.last_updated_at = Some(now);
+            return CalibratedBattery {
+                percent: raw_percent,
+                charging: false,
+                state_str: "discharging",
+                charger_just_connected: false,
+            };
+        }
+
+        // Charging / Full path:
+        if self.charging_started_at.is_none() || charger_just_connected {
+            self.charging_started_at = Some(now);
+            // If we have a recent resting discharging baseline (<= 30 min old), anchor to it so
+            // connecting 5V USB power NEVER causes an artificial instant 75% -> 100% jump!
+            let anchor = self.last_discharging_at.and_then(|t| {
+                if now.saturating_duration_since(t) <= Duration::from_secs(1800) {
+                    self.last_discharging_percent
+                } else {
+                    None
+                }
+            });
+            self.charging_anchor_percent = anchor;
+        }
+
+        let elapsed_secs = self
+            .charging_started_at
+            .map(|t| now.saturating_duration_since(t).as_secs())
+            .unwrap_or(0);
+
+        let (percent, state_str) = if let Some(anchor) = self.charging_anchor_percent {
+            // Physically realistic DualSense Li-ion charge ceiling: ~1% per 60s (~100 min for full span).
+            // Raw ADC voltage-jumps right after plugging in are clamped to this realistic envelope!
+            let gained_max = (elapsed_secs / 60).min(100) as u8;
+            let max_allowed = anchor.saturating_add(gained_max).min(100);
+            let candidate = if raw_full && level_raw >= 9 {
+                100u8
+            } else {
+                raw_percent.max(anchor)
+            };
+            let clamped = candidate.min(max_allowed).max(anchor);
+            let is_truly_full =
+                raw_full && level_raw >= 9 && clamped >= 100 && (anchor >= 95 || elapsed_secs >= 180);
+            if is_truly_full {
+                (100u8, "full")
+            } else {
+                (clamped.min(99), "charging")
+            }
+        } else {
+            // Controller was already plugged in when PrimeStation started (no prior discharging anchor).
+            // Still guard against DualSense firmware sending status=0x2 (Full) when level_raw < 9!
+            if raw_full && level_raw >= 9 {
+                (100u8, "full")
+            } else {
+                (raw_percent.min(99), "charging")
+            }
+        };
+
+        self.last_known_percent = Some(percent);
+        self.last_known_charging = Some(true);
+        self.last_updated_at = Some(now);
+
+        CalibratedBattery {
+            percent,
+            charging: true,
+            state_str,
+            charger_just_connected,
+        }
+    }
+}
+
 /// Stateful per-session battery alert guard:
 /// - Fires `Low20` ONCE when discharging at `<= 20%` (and `> 10%`).
 /// - Fires `Critical10` ONCE when discharging at `<= 10%` (also marks `warned_20` so connecting
@@ -960,9 +1101,29 @@ struct ParsedHidReport {
     l2: u8,
     r2: u8,
     touch: Option<(u16, u16)>,
-    battery: Option<(u8, bool, &'static str)>,
+    /// `(raw_percent, charging, is_full_flag, level_raw, raw_byte)`
+    battery: Option<(u8, bool, bool, u8, u8)>,
     full_bt_report: bool,
     detected_bt: bool,
+}
+
+fn decode_dualsense_battery_byte(bat: u8) -> (u8, bool, bool, u8, u8) {
+    let level_raw = bat & 0x0F;
+    let charge_status = (bat >> 4) & 0x0F;
+    let raw_pct = (((level_raw as u16) * 10 + 5).min(100)) as u8;
+    match charge_status {
+        0x0 => (raw_pct, false, false, level_raw, bat),
+        0x1 => (raw_pct, true, false, level_raw, bat),
+        // DualSense status 0x2 means Full — only trust 100% if level_raw >= 9 (otherwise treat as charging!)
+        0x2 => {
+            if level_raw >= 9 {
+                (100u8, true, true, level_raw, bat)
+            } else {
+                (raw_pct, true, false, level_raw, bat)
+            }
+        }
+        _ => (raw_pct, false, false, level_raw, bat),
+    }
 }
 
 /// Pure SDL2-compatible DualSense / DualSense Edge / DUALSHOCK 4 HID report parser.
@@ -994,15 +1155,7 @@ fn parse_hid_report(
             } else {
                 None
             };
-            let bat = buf[54];
-            let level_raw = bat & 0x0F;
-            let charge_status = (bat >> 4) & 0x0F;
-            let battery = match charge_status {
-                0x0 => ((((level_raw as u16) * 10 + 5).min(100)) as u8, false, "discharging"),
-                0x1 => ((((level_raw as u16) * 10 + 5).min(100)) as u8, true, "charging"),
-                0x2 => (100u8, true, "full"),
-                _ => ((((level_raw as u16) * 10 + 5).min(100)) as u8, false, "discharging"),
-            };
+            let battery = decode_dualsense_battery_byte(buf[54]);
             return Some(ParsedHidReport {
                 buttons,
                 lx: buf[2],
@@ -1044,15 +1197,7 @@ fn parse_hid_report(
                 None
             };
             let battery = if n >= 54 {
-                let bat = buf[53];
-                let level_raw = bat & 0x0F;
-                let charge_status = (bat >> 4) & 0x0F;
-                Some(match charge_status {
-                    0x0 => ((((level_raw as u16) * 10 + 5).min(100)) as u8, false, "discharging"),
-                    0x1 => ((((level_raw as u16) * 10 + 5).min(100)) as u8, true, "charging"),
-                    0x2 => (100u8, true, "full"),
-                    _ => ((((level_raw as u16) * 10 + 5).min(100)) as u8, false, "discharging"),
-                })
+                Some(decode_dualsense_battery_byte(buf[53]))
             } else {
                 None
             };
@@ -1088,12 +1233,12 @@ fn parse_hid_report(
         let level_raw = bat & 0x0F;
         let battery = if cable_connected {
             if level_raw >= 11 {
-                (100u8, true, "full")
+                (100u8, true, true, 10, bat)
             } else {
-                ((((level_raw as u16) * 10).min(100)) as u8, true, "charging")
+                ((((level_raw as u16) * 10).min(100)) as u8, true, false, level_raw, bat)
             }
         } else {
-            ((((level_raw as u16) * 10 + 5).min(100)) as u8, false, "discharging")
+            ((((level_raw as u16) * 10 + 5).min(100)) as u8, false, false, level_raw, bat)
         };
         Some(ParsedHidReport {
             buttons,
@@ -1123,12 +1268,12 @@ fn parse_hid_report(
             let level_raw = bat & 0x0F;
             Some(if cable_connected {
                 if level_raw >= 11 {
-                    (100u8, true, "full")
+                    (100u8, true, true, 10, bat)
                 } else {
-                    ((((level_raw as u16) * 10).min(100)) as u8, true, "charging")
+                    ((((level_raw as u16) * 10).min(100)) as u8, true, false, level_raw, bat)
                 }
             } else {
-                ((((level_raw as u16) * 10 + 5).min(100)) as u8, false, "discharging")
+                ((((level_raw as u16) * 10 + 5).min(100)) as u8, false, false, level_raw, bat)
             })
         } else {
             None
@@ -1185,6 +1330,11 @@ fn run_controller_loop(
         Err(_) => return,
     };
 
+    // Persists across short BT <-> USB hot-plug reconnects (<= 25s) so plugging a BT DualSense
+    // into a PC USB cable keeps the true resting % (no fake 100% jump!) & fires Charger Connected alert!
+    let mut battery_calibrator = BatteryCalibrator::default();
+    let mut battery_alerts = BatteryAlertTracker::default();
+
     loop {
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
@@ -1229,20 +1379,30 @@ fn run_controller_loop(
         }
 
         let Some((dev, kind, mut is_bt, primary_key)) = open_sony_controller(&mut api) else {
-            thread::sleep(Duration::from_millis(1200));
+            thread::sleep(Duration::from_millis(800));
             continue;
         };
 
-        // Mark connected
+        let connect_now = Instant::now();
+        battery_calibrator.reset_if_stale(connect_now);
+        let carried_pct = battery_calibrator.recent_percent(connect_now);
+
+        // Mark connected WITHOUT faking 100% battery before the first real HID battery byte arrives!
         if let Ok(mut st) = status_arc.lock() {
             st.connected = true;
             st.name = kind.display_name().to_string();
             st.controller_type = kind.type_str().to_string();
             st.is_dualsense = true;
             st.connection_type = if is_bt { "bluetooth" } else { "usb" }.to_string();
-            st.battery_percent = 100;
-            st.charging = !is_bt;
-            st.battery_state = if is_bt { "discharging" } else { "charging" }.to_string();
+            if let Some(prev_pct) = carried_pct {
+                st.battery_percent = prev_pct;
+                st.charging = !is_bt;
+                st.battery_state = if is_bt { "discharging" } else { "charging" }.to_string();
+            } else {
+                st.battery_percent = 0;
+                st.charging = !is_bt;
+                st.battery_state = "unknown".to_string();
+            }
             st.lightbar_color = format!(
                 "#{:02x}{:02x}{:02x}",
                 lightbar_rgb.0, lightbar_rgb.1, lightbar_rgb.2
@@ -1252,11 +1412,8 @@ fn run_controller_loop(
             let _ = app.emit("dualsense-status", st.clone());
         }
 
-        let mut battery_alerts = BatteryAlertTracker::default();
-
         let mut bt_full_mode = !is_bt;
-        let mut bt_wake_attempts: u8 = 0;
-        let mut last_bt_wake = Instant::now();
+        let mut last_bt_wake = Instant::now() - Duration::from_secs(5);
         let mut last_output_write = Instant::now() - Duration::from_secs(2);
         let mut last_user_input = Instant::now() - Duration::from_secs(2);
         let mut pending_output = !is_bt;
@@ -1277,6 +1434,7 @@ fn run_controller_loop(
         let mut right_stick_was_active = false;
         let mut last_battery: u8 = 255;
         let mut last_state_str = String::new();
+        let mut last_raw_bat_byte: u8 = 0xFF;
         let mut idle_ticks: u32 = 0;
 
         loop {
@@ -1728,11 +1886,11 @@ fn run_controller_loop(
                         pending_output = true;
                     } else if is_bt
                         && !bt_full_mode
-                        && bt_wake_attempts < 3
-                        && last_user_input.elapsed() >= Duration::from_secs(2)
-                        && last_bt_wake.elapsed() >= Duration::from_secs(4)
+                        && last_user_input.elapsed() >= Duration::from_millis(350)
+                        && last_bt_wake.elapsed() >= Duration::from_millis(1200)
                     {
-                        bt_wake_attempts += 1;
+                        // Aggressively wake Bluetooth DualSense / DS4 into full 0x31 / 0x11 report mode
+                        // so live hardware battery telemetry streams immediately without ever getting stuck!
                         last_bt_wake = Instant::now();
                         if kind.is_dualsense() {
                             let mut feat = [0u8; 41];
@@ -1961,20 +2119,46 @@ fn run_controller_loop(
                         }
                     }
 
-                    // 5. Battery telemetry + 20% Low / 10% Critical one-shot alerts (in-app & in-game OSD!)
-                    if let Some((percent, charging, state_str)) = parsed.battery {
-                        if percent != last_battery || state_str != last_state_str {
-                            last_battery = percent;
-                            last_state_str = state_str.to_string();
+                    // 5. Aggressive & calibrated battery telemetry + Charger Connected + 20% Low / 10% Critical alerts!
+                    if let Some((raw_pct, raw_charging, raw_full, level_raw, raw_byte)) =
+                        parsed.battery
+                    {
+                        if raw_byte != last_raw_bat_byte {
+                            last_raw_bat_byte = raw_byte;
+                            crate::logger::info(
+                                "dualsense",
+                                &format!(
+                                    "HID battery byte=0x{:02x} (status=0x{:x}, level={}, raw_pct={}%, charging={}, full={})",
+                                    raw_byte,
+                                    (raw_byte >> 4) & 0x0F,
+                                    level_raw,
+                                    raw_pct,
+                                    raw_charging,
+                                    raw_full
+                                ),
+                            );
+                        }
+
+                        let cal = battery_calibrator.update(
+                            raw_pct,
+                            raw_charging,
+                            raw_full,
+                            level_raw,
+                            Instant::now(),
+                        );
+
+                        if cal.percent != last_battery || cal.state_str != last_state_str {
+                            last_battery = cal.percent;
+                            last_state_str = cal.state_str.to_string();
                             let controller_name = if let Ok(mut st) = status_arc.lock() {
-                                st.battery_percent = percent;
-                                st.charging = charging;
-                                st.battery_state = state_str.to_string();
+                                st.battery_percent = cal.percent;
+                                st.charging = cal.charging;
+                                st.battery_state = cal.state_str.to_string();
                                 let conn_type = st.connection_type.clone();
                                 if let Some(first) = st.connected_controllers.first_mut() {
-                                    first.battery_percent = Some(percent);
-                                    first.charging = charging;
-                                    first.battery_state = state_str.to_string();
+                                    first.battery_percent = Some(cal.percent);
+                                    first.charging = cal.charging;
+                                    first.battery_state = cal.state_str.to_string();
                                     first.connection_type = conn_type;
                                 }
                                 let _ = app.emit("dualsense-status", st.clone());
@@ -1983,19 +2167,50 @@ fn run_controller_loop(
                                 kind.display_name().to_string()
                             };
 
-                            if let Some(alert) = battery_alerts.check(percent, charging, state_str) {
+                            if cal.charger_just_connected {
+                                let is_hu = is_app_hungarian(&app);
+                                crate::logger::info(
+                                    "dualsense",
+                                    &format!(
+                                        "Controller charger connected: '{}' at {}%",
+                                        controller_name, cal.percent
+                                    ),
+                                );
+                                crate::overlay_hud::show_charger_connected_osd(
+                                    cal.percent,
+                                    &controller_name,
+                                    is_hu,
+                                );
+                                active_rumble = Some((
+                                    (75, 55),
+                                    Instant::now() + Duration::from_millis(90),
+                                ));
+                                pending_output = true;
+                                urgent_haptic = true;
+                                let _ = app.emit(
+                                    "dualsense-charger-connected",
+                                    ChargerConnectedEvent {
+                                        percent: cal.percent,
+                                        controller_name: controller_name.clone(),
+                                    },
+                                );
+                            }
+
+                            if let Some(alert) =
+                                battery_alerts.check(cal.percent, cal.charging, cal.state_str)
+                            {
                                 let is_critical = alert == BatteryAlertLevel::Critical10;
                                 let is_hu = is_app_hungarian(&app);
                                 crate::logger::warn(
                                     "dualsense",
                                     &format!(
                                         "Controller battery alert: {:?} ({}% on '{}')",
-                                        alert, percent, controller_name
+                                        alert, cal.percent, controller_name
                                     ),
                                 );
                                 crate::overlay_hud::show_battery_osd(
                                     is_critical,
-                                    percent,
+                                    cal.percent,
                                     &controller_name,
                                     is_hu,
                                 );
@@ -2011,11 +2226,31 @@ fn run_controller_loop(
                                     BatteryAlertEvent {
                                         level: if is_critical { "critical" } else { "low" }
                                             .to_string(),
-                                        percent,
+                                        percent: cal.percent,
                                         controller_name,
                                     },
                                 );
                             }
+                        } else if cal.charger_just_connected {
+                            // Even if % stayed identical (e.g. 75% discharging -> 75% charging),
+                            // still notify charger connected!
+                            let is_hu = is_app_hungarian(&app);
+                            let controller_name = status_arc
+                                .lock()
+                                .map(|st| st.name.clone())
+                                .unwrap_or_else(|_| kind.display_name().to_string());
+                            crate::overlay_hud::show_charger_connected_osd(
+                                cal.percent,
+                                &controller_name,
+                                is_hu,
+                            );
+                            let _ = app.emit(
+                                "dualsense-charger-connected",
+                                ChargerConnectedEvent {
+                                    percent: cal.percent,
+                                    controller_name,
+                                },
+                            );
                         }
                     }
                 }
@@ -2039,8 +2274,9 @@ fn run_controller_loop(
 
                 let low_power_sleep = (in_game_low_power || game_locked) && !desktop_mouse_mode;
                 idle_ticks += 1;
-                // ~2.5s without reports -> verify if controller disconnected
-                let disconnect_threshold = if low_power_sleep { 140 } else { 1250 };
+                // Faster (~0.9s) disconnect/switchover detection so plugging BT DualSense into PC USB
+                // immediately switches to USB HID and reads live battery without a 2.5s freeze!
+                let disconnect_threshold = if low_power_sleep { 80 } else { 450 };
                 if idle_ticks >= disconnect_threshold {
                     let _ = api.refresh_devices();
                     let still_present = api.device_list().any(|d| {
@@ -2048,6 +2284,20 @@ fn run_controller_loop(
                     });
                     if !still_present {
                         break;
+                    }
+                    // Also proactively wake BT simple mode if silent while plugged into wall charger
+                    if is_bt && !bt_full_mode && last_bt_wake.elapsed() >= Duration::from_millis(1200)
+                    {
+                        last_bt_wake = Instant::now();
+                        if kind.is_dualsense() {
+                            let mut feat = [0u8; 41];
+                            feat[0] = 0x05;
+                            let _ = dev.get_feature_report(&mut feat);
+                        } else {
+                            let mut feat = [0u8; 37];
+                            feat[0] = 0x02;
+                            let _ = dev.get_feature_report(&mut feat);
+                        }
                     }
                     idle_ticks = 0;
                 }
@@ -2211,7 +2461,7 @@ mod tests {
         assert!(p31.buttons.circle);
         assert!(p31.buttons.dpad_up);
         assert!(p31.full_bt_report);
-        assert_eq!(p31.battery, Some((75, true, "charging")));
+        assert_eq!(p31.battery, Some((75, true, false, 7, 0x17)));
 
         let mut usb = [0u8; 64];
         usb[0] = 0x01;
@@ -2292,5 +2542,46 @@ mod tests {
         let mut fresh = BatteryAlertTracker::default();
         assert_eq!(fresh.check(5, false, "discharging"), Some(BatteryAlertLevel::Critical10));
         assert_eq!(fresh.check(15, false, "discharging"), None);
+    }
+
+    #[test]
+    fn battery_calibrator_prevents_fake_100_jump_on_charger_plug_in_and_fires_alert() {
+        let mut cal = BatteryCalibrator::default();
+        let t0 = Instant::now();
+
+        // Controller running on battery at 75%
+        let r0 = cal.update(75, false, false, 7, t0);
+        assert_eq!(r0.percent, 75);
+        assert!(!r0.charging);
+        assert!(!r0.charger_just_connected);
+
+        // User plugs in USB charger 2s later -> DualSense ADC immediately spikes to 0x2 (Full) / 100%!
+        let r1 = cal.update(100, true, true, 10, t0 + Duration::from_secs(2));
+        assert!(r1.charging);
+        assert!(r1.charger_just_connected, "must fire Charger Connected alert!");
+        assert_eq!(r1.percent, 75, "must NOT artificially jump to 100% right on plug-in!");
+        assert_eq!(r1.state_str, "charging");
+
+        // 5 seconds later: no duplicate charger alert, still anchored realistically at 75%
+        let r2 = cal.update(100, true, true, 10, t0 + Duration::from_secs(7));
+        assert!(!r2.charger_just_connected);
+        assert_eq!(r2.percent, 75);
+
+        // User unplugs charger 10 seconds later -> honest 75%, ZERO jump!
+        let r3 = cal.update(75, false, false, 7, t0 + Duration::from_secs(12));
+        assert!(!r3.charging);
+        assert_eq!(r3.percent, 75);
+
+        // Plugs back in and charges for 30 minutes -> realistically reaches 100% Full!
+        let r4 = cal.update(95, true, false, 9, t0 + Duration::from_secs(20));
+        assert!(r4.charger_just_connected);
+        assert_eq!(r4.percent, 75);
+        let r5 = cal.update(100, true, true, 10, t0 + Duration::from_secs(20 + 30 * 60));
+        assert_eq!(r5.percent, 100);
+        assert_eq!(r5.state_str, "full");
+
+        // Firmware quirk: status=0x2 with level_raw=7 (75%) must NOT decode as 100%
+        let (pct, chg, full, lvl, _) = decode_dualsense_battery_byte(0x27);
+        assert_eq!((pct, chg, full, lvl), (75, true, false, 7));
     }
 }
