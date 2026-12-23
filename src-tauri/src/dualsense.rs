@@ -103,6 +103,116 @@ pub enum DualSenseCommand {
     /// Strict in-game input lockout: blocks ALL controller input to PrimeStation (including short PS tap)
     /// while a game runs — ONLY holding PS Button >= 500ms opens the in-game overlay!
     SetGameLocked(bool),
+    /// Native Windows OS Desktop Controller-Mouse Mode (active while ISO setup.exe / installer runs!):
+    /// Sticks & Touchpad move the real Windows mouse pointer; Cross/R2 = Left Click, Square/L2 = Right Click,
+    /// Triangle = Enter, Circle = Escape, D-Pad = Arrow Keys, L1/R1 = Mouse Wheel!
+    SetDesktopMouseMode(bool),
+}
+
+#[cfg(target_os = "windows")]
+mod win32_desktop_mouse {
+    #[repr(C)]
+    #[derive(Default)]
+    struct POINT {
+        x: i32,
+        y: i32,
+    }
+
+    const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
+    const MOUSEEVENTF_LEFTUP: u32 = 0x0004;
+    const MOUSEEVENTF_RIGHTDOWN: u32 = 0x0008;
+    const MOUSEEVENTF_RIGHTUP: u32 = 0x0010;
+    const MOUSEEVENTF_WHEEL: u32 = 0x0800;
+    const KEYEVENTF_KEYUP: u32 = 0x0002;
+
+    pub const VK_TAB: u8 = 0x09;
+    pub const VK_RETURN: u8 = 0x0D;
+    pub const VK_ESCAPE: u8 = 0x1B;
+    pub const VK_LEFT: u8 = 0x25;
+    pub const VK_UP: u8 = 0x26;
+    pub const VK_RIGHT: u8 = 0x27;
+    pub const VK_DOWN: u8 = 0x28;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetCursorPos(lpPoint: *mut POINT) -> i32;
+        fn SetCursorPos(x: i32, y: i32) -> i32;
+        fn mouse_event(dwFlags: u32, dx: u32, dy: u32, dwData: i32, dwExtraInfo: usize);
+        fn keybd_event(bVk: u8, bScan: u8, dwFlags: u32, dwExtraInfo: usize);
+    }
+
+    pub fn move_by(dx: i32, dy: i32) {
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        unsafe {
+            let mut pt = POINT::default();
+            if GetCursorPos(&mut pt) != 0 {
+                SetCursorPos(pt.x.saturating_add(dx), pt.y.saturating_add(dy));
+            }
+        }
+    }
+
+    pub fn set_left_button(down: bool) {
+        unsafe {
+            mouse_event(
+                if down {
+                    MOUSEEVENTF_LEFTDOWN
+                } else {
+                    MOUSEEVENTF_LEFTUP
+                },
+                0,
+                0,
+                0,
+                0,
+            );
+        }
+    }
+
+    pub fn set_right_button(down: bool) {
+        unsafe {
+            mouse_event(
+                if down {
+                    MOUSEEVENTF_RIGHTDOWN
+                } else {
+                    MOUSEEVENTF_RIGHTUP
+                },
+                0,
+                0,
+                0,
+                0,
+            );
+        }
+    }
+
+    pub fn scroll_wheel(delta: i32) {
+        unsafe {
+            mouse_event(MOUSEEVENTF_WHEEL, 0, 0, delta, 0);
+        }
+    }
+
+    pub fn tap_key(vk: u8) {
+        unsafe {
+            keybd_event(vk, 0, 0, 0);
+            keybd_event(vk, 0, KEYEVENTF_KEYUP, 0);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+mod win32_desktop_mouse {
+    pub const VK_TAB: u8 = 0x09;
+    pub const VK_RETURN: u8 = 0x0D;
+    pub const VK_ESCAPE: u8 = 0x1B;
+    pub const VK_LEFT: u8 = 0x25;
+    pub const VK_UP: u8 = 0x26;
+    pub const VK_RIGHT: u8 = 0x27;
+    pub const VK_DOWN: u8 = 0x28;
+    pub fn move_by(_dx: i32, _dy: i32) {}
+    pub fn set_left_button(_down: bool) {}
+    pub fn set_right_button(_down: bool) {}
+    pub fn scroll_wheel(_delta: i32) {}
+    pub fn tap_key(_vk: u8) {}
 }
 
 pub struct DualSenseManager {
@@ -639,6 +749,14 @@ fn run_controller_loop(
     let mut enabled = true;
     let mut in_game_low_power = false;
     let mut game_locked = false;
+    let mut desktop_mouse_mode = false;
+    let mut dm_left_down = false;
+    let mut dm_right_down = false;
+    let mut dm_stick_x: f32 = 0.0;
+    let mut dm_stick_y: f32 = 0.0;
+    let mut dm_acc_x: f32 = 0.0;
+    let mut dm_acc_y: f32 = 0.0;
+    let mut dm_last_move = Instant::now();
     let mut lightbar_rgb: (u8, u8, u8) = (0, 112, 209);
     let mut adaptive_triggers = true;
     let mut active_rumble: Option<((u8, u8), Instant)> = None;
@@ -656,6 +774,19 @@ fn run_controller_loop(
                 DualSenseCommand::SetEnabled(v) => enabled = v,
                 DualSenseCommand::SetInGameLowPower(v) => in_game_low_power = v,
                 DualSenseCommand::SetGameLocked(v) => game_locked = v,
+                DualSenseCommand::SetDesktopMouseMode(v) => {
+                    desktop_mouse_mode = v;
+                    if !v {
+                        if dm_left_down {
+                            win32_desktop_mouse::set_left_button(false);
+                            dm_left_down = false;
+                        }
+                        if dm_right_down {
+                            win32_desktop_mouse::set_right_button(false);
+                            dm_right_down = false;
+                        }
+                    }
+                }
                 DualSenseCommand::TriggerHaptic { .. } => {}
             }
         }
@@ -794,6 +925,31 @@ fn run_controller_loop(
                             }
                         }
                     }
+                    DualSenseCommand::SetDesktopMouseMode(v) => {
+                        if desktop_mouse_mode != v {
+                            desktop_mouse_mode = v;
+                            crate::logger::info(
+                                "dualsense",
+                                &format!("Desktop Controller-Mouse Mode -> {}", v),
+                            );
+                            if v {
+                                active_nav_dir = None;
+                                prev_stick_dir = None;
+                                dm_acc_x = 0.0;
+                                dm_acc_y = 0.0;
+                                dm_last_move = Instant::now();
+                            } else {
+                                if dm_left_down {
+                                    win32_desktop_mouse::set_left_button(false);
+                                    dm_left_down = false;
+                                }
+                                if dm_right_down {
+                                    win32_desktop_mouse::set_right_button(false);
+                                    dm_right_down = false;
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -816,6 +972,15 @@ fn run_controller_loop(
                     ps_long_fired = true;
                     in_game_low_power = false;
                     game_locked = false;
+                    desktop_mouse_mode = false;
+                    if dm_left_down {
+                        win32_desktop_mouse::set_left_button(false);
+                        dm_left_down = false;
+                    }
+                    if dm_right_down {
+                        win32_desktop_mouse::set_right_button(false);
+                        dm_right_down = false;
+                    }
                     active_rumble = Some(((95, 95), Instant::now() + Duration::from_millis(95)));
                     pending_output = true;
                     if let Some(win) = app.get_webview_window("main") {
@@ -862,7 +1027,7 @@ fn run_controller_loop(
             // TRUE <2ms REALTIME NON-BLOCKING OVERLAPPED READ + COMPLETE RING-BUFFER DRAIN:
             // Drains EVERY queued HID packet (up to 2048 packets / 6ms budget) so buffered reports can NEVER
             // cause delayed or runaway scrolling after the user releases a button!
-            let suppressed = in_game_low_power || game_locked;
+            let suppressed = in_game_low_power || game_locked || desktop_mouse_mode;
             let mut latest_n = 0usize;
             let mut read_err = false;
             let mut drained = 0usize;
@@ -955,6 +1120,79 @@ fn run_controller_loop(
                     } else {
                         0.0
                     };
+
+                    // 0. NATIVE WINDOWS DESKTOP CONTROLLER-MOUSE MODE (for ISO setup.exe / game installers!)
+                    // Drives the real OS mouse cursor, Left/Right click, Enter/Escape/Arrows/Wheel at ~125Hz!
+                    if desktop_mouse_mode {
+                        // Left click: Cross OR R2 OR Touchpad press (supports click & drag!)
+                        let want_left = parsed.buttons.cross || r2 > 0.55 || parsed.buttons.touchpad;
+                        if want_left != dm_left_down {
+                            dm_left_down = want_left;
+                            win32_desktop_mouse::set_left_button(want_left);
+                        }
+                        // Right click: Square OR L2
+                        let want_right = parsed.buttons.square || l2 > 0.55;
+                        if want_right != dm_right_down {
+                            dm_right_down = want_right;
+                            win32_desktop_mouse::set_right_button(want_right);
+                        }
+                        // Rising-edge keyboard & scroll-wheel shortcuts
+                        if !prev_buttons.triangle && parsed.buttons.triangle {
+                            win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_RETURN);
+                        }
+                        if !prev_buttons.circle && parsed.buttons.circle {
+                            win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_ESCAPE);
+                        }
+                        if !prev_buttons.options && parsed.buttons.options {
+                            win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_TAB);
+                        }
+                        if !prev_buttons.dpad_up && parsed.buttons.dpad_up {
+                            win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_UP);
+                        }
+                        if !prev_buttons.dpad_down && parsed.buttons.dpad_down {
+                            win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_DOWN);
+                        }
+                        if !prev_buttons.dpad_left && parsed.buttons.dpad_left {
+                            win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_LEFT);
+                        }
+                        if !prev_buttons.dpad_right && parsed.buttons.dpad_right {
+                            win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_RIGHT);
+                        }
+                        if !prev_buttons.l1 && parsed.buttons.l1 {
+                            win32_desktop_mouse::scroll_wheel(120);
+                        }
+                        if !prev_buttons.r1 && parsed.buttons.r1 {
+                            win32_desktop_mouse::scroll_wheel(-120);
+                        }
+
+                        // Smooth quadratic stick-to-mouse velocity (Left OR Right stick — whichever is deflected more!)
+                        let raw_lx = ((parsed.lx as f32 - 127.5) / 127.5).clamp(-1.0, 1.0);
+                        let raw_ly = ((parsed.ly as f32 - 127.5) / 127.5).clamp(-1.0, 1.0);
+                        let l_mag = (raw_lx * raw_lx + raw_ly * raw_ly).sqrt();
+                        let (sx, sy) = if r_mag >= l_mag {
+                            (raw_rx, raw_ry)
+                        } else {
+                            (raw_lx, raw_ly)
+                        };
+                        dm_stick_x = sx;
+                        dm_stick_y = sy;
+
+                        // Touchpad swipe also moves real Windows mouse cursor!
+                        if let Some((tx, ty)) = parsed.touch {
+                            if let Some((px, py)) = prev_touch {
+                                let dx = ((tx as f32 - px as f32) * 0.85) as i32;
+                                let dy = ((ty as f32 - py as f32) * 0.85) as i32;
+                                if dx.abs() > 1 || dy.abs() > 1 {
+                                    win32_desktop_mouse::move_by(dx, dy);
+                                    prev_touch = Some((tx, ty));
+                                }
+                            } else {
+                                prev_touch = Some((tx, ty));
+                            }
+                        } else {
+                            prev_touch = None;
+                        }
+                    }
 
                     // 1. Instant 0ms non-directional button presses
                     if parsed.buttons != prev_buttons {
@@ -1086,9 +1324,10 @@ fn run_controller_loop(
                     }
                 }
 
+                let low_power_sleep = (in_game_low_power || game_locked) && !desktop_mouse_mode;
                 idle_ticks += 1;
                 // ~2.5s without reports -> verify if controller disconnected
-                let disconnect_threshold = if suppressed { 140 } else { 1250 };
+                let disconnect_threshold = if low_power_sleep { 140 } else { 1250 };
                 if idle_ticks >= disconnect_threshold {
                     let _ = api.refresh_devices();
                     let still_present = api.device_list().any(|d| {
@@ -1101,10 +1340,50 @@ fn run_controller_loop(
                 }
             }
 
-            thread::sleep(Duration::from_millis(if suppressed { 18 } else { 2 }));
+            // Continuous 125 Hz stick-to-mouse integration (stays silky smooth even over Bluetooth simple reports!)
+            if desktop_mouse_mode {
+                let dt = dm_last_move.elapsed().as_secs_f32().min(0.05);
+                if dt >= 0.008 {
+                    dm_last_move = Instant::now();
+                    let curve = |v: f32| -> f32 {
+                        let a = v.abs();
+                        if a <= 0.18 {
+                            0.0
+                        } else {
+                            let n = (a - 0.18) / 0.82;
+                            v.signum() * n.powf(1.65) * 980.0
+                        }
+                    };
+                    dm_acc_x += curve(dm_stick_x) * dt;
+                    dm_acc_y += curve(dm_stick_y) * dt;
+                    let step_x = dm_acc_x.trunc() as i32;
+                    let step_y = dm_acc_y.trunc() as i32;
+                    if step_x != 0 || step_y != 0 {
+                        dm_acc_x -= step_x as f32;
+                        dm_acc_y -= step_y as f32;
+                        win32_desktop_mouse::move_by(step_x, step_y);
+                    }
+                }
+            } else {
+                dm_stick_x = 0.0;
+                dm_stick_y = 0.0;
+            }
+
+            let low_power_sleep = (in_game_low_power || game_locked) && !desktop_mouse_mode;
+            thread::sleep(Duration::from_millis(if low_power_sleep { 18 } else { 2 }));
         }
 
-        // Clean disconnect reset
+        // Clean disconnect reset (always release any held OS mouse buttons!)
+        if dm_left_down {
+            win32_desktop_mouse::set_left_button(false);
+            dm_left_down = false;
+        }
+        if dm_right_down {
+            win32_desktop_mouse::set_right_button(false);
+            dm_right_down = false;
+        }
+        dm_stick_x = 0.0;
+        dm_stick_y = 0.0;
         let _ = prev_buttons;
         if let Ok(mut st) = status_arc.lock() {
             *st = ControllerStatus::default();

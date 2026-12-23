@@ -41,6 +41,8 @@ export function App() {
   const setBootComplete = usePrimeStore((s) => s.setBootComplete);
   const activeScreen = usePrimeStore((s) => s.activeScreen);
   const runningGame = usePrimeStore((s) => s.runningGame);
+  const runningInstaller = usePrimeStore((s) => s.runningInstaller);
+  const stopRunningInstaller = usePrimeStore((s) => s.stopRunningInstaller);
   const inGameUiUnlocked = usePrimeStore((s) => s.inGameUiUnlocked);
   const returnToGame = usePrimeStore((s) => s.returnToGame);
   const openInGameOverlay = usePrimeStore((s) => s.openInGameOverlay);
@@ -109,15 +111,19 @@ export function App() {
     let mouseTravel = 0;
 
     const applyCursorHidden = (hide: boolean) => {
-      if (cursorHidden === hide) return;
-      cursorHidden = hide;
-      document.documentElement.classList.toggle("ps5-cursor-hidden", hide);
+      // NEVER hide the Windows mouse cursor while an ISO installer is running in Controller-Mouse Mode!
+      const effectiveHide = hide && !usePrimeStore.getState().runningInstaller;
+      if (cursorHidden === effectiveHide) return;
+      cursorHidden = effectiveHide;
+      document.documentElement.classList.toggle("ps5-cursor-hidden", effectiveHide);
       if (isTauriRuntime()) {
-        void api.setCursorVisible(!hide);
+        void api.setCursorVisible(!effectiveHide);
       }
     };
 
-    if (controllerConnected) {
+    if (runningInstaller) {
+      applyCursorHidden(false);
+    } else if (controllerConnected) {
       applyCursorHidden(true);
     } else {
       applyCursorHidden(false);
@@ -179,7 +185,7 @@ export function App() {
       document.documentElement.classList.remove("ps5-cursor-hidden");
       if (isTauriRuntime()) void api.setCursorVisible(true);
     };
-  }, [controllerConnected]);
+  }, [controllerConnected, runningInstaller]);
 
   // Forward uncaught frontend errors & promise rejections into local diagnostic log (`primestation.log`)
   useEffect(() => {
@@ -566,6 +572,25 @@ export function App() {
             className="px-3 py-1 rounded-full bg-white text-slate-950 text-[11px] font-bold hover:bg-sky-100 cursor-pointer transition"
           >
             {t.controlCenter.returnToGame}
+          </button>
+        </div>
+      )}
+
+      {/* Active ISO Installer Controller-Mouse Guide Banner */}
+      {runningInstaller && !controlCenterOpen && (
+        <div className="fixed bottom-12 left-1/2 -translate-x-1/2 z-[112] flex items-center gap-3 px-5 py-2.5 rounded-full bg-[#091124]/95 border border-sky-400/50 shadow-[0_12px_40px_rgba(0,0,0,0.85)]">
+          <span className="w-2.5 h-2.5 rounded-full bg-sky-400 animate-pulse shrink-0" />
+          <span className="text-xs font-semibold text-white whitespace-nowrap">
+            {runningInstaller.title} •{" "}
+            {settings.language === "hu"
+              ? "Kontroller Egér aktív: Karok = Egér • ✕ = Bal klikk • □ = Jobb klikk • △ = Enter • L1/R1 = Görgő"
+              : "Controller Mouse Active: Sticks = Cursor • ✕ = Left Click • □ = Right Click • △ = Enter • L1/R1 = Wheel"}
+          </span>
+          <button
+            onClick={() => void stopRunningInstaller()}
+            className="px-3 py-1 rounded-full bg-rose-500/25 hover:bg-rose-500 border border-rose-400/45 text-rose-100 hover:text-white text-[11px] font-semibold cursor-pointer transition shrink-0"
+          >
+            {settings.language === "hu" ? "Leállítás" : "Stop"}
           </button>
         </div>
       )}
