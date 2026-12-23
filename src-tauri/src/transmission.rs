@@ -173,11 +173,28 @@ impl TransmissionManager {
         let _ = fs::create_dir_all(&dl_dir);
         let _ = fs::create_dir_all(&self.session_dir);
 
+        crate::logger::info(
+            "torrent",
+            &format!(
+                "Starting PrimeTorrent session (dir={}, port={}, peers={}, dht={}, utp={})",
+                dl_dir.display(),
+                settings.listen_port,
+                settings.peer_limit,
+                settings.enable_dht,
+                settings.enable_utp
+            ),
+        );
+
         let opts = self.build_session_options(settings);
         let sess = Session::new_with_opts(dl_dir, opts)
             .await
-            .map_err(|e| format!("Failed to start PrimeStation Torrent Engine: {}", e))?;
+            .map_err(|e| {
+                let msg = format!("Failed to start PrimeStation Torrent Engine: {}", e);
+                crate::logger::error("torrent", &msg);
+                msg
+            })?;
 
+        crate::logger::info("torrent", "PrimeTorrent session started cleanly");
         *guard = Some(Arc::clone(&sess));
         Ok(sess)
     }

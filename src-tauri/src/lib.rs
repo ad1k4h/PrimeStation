@@ -4,6 +4,7 @@ mod connectivity;
 mod dualsense;
 mod iso;
 mod launcher;
+mod logger;
 mod metadata;
 mod models;
 mod news;
@@ -124,17 +125,26 @@ fn return_to_running_game(app: AppHandle, state: State<AppState>) -> Result<(), 
 }
 
 #[tauri::command]
+fn set_cursor_visible_cmd(app: AppHandle, visible: bool) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_cursor_visible(visible);
+    }
+}
+
+#[tauri::command]
 fn exit_app(app: AppHandle, state: State<AppState>) {
-    // Guaranteed unstoppable exit (<= 350ms): close embedded browser, drop Always-on-Top,
+    logger::info("app", "exit_app invoked — shutting down PrimeStation cleanly");
+    // Guaranteed unstoppable exit (<= 300ms): close embedded browser, drop Always-on-Top,
     // shut down torrent daemon non-blockingly, and guarantee process exit even if WebView2 hangs!
     let _ = browser::close(&app);
     if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_cursor_visible(true);
         let _ = win.set_always_on_top(false);
         let _ = win.hide();
     }
     state.transmission.shutdown_daemon();
     std::thread::spawn(|| {
-        std::thread::sleep(std::time::Duration::from_millis(350));
+        std::thread::sleep(std::time::Duration::from_millis(280));
         std::process::exit(0);
     });
     app.exit(0);
@@ -854,21 +864,25 @@ async fn transmission_set_options(
 
 // =========================================================================
 // EMBEDDED NATIVE BROWSER & BOOKMARK COMMANDS
+// CRITICAL: All browser commands are `async fn` so WebView2 child creation
+// (`window.add_child`) NEVER runs synchronously on the Win32 UI thread (which deadlocks on Windows!).
 // =========================================================================
 #[tauri::command]
-fn browser_open(
+async fn browser_open(
     app: AppHandle,
+    state: State<'_, AppState>,
     url: String,
     x: f64,
     y: f64,
     width: f64,
     height: f64,
 ) -> Result<String, String> {
-    browser::open_or_navigate(&app, &url, x, y, width, height)
+    let profile_dir = state.storage.base_dir.join("browser_profile");
+    browser::open_or_navigate(&app, &profile_dir, &url, x, y, width, height)
 }
 
 #[tauri::command]
-fn browser_set_bounds(
+async fn browser_set_bounds(
     app: AppHandle,
     x: f64,
     y: f64,
@@ -879,32 +893,32 @@ fn browser_set_bounds(
 }
 
 #[tauri::command]
-fn browser_set_visible(app: AppHandle, visible: bool) -> Result<(), String> {
+async fn browser_set_visible(app: AppHandle, visible: bool) -> Result<(), String> {
     browser::set_visible(&app, visible)
 }
 
 #[tauri::command]
-fn browser_go_back(app: AppHandle) -> Result<(), String> {
+async fn browser_go_back(app: AppHandle) -> Result<(), String> {
     browser::go_back(&app)
 }
 
 #[tauri::command]
-fn browser_go_forward(app: AppHandle) -> Result<(), String> {
+async fn browser_go_forward(app: AppHandle) -> Result<(), String> {
     browser::go_forward(&app)
 }
 
 #[tauri::command]
-fn browser_reload(app: AppHandle) -> Result<(), String> {
+async fn browser_reload(app: AppHandle) -> Result<(), String> {
     browser::reload(&app)
 }
 
 #[tauri::command]
-fn browser_close(app: AppHandle) -> Result<(), String> {
+async fn browser_close(app: AppHandle) -> Result<(), String> {
     browser::close(&app)
 }
 
 #[tauri::command]
-fn browser_controller_action(
+async fn browser_controller_action(
     app: AppHandle,
     action: String,
     dx: f64,
@@ -1108,11 +1122,16 @@ fn open_os_settings_cmd(app: AppHandle, pane: String) -> Result<(), String> {
 
 #[tauri::command]
 fn system_power_cmd(app: AppHandle, state: State<AppState>, action: String) -> Result<(), String> {
+    logger::info("power", &format!("system_power_cmd action={}", action));
     let _ = browser::close(&app);
     if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_cursor_visible(true);
         let _ = win.set_always_on_top(false);
     }
     let res = system::system_power_action(&action);
+    if let Err(ref e) = res {
+        logger::error("power", &format!("system_power_action({}) failed: {}", action, e));
+    }
     if res.is_ok() && (action == "shutdown" || action == "restart") {
         state.transmission.shutdown_daemon();
         std::thread::spawn(|| {
@@ -1122,6 +1141,30 @@ fn system_power_cmd(app: AppHandle, state: State<AppState>, action: String) -> R
         app.exit(0);
     }
     res
+}
+
+#[tauri::command]
+fn get_diagnostic_logs_cmd(max_lines: Option<usize>) -> logger::DiagnosticLogsInfo {
+    logger::read_recent_logs(max_lines.unwrap_or(120))
+}
+
+#[tauri::command]
+fn clear_diagnostic_logs_cmd() -> Result<(), String> {
+    logger::clear_logs()
+}
+
+#[tauri::command]
+fn open_log_folder_cmd() -> Result<(), String> {
+    if let Some(p) = logger::get_log_path() {
+        let dir = p.parent().unwrap_or(&p);
+        return system::reveal_in_file_manager(&dir.to_string_lossy());
+    }
+    Err("Log folder not initialized".into())
+}
+
+#[tauri::command]
+fn log_frontend_event_cmd(level: String, target: String, message: String) {
+    logger::write_log(&level, &target, &message);
 }
 
 #[tauri::command]
@@ -1185,6 +1228,7 @@ pub fn run() {
                 .unwrap_or_else(|_| dirs::data_dir().unwrap_or_default().join("PrimeStation"));
 
             let storage = Storage::new(app_data);
+            logger::init(&storage.base_dir);
             let mut settings = storage.load_settings();
             let mut games = storage.load_games();
             let bookmarks = storage.load_bookmarks();
@@ -1298,18 +1342,42 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::Destroyed = event {
-                if window.label() == "main" {
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                tauri::WindowEvent::CloseRequested { .. } => {
+                    // When the user closes PrimeStation from Windows (Alt+F4, Taskbar close, Window X),
+                    // ALWAYS guarantee full immediate termination with ZERO zombie background process!
+                    logger::info("app", "Main window CloseRequested from OS — terminating PrimeStation");
+                    let app_handle = window.app_handle().clone();
+                    let _ = browser::close(&app_handle);
+                    let _ = window.set_cursor_visible(true);
+                    let _ = window.set_always_on_top(false);
+                    let _ = window.hide();
+                    if let Some(state) = window.try_state::<AppState>() {
+                        state.transmission.shutdown_daemon();
+                    }
+                    std::thread::spawn(|| {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                        std::process::exit(0);
+                    });
+                    app_handle.exit(0);
+                }
+                tauri::WindowEvent::Destroyed => {
+                    logger::info("app", "Main window Destroyed — ensuring daemon shutdown");
                     if let Some(state) = window.try_state::<AppState>() {
                         state.transmission.shutdown_daemon();
                     }
                 }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
             get_settings,
             save_settings,
             set_fullscreen,
+            set_cursor_visible_cmd,
             minimize_app,
             return_to_running_game,
             exit_app,
@@ -1374,6 +1442,10 @@ pub fn run() {
             set_system_muted_cmd,
             open_os_settings_cmd,
             system_power_cmd,
+            get_diagnostic_logs_cmd,
+            clear_diagnostic_logs_cmd,
+            open_log_folder_cmd,
+            log_frontend_event_cmd,
             list_directory_cmd,
             reveal_path_cmd,
             open_external_url_cmd,

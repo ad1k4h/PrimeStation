@@ -5,6 +5,7 @@ import type {
   BluetoothState,
   BrowserBookmark,
   ControllerStatus,
+  DiagnosticLogsInfo,
   FsEntry,
   Game,
   HardwareTelemetry,
@@ -52,6 +53,7 @@ export const api = {
   getSettings: () => invoke<AppSettings>("get_settings"),
   saveSettings: (settings: AppSettings) => invoke<AppSettings>("save_settings", { settings }),
   setFullscreen: (fullscreen: boolean) => invoke<void>("set_fullscreen", { fullscreen }),
+  setCursorVisible: (visible: boolean) => invoke<void>("set_cursor_visible_cmd", { visible }),
   minimizeApp: () => invoke<void>("minimize_app"),
   returnToRunningGame: () => invoke<void>("return_to_running_game"),
   exitApp: () => invoke<void>("exit_app"),
@@ -152,6 +154,12 @@ export const api = {
     invoke<void>("open_os_settings_cmd", { pane }),
   systemPower: (action: "sleep" | "standby" | "hibernate" | "restart" | "shutdown") =>
     invoke<void>("system_power_cmd", { action }),
+  getDiagnosticLogs: (maxLines = 120) =>
+    invoke<DiagnosticLogsInfo>("get_diagnostic_logs_cmd", { maxLines }),
+  clearDiagnosticLogs: () => invoke<void>("clear_diagnostic_logs_cmd"),
+  openLogFolder: () => invoke<void>("open_log_folder_cmd"),
+  logFrontendEvent: (level: "INFO" | "WARN" | "ERROR", target: string, message: string) =>
+    invoke<void>("log_frontend_event_cmd", { level, target, message }),
   listDirectory: (path?: string, extensionFilter?: string) =>
     invoke<[string, FsEntry[]]>("list_directory_cmd", {
       path: path || null,

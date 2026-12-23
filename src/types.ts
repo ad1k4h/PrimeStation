@@ -409,6 +409,13 @@ export interface SystemInfo {
   platform: string;
 }
 
+export interface DiagnosticLogsInfo {
+  logPath: string;
+  logDir: string;
+  sizeBytes: number;
+  lines: string[];
+}
+
 export interface UpdateInfo {
   currentVersion: string;
   latestVersion: string;

@@ -1,9 +1,168 @@
+use crate::logger;
+use std::path::Path;
+use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewBuilder, WebviewUrl};
 
 const BROWSER_LABEL: &str = "prime-browser";
 
+#[cfg(target_os = "windows")]
+mod win32_browser_zorder {
+    use crate::logger;
+    use std::ffi::c_void;
+
+    type HWND = *mut c_void;
+    type BOOL = i32;
+    type LPARAM = isize;
+    type UINT = u32;
+
+    const HWND_TOP: HWND = std::ptr::null_mut();
+    const SWP_NOSIZE: UINT = 0x0001;
+    const SWP_NOMOVE: UINT = 0x0002;
+    const SWP_NOACTIVATE: UINT = 0x0010;
+    const SWP_SHOWWINDOW: UINT = 0x0040;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct RECT {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumWindows(
+            lpEnumFunc: extern "system" fn(HWND, LPARAM) -> BOOL,
+            lParam: LPARAM,
+        ) -> BOOL;
+        fn EnumChildWindows(
+            hWndParent: HWND,
+            lpEnumFunc: extern "system" fn(HWND, LPARAM) -> BOOL,
+            lParam: LPARAM,
+        ) -> BOOL;
+        fn GetParent(hWnd: HWND) -> HWND;
+        fn GetWindowThreadProcessId(hWnd: HWND, lpdwProcessId: *mut u32) -> u32;
+        fn IsWindowVisible(hWnd: HWND) -> BOOL;
+        fn GetWindowRect(hWnd: HWND, lpRect: *mut RECT) -> BOOL;
+        fn SetWindowPos(
+            hWnd: HWND,
+            hWndInsertAfter: HWND,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            uFlags: UINT,
+        ) -> BOOL;
+    }
+
+    struct MainCtx {
+        pid: u32,
+        main_hwnd: HWND,
+    }
+
+    extern "system" fn enum_main_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        unsafe {
+            let ctx = &mut *(lparam as *mut MainCtx);
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == ctx.pid && IsWindowVisible(hwnd) != 0 {
+                let mut r = RECT::default();
+                if GetWindowRect(hwnd, &mut r) != 0 && (r.right - r.left) >= 400 && (r.bottom - r.top) >= 300 {
+                    ctx.main_hwnd = hwnd;
+                    return 0;
+                }
+            }
+            1
+        }
+    }
+
+    struct ChildCtx {
+        main_hwnd: HWND,
+        main_top: i32,
+        promoted: usize,
+    }
+
+    extern "system" fn enum_child_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        unsafe {
+            let ctx = &mut *(lparam as *mut ChildCtx);
+            if GetParent(hwnd) != ctx.main_hwnd {
+                return 1;
+            }
+            let mut r = RECT::default();
+            if GetWindowRect(hwnd, &mut r) != 0 {
+                let rel_top = r.top - ctx.main_top;
+                let w = r.right - r.left;
+                let h = r.bottom - r.top;
+                // The main UI WebView starts at rel_top == 0; the embedded browser child starts below the 78px toolbar!
+                if rel_top >= 20 && w >= 200 && h >= 100 {
+                    SetWindowPos(
+                        hwnd,
+                        HWND_TOP,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                    ctx.promoted += 1;
+                    logger::info(
+                        "browser",
+                        &format!(
+                            "Win32 Z-order promoted child HWND={:?} to HWND_TOP (rel_top={}, {}x{})",
+                            hwnd, rel_top, w, h
+                        ),
+                    );
+                }
+            }
+            1
+        }
+    }
+
+    /// Guarantees the embedded WebView2 child sits ON TOP of the main WebView2 in Windows HWND Z-order
+    /// without stealing keyboard/controller focus (fixes blank/hidden child webview on Windows).
+    pub fn bring_child_browser_to_top() {
+        unsafe {
+            let mut main_ctx = MainCtx {
+                pid: std::process::id(),
+                main_hwnd: std::ptr::null_mut(),
+            };
+            EnumWindows(enum_main_cb, &mut main_ctx as *mut MainCtx as LPARAM);
+            if main_ctx.main_hwnd.is_null() {
+                return;
+            }
+            let mut main_rect = RECT::default();
+            if GetWindowRect(main_ctx.main_hwnd, &mut main_rect) == 0 {
+                return;
+            }
+            let mut child_ctx = ChildCtx {
+                main_hwnd: main_ctx.main_hwnd,
+                main_top: main_rect.top,
+                promoted: 0,
+            };
+            EnumChildWindows(
+                main_ctx.main_hwnd,
+                enum_child_cb,
+                &mut child_ctx as *mut ChildCtx as LPARAM,
+            );
+        }
+    }
+}
+
+fn ensure_browser_on_top() {
+    #[cfg(target_os = "windows")]
+    {
+        win32_browser_zorder::bring_child_browser_to_top();
+    }
+}
+
+/// Modern desktop Chrome User-Agent so websites (YouTube, Twitch, nCore, Google, etc.)
+/// render full desktop layouts and never reject or downgrade the embedded WebView2 browser.
+const DESKTOP_USER_AGENT: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
 /// Injected into every page inside the embedded native WebView so the user can
-/// control websites 100% with a DualSense controller (virtual cursor, click, smooth scroll, zoom).
+/// control websites 100% with a DualSense controller (virtual cursor, click, smooth scroll, text input).
 const CONTROLLER_BRIDGE_SCRIPT: &str = r#"
 (function() {
   if (window.__primeBrowserInit) return;
@@ -100,8 +259,19 @@ const CONTROLLER_BRIDGE_SCRIPT: &str = r#"
 })();
 "#;
 
+#[derive(serde::Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct BrowserLoadStatePayload {
+    status: String,
+    url: String,
+    error: Option<String>,
+}
+
+/// IMPORTANT: Must be invoked from an `async` Tauri command!
+/// Calling `window.add_child(...)` from a synchronous command on Windows deadlocks WebView2 COM creation.
 pub fn open_or_navigate(
     app: &AppHandle,
+    profile_dir: &Path,
     raw_url: &str,
     x: f64,
     y: f64,
@@ -109,31 +279,79 @@ pub fn open_or_navigate(
     height: f64,
 ) -> Result<String, String> {
     let normalized = normalize_url(raw_url);
-    let parsed = url::Url::parse(&normalized).map_err(|e| format!("Invalid URL: {}", e))?;
+    let parsed = url::Url::parse(&normalized).map_err(|e| {
+        let msg = format!("Invalid URL '{}': {}", raw_url, e);
+        logger::error("browser", &msg);
+        msg
+    })?;
+
+    let safe_w = width.max(320.0);
+    let safe_h = height.max(200.0);
+    let safe_x = x.max(0.0);
+    let safe_y = y.max(0.0);
+
+    logger::info(
+        "browser",
+        &format!(
+            "open_or_navigate url={} bounds=({:.0},{:.0} {:.0}x{:.0})",
+            parsed, safe_x, safe_y, safe_w, safe_h
+        ),
+    );
 
     if let Some(existing) = app.get_webview(BROWSER_LABEL) {
-        let _ = existing.set_position(LogicalPosition::new(x, y));
-        let _ = existing.set_size(LogicalSize::new(width.max(320.0), height.max(200.0)));
-        let _ = existing.show();
-        existing
-            .navigate(parsed.clone())
-            .map_err(|e| e.to_string())?;
+        logger::info("browser", "Reusing existing prime-browser WebView");
+        if let Err(e) = existing.set_position(LogicalPosition::new(safe_x, safe_y)) {
+            logger::warn("browser", &format!("set_position warning: {}", e));
+        }
+        if let Err(e) = existing.set_size(LogicalSize::new(safe_w, safe_h)) {
+            logger::warn("browser", &format!("set_size warning: {}", e));
+        }
+        if let Err(e) = existing.show() {
+            logger::warn("browser", &format!("show warning: {}", e));
+        }
+        ensure_browser_on_top();
+        let _ = app.emit(
+            "browser-load-state",
+            BrowserLoadStatePayload {
+                status: "started".into(),
+                url: parsed.to_string(),
+                error: None,
+            },
+        );
+        existing.navigate(parsed.clone()).map_err(|e| {
+            let msg = format!("navigate failed for {}: {}", parsed, e);
+            logger::error("browser", &msg);
+            msg
+        })?;
         let _ = app.emit("browser-url-changed", parsed.to_string());
         let _ = app.emit("browser-opened", parsed.to_string());
         return Ok(parsed.to_string());
     }
 
-    let window = app
-        .get_window("main")
-        .ok_or_else(|| "Main window not available".to_string())?;
+    let window = app.get_window("main").ok_or_else(|| {
+        let msg = "Main window not available for embedded browser".to_string();
+        logger::error("browser", &msg);
+        msg
+    })?;
+
+    // Ensure dedicated persistent browser profile directory (cookies/logins like nCore persist cleanly
+    // and never contend with the main console WebView2 environment on Windows!).
+    let _ = std::fs::create_dir_all(profile_dir);
 
     let app_for_nav = app.clone();
-    let builder = WebviewBuilder::new(BROWSER_LABEL, WebviewUrl::External(parsed.clone()))
+    let app_for_load = app.clone();
+    let app_for_popup = app.clone();
+
+    #[allow(unused_mut)]
+    let mut builder = WebviewBuilder::new(BROWSER_LABEL, WebviewUrl::External(parsed.clone()))
+        .user_agent(DESKTOP_USER_AGENT)
+        .focused(false)
         .initialization_script(CONTROLLER_BRIDGE_SCRIPT)
         .on_navigation(move |nav_url| {
             let scheme = nav_url.scheme();
+            logger::info("browser", &format!("on_navigation: {}", nav_url));
             if scheme.eq_ignore_ascii_case("magnet") {
-                // Intercept magnet links cleanly & route directly to PrimeStation's Transmission client!
+                // Intercept magnet links cleanly & route directly to PrimeStation's PrimeTorrent client!
                 let _ = app_for_nav.emit("browser-magnet", nav_url.to_string());
                 return false;
             }
@@ -141,15 +359,101 @@ pub fn open_or_navigate(
                 let _ = app_for_nav.emit("browser-url-changed", nav_url.to_string());
             }
             true
+        })
+        .on_page_load(move |_wv, payload| {
+            let url_str = payload.url().to_string();
+            match payload.event() {
+                PageLoadEvent::Started => {
+                    logger::info("browser", &format!("page_load STARTED: {}", url_str));
+                    let _ = app_for_load.emit(
+                        "browser-load-state",
+                        BrowserLoadStatePayload {
+                            status: "started".into(),
+                            url: url_str,
+                            error: None,
+                        },
+                    );
+                }
+                PageLoadEvent::Finished => {
+                    logger::info("browser", &format!("page_load FINISHED: {}", url_str));
+                    let _ = app_for_load.emit(
+                        "browser-load-state",
+                        BrowserLoadStatePayload {
+                            status: "finished".into(),
+                            url: url_str,
+                            error: None,
+                        },
+                    );
+                }
+            }
+        })
+        .on_new_window(move |popup_url, _features| {
+            let scheme = popup_url.scheme();
+            logger::info("browser", &format!("on_new_window intercepted: {}", popup_url));
+            if scheme.eq_ignore_ascii_case("magnet") {
+                let _ = app_for_popup.emit("browser-magnet", popup_url.to_string());
+                return NewWindowResponse::Deny;
+            }
+            if scheme == "http" || scheme == "https" {
+                // Redirect target="_blank" links cleanly inside the same console browser viewport!
+                if let Some(wv) = app_for_popup.get_webview(BROWSER_LABEL) {
+                    let _ = wv.navigate(popup_url.clone());
+                }
+            }
+            NewWindowResponse::Deny
         });
 
-    window
+    #[cfg(target_os = "windows")]
+    {
+        builder = builder.data_directory(profile_dir.to_path_buf());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = profile_dir;
+    }
+
+    let _ = app.emit(
+        "browser-load-state",
+        BrowserLoadStatePayload {
+            status: "started".into(),
+            url: parsed.to_string(),
+            error: None,
+        },
+    );
+
+    let child = window
         .add_child(
             builder,
-            LogicalPosition::new(x, y),
-            LogicalSize::new(width.max(320.0), height.max(200.0)),
+            LogicalPosition::new(safe_x, safe_y),
+            LogicalSize::new(safe_w, safe_h),
         )
-        .map_err(|e| format!("Failed to create embedded browser: {}", e))?;
+        .map_err(|e| {
+            let msg = format!("Failed to create embedded browser WebView: {}", e);
+            logger::error("browser", &msg);
+            let _ = app.emit(
+                "browser-load-state",
+                BrowserLoadStatePayload {
+                    status: "error".into(),
+                    url: parsed.to_string(),
+                    error: Some(msg.clone()),
+                },
+            );
+            msg
+        })?;
+
+    let _ = child.show();
+    ensure_browser_on_top();
+    // Follow-up Z-order promotions after WebView2 finishes creating its Chrome_WidgetWin_0 child HWND
+    #[cfg(target_os = "windows")]
+    {
+        std::thread::spawn(|| {
+            for delay_ms in [150u64, 500u64, 1200u64] {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                win32_browser_zorder::bring_child_browser_to_top();
+            }
+        });
+    }
+    logger::info("browser", &format!("Embedded prime-browser WebView created & shown for {}", parsed));
 
     let _ = app.emit("browser-url-changed", parsed.to_string());
     let _ = app.emit("browser-opened", parsed.to_string());
@@ -158,10 +462,17 @@ pub fn open_or_navigate(
 
 pub fn set_bounds(app: &AppHandle, x: f64, y: f64, width: f64, height: f64) -> Result<(), String> {
     if let Some(wv) = app.get_webview(BROWSER_LABEL) {
-        wv.set_position(LogicalPosition::new(x, y))
-            .map_err(|e| e.to_string())?;
+        wv.set_position(LogicalPosition::new(x.max(0.0), y.max(0.0)))
+            .map_err(|e| {
+                logger::warn("browser", &format!("set_bounds position err: {}", e));
+                e.to_string()
+            })?;
         wv.set_size(LogicalSize::new(width.max(100.0), height.max(100.0)))
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                logger::warn("browser", &format!("set_bounds size err: {}", e));
+                e.to_string()
+            })?;
+        ensure_browser_on_top();
     }
     Ok(())
 }
@@ -169,9 +480,16 @@ pub fn set_bounds(app: &AppHandle, x: f64, y: f64, width: f64, height: f64) -> R
 pub fn set_visible(app: &AppHandle, visible: bool) -> Result<(), String> {
     if let Some(wv) = app.get_webview(BROWSER_LABEL) {
         if visible {
-            wv.show().map_err(|e| e.to_string())?;
+            wv.show().map_err(|e| {
+                logger::warn("browser", &format!("set_visible(true) err: {}", e));
+                e.to_string()
+            })?;
+            ensure_browser_on_top();
         } else {
-            wv.hide().map_err(|e| e.to_string())?;
+            wv.hide().map_err(|e| {
+                logger::warn("browser", &format!("set_visible(false) err: {}", e));
+                e.to_string()
+            })?;
         }
     }
     Ok(())
@@ -194,6 +512,7 @@ pub fn go_forward(app: &AppHandle) -> Result<(), String> {
 
 pub fn reload(app: &AppHandle) -> Result<(), String> {
     if let Some(wv) = app.get_webview(BROWSER_LABEL) {
+        logger::info("browser", "Reloading active page");
         wv.eval("window.location.reload();")
             .map_err(|e| e.to_string())?;
     }
@@ -202,6 +521,7 @@ pub fn reload(app: &AppHandle) -> Result<(), String> {
 
 pub fn close(app: &AppHandle) -> Result<(), String> {
     if let Some(wv) = app.get_webview(BROWSER_LABEL) {
+        logger::info("browser", "Closing embedded prime-browser WebView");
         // Immediately silence & release all HTML5 video/audio elements before destroying WebView
         let _ = wv.eval(
             "try{document.querySelectorAll('video,audio').forEach(function(m){m.pause();m.muted=true;m.src='';m.load();});}catch(_){}",
@@ -216,17 +536,33 @@ pub fn close(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-pub fn controller_action(app: &AppHandle, action: &str, dx: f64, dy: f64, text: Option<String>) -> Result<(), String> {
+pub fn controller_action(
+    app: &AppHandle,
+    action: &str,
+    dx: f64,
+    dy: f64,
+    text: Option<String>,
+) -> Result<(), String> {
     let Some(wv) = app.get_webview(BROWSER_LABEL) else {
         return Ok(());
     };
     let script = match action {
-        "move" => format!("window.__primeCursorMove && window.__primeCursorMove({:.2}, {:.2});", dx, dy),
+        "move" => format!(
+            "window.__primeCursorMove && window.__primeCursorMove({:.2}, {:.2});",
+            dx, dy
+        ),
         "click" => "window.__primeCursorClick && window.__primeCursorClick();".to_string(),
-        "scroll" => format!("window.__primeScroll && window.__primeScroll({:.2}, {:.2});", dx, dy),
+        "scroll" => format!(
+            "window.__primeScroll && window.__primeScroll({:.2}, {:.2});",
+            dx, dy
+        ),
         "type" => {
-            let escaped = serde_json::to_string(&text.unwrap_or_default()).unwrap_or_else(|_| "\"\"".into());
-            format!("window.__primeTypeText && window.__primeTypeText({});", escaped)
+            let escaped =
+                serde_json::to_string(&text.unwrap_or_default()).unwrap_or_else(|_| "\"\"".into());
+            format!(
+                "window.__primeTypeText && window.__primeTypeText({});",
+                escaped
+            )
         }
         _ => return Ok(()),
     };

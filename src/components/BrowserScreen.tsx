@@ -22,7 +22,7 @@ import {
   focusFirstIn,
   moveSpatialFocus,
 } from "../input/spatialNav";
-import { api, isTauriRuntime } from "../lib/tauri";
+import { api, isTauriRuntime, safeListen } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import { BottomHintBar } from "./BottomHintBar";
 import { BrandIcon } from "./BrandIcons";
@@ -53,11 +53,40 @@ export const BrowserScreen: React.FC = () => {
   const [focusZone, setFocusZone] = useState<"toolbar" | "content">("content");
   const [dialIndex, setDialIndex] = useState(0);
   const [urlInput, setUrlInput] = useState(browserCurrentUrl || browserInitialUrl || "");
+  const [pageLoading, setPageLoading] = useState(false);
+  const [pageError, setPageError] = useState<string | null>(null);
+
+  // Listen to native WebView2 page load lifecycle (Started / Finished / Error)
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    void safeListen<{ status: string; url: string; error?: string | null }>(
+      "browser-load-state",
+      (payload) => {
+        if (payload.status === "started") {
+          setPageLoading(true);
+          setPageError(null);
+        } else if (payload.status === "finished") {
+          setPageLoading(false);
+          setPageError(null);
+        } else if (payload.status === "error") {
+          setPageLoading(false);
+          setPageError(payload.error || "Failed to load webpage.");
+        }
+      },
+    ).then((u) => {
+      unlisten = u;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, []);
 
   // Sync spatial focus ring whenever entering/leaving the Browser Top Toolbar
   useEffect(() => {
     if (focusZone === "toolbar") {
       focusFirstIn(toolbarRef.current, true);
+      const id = window.setTimeout(() => focusFirstIn(toolbarRef.current, true), 45);
+      return () => window.clearTimeout(id);
     } else {
       clearSpatialFocus(toolbarRef.current);
     }
@@ -71,12 +100,16 @@ export const BrowserScreen: React.FC = () => {
 
   const getViewportRect = useCallback(() => {
     const rect = viewportRef.current?.getBoundingClientRect();
-    if (!rect) return { x: 0, y: 78, width: window.innerWidth, height: window.innerHeight - 120 };
+    const fallbackW = Math.max(320, window.innerWidth);
+    const fallbackH = Math.max(240, window.innerHeight - 122);
+    if (!rect || rect.width < 100 || rect.height < 100) {
+      return { x: 0, y: 78, width: fallbackW, height: fallbackH };
+    }
     return {
-      x: Math.round(rect.left),
-      y: Math.round(rect.top),
-      width: Math.round(rect.width),
-      height: Math.round(rect.height),
+      x: Math.max(0, Math.round(rect.left)),
+      y: Math.max(0, Math.round(rect.top)),
+      width: Math.max(320, Math.round(rect.width)),
+      height: Math.max(200, Math.round(rect.height)),
     };
   }, []);
 
@@ -84,6 +117,8 @@ export const BrowserScreen: React.FC = () => {
     async (rawUrl: string) => {
       if (!rawUrl.trim()) return;
       setShowQuickDial(false);
+      setPageLoading(true);
+      setPageError(null);
       setUrlInput(rawUrl);
       setBrowserCurrentUrl(rawUrl);
       setBrowserRunning(true);
@@ -99,9 +134,21 @@ export const BrowserScreen: React.FC = () => {
           );
           setUrlInput(finalUrl);
           setBrowserCurrentUrl(finalUrl);
+          // Re-assert bounds & visibility once WebView2 settles so Z-order on Windows is 100% on top!
+          window.setTimeout(() => {
+            const latest = getViewportRect();
+            void api.browserSetBounds(latest.x, latest.y, latest.width, latest.height);
+            void api.browserSetVisible(true);
+          }, 150);
         } catch (e) {
-          console.error("browserOpen failed:", e);
+          const msg = String(e);
+          console.error("browserOpen failed:", msg);
+          setPageLoading(false);
+          setPageError(msg);
+          void api.logFrontendEvent("ERROR", "browser", `browserOpen failed (${rawUrl}): ${msg}`);
         }
+      } else {
+        setPageLoading(false);
       }
     },
     [getViewportRect, setBrowserCurrentUrl, setBrowserRunning],
@@ -294,8 +341,8 @@ export const BrowserScreen: React.FC = () => {
         }
 
         // 3. LIVE EMBEDDED WEBPAGE MODE
-        // Press OPTIONS or CREATE anytime to jump directly to the Top Toolbar (no mouse needed ever!)
-        if (action === "options" || action === "create") {
+        // Press UP, OPTIONS, or CREATE anytime to jump directly UP into the Top Toolbar (no mouse needed ever!)
+        if (action === "up" || action === "options" || action === "create") {
           ps5Audio.playMove();
           setFocusZone("toolbar");
         } else if (action === "cross" || action === "touchpad") {
@@ -311,10 +358,8 @@ export const BrowserScreen: React.FC = () => {
           openAddressKeyboard();
         } else if (action === "triangle") {
           openPageTypeKeyboard();
-        } else if (action === "up") {
-          if (isTauriRuntime()) void api.browserControllerAction("scroll", 0, -140);
         } else if (action === "down") {
-          if (isTauriRuntime()) void api.browserControllerAction("scroll", 0, 140);
+          if (isTauriRuntime()) void api.browserControllerAction("scroll", 0, 160);
         } else if (action === "circle") {
           ps5Audio.playBack();
           setActiveScreen("home");
@@ -454,6 +499,12 @@ export const BrowserScreen: React.FC = () => {
 
       {/* Browser Viewport Stage (Native Child WebView sits cleanly in this exact bounding box!) */}
       <div ref={viewportRef} className="flex-1 relative overflow-hidden">
+        {/* Live Page Loading Bar */}
+        {!showQuickDial && pageLoading && (
+          <div className="absolute top-0 left-0 right-0 h-1 bg-white/10 overflow-hidden z-30">
+            <div className="h-full w-1/2 bg-gradient-to-r from-sky-400 via-cyan-300 to-sky-500 animate-pulse" />
+          </div>
+        )}
         {showQuickDial ? (
           <div className="h-full w-full p-10 overflow-y-auto no-scrollbar flex flex-col items-center justify-center">
             <div className="w-full max-w-5xl space-y-8">
@@ -510,14 +561,44 @@ export const BrowserScreen: React.FC = () => {
               </p>
             </div>
           </div>
-        ) : (
-          !isTauriRuntime() && (
-            <div className="h-full flex flex-col items-center justify-center text-white/65 gap-2">
-              <Globe className="w-12 h-12 text-sky-400" />
-              <p className="text-base font-medium text-white">Native Embedded WebView2 Browser</p>
-              <p className="text-xs text-white/50">{urlInput}</p>
+        ) : pageError ? (
+          <div className="h-full flex flex-col items-center justify-center text-center p-10 gap-4">
+            <Globe className="w-12 h-12 text-rose-400" />
+            <h3 className="text-xl font-semibold text-white">
+              {settings.language === "hu"
+                ? "Az oldal betöltése sikertelen"
+                : "Failed to load webpage"}
+            </h3>
+            <p className="text-xs font-mono text-rose-200/80 max-w-xl break-all bg-rose-500/10 border border-rose-400/25 rounded-xl px-4 py-3">
+              {pageError}
+            </p>
+            <div className="flex items-center gap-3 pt-2">
+              <button
+                onClick={() => void navigateTo(urlInput)}
+                className="h-11 px-6 rounded-full bg-white text-slate-950 font-semibold text-sm hover:bg-sky-100 cursor-pointer transition"
+              >
+                {settings.language === "hu" ? "Újrapróbálás" : "Retry"}
+              </button>
+              <button
+                onClick={() => isTauriRuntime() && void api.openExternalUrl(urlInput)}
+                className="h-11 px-5 rounded-full bg-white/12 hover:bg-white/22 text-white font-semibold text-sm cursor-pointer transition"
+              >
+                {settings.language === "hu" ? "Megnyitás külső böngészőben" : "Open External Browser"}
+              </button>
             </div>
-          )
+          </div>
+        ) : (
+          <div className="h-full flex flex-col items-center justify-center text-white/65 gap-2">
+            <Globe className={`w-12 h-12 text-sky-400 ${pageLoading ? "animate-pulse" : ""}`} />
+            <p className="text-base font-medium text-white">
+              {pageLoading
+                ? settings.language === "hu"
+                  ? "Oldal betöltése..."
+                  : "Loading page..."
+                : "PrimeBrowser"}
+            </p>
+            <p className="text-xs text-white/50">{urlInput}</p>
+          </div>
         )}
       </div>
 
@@ -531,8 +612,9 @@ export const BrowserScreen: React.FC = () => {
             <span>History</span>
           </span>
           <span className="flex items-center gap-1.5">
+            <PSButtonGlyph button="dpad" />
             <PSButtonGlyph button="options" />
-            <span>{settings.language === "hu" ? "Felső menüsáv" : "Top Bar"}</span>
+            <span>{settings.language === "hu" ? "↑ Felső menü" : "↑ Top Bar"}</span>
           </span>
           <span className="flex items-center gap-1.5">
             <PSButtonGlyph button="circle" />

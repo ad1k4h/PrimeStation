@@ -278,6 +278,10 @@ pub async fn fetch_dynamic_wallpapers(
     };
 
     let cache_file = cache_json_path(artwork_dir, category, purity, page_num);
+    crate::logger::info(
+        "wallpapers",
+        &format!("fetch_dynamic_wallpapers cat={} page={} force={}", category, page_num, force),
+    );
 
     // 1. Instant hit from 12-hour local disk cache (bypassed when user explicitly clicks Force Reload!)
     if !force {

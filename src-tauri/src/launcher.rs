@@ -507,6 +507,10 @@ pub fn launch_game(
                 }
 
                 let elapsed_mins = (start_instant.elapsed().as_secs() / 60).max(1);
+                crate::logger::info(
+                    "launcher",
+                    &format!("Game '{}' exited after {} min — restoring PrimeStation", game_id, elapsed_mins),
+                );
                 if let Ok(mut lock) = running_clone.lock() {
                     *lock = None;
                 }

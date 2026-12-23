@@ -160,6 +160,8 @@ export const TransmissionScreen: React.FC = () => {
   useEffect(() => {
     if (focusZone === "header" && !isoModalOpen && !actionMenuTorrent) {
       focusFirstIn(headerRef.current, true);
+      const id = window.setTimeout(() => focusFirstIn(headerRef.current, true), 50);
+      return () => window.clearTimeout(id);
     } else {
       clearSpatialFocus(headerRef.current);
     }
@@ -465,9 +467,19 @@ export const TransmissionScreen: React.FC = () => {
           } else if (action === "down" && filtered.length > 0) {
             ps5Audio.playMove();
             setFocusZone("list");
+          } else if (action === "create" && filtered.length > 0) {
+            ps5Audio.playMove();
+            setFocusZone("list");
           } else if (action === "cross") {
             activateSpatialFocus(headerRef.current);
           }
+          return true;
+        }
+
+        if (action === "create") {
+          // Instant shortcut from anywhere in the list straight up to the Top Header Bar!
+          ps5Audio.playMove();
+          setFocusZone("header");
           return true;
         }
 
@@ -519,10 +531,14 @@ export const TransmissionScreen: React.FC = () => {
       exit={{ opacity: 0, y: 14 }}
       className="relative z-20 flex flex-col h-full w-full px-10 pt-7 pb-16"
     >
-      {/* Header (100% Controller Navigable via Up from list or automatically when list is empty!) */}
+      {/* Header (100% Controller Navigable via Up from list, Create shortcut, or automatically when list is empty!) */}
       <div
         ref={headerRef}
-        className="flex items-center justify-between gap-4 mb-5 px-2 py-2 rounded-2xl"
+        className={`flex items-center justify-between gap-4 mb-5 px-3 py-2.5 rounded-2xl transition ${
+          focusZone === "header"
+            ? "bg-white/[0.05] border border-sky-400/50 shadow-[0_0_24px_rgba(56,189,248,0.18)]"
+            : "border border-transparent"
+        }`}
       >
         <div className="flex items-center gap-4 min-w-0">
           <button
@@ -564,26 +580,26 @@ export const TransmissionScreen: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2.5 shrink-0">
-          {transmission.connected && (
-            <button
-              onClick={() => {
-                ps5Audio.playSelect();
-                if (isTauriRuntime()) {
-                  void api
-                    .transmissionSetOptions(!transmission.altSpeedEnabled)
-                    .then(() => pollTransmission());
-                }
-              }}
-              className={`h-11 px-4 rounded-full text-xs font-semibold flex items-center gap-2 border transition cursor-pointer ${
-                transmission.altSpeedEnabled
-                  ? "bg-amber-400/25 border-amber-400/50 text-amber-200"
-                  : "bg-white/8 border-white/15 text-white/80 hover:bg-white/15"
-              }`}
-            >
-              <Gauge className="w-4 h-4" />
-              <span>{t.torrents.turtleMode}</span>
-            </button>
-          )}
+          <button
+            onClick={() => {
+              ps5Audio.playSelect();
+              const nextAlt = !transmission.altSpeedEnabled;
+              if (isTauriRuntime()) {
+                void api
+                  .transmissionSetOptions(nextAlt)
+                  .then(() => pollTransmission())
+                  .catch(() => {});
+              }
+            }}
+            className={`h-11 px-4 rounded-full text-xs font-semibold flex items-center gap-2 border transition cursor-pointer ${
+              transmission.altSpeedEnabled
+                ? "bg-amber-400/25 border-amber-400/50 text-amber-200"
+                : "bg-white/8 border-white/15 text-white/80 hover:bg-white/15"
+            }`}
+          >
+            <Gauge className="w-4 h-4" />
+            <span>{t.torrents.turtleMode}</span>
+          </button>
 
           <button
             onClick={handlePickStandaloneIso}
@@ -1128,7 +1144,8 @@ export const TransmissionScreen: React.FC = () => {
 
       <BottomHintBar
         hints={[
-          { button: "cross", label: "Play / Pause" },
+          { button: "dpad", label: settings.language === "hu" ? "↑ Felső menü" : "↑ Top Bar" },
+          { button: "cross", label: focusZone === "header" ? t.hints.select : "Play / Pause" },
           { button: "options", label: t.hints.options },
           { button: "triangle", label: t.hints.addMagnet },
           { button: "square", label: t.hints.addFile },

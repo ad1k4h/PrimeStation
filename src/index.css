@@ -156,3 +156,9 @@ input[type="range"].ps5-ctrl-focus {
   -webkit-backdrop-filter: none !important;
   background: rgba(10, 14, 24, 0.94) !important;
 }
+
+/* Console immersion: hide mouse pointer everywhere when DualSense / controller is active */
+html.ps5-cursor-hidden,
+html.ps5-cursor-hidden * {
+  cursor: none !important;
+}

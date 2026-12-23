@@ -8,7 +8,9 @@ import {
   Cpu,
   Download,
   ExternalLink,
+  FileText,
   Flame,
+  FolderOpen,
   FolderPlus,
   Gamepad2,
   Globe,
@@ -50,7 +52,7 @@ import {
 } from "../input/spatialNav";
 import { api, isTauriRuntime, resolveAssetUrl } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
-import type { OnlineWallpaper, WifiNetwork } from "../types";
+import type { DiagnosticLogsInfo, OnlineWallpaper, WifiNetwork } from "../types";
 import { WALLPAPER_PRESETS } from "./AmbientBackdrop";
 import { BottomHintBar } from "./BottomHintBar";
 import { BrandIcon } from "./BrandIcons";
@@ -183,7 +185,30 @@ export const SettingsScreen: React.FC = () => {
   const [wpError, setWpError] = useState<string | null>(null);
   const [wpCooldown, setWpCooldown] = useState(false);
   const [wpApplyingId, setWpApplyingId] = useState<string | null>(null);
+  const [diagLogs, setDiagLogs] = useState<DiagnosticLogsInfo | null>(null);
+  const [diagLogsLoading, setDiagLogsLoading] = useState(false);
   const wpAutoLoadedRef = useRef(false);
+
+  const loadDiagnosticLogs = useCallback(async () => {
+    if (!isTauriRuntime()) {
+      setDiagLogs({
+        logPath: "%APPDATA%\\PrimeStation\\logs\\primestation.log",
+        logDir: "%APPDATA%\\PrimeStation\\logs",
+        sizeBytes: 0,
+        lines: ["[Preview Mode] Local diagnostic log file is active in the Windows desktop runtime."],
+      });
+      return;
+    }
+    setDiagLogsLoading(true);
+    try {
+      const info = await api.getDiagnosticLogs(120);
+      setDiagLogs(info);
+    } catch {
+      // ignore
+    } finally {
+      setDiagLogsLoading(false);
+    }
+  }, []);
   const wpCacheRef = useRef<Map<string, OnlineWallpaper[]>>(new Map());
   const detailRef = useRef<HTMLDivElement | null>(null);
 
@@ -240,8 +265,10 @@ export const SettingsScreen: React.FC = () => {
     } else if (activeCat === "appearance" && !wpAutoLoadedRef.current) {
       wpAutoLoadedRef.current = true;
       void loadOnlineWallpapers(wpCategory, 1);
+    } else if (activeCat === "system") {
+      void loadDiagnosticLogs();
     }
-  }, [activeCat, pollNetwork, pollBluetooth, pollSystemAudio, loadOnlineWallpapers, wpCategory]);
+  }, [activeCat, pollNetwork, pollBluetooth, pollSystemAudio, loadOnlineWallpapers, wpCategory, loadDiagnosticLogs]);
 
   // Reset detail scroll/focus memory ONLY when switching categories
   useEffect(() => {
@@ -3149,6 +3176,88 @@ export const SettingsScreen: React.FC = () => {
                   )}
                 </div>
               )}
+
+              {/* Local Diagnostic Logs Panel (primestation.log) */}
+              <div className="p-6 rounded-2xl bg-white/[0.06] border border-white/10 space-y-4">
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <FileText className="w-5 h-5 text-sky-400 shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-base font-semibold text-white">
+                        {settings.language === "hu"
+                          ? "Helyi hibakeresési napló (Log)"
+                          : "Local Diagnostic Log"}
+                      </p>
+                      <p className="text-[11px] font-mono text-white/55 truncate mt-0.5">
+                        {diagLogs?.logPath || "%APPDATA%\\PrimeStation\\logs\\primestation.log"}
+                        {diagLogs && diagLogs.sizeBytes > 0
+                          ? ` • ${(diagLogs.sizeBytes / 1024).toFixed(1)} KB`
+                          : ""}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        void loadDiagnosticLogs();
+                      }}
+                      className="px-3.5 py-2 rounded-full bg-white/10 hover:bg-white/20 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${diagLogsLoading ? "animate-spin" : ""}`} />
+                      <span>{settings.language === "hu" ? "Frissítés" : "Refresh"}</span>
+                    </button>
+                    <button
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        if (isTauriRuntime()) void api.openLogFolder();
+                      }}
+                      className="px-3.5 py-2 rounded-full bg-sky-500/25 hover:bg-sky-500/40 border border-sky-400/40 text-sky-100 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      <span>{settings.language === "hu" ? "Mappa megnyitása" : "Open Folder"}</span>
+                    </button>
+                    <button
+                      onClick={async () => {
+                        ps5Audio.playSelect();
+                        if (isTauriRuntime()) {
+                          await api.clearDiagnosticLogs();
+                          await loadDiagnosticLogs();
+                        }
+                      }}
+                      className="px-3.5 py-2 rounded-full bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/35 text-rose-100 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{settings.language === "hu" ? "Törlés" : "Clear"}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-black/55 border border-white/10 p-3.5 max-h-[260px] overflow-y-auto font-mono text-[11px] leading-relaxed text-sky-100/85 space-y-0.5">
+                  {diagLogs && diagLogs.lines.length > 0 ? (
+                    diagLogs.lines.map((line, i) => (
+                      <div
+                        key={i}
+                        className={
+                          line.includes("[ERROR]")
+                            ? "text-rose-300 break-all"
+                            : line.includes("[WARN")
+                              ? "text-amber-300 break-all"
+                              : "text-white/75 break-all"
+                        }
+                      >
+                        {line}
+                      </div>
+                    ))
+                  ) : (
+                    <p className="text-white/45">
+                      {settings.language === "hu"
+                        ? "Még nincs naplóbejegyzés."
+                        : "No diagnostic log entries yet."}
+                    </p>
+                  )}
+                </div>
+              </div>
             </>
           )}
         </div>

@@ -41,6 +41,7 @@ export function App() {
   const openInGameOverlay = usePrimeStore((s) => s.openInGameOverlay);
   const controlCenterOpen = usePrimeStore((s) => s.controlCenterOpen);
   const setControlCenterOpen = usePrimeStore((s) => s.setControlCenterOpen);
+  const controllerConnected = usePrimeStore((s) => s.controller.connected);
   const settings = usePrimeStore((s) => s.settings);
   const t = getTranslations(settings.language);
 
@@ -92,6 +93,109 @@ export function App() {
   useEffect(() => {
     void initialize();
   }, [initialize]);
+
+  // Console Immersion: Automatically hide mouse cursor whenever a controller is connected or used!
+  // Moving the physical mouse > 18px temporarily reveals it, then hides it again after 3s of inactivity.
+  useEffect(() => {
+    let cursorHidden = false;
+    let mouseIdleTimer: number | null = null;
+    let lastMouseX = -1;
+    let lastMouseY = -1;
+    let mouseTravel = 0;
+
+    const applyCursorHidden = (hide: boolean) => {
+      if (cursorHidden === hide) return;
+      cursorHidden = hide;
+      document.documentElement.classList.toggle("ps5-cursor-hidden", hide);
+      if (isTauriRuntime()) {
+        void api.setCursorVisible(!hide);
+      }
+    };
+
+    if (controllerConnected) {
+      applyCursorHidden(true);
+    } else {
+      applyCursorHidden(false);
+    }
+
+    const hideNow = () => {
+      if (mouseIdleTimer !== null) {
+        window.clearTimeout(mouseIdleTimer);
+        mouseIdleTimer = null;
+      }
+      mouseTravel = 0;
+      applyCursorHidden(true);
+    };
+
+    // Any controller button or stick movement immediately hides the pointer (returns false so input passes through!)
+    const unsubBtn = controllerBus.subscribe(999, () => {
+      hideNow();
+      return false;
+    });
+    const unsubStick = controllerBus.subscribeSticks((st) => {
+      if (
+        Math.abs(st.lx) > 0.25 ||
+        Math.abs(st.ly) > 0.25 ||
+        Math.abs(st.rx) > 0.25 ||
+        Math.abs(st.ry) > 0.25
+      ) {
+        hideNow();
+      }
+    });
+
+    const onMouseMove = (e: MouseEvent) => {
+      if (lastMouseX < 0) {
+        lastMouseX = e.clientX;
+        lastMouseY = e.clientY;
+        return;
+      }
+      const dist = Math.hypot(e.clientX - lastMouseX, e.clientY - lastMouseY);
+      lastMouseX = e.clientX;
+      lastMouseY = e.clientY;
+      mouseTravel += dist;
+      if (mouseTravel > 18) {
+        mouseTravel = 0;
+        applyCursorHidden(false);
+        if (mouseIdleTimer !== null) window.clearTimeout(mouseIdleTimer);
+        if (usePrimeStore.getState().controller.connected) {
+          mouseIdleTimer = window.setTimeout(() => {
+            applyCursorHidden(true);
+          }, 3000);
+        }
+      }
+    };
+
+    window.addEventListener("mousemove", onMouseMove, { passive: true });
+    return () => {
+      unsubBtn();
+      unsubStick();
+      window.removeEventListener("mousemove", onMouseMove);
+      if (mouseIdleTimer !== null) window.clearTimeout(mouseIdleTimer);
+      document.documentElement.classList.remove("ps5-cursor-hidden");
+      if (isTauriRuntime()) void api.setCursorVisible(true);
+    };
+  }, [controllerConnected]);
+
+  // Forward uncaught frontend errors & promise rejections into local diagnostic log (`primestation.log`)
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    const onErr = (ev: ErrorEvent) => {
+      void api.logFrontendEvent(
+        "ERROR",
+        "frontend",
+        `${ev.message} (${ev.filename}:${ev.lineno}:${ev.colno})`,
+      );
+    };
+    const onRej = (ev: PromiseRejectionEvent) => {
+      void api.logFrontendEvent("ERROR", "frontend", `Unhandled rejection: ${String(ev.reason)}`);
+    };
+    window.addEventListener("error", onErr);
+    window.addEventListener("unhandledrejection", onRej);
+    return () => {
+      window.removeEventListener("error", onErr);
+      window.removeEventListener("unhandledrejection", onRej);
+    };
+  }, []);
 
   // Global DualSense HID + Web Gamepad API + Keyboard listeners + Tauri backend event streams
   useEffect(() => {
