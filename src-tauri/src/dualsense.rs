@@ -758,6 +758,7 @@ fn run_controller_loop(
                                             ry: 0.0,
                                             l2: 0.0,
                                             r2: 0.0,
+                                            sent_ms: now_epoch_ms(),
                                         },
                                     );
                                 }
@@ -781,6 +782,7 @@ fn run_controller_loop(
                                             ry: 0.0,
                                             l2: 0.0,
                                             r2: 0.0,
+                                            sent_ms: now_epoch_ms(),
                                         },
                                     );
                                 }
@@ -835,12 +837,12 @@ fn run_controller_loop(
 
             // ZERO-STALL BLUETOOTH OUTPUT WRITES:
             // On Bluetooth, Windows HID WriteFile can block for 100–500ms waiting for L2CAP ACK.
-            // NEVER write lightbar updates while the user is actively navigating! Wait 650ms after input settles.
+            // NEVER write lightbar updates while the user is actively navigating! Wait 1200ms after input settles.
             let output_ready = if urgent_haptic {
                 last_output_write.elapsed() >= Duration::from_millis(80)
             } else if is_bt {
-                last_user_input.elapsed() >= Duration::from_millis(650)
-                    && last_output_write.elapsed() >= Duration::from_millis(500)
+                last_user_input.elapsed() >= Duration::from_millis(1200)
+                    && last_output_write.elapsed() >= Duration::from_millis(800)
             } else {
                 last_output_write.elapsed() >= Duration::from_millis(120)
             };
@@ -853,18 +855,22 @@ fn run_controller_loop(
             }
 
             // TRUE <2ms REALTIME NON-BLOCKING OVERLAPPED READ + COMPLETE RING-BUFFER DRAIN:
-            // Uses hid_read() in non-blocking mode (ZERO CancelIo overhead!) and drains ALL queued
-            // packets in <10 microseconds so DualSense Bluetooth & USB input is 100% realtime!
+            // Drains EVERY queued HID packet (up to 2048 packets / 6ms budget) so buffered reports can NEVER
+            // cause delayed or runaway scrolling after the user releases a button!
             let suppressed = in_game_low_power || game_locked;
             let mut latest_n = 0usize;
             let mut read_err = false;
             let mut drained = 0usize;
-            while drained < 256 {
+            let drain_start = Instant::now();
+            while drained < 2048 {
                 match dev.read(&mut drain_buf) {
                     Ok(m) if m >= 10 => {
                         buf[..m].copy_from_slice(&drain_buf[..m]);
                         latest_n = m;
                         drained += 1;
+                        if drained >= 32 && drain_start.elapsed() >= Duration::from_millis(6) {
+                            break;
+                        }
                     }
                     Ok(_) => break,
                     Err(_) => {
@@ -912,18 +918,28 @@ fn run_controller_loop(
                         }
                     }
 
-                    let norm = |v: u8| -> f32 {
+                    let norm_left = |v: u8| -> f32 {
                         let f = (v as f32 - 127.5) / 127.5;
-                        if f.abs() < 0.20 {
+                        if f.abs() < 0.22 {
                             0.0
                         } else {
                             f.clamp(-1.0, 1.0)
                         }
                     };
-                    let lx = norm(parsed.lx);
-                    let ly = norm(parsed.ly);
-                    let rx = norm(parsed.rx);
-                    let ry = norm(parsed.ry);
+                    // Generous 0.34 radial deadzone on Right Stick so worn DualSense stick drift NEVER self-scrolls!
+                    let raw_rx = ((parsed.rx as f32 - 127.5) / 127.5).clamp(-1.0, 1.0);
+                    let raw_ry = ((parsed.ry as f32 - 127.5) / 127.5).clamp(-1.0, 1.0);
+                    let r_mag = (raw_rx * raw_rx + raw_ry * raw_ry).sqrt();
+                    let (rx, ry) = if r_mag < 0.34 {
+                        (0.0, 0.0)
+                    } else {
+                        (
+                            if raw_rx.abs() < 0.24 { 0.0 } else { raw_rx },
+                            if raw_ry.abs() < 0.24 { 0.0 } else { raw_ry },
+                        )
+                    };
+                    let lx = norm_left(parsed.lx);
+                    let ly = norm_left(parsed.ly);
                     let l2 = if parsed.l2 > 38 {
                         parsed.l2 as f32 / 255.0
                     } else {
@@ -945,7 +961,7 @@ fn run_controller_loop(
                     }
 
                     // 2. Hardware-driven D-Pad + Left Stick navigation & repeat (100% in Rust!):
-                    // Stops the EXACT millisecond the physical button/stick is released — ZERO stuck scrolling EVER!
+                    // Stops the EXACT millisecond the physical button/stick is released & emits instant stop signal!
                     if !suppressed {
                         let (desired_dir, next_stick_dir) =
                             compute_hardware_dir(parsed.buttons, lx, ly, prev_stick_dir);
@@ -957,25 +973,30 @@ fn run_controller_loop(
                                 last_user_input = now;
                                 if active_nav_dir != Some(dir) {
                                     active_nav_dir = Some(dir);
-                                    next_nav_repeat = now + Duration::from_millis(280);
+                                    next_nav_repeat = now + Duration::from_millis(300);
                                     emit_action(&app, dir);
                                 } else if now >= next_nav_repeat {
-                                    next_nav_repeat = now + Duration::from_millis(95);
+                                    next_nav_repeat = now + Duration::from_millis(110);
                                     emit_action(&app, dir);
                                 }
                             }
                             None => {
-                                active_nav_dir = None;
+                                if active_nav_dir.is_some() {
+                                    active_nav_dir = None;
+                                    let _ = app.emit("dualsense-nav-stop", true);
+                                }
                             }
                         }
                     } else {
-                        active_nav_dir = None;
+                        if active_nav_dir.is_some() {
+                            active_nav_dir = None;
+                            let _ = app.emit("dualsense-nav-stop", true);
+                        }
                         prev_stick_dir = None;
                     }
 
-                    // 3. Emit analog stick events ONLY for Right Stick (scrolling/cursor) & triggers (25Hz max) —
-                    // eliminates 95% of Tauri WebView2 ExecuteScript IPC traffic during D-Pad / Left Stick navigation!
-                    if !suppressed && last_stick_emit.elapsed() >= Duration::from_millis(40) {
+                    // 3. Emit analog stick events ONLY for deliberate Right Stick / trigger input (20Hz cap + timestamp!)
+                    if !suppressed && last_stick_emit.elapsed() >= Duration::from_millis(50) {
                         let rs_active = rx != 0.0 || ry != 0.0 || l2 > 0.0 || r2 > 0.0;
                         if rs_active {
                             last_user_input = Instant::now();
@@ -991,6 +1012,7 @@ fn run_controller_loop(
                                     ry,
                                     l2,
                                     r2,
+                                    sent_ms: now_epoch_ms(),
                                 },
                             );
                             last_stick_emit = Instant::now();
@@ -1042,20 +1064,20 @@ fn run_controller_loop(
                     }
                 }
             } else {
-                // While holding a button continuously on low-idle BT links where packets only arrive on change,
-                // keep repeating ONLY if hardware is still live; deadman-clear if silent > 1.5s.
-                if !suppressed {
-                    if let Some(dir) = active_nav_dir {
-                        if last_packet_at.elapsed() <= Duration::from_millis(350) {
-                            let now = Instant::now();
-                            if now >= next_nav_repeat {
-                                next_nav_repeat = now + Duration::from_millis(95);
-                                emit_action(&app, dir);
-                            }
-                        } else {
-                            active_nav_dir = None;
-                            prev_stick_dir = None;
+                // NEVER repeat blindly when hardware packets have stopped!
+                // On simple BT 0x01 links that only report on change, allow brief <=90ms bridge ONLY if live,
+                // otherwise clear immediately and emit dualsense-nav-stop so runaway scrolling is impossible!
+                if let Some(dir) = active_nav_dir {
+                    if !suppressed && !bt_full_mode && last_packet_at.elapsed() <= Duration::from_millis(90) {
+                        let now = Instant::now();
+                        if now >= next_nav_repeat {
+                            next_nav_repeat = now + Duration::from_millis(110);
+                            emit_action(&app, dir);
                         }
+                    } else if last_packet_at.elapsed() > Duration::from_millis(90) {
+                        active_nav_dir = None;
+                        prev_stick_dir = None;
+                        let _ = app.emit("dualsense-nav-stop", true);
                     }
                 }
 

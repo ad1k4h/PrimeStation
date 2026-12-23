@@ -169,7 +169,7 @@ export const VirtualKeyboard: React.FC = () => {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          className="fixed inset-0 z-[140] bg-black/70 backdrop-blur-xl flex flex-col items-center justify-end pb-10 px-8"
+          className="fixed inset-0 z-[175] bg-black/70 backdrop-blur-xl flex flex-col items-center justify-end pb-10 px-8"
         >
           <motion.div
             initial={{ y: 80, scale: 0.96 }}

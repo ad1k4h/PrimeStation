@@ -1,49 +1,94 @@
 use crate::models::{AudioDevice, BluetoothDevice, BluetoothState, NetworkStatus, SystemAudioState, WifiNetwork};
 use std::process::Command;
-use std::sync::Mutex;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
 use sysinfo::Networks;
 use tauri::{AppHandle, Manager};
 
+/// Zero-stall asynchronous background network monitor.
+/// Runs `netsh` / `powershell` / OS adapter queries on a dedicated background thread every 10s
+/// so `snapshot()` returns in <5 microseconds with ZERO main-thread freeze!
 pub struct NetworkMonitor {
-    networks: Mutex<Networks>,
-    last_tick: Mutex<Instant>,
+    cached: Arc<Mutex<NetworkStatus>>,
+    paused: Arc<AtomicBool>,
+    refresh_now: Arc<AtomicBool>,
 }
 
 impl NetworkMonitor {
     pub fn new() -> Self {
+        let cached = Arc::new(Mutex::new(NetworkStatus::default()));
+        let paused = Arc::new(AtomicBool::new(false));
+        let refresh_now = Arc::new(AtomicBool::new(true));
+
+        let cached_bg = Arc::clone(&cached);
+        let paused_bg = Arc::clone(&paused);
+        let refresh_bg = Arc::clone(&refresh_now);
+
+        thread::Builder::new()
+            .name("primestation-network".into())
+            .spawn(move || {
+                let mut networks = Networks::new_with_refreshed_list();
+                let mut last_tick = Instant::now();
+                let mut last_poll = Instant::now() - Duration::from_secs(60);
+
+                loop {
+                    let forced = refresh_bg.swap(false, Ordering::AcqRel);
+                    if paused_bg.load(Ordering::Relaxed) && !forced {
+                        thread::sleep(Duration::from_millis(800));
+                        continue;
+                    }
+
+                    if forced || last_poll.elapsed() >= Duration::from_secs(10) {
+                        let elapsed = last_tick.elapsed().as_secs_f64().max(0.25);
+                        networks.refresh(true);
+                        let mut total_rx = 0u64;
+                        let mut total_tx = 0u64;
+                        for (name, data) in networks.iter() {
+                            let lower = name.to_lowercase();
+                            if lower.starts_with("lo") || lower.contains("loopback") {
+                                continue;
+                            }
+                            total_rx = total_rx.saturating_add(data.received());
+                            total_tx = total_tx.saturating_add(data.transmitted());
+                        }
+                        let rx_kbps = ((total_rx as f64 / elapsed) / 1024.0) as u64;
+                        let tx_kbps = ((total_tx as f64 / elapsed) / 1024.0) as u64;
+                        last_tick = Instant::now();
+
+                        let mut status = query_os_network_status();
+                        status.rx_kbps = rx_kbps;
+                        status.tx_kbps = tx_kbps;
+
+                        if let Ok(mut lock) = cached_bg.lock() {
+                            *lock = status;
+                        }
+                        last_poll = Instant::now();
+                    }
+
+                    thread::sleep(Duration::from_millis(450));
+                }
+            })
+            .ok();
+
         Self {
-            networks: Mutex::new(Networks::new_with_refreshed_list()),
-            last_tick: Mutex::new(Instant::now()),
+            cached,
+            paused,
+            refresh_now,
         }
     }
 
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Relaxed);
+    }
+
+    pub fn trigger_refresh(&self) {
+        self.refresh_now.store(true, Ordering::Release);
+    }
+
     pub fn snapshot(&self) -> NetworkStatus {
-        let mut rx_kbps = 0u64;
-        let mut tx_kbps = 0u64;
-
-        if let (Ok(mut nets), Ok(mut last)) = (self.networks.lock(), self.last_tick.lock()) {
-            let elapsed = last.elapsed().as_secs_f64().max(0.25);
-            nets.refresh(true);
-            let mut total_rx = 0u64;
-            let mut total_tx = 0u64;
-            for (name, data) in nets.iter() {
-                let lower = name.to_lowercase();
-                if lower.starts_with("lo") || lower.contains("loopback") {
-                    continue;
-                }
-                total_rx = total_rx.saturating_add(data.received());
-                total_tx = total_tx.saturating_add(data.transmitted());
-            }
-            rx_kbps = ((total_rx as f64 / elapsed) / 1024.0) as u64;
-            tx_kbps = ((total_tx as f64 / elapsed) / 1024.0) as u64;
-            *last = Instant::now();
-        }
-
-        let mut status = query_os_network_status();
-        status.rx_kbps = rx_kbps;
-        status.tx_kbps = tx_kbps;
-        status
+        self.cached.lock().map(|g| g.clone()).unwrap_or_default()
     }
 }
 

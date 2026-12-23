@@ -37,6 +37,7 @@ export const GameLibraryScreen: React.FC = () => {
   const gridScrollRef = useRef<HTMLDivElement | null>(null);
   const cardRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const lastMousePos = useRef<{ x: number; y: number }>({ x: -1, y: -1 });
+  const lastScrollTs = useRef(0);
 
   const filterKey: FilterKey = FILTERS[filterIdx];
 
@@ -61,19 +62,22 @@ export const GameLibraryScreen: React.FC = () => {
     !virtualKeyboard &&
     !fileBrowser;
 
-  // Automatically scroll the focused game card smoothly into view whenever D-Pad / Stick moves!
+  // Automatically scroll the focused game card into view (instant on rapid hold, smooth on single tap!)
   useEffect(() => {
     const el = cardRefs.current[clampedIdx];
     if (el) {
-      el.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "nearest" });
+      const now = performance.now();
+      const rapid = now - lastScrollTs.current < 260;
+      lastScrollTs.current = now;
+      el.scrollIntoView({ behavior: rapid ? "auto" : "smooth", block: "nearest", inline: "nearest" });
     }
   }, [clampedIdx, filterIdx]);
 
-  // Right Stick smooth vertical scrolling across the Game Library grid
+  // Right Stick smooth vertical scrolling across the Game Library grid (high deadzone prevents stick-drift self-scroll!)
   useEffect(() => {
     return controllerBus.subscribeSticks((st) => {
       if (!isActive || !gridScrollRef.current) return;
-      if (Math.abs(st.ry) > 0.22) {
+      if (Math.abs(st.ry) > 0.36 && Math.abs(st.ry) > Math.abs(st.rx) * 1.15) {
         gridScrollRef.current.scrollTop += st.ry * 22;
       }
     });

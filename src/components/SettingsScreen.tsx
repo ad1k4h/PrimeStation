@@ -271,7 +271,7 @@ export const SettingsScreen: React.FC = () => {
       ) {
         return;
       }
-      if (Math.abs(st.ry) > 0.22 && detailRef.current) {
+      if (Math.abs(st.ry) > 0.36 && Math.abs(st.ry) > Math.abs(st.rx) * 1.15 && detailRef.current) {
         detailRef.current.scrollTop += st.ry * 18;
       }
     });

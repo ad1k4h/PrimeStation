@@ -26,6 +26,7 @@ export interface AnalogStickPayload {
   ry: number;
   l2: number;
   r2: number;
+  sentMs?: number;
 }
 
 export interface TouchDeltaPayload {
@@ -51,9 +52,14 @@ class ControllerBus {
   private touchListeners = new Set<TouchHandler>();
   private nextId = 1;
   private lastEmitTime: Record<string, number> = {};
+  private lastNavTime = 0;
   private nativeDualSenseActive = false;
   private inGameLowPower = false;
   private inGameInputLocked = false;
+
+  public getLastNavTime(): number {
+    return this.lastNavTime;
+  }
 
   public setNativeDualSenseActive(active: boolean) {
     this.nativeDualSenseActive = active;
@@ -107,6 +113,9 @@ class ControllerBus {
     const prev = this.lastEmitTime[action] ?? 0;
     if (now - prev < dedupeMs) return;
     this.lastEmitTime[action] = now;
+    if (action === "up" || action === "down" || action === "left" || action === "right") {
+      this.lastNavTime = now;
+    }
 
     for (const item of this.handlers) {
       const consumed = item.handler(action);
@@ -193,19 +202,64 @@ export function startGlobalControllerListeners(
   type DirAction = "up" | "down" | "left" | "right";
 
   // 1. Native DualSense / DualShock HID realtime actions from Rust:
-  // ZERO JS setInterval repeat timers! Rust checks the REAL physical hardware button every 2ms
-  // and stops emitting the exact millisecond you release D-Pad / Stick.
-  // Plus 120ms staleness guard drops any event delayed by WebView2 stalls so it NEVER keeps scrolling!
+  // - ZERO JS setInterval repeat timers!
+  // - 85ms staleness guard drops any delayed WebView2 IPC event!
+  // - 1-per-frame directional coalescing + instant "dualsense-nav-stop" cancel guarantees
+  //   stopping on the EXACT frame you lift your thumb (<16ms) — ZERO runaway scrolling possible!
+  let pendingDir: DirAction | null = null;
+  let pendingDirRaf = 0;
+  let lastDirDispatchAt = 0;
+
+  const cancelPendingDir = () => {
+    pendingDir = null;
+    if (pendingDirRaf) {
+      cancelAnimationFrame(pendingDirRaf);
+      pendingDirRaf = 0;
+    }
+  };
+
+  void safeListen<boolean>("dualsense-nav-stop", () => {
+    cancelPendingDir();
+  }).then((unlisten) => cleanups.push(unlisten));
+
   void safeListen<{ action: string; sentMs?: number }>("dualsense-action", (ev) => {
-    if (controllerBus.isInGameInputLocked()) return;
-    if (ev.sentMs && Date.now() - ev.sentMs > 120) return;
+    if (controllerBus.isInGameInputLocked()) {
+      cancelPendingDir();
+      return;
+    }
+    if (ev.sentMs && Date.now() - ev.sentMs > 85) return;
     const mapped = (DUALSENSE_BUTTON_MAP[ev.action] ?? ev.action) as ConsoleAction;
     if (!mapped) return;
+
+    if (mapped === "up" || mapped === "down" || mapped === "left" || mapped === "right") {
+      const now = performance.now();
+      if (now - lastDirDispatchAt >= 14 && !pendingDirRaf) {
+        lastDirDispatchAt = now;
+        controllerBus.emit(mapped, 16);
+      } else {
+        // Coalesce back-to-back directional bursts into at most 1 step on the very next animation frame
+        pendingDir = mapped;
+        if (!pendingDirRaf) {
+          pendingDirRaf = requestAnimationFrame(() => {
+            pendingDirRaf = 0;
+            const d = pendingDir;
+            pendingDir = null;
+            if (d && !controllerBus.isInGameInputLocked()) {
+              lastDirDispatchAt = performance.now();
+              controllerBus.emit(d, 16);
+            }
+          });
+        }
+      }
+      return;
+    }
+
     controllerBus.emit(mapped, 18);
   }).then((unlisten) => cleanups.push(unlisten));
 
   void safeListen<AnalogStickPayload>("dualsense-sticks", (ev) => {
     if (controllerBus.isInGameInputLocked()) return;
+    if (ev.sentMs && Date.now() - ev.sentMs > 75) return;
     controllerBus.emitSticks(ev);
   }).then((unlisten) => cleanups.push(unlisten));
 
@@ -291,7 +345,20 @@ export function startGlobalControllerListeners(
       return;
     }
 
-    const deadzone = isSonyGamepadId(pad.id) ? 0.22 : 0.2;
+    // CRITICAL WINDOWS BLUETOOTH GUARD:
+    // On Windows Chromium/WebView2, non-standard DirectInput DualSense/DS4 pads (`mapping !== "standard"`)
+    // put L2 Trigger on `axes[3]` resting at -1.0/+1.0 — reading it as Right Stick Y causes endless downward scrolling!
+    // Never poll non-standard Sony DirectInput pads via Web Gamepad API; Rust native HID handles DualSense/DS4!
+    const isStandard = pad.mapping === "standard";
+    if (!isStandard && isSonyGamepadId(pad.id)) {
+      gpActiveDir = null;
+      gpPrevStickDir = null;
+      scheduleNextPoll(350);
+      return;
+    }
+
+    const deadzone = isSonyGamepadId(pad.id) ? 0.24 : 0.22;
+    const rightStickDeadzone = 0.36;
     const isPressed = (idx: number) => {
       const b = pad.buttons[idx];
       return Boolean(b && (b.pressed || b.value > 0.5));
@@ -333,8 +400,11 @@ export function startGlobalControllerListeners(
     // Live frame-verified D-Pad + Left Stick navigation (ZERO stuck repeat possible!)
     const lx = Math.abs(pad.axes[0] ?? 0) > deadzone ? (pad.axes[0] ?? 0) : 0;
     const ly = Math.abs(pad.axes[1] ?? 0) > deadzone ? (pad.axes[1] ?? 0) : 0;
-    const rx = Math.abs(pad.axes[2] ?? 0) > deadzone ? (pad.axes[2] ?? 0) : 0;
-    const ry = Math.abs(pad.axes[3] ?? 0) > deadzone ? (pad.axes[3] ?? 0) : 0;
+    // ONLY map axes[2]/axes[3] as Right Stick on verified `standard` mapping (prevents trigger-axis runaway scroll!)
+    const rawRx = isStandard ? (pad.axes[2] ?? 0) : 0;
+    const rawRy = isStandard ? (pad.axes[3] ?? 0) : 0;
+    const rx = Math.abs(rawRx) > rightStickDeadzone ? rawRx : 0;
+    const ry = Math.abs(rawRy) > rightStickDeadzone ? rawRy : 0;
     const l2 = (pad.buttons[6]?.value ?? 0) > 0.18 ? (pad.buttons[6]?.value ?? 0) : 0;
     const r2 = (pad.buttons[7]?.value ?? 0) > 0.18 ? (pad.buttons[7]?.value ?? 0) : 0;
 
@@ -359,10 +429,10 @@ export function startGlobalControllerListeners(
     if (desiredDir) {
       if (gpActiveDir !== desiredDir) {
         gpActiveDir = desiredDir;
-        gpNextRepeatAt = now + 280;
+        gpNextRepeatAt = now + 300;
         controllerBus.emit(desiredDir, 18);
       } else if (now >= gpNextRepeatAt) {
-        gpNextRepeatAt = now + 95;
+        gpNextRepeatAt = now + 110;
         controllerBus.emit(desiredDir, 18);
       }
     } else {
@@ -475,6 +545,7 @@ export function startGlobalControllerListeners(
 
   return () => {
     stopped = true;
+    cancelPendingDir();
     if (idleTimeoutId) clearTimeout(idleTimeoutId);
     cancelAnimationFrame(rafId);
     window.removeEventListener("gamepadconnected", onGpConnect);

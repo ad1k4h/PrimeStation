@@ -3,7 +3,6 @@ import { AnimatePresence, motion } from "framer-motion";
 import { ps5Audio } from "../audio/ps5Audio";
 import { useConsoleInput } from "../input/controllerEngine";
 import { usePrimeStore } from "../store/usePrimeStore";
-import { PSButtonGlyph } from "./PS5Icons";
 
 interface BootSplashProps {
   onFinish: () => void;
@@ -18,13 +17,21 @@ interface BootSplashProps {
  * Pure native 4K vector SVG + HiDPI Canvas (razor-sharp at 3840x2160).
  */
 export const BootSplash: React.FC<BootSplashProps> = ({ onFinish }) => {
-  const language = usePrimeStore((s) => s.settings.language);
+  const systemInfo = usePrimeStore((s) => s.systemInfo);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const onFinishRef = useRef(onFinish);
   const finishedRef = useRef(false);
   onFinishRef.current = onFinish;
 
   const [act, setAct] = useState<1 | 2>(1);
+
+  const appVersion = systemInfo?.appVersion || "1.0.0";
+  const buildNumber = systemInfo?.buildNumber ?? 0;
+  const buildSha = systemInfo?.buildSha && systemInfo.buildSha !== "local" ? systemInfo.buildSha : "";
+  const buildText =
+    buildNumber > 0
+      ? `Build #${buildNumber}${buildSha ? ` • ${buildSha}` : ""}`
+      : "Dev Build";
 
   const finishOnce = () => {
     if (finishedRef.current) return;
@@ -50,12 +57,8 @@ export const BootSplash: React.FC<BootSplashProps> = ({ onFinish }) => {
     };
   }, []);
 
-  useConsoleInput(120, true, (action) => {
-    if (action === "cross" || action === "circle" || action === "ps") {
-      finishOnce();
-    }
-    return true;
-  });
+  // Boot intro is strictly NON-skippable: capture & swallow ALL controller & keyboard actions until finished!
+  useConsoleInput(120, true, () => true);
 
   // HiDPI 4K Ambient Caustics (Act 1: luminous prismatic air, Act 2: deep cosmic dust)
   useEffect(() => {
@@ -157,8 +160,7 @@ export const BootSplash: React.FC<BootSplashProps> = ({ onFinish }) => {
       initial={{ opacity: 1 }}
       exit={{ opacity: 0, scale: 1.03 }}
       transition={{ duration: 0.75, ease: [0.22, 1, 0.36, 1] }}
-      onClick={finishOnce}
-      className={`fixed inset-0 z-[200] flex flex-col items-center justify-center overflow-hidden cursor-pointer transition-colors duration-700 ${
+      className={`fixed inset-0 z-[200] flex flex-col items-center justify-center overflow-hidden select-none transition-colors duration-700 ${
         act === 1 ? "bg-[#f8fafd]" : "bg-[#020308]"
       }`}
     >
@@ -408,21 +410,23 @@ export const BootSplash: React.FC<BootSplashProps> = ({ onFinish }) => {
                 Adam &quot;ad1k4h&quot; Kecskes
               </p>
               <p className="text-xs tracking-[0.34em] text-sky-300/85 pt-3 uppercase">
-                PrimeStation 2027 • v1.0.0
+                PrimeStation 2027 • v{appVersion}
+              </p>
+              <p className="text-[11px] font-mono tracking-[0.26em] text-white/55 pt-1 uppercase">
+                {buildText}
               </p>
             </motion.div>
           </motion.div>
         )}
       </AnimatePresence>
 
-      {/* Subtle Skip Hint */}
+      {/* Crisp Build Watermark visible across the full unskippable intro */}
       <div
-        className={`absolute bottom-7 right-9 flex items-center gap-2 text-[11px] ${
+        className={`absolute bottom-7 right-9 text-[11px] font-mono tracking-[0.18em] uppercase select-none ${
           act === 1 ? "text-slate-900/45" : "text-white/40"
         }`}
       >
-        <PSButtonGlyph button="cross" />
-        <span>{language === "hu" ? "Kihagyás" : "Skip"}</span>
+        v{appVersion} • {buildText}
       </div>
     </motion.div>
   );

@@ -51,8 +51,15 @@ export const SearchOverlay: React.FC = () => {
     });
   }, [openVirtualKeyboard, t, query]);
 
+  const lastScrollTs = useRef(0);
+
   useEffect(() => {
-    cardRefs.current[selectedIdx]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    const el = cardRefs.current[selectedIdx];
+    if (!el) return;
+    const now = performance.now();
+    const rapid = now - lastScrollTs.current < 260;
+    lastScrollTs.current = now;
+    el.scrollIntoView({ behavior: rapid ? "auto" : "smooth", block: "nearest" });
   }, [selectedIdx, query]);
 
   useEffect(() => {
@@ -60,7 +67,9 @@ export const SearchOverlay: React.FC = () => {
       if (activeScreen !== "search" || controlCenterOpen || virtualKeyboard || !scrollRef.current) {
         return;
       }
-      if (Math.abs(st.ry) > 0.22) scrollRef.current.scrollTop += st.ry * 20;
+      if (Math.abs(st.ry) > 0.36 && Math.abs(st.ry) > Math.abs(st.rx) * 1.15) {
+        scrollRef.current.scrollTop += st.ry * 20;
+      }
     });
   }, [activeScreen, controlCenterOpen, virtualKeyboard]);
 

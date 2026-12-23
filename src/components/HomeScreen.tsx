@@ -81,7 +81,10 @@ export const HomeScreen: React.FC = () => {
   const stopRunningGame = usePrimeStore((s) => s.stopRunningGame);
   const runningGame = usePrimeStore((s) => s.runningGame);
   const isScanning = usePrimeStore((s) => s.isScanning);
-  const transmission = usePrimeStore((s) => s.transmission);
+  const txActiveCount = usePrimeStore((s) => s.transmission.activeCount);
+  const txConnected = usePrimeStore((s) => s.transmission.connected);
+  const txDownloadSpeed = usePrimeStore((s) => s.transmission.downloadSpeed);
+  const txUploadSpeed = usePrimeStore((s) => s.transmission.uploadSpeed);
   const syncAccentToDualSense = usePrimeStore((s) => s.syncAccentToDualSense);
   const activeScreen = usePrimeStore((s) => s.activeScreen);
   const controlCenterOpen = usePrimeStore((s) => s.controlCenterOpen);
@@ -230,7 +233,7 @@ export const HomeScreen: React.FC = () => {
     const el = container.children[idx] as HTMLElement | undefined;
     if (el) {
       const now = performance.now();
-      const rapid = now - lastRibbonMoveTs.current < 180;
+      const rapid = now - lastRibbonMoveTs.current < 260;
       lastRibbonMoveTs.current = now;
       el.scrollIntoView({
         behavior: rapid ? "auto" : "smooth",
@@ -271,7 +274,7 @@ export const HomeScreen: React.FC = () => {
       if (activeScreen !== "home" || controlCenterOpen || donateModalOpen || addGameModalOpen || gameOptionsGameId || virtualKeyboard || fileBrowser) {
         return;
       }
-      if (Math.abs(st.ry) > 0.22) {
+      if (Math.abs(st.ry) > 0.36 && Math.abs(st.ry) > Math.abs(st.rx) * 1.15) {
         if (homeTab === "games" && activeRibbonItem.kind === "dashboard" && dashboardScrollRef.current) {
           dashboardScrollRef.current.scrollTop += st.ry * 18;
         } else if (focusZone === "hub" && hubScrollRef.current) {
@@ -824,9 +827,9 @@ export const HomeScreen: React.FC = () => {
                           <span className="text-[11px] font-semibold text-white/95 leading-tight text-center max-w-full truncate">
                             {tile.title}
                           </span>
-                          {tile.kind === "transmission" && transmission.activeCount > 0 && (
+                          {tile.kind === "transmission" && txActiveCount > 0 && (
                             <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded-full bg-white text-slate-950 text-[10px] font-bold">
-                              {transmission.activeCount}
+                              {txActiveCount}
                             </span>
                           )}
                         </button>
@@ -872,7 +875,7 @@ export const HomeScreen: React.FC = () => {
                   <div className="max-w-2xl">
                     <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-xs font-medium text-sky-200 mb-4">
                       {activeMediaTile.kind === "transmission"
-                        ? transmission.connected
+                        ? txConnected
                           ? t.media.connected
                           : t.media.offline
                         : t.tabs.media}
@@ -931,19 +934,19 @@ export const HomeScreen: React.FC = () => {
                       <div className="flex items-center justify-between text-sm">
                         <span className="text-white/60">{t.torrents.downloadSpeed}</span>
                         <span className="font-semibold text-sky-300 tabular-nums">
-                          {formatSpeed(transmission.downloadSpeed)}
+                          {formatSpeed(txDownloadSpeed)}
                         </span>
                       </div>
                       <div className="flex items-center justify-between text-sm">
                         <span className="text-white/60">{t.torrents.uploadSpeed}</span>
                         <span className="font-semibold text-emerald-300 tabular-nums">
-                          {formatSpeed(transmission.uploadSpeed)}
+                          {formatSpeed(txUploadSpeed)}
                         </span>
                       </div>
                       <div className="flex items-center justify-between text-sm">
                         <span className="text-white/60">{t.torrents.active}</span>
                         <span className="font-semibold text-white">
-                          {transmission.activeCount} {t.media.activeTransfers}
+                          {txActiveCount} {t.media.activeTransfers}
                         </span>
                       </div>
                     </div>

@@ -62,7 +62,7 @@ export function App() {
     root.style.setProperty("--ps-accent", ap.accentColor || "#0070d1");
     root.style.setProperty(
       "--ps-glass-blur",
-      ap.glassBlur === "subtle" ? "14px" : ap.glassBlur === "frosted" ? "44px" : "30px",
+      ap.glassBlur === "subtle" ? "10px" : ap.glassBlur === "frosted" ? "24px" : "16px",
     );
     root.dataset.cardSheen = ap.enableCardSheen ? "on" : "off";
     root.dataset.focusPulse = ap.enableFocusPulse ? "on" : "off";

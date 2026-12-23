@@ -40,7 +40,7 @@ export function setSpatialFocus(
   el.focus({ preventScroll: true });
   if (scroll) {
     const now = performance.now();
-    const rapid = now - lastSpatialMoveTs < 170;
+    const rapid = now - lastSpatialMoveTs < 260;
     lastSpatialMoveTs = now;
     el.scrollIntoView({ behavior: rapid ? "auto" : "smooth", block: "nearest", inline: "nearest" });
   }
@@ -218,12 +218,17 @@ export function moveSpatialFocus(
     return "moved";
   }
 
+  const nowScroll = performance.now();
+  const rapidScroll = nowScroll - lastSpatialMoveTs < 260;
+  lastSpatialMoveTs = nowScroll;
   if (dir === "down" && container.scrollTop + container.clientHeight < container.scrollHeight - 8) {
-    container.scrollBy({ top: 220, behavior: "smooth" });
+    if (rapidScroll) container.scrollTop += 220;
+    else container.scrollBy({ top: 220, behavior: "smooth" });
     return "moved";
   }
   if (dir === "up" && container.scrollTop > 8) {
-    container.scrollBy({ top: -220, behavior: "smooth" });
+    if (rapidScroll) container.scrollTop -= 220;
+    else container.scrollBy({ top: -220, behavior: "smooth" });
     return "moved";
   }
 

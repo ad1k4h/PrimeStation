@@ -145,7 +145,171 @@ pub fn set_custom_artwork(
 }
 
 // =========================================================================
-// SOURCE 1: STEAM STORE API
+// STRICT TITLE NORMALIZATION & SIMILARITY MATCHING
+// Prevents mismatched covers (e.g., GOG returning "Liberated Free Trial" for "Pragmata"!)
+// =========================================================================
+fn normalize_title(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_space = true;
+    for ch in s.chars() {
+        if ch.is_alphanumeric() {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+            prev_space = false;
+        } else if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    out.trim().to_string()
+}
+
+fn has_dlc_or_trial_tag(norm: &str) -> bool {
+    const TAGS: [&str; 12] = [
+        "soundtrack",
+        "artbook",
+        "demo",
+        "free trial",
+        "sneak peek",
+        "variety pack",
+        "dlc",
+        "season pass",
+        "expansion pass",
+        "costume pack",
+        "starter pack",
+        "bundle pack",
+    ];
+    TAGS.iter().any(|tag| norm.contains(tag)) || norm.ends_with(" pack")
+}
+
+/// Returns `true` ONLY when `candidate` is genuinely the same game as `query`.
+fn titles_match(query: &str, candidate: &str) -> bool {
+    let q = normalize_title(query);
+    let c = normalize_title(candidate);
+    if q.is_empty() || c.is_empty() {
+        return false;
+    }
+    if q == c {
+        return true;
+    }
+    if has_dlc_or_trial_tag(&c) && !has_dlc_or_trial_tag(&q) {
+        return false;
+    }
+
+    let q_tokens: Vec<&str> = q.split_whitespace().filter(|w| !w.is_empty()).collect();
+    let c_tokens: Vec<&str> = c.split_whitespace().filter(|w| !w.is_empty()).collect();
+    if q_tokens.is_empty() || c_tokens.is_empty() {
+        return false;
+    }
+
+    // Single-word game title (e.g. "Pragmata"): require exact match or clean edition suffix (max +2 extra words)
+    if q_tokens.len() == 1 {
+        let word = q_tokens[0];
+        if c_tokens[0] == word && c_tokens.len() <= 3 {
+            return true;
+        }
+        return false;
+    }
+
+    let matched = q_tokens.iter().filter(|qt| c_tokens.contains(qt)).count();
+    let ratio = matched as f32 / q_tokens.len() as f32;
+    ratio >= 0.75 && c_tokens.len() <= q_tokens.len() + 4
+}
+
+fn resolve_steam_browse_asset_url(asset_format: &str, filename: &str) -> Option<String> {
+    let f = filename.trim();
+    if f.is_empty() {
+        return None;
+    }
+    if f.starts_with("http://") || f.starts_with("https://") {
+        return Some(f.to_string());
+    }
+    let rel = if asset_format.contains("${FILENAME}") {
+        asset_format.replace("${FILENAME}", f)
+    } else {
+        f.to_string()
+    };
+    Some(format!(
+        "https://shared.fastly.steamstatic.com/store_item_assets/{}",
+        rel.trim_start_matches('/')
+    ))
+}
+
+async fn fetch_steam_browse_assets(
+    client: &Client,
+    appid: &str,
+) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let Ok(appid_num) = appid.trim().parse::<u64>() else {
+        return (Vec::new(), Vec::new(), Vec::new());
+    };
+    let input = json!({
+        "ids": [{ "appid": appid_num }],
+        "context": { "language": "english", "country_code": "US" },
+        "data_request": { "include_assets": true }
+    })
+    .to_string();
+    let encoded = url::form_urlencoded::byte_serialize(input.as_bytes()).collect::<String>();
+    let url = format!(
+        "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json={}",
+        encoded
+    );
+
+    let Ok(resp) = client.get(&url).send().await else {
+        return (Vec::new(), Vec::new(), Vec::new());
+    };
+    if !resp.status().is_success() {
+        return (Vec::new(), Vec::new(), Vec::new());
+    }
+    let Ok(json) = resp.json::<Value>().await else {
+        return (Vec::new(), Vec::new(), Vec::new());
+    };
+    let Some(assets) = json.pointer("/response/store_items/0/assets") else {
+        return (Vec::new(), Vec::new(), Vec::new());
+    };
+
+    let fmt = assets
+        .get("asset_url_format")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let pick = |keys: &[&str]| -> Vec<String> {
+        let mut urls = Vec::new();
+        for k in keys {
+            if let Some(val) = assets.get(*k).and_then(|v| v.as_str()) {
+                if let Some(u) = resolve_steam_browse_asset_url(fmt, val) {
+                    urls.push(u);
+                }
+            }
+        }
+        urls
+    };
+
+    // Modern 2025/2026+ Steam games (like PRAGMATA 3357650) use content-hashed paths!
+    let covers = pick(&[
+        "library_capsule_2x",
+        "library_capsule",
+        "hero_capsule_2x",
+        "hero_capsule",
+        "main_capsule_2x",
+        "main_capsule",
+        "header_2x",
+        "header",
+    ]);
+    let heroes = pick(&[
+        "library_hero_2x",
+        "library_hero",
+        "raw_page_background",
+        "page_background",
+        "header_2x",
+        "main_capsule_2x",
+    ]);
+    let logos = pick(&["library_logo_2x", "library_logo"]);
+
+    (covers, heroes, logos)
+}
+
+// =========================================================================
+// SOURCE 1: STEAM STORE API (WITH 2026 CONTENT-HASHED ASSET SUPPORT!)
 // =========================================================================
 async fn search_steam_appid(client: &Client, title: &str) -> Option<String> {
     let encoded = url::form_urlencoded::byte_serialize(title.as_bytes()).collect::<String>();
@@ -161,36 +325,37 @@ async fn search_steam_appid(client: &Client, title: &str) -> Option<String> {
         return None;
     }
 
-    let query_lower = title.to_lowercase();
+    let query_norm = normalize_title(title);
+    let query_wants_dlc = has_dlc_or_trial_tag(&query_norm);
+    let q_tokens: Vec<&str> = query_norm.split_whitespace().collect();
     let mut best_id: Option<String> = None;
     let mut best_score: i32 = -1;
 
-    for item in items.iter().take(8) {
+    for item in items.iter().take(10) {
         let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
         let id = item.get("id").and_then(|v| v.as_u64())?;
-        let name_lower = name.to_lowercase();
+        let name_norm = normalize_title(name);
 
         let mut score = 0;
-        if name_lower == query_lower {
-            score += 100;
-        } else if name_lower.starts_with(&query_lower) || query_lower.starts_with(&name_lower) {
-            score += 65;
-        } else if name_lower.contains(&query_lower) {
-            score += 40;
+        if name_norm == query_norm {
+            score += 120;
+        } else if titles_match(title, name) {
+            score += 85;
+        } else if name_norm.starts_with(&query_norm) || query_norm.starts_with(&name_norm) {
+            score += 55;
+        } else if name_norm.contains(&query_norm) {
+            score += 35;
         } else {
-            let q_words: Vec<&str> = query_lower.split_whitespace().collect();
-            let hits = q_words
+            let n_tokens: Vec<&str> = name_norm.split_whitespace().collect();
+            let hits = q_tokens
                 .iter()
-                .filter(|w| w.len() > 2 && name_lower.contains(**w))
+                .filter(|w| w.len() > 2 && n_tokens.contains(w))
                 .count() as i32;
             score += hits * 15;
         }
 
-        if name_lower.contains("soundtrack")
-            || name_lower.contains("artbook")
-            || name_lower.contains("demo")
-        {
-            score -= 35;
+        if !query_wants_dlc && has_dlc_or_trial_tag(&name_norm) {
+            score -= 60;
         }
 
         if score > best_score {
@@ -199,7 +364,7 @@ async fn search_steam_appid(client: &Client, title: &str) -> Option<String> {
         }
     }
 
-    if best_score >= 25 {
+    if best_score >= 35 {
         best_id
     } else {
         None
@@ -221,7 +386,14 @@ async fn enrich_from_steam(
         appid
     );
 
-    let (res_en, res_hu) = tokio::join!(client.get(&url_en).send(), client.get(&url_hu).send());
+    let (res_en, res_hu, (browse_covers, browse_heroes, browse_logos)) = tokio::join!(
+        client.get(&url_en).send(),
+        client.get(&url_hu).send(),
+        fetch_steam_browse_assets(client, appid)
+    );
+
+    let mut appdetails_cover_urls: Vec<String> = Vec::new();
+    let mut appdetails_hero_urls: Vec<String> = Vec::new();
 
     if let Ok(resp) = res_en {
         if let Ok(json) = resp.json::<Value>().await {
@@ -234,6 +406,21 @@ async fn enrich_from_steam(
                             {
                                 game.title = official_name.to_string();
                                 game.sort_title = official_name.to_lowercase();
+                            }
+                        }
+
+                        for field in ["header_image", "capsule_image", "capsule_imagev5"] {
+                            if let Some(u) = data.get(field).and_then(|v| v.as_str()) {
+                                if u.starts_with("http") {
+                                    appdetails_cover_urls.push(u.to_string());
+                                }
+                            }
+                        }
+                        for field in ["background_raw", "background", "header_image"] {
+                            if let Some(u) = data.get(field).and_then(|v| v.as_str()) {
+                                if u.starts_with("http") {
+                                    appdetails_hero_urls.push(u.to_string());
+                                }
                             }
                         }
 
@@ -350,20 +537,30 @@ async fn enrich_from_steam(
         }
     }
 
-    let cover_candidates = [
+    let mut cover_candidates: Vec<String> = Vec::new();
+    cover_candidates.extend(browse_covers);
+    cover_candidates.extend([
         format!("https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{}/library_600x900_2x.jpg", appid),
         format!("https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{}/library_600x900.jpg", appid),
         format!("https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{}/header.jpg", appid),
-    ];
-    let hero_candidates = [
+    ]);
+    cover_candidates.extend(appdetails_cover_urls);
+
+    let mut hero_candidates: Vec<String> = Vec::new();
+    hero_candidates.extend(browse_heroes);
+    hero_candidates.extend([
         format!("https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{}/library_hero.jpg", appid),
         format!("https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{}/page_bg_raw.jpg", appid),
         format!("https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{}/library_capsule.jpg", appid),
-    ];
-    let logo_candidates = [format!(
+    ]);
+    hero_candidates.extend(appdetails_hero_urls);
+
+    let mut logo_candidates: Vec<String> = Vec::new();
+    logo_candidates.extend(browse_logos);
+    logo_candidates.push(format!(
         "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{}/logo.png",
         appid
-    )];
+    ));
 
     if game.cover_path.is_none() {
         if let Some(saved) =
@@ -453,18 +650,11 @@ async fn enrich_from_epic_store(
         return Ok(false);
     };
 
-    let q_lower = game.title.to_lowercase();
-    let best = elements
-        .iter()
-        .find(|el| {
-            let t = el
-                .get("title")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_lowercase();
-            t == q_lower || t.contains(&q_lower) || q_lower.contains(&t)
-        })
-        .or_else(|| elements.first());
+    // STRICT title match — NEVER fall back blindly to elements.first() for an unrelated game!
+    let best = elements.iter().find(|el| {
+        let t = el.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        titles_match(&game.title, t)
+    });
 
     let Some(el) = best else {
         return Ok(false);
@@ -565,11 +755,14 @@ async fn enrich_from_gog_catalog(
     );
     let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
     let json: Value = resp.json().await.map_err(|e| e.to_string())?;
-    let Some(first) = json
-        .get("products")
-        .and_then(|p| p.as_array())
-        .and_then(|a| a.first())
-    else {
+    let Some(products) = json.get("products").and_then(|p| p.as_array()) else {
+        return Ok(false);
+    };
+    // STRICT title match — prevents GOG fuzzy search returning unrelated titles (e.g. "Liberated Free Trial" for "Pragmata"!)
+    let Some(first) = products.iter().find(|p| {
+        let t = p.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        titles_match(&game.title, t)
+    }) else {
         return Ok(false);
     };
 
@@ -663,7 +856,12 @@ async fn enrich_from_steamgriddb(
     let Some(sgdb_id) = json
         .get("data")
         .and_then(|d| d.as_array())
-        .and_then(|arr| arr.first())
+        .and_then(|arr| {
+            arr.iter().find(|item| {
+                let n = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                titles_match(&game.title, n)
+            })
+        })
         .and_then(|item| item.get("id"))
         .and_then(|id| id.as_u64())
     else {
@@ -768,7 +966,12 @@ async fn enrich_from_rawg(
     let Some(first) = json
         .get("results")
         .and_then(|r| r.as_array())
-        .and_then(|a| a.first())
+        .and_then(|a| {
+            a.iter().find(|item| {
+                let n = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                titles_match(&game.title, n)
+            })
+        })
     else {
         return Ok(false);
     };
@@ -852,11 +1055,22 @@ async fn enrich_from_wikipedia(
         let Ok(json) = resp.json::<Value>().await else {
             continue;
         };
-        if let Some(extract) = json.get("extract").and_then(|v| v.as_str()) {
-            if game.description_en.is_empty() && !extract.trim().is_empty() {
-                game.description_en = extract.to_string();
-                game.short_description_en = extract.chars().take(200).collect();
-            }
+        let wiki_title = json.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        let extract_text = json.get("extract").and_then(|v| v.as_str()).unwrap_or("");
+        let desc_text = json.get("description").and_then(|v| v.as_str()).unwrap_or("");
+        let combined_lower = format!("{} {}", extract_text, desc_text).to_lowercase();
+        let looks_like_game = combined_lower.contains("video game")
+            || combined_lower.contains("action-adventure")
+            || combined_lower.contains("role-playing")
+            || combined_lower.contains("shooter game")
+            || combined_lower.contains("developed by")
+            || combined_lower.contains("published by");
+        if !titles_match(&game.title, wiki_title) || !looks_like_game {
+            continue;
+        }
+        if !extract_text.trim().is_empty() && game.description_en.is_empty() {
+            game.description_en = extract_text.to_string();
+            game.short_description_en = extract_text.chars().take(200).collect();
         }
         if game.cover_path.is_none() {
             if let Some(thumb) = json
@@ -957,4 +1171,34 @@ fn extract_accent_color(path: &Path) -> Option<String> {
     let g = (best_g / weight_sum).clamp(45, 245) as u8;
     let b = (best_b / weight_sum).clamp(75, 255) as u8;
     Some(format!("#{:02x}{:02x}{:02x}", r, g, b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strict_title_matching_accepts_pragmata_and_rejects_mismatches() {
+        assert!(titles_match("Pragmata", "PRAGMATA"));
+        assert!(titles_match("Pragmata", "Pragmata"));
+        assert!(!titles_match("Pragmata", "Liberated Free Trial"));
+        assert!(!titles_match("Pragmata", "PRAGMATA: Shelter Variety Pack"));
+        assert!(!titles_match("Pragmata", "PRAGMATA: CUPNOODLES PACK"));
+        assert!(titles_match("Cyberpunk 2077", "Cyberpunk 2077"));
+        assert!(titles_match("God of War Ragnarök", "God of War Ragnarök"));
+        assert!(!titles_match("Elden Ring", "Elden Ring Original Soundtrack"));
+    }
+
+    #[test]
+    fn steam_browse_hashed_asset_url_builder_resolves_pragmata() {
+        let u = resolve_steam_browse_asset_url(
+            "steam/apps/3357650/${FILENAME}?t=1797909207",
+            "2c65f388cb3ac6631c8a38ff1a59903263fc70e9/library_capsule_2x.jpg",
+        )
+        .unwrap();
+        assert_eq!(
+            u,
+            "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/3357650/2c65f388cb3ac6631c8a38ff1a59903263fc70e9/library_capsule_2x.jpg?t=1797909207"
+        );
+    }
 }

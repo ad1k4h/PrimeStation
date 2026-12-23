@@ -22,15 +22,23 @@ export const FileBrowserModal: React.FC = () => {
   const listScrollRef = useRef<HTMLDivElement | null>(null);
   const rowRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const lastMouse = useRef({ x: -1, y: -1 });
+  const lastScrollTs = useRef(0);
 
   useEffect(() => {
-    rowRefs.current[selectedIdx]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    const el = rowRefs.current[selectedIdx];
+    if (!el) return;
+    const now = performance.now();
+    const rapid = now - lastScrollTs.current < 260;
+    lastScrollTs.current = now;
+    el.scrollIntoView({ behavior: rapid ? "auto" : "smooth", block: "nearest" });
   }, [selectedIdx, entries]);
 
   useEffect(() => {
     return controllerBus.subscribeSticks((st) => {
       if (!req || !listScrollRef.current) return;
-      if (Math.abs(st.ry) > 0.22) listScrollRef.current.scrollTop += st.ry * 20;
+      if (Math.abs(st.ry) > 0.36 && Math.abs(st.ry) > Math.abs(st.rx) * 1.15) {
+        listScrollRef.current.scrollTop += st.ry * 20;
+      }
     });
   }, [req]);
 
@@ -146,7 +154,7 @@ export const FileBrowserModal: React.FC = () => {
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           onClick={close}
-          className="fixed inset-0 z-[130] bg-black/70 backdrop-blur-xl flex items-center justify-center p-10"
+          className="fixed inset-0 z-[165] bg-black/70 backdrop-blur-xl flex items-center justify-center p-10"
         >
           <motion.div
             initial={{ scale: 0.94, opacity: 0 }}

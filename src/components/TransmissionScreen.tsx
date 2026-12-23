@@ -100,9 +100,15 @@ export const TransmissionScreen: React.FC = () => {
   const [actionIdx, setActionIdx] = useState(0);
   const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
   const lastMouse = useRef({ x: -1, y: -1 });
+  const lastScrollTs = useRef(0);
 
   useEffect(() => {
-    rowRefs.current[selectedIdx]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    const el = rowRefs.current[selectedIdx];
+    if (!el) return;
+    const now = performance.now();
+    const rapid = now - lastScrollTs.current < 260;
+    lastScrollTs.current = now;
+    el.scrollIntoView({ behavior: rapid ? "auto" : "smooth", block: "nearest" });
   }, [selectedIdx, tabIdx]);
 
   // ISO Mount & Installer Modal State

@@ -457,6 +457,8 @@ pub struct DualSenseStickEvent {
     pub ry: f32,
     pub l2: f32,
     pub r2: f32,
+    #[serde(default)]
+    pub sent_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -572,7 +574,7 @@ pub struct SensorReading {
     pub temp_c: f32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct HardwareTelemetry {
     pub cpu_usage_percent: f32,

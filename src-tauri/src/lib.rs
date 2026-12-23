@@ -48,12 +48,11 @@ fn get_settings(state: State<AppState>) -> AppSettings {
 }
 
 #[tauri::command]
-fn save_settings(
+async fn save_settings(
     app: AppHandle,
-    state: State<AppState>,
+    state: State<'_, AppState>,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
-    let _ = system::set_windows_autostart(settings.launch_on_startup);
     state
         .dualsense
         .send(DualSenseCommand::SetEnabled(settings.dualsense.enabled));
@@ -80,9 +79,19 @@ fn save_settings(
     }
 
     if let Ok(mut lock) = state.settings.lock() {
-        state.storage.save_settings(&settings)?;
         *lock = settings.clone();
     }
+
+    let base_dir = state.storage.base_dir.clone();
+    let settings_to_save = settings.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let _ = system::set_windows_autostart(settings_to_save.launch_on_startup);
+        let storage = Storage::new(base_dir);
+        storage.save_settings(&settings_to_save)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
     Ok(settings)
 }
 
@@ -428,6 +437,10 @@ fn launch_game_cmd(
         if perf_settings.reduce_controller_polling_in_game {
             state.dualsense.send(DualSenseCommand::SetInGameLowPower(true));
         }
+        if perf_settings.suspend_dashboard_in_game {
+            state.telemetry.set_paused(true);
+            state.network.set_paused(true);
+        }
         if perf_settings.pause_torrents_in_game {
             let tx_arc = Arc::clone(&state.transmission);
             let tx_cfg = tx_settings.clone();
@@ -455,6 +468,8 @@ fn launch_game_cmd(
             if let Some(st) = app_for_save.try_state::<AppState>() {
                 st.dualsense.send(DualSenseCommand::SetGameLocked(false));
                 st.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
+                st.telemetry.set_paused(false);
+                st.network.set_paused(false);
             }
             let (resume_tx, tx_cfg) = settings_for_exit
                 .lock()
@@ -483,6 +498,8 @@ fn launch_game_cmd(
         system::set_process_low_priority(false);
         state.dualsense.send(DualSenseCommand::SetGameLocked(false));
         state.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
+        state.telemetry.set_paused(false);
+        state.network.set_paused(false);
         if perf_settings.game_mode_enabled && perf_settings.pause_torrents_in_game {
             let tx_arc = Arc::clone(&state.transmission);
             tauri::async_runtime::spawn(async move {
@@ -500,6 +517,8 @@ fn stop_running_game_cmd(app: AppHandle, state: State<AppState>) -> Result<(), S
     system::set_process_low_priority(false);
     state.dualsense.send(DualSenseCommand::SetGameLocked(false));
     state.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
+    state.telemetry.set_paused(false);
+    state.network.set_paused(false);
     let (resume_tx, tx_cfg) = state
         .settings
         .lock()
@@ -521,6 +540,8 @@ fn set_in_game_overlay_active(state: State<AppState>, active: bool) {
         system::set_process_low_priority(false);
         state.dualsense.send(DualSenseCommand::SetGameLocked(false));
         state.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
+        state.telemetry.set_paused(false);
+        state.network.set_paused(false);
         return;
     }
     let perf = state
@@ -533,6 +554,8 @@ fn set_in_game_overlay_active(state: State<AppState>, active: bool) {
         system::set_process_low_priority(false);
         state.dualsense.send(DualSenseCommand::SetGameLocked(false));
         state.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
+        state.telemetry.set_paused(false);
+        state.network.set_paused(false);
     } else {
         // User returned to the game: strictly lock PrimeStation input & re-engage throttling!
         state.dualsense.send(DualSenseCommand::SetGameLocked(true));
@@ -542,6 +565,10 @@ fn set_in_game_overlay_active(state: State<AppState>, active: bool) {
             }
             if perf.reduce_controller_polling_in_game {
                 state.dualsense.send(DualSenseCommand::SetInGameLowPower(true));
+            }
+            if perf.suspend_dashboard_in_game {
+                state.telemetry.set_paused(true);
+                state.network.set_paused(true);
             }
         }
     }
@@ -650,13 +677,17 @@ fn transmission_move_queue(
 }
 
 #[tauri::command]
-fn mount_iso_cmd(iso_path: String) -> Result<IsoMountInfo, String> {
-    iso::mount_and_inspect_iso(&iso_path)
+async fn mount_iso_cmd(iso_path: String) -> Result<IsoMountInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || iso::mount_and_inspect_iso(&iso_path))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn unmount_iso_cmd(iso_path: String) -> Result<(), String> {
-    iso::unmount_iso(&iso_path)
+async fn unmount_iso_cmd(iso_path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || iso::unmount_iso(&iso_path))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -873,71 +904,103 @@ async fn get_gaming_news_cmd(
 }
 
 #[tauri::command]
-fn get_system_info_cmd() -> SystemInfo {
-    system::get_system_info()
+async fn get_system_info_cmd() -> Result<SystemInfo, String> {
+    tauri::async_runtime::spawn_blocking(system::get_system_info)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn get_telemetry_cmd(state: State<AppState>) -> HardwareTelemetry {
-    state.telemetry.snapshot()
+async fn get_telemetry_cmd(state: State<'_, AppState>) -> Result<HardwareTelemetry, String> {
+    Ok(state.telemetry.snapshot())
 }
 
 #[tauri::command]
-fn get_network_status_cmd(state: State<AppState>) -> NetworkStatus {
-    state.network.snapshot()
+async fn get_network_status_cmd(state: State<'_, AppState>) -> Result<NetworkStatus, String> {
+    Ok(state.network.snapshot())
 }
 
 #[tauri::command]
-fn scan_wifi_cmd() -> Vec<WifiNetwork> {
-    connectivity::scan_wifi_networks()
+async fn scan_wifi_cmd() -> Result<Vec<WifiNetwork>, String> {
+    tauri::async_runtime::spawn_blocking(connectivity::scan_wifi_networks)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn connect_wifi_cmd(ssid: String, password: String) -> Result<(), String> {
-    connectivity::connect_wifi(&ssid, &password)
+async fn connect_wifi_cmd(
+    state: State<'_, AppState>,
+    ssid: String,
+    password: String,
+) -> Result<(), String> {
+    let res = tauri::async_runtime::spawn_blocking(move || connectivity::connect_wifi(&ssid, &password))
+        .await
+        .map_err(|e| e.to_string())?;
+    state.network.trigger_refresh();
+    res
 }
 
 #[tauri::command]
-fn disconnect_wifi_cmd() -> Result<(), String> {
-    connectivity::disconnect_wifi()
+async fn disconnect_wifi_cmd(state: State<'_, AppState>) -> Result<(), String> {
+    let res = tauri::async_runtime::spawn_blocking(connectivity::disconnect_wifi)
+        .await
+        .map_err(|e| e.to_string())?;
+    state.network.trigger_refresh();
+    res
 }
 
 #[tauri::command]
-fn get_bluetooth_state_cmd() -> BluetoothState {
-    connectivity::get_bluetooth_state()
+async fn get_bluetooth_state_cmd() -> Result<BluetoothState, String> {
+    tauri::async_runtime::spawn_blocking(connectivity::get_bluetooth_state)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn bluetooth_disconnect_cmd(
+async fn bluetooth_disconnect_cmd(
     app: AppHandle,
     device_id: String,
     mac_address: Option<String>,
 ) -> Result<(), String> {
-    connectivity::disconnect_bluetooth_device(&app, &device_id, mac_address.as_deref())
+    tauri::async_runtime::spawn_blocking(move || {
+        connectivity::disconnect_bluetooth_device(&app, &device_id, mac_address.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn bluetooth_remove_cmd(
+async fn bluetooth_remove_cmd(
     app: AppHandle,
     device_id: String,
     mac_address: Option<String>,
 ) -> Result<(), String> {
-    connectivity::remove_bluetooth_device(&app, &device_id, mac_address.as_deref())
+    tauri::async_runtime::spawn_blocking(move || {
+        connectivity::remove_bluetooth_device(&app, &device_id, mac_address.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn get_system_audio_cmd() -> SystemAudioState {
-    connectivity::get_system_audio_state()
+async fn get_system_audio_cmd() -> Result<SystemAudioState, String> {
+    tauri::async_runtime::spawn_blocking(connectivity::get_system_audio_state)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn set_system_volume_cmd(percent: u8) -> Result<(), String> {
-    connectivity::set_system_volume(percent)
+async fn set_system_volume_cmd(percent: u8) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || connectivity::set_system_volume(percent))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn set_system_muted_cmd(muted: bool) -> Result<(), String> {
-    connectivity::set_system_muted(muted)
+async fn set_system_muted_cmd(muted: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || connectivity::set_system_muted(muted))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -951,11 +1014,13 @@ fn system_power_cmd(action: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn list_directory_cmd(
+async fn list_directory_cmd(
     path: Option<String>,
     extension_filter: Option<String>,
 ) -> Result<(String, Vec<FsEntry>), String> {
-    system::list_directory(path, extension_filter)
+    tauri::async_runtime::spawn_blocking(move || system::list_directory(path, extension_filter))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1046,10 +1111,71 @@ pub fn run() {
                 let _ = win.set_always_on_top(false);
             }
 
+            let games_arc = Arc::new(Mutex::new(games));
+            let settings_arc = Arc::new(Mutex::new(settings));
+
+            // One-time silent self-repair: if any non-GOG game previously got a mismatched GOG fallback cover
+            // (e.g. "Pragmata" getting "Liberated Free Trial" before 2026 hashed Steam assets were added),
+            // automatically re-fetch official Steam 2026 hashed artwork in the background on launch!
+            let repair_ids: Vec<String> = games_arc
+                .lock()
+                .map(|list| {
+                    list.iter()
+                        .filter(|g| {
+                            g.source != crate::models::GameSource::Gog
+                                && (g.cover_path.as_deref().map(|p| p.ends_with("cover_gog.jpg")).unwrap_or(false)
+                                    || g.hero_path.as_deref().map(|p| p.ends_with("hero_gog.jpg")).unwrap_or(false))
+                        })
+                        .map(|g| g.id.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            if !repair_ids.is_empty() {
+                let repair_games = Arc::clone(&games_arc);
+                let repair_settings = Arc::clone(&settings_arc);
+                let repair_art = storage.artwork_dir.clone();
+                let repair_base = storage.base_dir.clone();
+                let repair_app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let (sgdb_key, rawg_key) = repair_settings
+                        .lock()
+                        .map(|s| (s.steamgriddb_api_key.clone(), s.rawg_api_key.clone()))
+                        .unwrap_or_default();
+                    let st = Storage::new(repair_base);
+                    for gid in repair_ids {
+                        let target = repair_games
+                            .lock()
+                            .ok()
+                            .and_then(|l| l.iter().find(|g| g.id == gid).cloned());
+                        if let Some(mut game) = target {
+                            game.cover_path = None;
+                            game.hero_path = None;
+                            game.logo_path = None;
+                            game.metadata_fetched = false;
+                            let _ = metadata::enrich_game_metadata(
+                                &mut game,
+                                &repair_art,
+                                &sgdb_key,
+                                &rawg_key,
+                            )
+                            .await;
+                            if let Ok(mut list) = repair_games.lock() {
+                                if let Some(slot) = list.iter_mut().find(|g| g.id == gid) {
+                                    *slot = game;
+                                }
+                                let _ = st.save_games(&list);
+                                let _ = repair_app.emit("games-updated", list.clone());
+                            }
+                        }
+                    }
+                });
+            }
+
             app.manage(AppState {
                 storage,
-                settings: Arc::new(Mutex::new(settings)),
-                games: Arc::new(Mutex::new(games)),
+                settings: settings_arc,
+                games: games_arc,
                 bookmarks: Arc::new(Mutex::new(bookmarks)),
                 dualsense,
                 transmission,
