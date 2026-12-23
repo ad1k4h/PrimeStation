@@ -46,6 +46,93 @@ interface LayeredHandler {
   handler: ActionHandler;
 }
 
+export const DEFAULT_MOUSE_MODE_COMBO: string[] = ["dpad_down", "touchpad", "r2"];
+export const DEFAULT_MOUSE_MODE_HOLD_SECONDS = 3;
+
+export const MOUSE_MODE_BUTTON_OPTIONS: Array<{
+  id: string;
+  labelEn: string;
+  labelHu: string;
+  gamepadIdx: number;
+}> = [
+  { id: "dpad_down", labelEn: "D-Pad Down", labelHu: "D-Pad Le", gamepadIdx: 13 },
+  { id: "dpad_up", labelEn: "D-Pad Up", labelHu: "D-Pad Fel", gamepadIdx: 12 },
+  { id: "dpad_left", labelEn: "D-Pad Left", labelHu: "D-Pad Bal", gamepadIdx: 14 },
+  { id: "dpad_right", labelEn: "D-Pad Right", labelHu: "D-Pad Jobb", gamepadIdx: 15 },
+  { id: "touchpad", labelEn: "Touchpad", labelHu: "Touchpad", gamepadIdx: 17 },
+  { id: "r2", labelEn: "R2 (Right Trigger)", labelHu: "R2 (Jobb ravasz)", gamepadIdx: 7 },
+  { id: "l2", labelEn: "L2 (Left Trigger)", labelHu: "L2 (Bal ravasz)", gamepadIdx: 6 },
+  { id: "l1", labelEn: "L1", labelHu: "L1", gamepadIdx: 4 },
+  { id: "r1", labelEn: "R1", labelHu: "R1", gamepadIdx: 5 },
+  { id: "l3", labelEn: "L3", labelHu: "L3", gamepadIdx: 10 },
+  { id: "r3", labelEn: "R3", labelHu: "R3", gamepadIdx: 11 },
+  { id: "options", labelEn: "Options", labelHu: "Options", gamepadIdx: 9 },
+  { id: "create", labelEn: "Create / Share", labelHu: "Create / Share", gamepadIdx: 8 },
+  { id: "cross", labelEn: "✕", labelHu: "✕", gamepadIdx: 0 },
+  { id: "circle", labelEn: "○", labelHu: "○", gamepadIdx: 1 },
+  { id: "square", labelEn: "□", labelHu: "□", gamepadIdx: 2 },
+  { id: "triangle", labelEn: "△", labelHu: "△", gamepadIdx: 3 },
+];
+
+export const MOUSE_MODE_PRESETS: Array<{
+  id: string;
+  nameEn: string;
+  nameHu: string;
+  combo: string[];
+  holdSeconds: number;
+}> = [
+  {
+    id: "game_safe",
+    nameEn: "Game-Safe (Default)",
+    nameHu: "Játék-biztos (Alapértelmezett)",
+    combo: ["dpad_down", "touchpad", "r2"],
+    holdSeconds: 3,
+  },
+  {
+    id: "shoulders_touchpad",
+    nameEn: "L1 + R1 + Touchpad",
+    nameHu: "L1 + R1 + Touchpad",
+    combo: ["l1", "r1", "touchpad"],
+    holdSeconds: 2.5,
+  },
+  {
+    id: "dual_sticks",
+    nameEn: "L3 + R3",
+    nameHu: "L3 + R3",
+    combo: ["l3", "r3"],
+    holdSeconds: 2,
+  },
+  {
+    id: "classic_touchpad",
+    nameEn: "Touchpad Only",
+    nameHu: "Csak Touchpad",
+    combo: ["touchpad"],
+    holdSeconds: 3,
+  },
+];
+
+export function formatMouseModeCombo(combo: string[] | undefined, lang: "en" | "hu" | string): string {
+  const list = combo ?? DEFAULT_MOUSE_MODE_COMBO;
+  const isHu = lang === "hu";
+  if (list.length === 0) return isHu ? "Kikapcsolva" : "Disabled";
+  return list
+    .map((tok) => {
+      const opt = MOUSE_MODE_BUTTON_OPTIONS.find((o) => o.id === tok);
+      if (!opt) return tok;
+      if (tok === "r2") return "R2";
+      if (tok === "l2") return "L2";
+      if (tok === "create") return "Create";
+      return isHu ? opt.labelHu : opt.labelEn;
+    })
+    .join(" + ");
+}
+
+export function formatHoldSeconds(secs: number | undefined, lang: "en" | "hu" | string): string {
+  const v = typeof secs === "number" && Number.isFinite(secs) ? secs : DEFAULT_MOUSE_MODE_HOLD_SECONDS;
+  const clean = Math.abs(v - Math.round(v)) < 0.05 ? String(Math.round(v)) : v.toFixed(1);
+  return lang === "hu" ? `${clean} mp` : `${clean}s`;
+}
+
 class ControllerBus {
   private handlers: LayeredHandler[] = [];
   private stickListeners = new Set<StickHandler>();
@@ -56,6 +143,21 @@ class ControllerBus {
   private nativeDualSenseActive = false;
   private inGameLowPower = false;
   private inGameInputLocked = false;
+  private mouseModeCombo: string[] = [...DEFAULT_MOUSE_MODE_COMBO];
+  private mouseModeHoldMs = DEFAULT_MOUSE_MODE_HOLD_SECONDS * 1000;
+
+  public setMouseModeShortcut(combo: string[] | undefined, holdSeconds: number | undefined) {
+    this.mouseModeCombo = combo ? [...combo] : [...DEFAULT_MOUSE_MODE_COMBO];
+    const s =
+      typeof holdSeconds === "number" && Number.isFinite(holdSeconds)
+        ? Math.min(10, Math.max(0.5, holdSeconds))
+        : DEFAULT_MOUSE_MODE_HOLD_SECONDS;
+    this.mouseModeHoldMs = Math.round(s * 1000);
+  }
+
+  public getMouseModeShortcut(): { combo: string[]; holdMs: number } {
+    return { combo: this.mouseModeCombo, holdMs: this.mouseModeHoldMs };
+  }
 
   public getLastNavTime(): number {
     return this.lastNavTime;
@@ -367,6 +469,28 @@ export function startGlobalControllerListeners(
       return Boolean(b && (b.pressed || b.value > 0.5));
     };
 
+    // Evaluate user's customizable Forced Mouse Mode button combo & hold duration (Web Gamepad fallback!)
+    const { combo: mmCombo, holdMs: mmHoldMs } = controllerBus.getMouseModeShortcut();
+    const mmComboHeld =
+      mmCombo.length > 0 &&
+      mmCombo.every((tok) => {
+        const opt = MOUSE_MODE_BUTTON_OPTIONS.find((o) => o.id === tok);
+        return opt ? isPressed(opt.gamepadIdx) : false;
+      });
+    if (mmComboHeld) {
+      if (gpTpHeldSince === null) gpTpHeldSince = performance.now();
+      if (!gpTpLongFired && performance.now() - gpTpHeldSince >= mmHoldMs) {
+        gpTpLongFired = true;
+        gpForcedMouse = !gpForcedMouse;
+        if (isTauriRuntime()) {
+          void api.setForcedMouseMode(gpForcedMouse);
+        }
+      }
+    } else {
+      gpTpHeldSince = null;
+      gpTpLongFired = false;
+    }
+
     // Non-directional buttons (rising edge only) + PS hold/tap
     for (const [idxStr, action] of Object.entries(GAMEPAD_INDEX_MAP)) {
       const idx = Number(idxStr);
@@ -394,28 +518,7 @@ export function startGlobalControllerListeners(
         continue;
       }
 
-      if (action === "touchpad") {
-        if (pressed) {
-          if (gpTpHeldSince === null) gpTpHeldSince = performance.now();
-          if (!gpTpLongFired && performance.now() - gpTpHeldSince >= 3000) {
-            gpTpLongFired = true;
-            gpForcedMouse = !gpForcedMouse;
-            if (isTauriRuntime()) {
-              void api.setForcedMouseMode(gpForcedMouse);
-            }
-          }
-        } else if (wasPressed) {
-          if (!gpTpLongFired) {
-            controllerBus.emit("touchpad", 20);
-          }
-          gpTpHeldSince = null;
-          gpTpLongFired = false;
-        }
-        prevButtons.set(idx, pressed);
-        continue;
-      }
-
-      if (pressed && !wasPressed) {
+      if (!mmComboHeld && pressed && !wasPressed) {
         controllerBus.emit(action, 20);
       }
       prevButtons.set(idx, pressed);
@@ -448,7 +551,7 @@ export function startGlobalControllerListeners(
     }
     gpPrevStickDir = stickDir;
 
-    const desiredDir = dpadDir ?? stickDir;
+    const desiredDir = mmComboHeld ? null : (dpadDir ?? stickDir);
     const now = performance.now();
     if (desiredDir) {
       if (gpActiveDir !== desiredDir) {

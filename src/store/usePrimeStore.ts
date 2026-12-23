@@ -56,6 +56,8 @@ const DEFAULT_SETTINGS: AppSettings = {
     hapticsEnabled: true,
     adaptiveTriggersEnabled: true,
     touchpadMouseEnabled: true,
+    mouseModeCombo: ["dpad_down", "touchpad", "r2"],
+    mouseModeHoldSeconds: 3,
   },
   transmission: {
     engineMode: "builtin",

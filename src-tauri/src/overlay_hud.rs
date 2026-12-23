@@ -918,44 +918,70 @@ pub fn init() {
     win32_hud::init();
 }
 
-pub fn show_mode_osd(mouse_mode: bool, is_hu: bool) {
-    if mouse_mode {
-        let (title, sub) = if is_hu {
-            (
-                "EGÉR MÓD AKTÍV",
-                "Karok = Egér  •  ✕ / R2 = Klikk  •  Touchpad 3mp = Kontroller mód",
-            )
-        } else {
-            (
-                "MOUSE MODE ACTIVE",
-                "Sticks = Cursor  •  ✕ / R2 = Click  •  Touchpad 3s = Controller Mode",
-            )
-        };
-        win32_hud::show_osd(title, sub, (0, 229, 255), None, 4000);
+pub fn show_mode_osd(mouse_mode: bool, combo_label: &str, hold_secs: f32, is_hu: bool) {
+    let secs_str = if (hold_secs.fract()).abs() < 0.05 {
+        format!("{}", hold_secs.round() as u32)
     } else {
-        let (title, sub) = if is_hu {
-            (
-                "KONTROLLER MÓD AKTÍV",
-                "PrimeStation konzol irányítás visszaállítva",
-            )
+        format!("{:.1}", hold_secs)
+    };
+    if mouse_mode {
+        let title = if is_hu {
+            "EGÉR MÓD AKTÍV"
         } else {
-            (
-                "CONTROLLER MODE ACTIVE",
-                "PrimeStation console navigation restored",
-            )
+            "MOUSE MODE ACTIVE"
         };
-        win32_hud::show_osd(title, sub, (0, 112, 209), None, 3200);
+        let sub = if is_hu {
+            format!("Karok = Egér  •  ✕ / R2 = Klikk  •  {} ({} mp) = Ki", combo_label, secs_str)
+        } else {
+            format!("Sticks = Cursor  •  ✕ / R2 = Click  •  {} ({}s) = Off", combo_label, secs_str)
+        };
+        win32_hud::show_osd(title, &sub, (0, 229, 255), None, 4400);
+    } else {
+        let title = if is_hu {
+            "KONTROLLER MÓD AKTÍV"
+        } else {
+            "CONTROLLER MODE ACTIVE"
+        };
+        let sub = if is_hu {
+            format!("Konzol irányítás visszaállítva  •  {} ({} mp) = Egér", combo_label, secs_str)
+        } else {
+            format!("Console control restored  •  {} ({}s) = Mouse", combo_label, secs_str)
+        };
+        win32_hud::show_osd(title, &sub, (0, 112, 209), None, 3400);
     }
 }
 
-pub fn show_touchpad_hold_progress(entering_mouse: bool, pct: u8, is_hu: bool) {
-    let (title, sub) = match (entering_mouse, is_hu) {
-        (true, true) => ("Egér mód aktiválása...", "Tartsd lenyomva a Touchpadot (3 mp)"),
-        (true, false) => ("Activating Mouse Mode...", "Keep holding Touchpad (3 sec)"),
-        (false, true) => ("Vissza kontroller módba...", "Tartsd lenyomva a Touchpadot (3 mp)"),
-        (false, false) => ("Returning to Controller Mode...", "Keep holding Touchpad (3 sec)"),
+pub fn show_touchpad_hold_progress(
+    entering_mouse: bool,
+    pct: u8,
+    combo_label: &str,
+    hold_secs: f32,
+    is_hu: bool,
+) {
+    let secs_str = if (hold_secs.fract()).abs() < 0.05 {
+        format!("{}", hold_secs.round() as u32)
+    } else {
+        format!("{:.1}", hold_secs)
     };
-    win32_hud::show_osd(title, sub, (56, 189, 248), Some(pct), 1200);
+    let (title, sub) = match (entering_mouse, is_hu) {
+        (true, true) => (
+            "Egér mód aktiválása...",
+            format!("Tartsd lenyomva: {} ({} mp)", combo_label, secs_str),
+        ),
+        (true, false) => (
+            "Activating Mouse Mode...",
+            format!("Keep holding: {} ({}s)", combo_label, secs_str),
+        ),
+        (false, true) => (
+            "Vissza kontroller módba...",
+            format!("Tartsd lenyomva: {} ({} mp)", combo_label, secs_str),
+        ),
+        (false, false) => (
+            "Returning to Controller Mode...",
+            format!("Keep holding: {} ({}s)", combo_label, secs_str),
+        ),
+    };
+    win32_hud::show_osd(title, &sub, (56, 189, 248), Some(pct), 1200);
 }
 
 pub fn show_battery_osd(critical: bool, percent: u8, controller_name: &str, is_hu: bool) {

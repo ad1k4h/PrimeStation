@@ -63,6 +63,13 @@ async fn save_settings(
     state.dualsense.send(DualSenseCommand::SetAdaptiveTriggers(
         settings.dualsense.adaptive_triggers_enabled,
     ));
+    state
+        .dualsense
+        .send(DualSenseCommand::SetMouseModeShortcut {
+            combo: settings.dualsense.mouse_mode_combo.clone(),
+            hold_ms: (settings.dualsense.mouse_mode_hold_seconds.clamp(0.5, 10.0) * 1000.0)
+                .round() as u64,
+        });
     if settings.dualsense.lightbar_mode == "off" {
         state.dualsense.send(DualSenseCommand::SetLightbar(0, 0, 0));
     } else if settings.dualsense.lightbar_mode == "ps5_blue" {
@@ -1546,6 +1553,11 @@ pub fn run() {
             dualsense.send(DualSenseCommand::SetAdaptiveTriggers(
                 settings.dualsense.adaptive_triggers_enabled,
             ));
+            dualsense.send(DualSenseCommand::SetMouseModeShortcut {
+                combo: settings.dualsense.mouse_mode_combo.clone(),
+                hold_ms: (settings.dualsense.mouse_mode_hold_seconds.clamp(0.5, 10.0) * 1000.0)
+                    .round() as u64,
+            });
 
             let force_windowed = std::env::var("PRIMESTATION_WINDOWED").is_ok();
             if settings.start_fullscreen && !force_windowed {

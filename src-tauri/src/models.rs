@@ -112,6 +112,11 @@ pub struct DualSenseSettings {
     pub haptics_enabled: bool,
     pub adaptive_triggers_enabled: bool,
     pub touchpad_mouse_enabled: bool,
+    /// Customizable button combination held simultaneously to toggle Forced Controller-Mouse Mode.
+    /// Default: `["dpad_down", "touchpad", "r2"]` (zero conflict with in-game Touchpad menus!).
+    pub mouse_mode_combo: Vec<String>,
+    /// Hold duration in seconds (0.5 – 10.0, default 3.0s) required to toggle Forced Mouse Mode.
+    pub mouse_mode_hold_seconds: f32,
 }
 
 impl Default for DualSenseSettings {
@@ -123,6 +128,12 @@ impl Default for DualSenseSettings {
             haptics_enabled: true,
             adaptive_triggers_enabled: true,
             touchpad_mouse_enabled: true,
+            mouse_mode_combo: vec![
+                "dpad_down".to_string(),
+                "touchpad".to_string(),
+                "r2".to_string(),
+            ],
+            mouse_mode_hold_seconds: 3.0,
         }
     }
 }

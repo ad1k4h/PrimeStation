@@ -24,6 +24,8 @@ import { ps5Audio } from "./audio/ps5Audio";
 import { getTranslations } from "./i18n";
 import {
   controllerBus,
+  formatHoldSeconds,
+  formatMouseModeCombo,
   startGlobalControllerListeners,
   useConsoleInput,
 } from "./input/controllerEngine";
@@ -104,6 +106,14 @@ export function App() {
       void api.setInGameOverlayActive(!inGameLocked);
     }
   }, [inGameLocked, inGameLowPower, isGameActiveRunning, perf]);
+
+  // Sync customizable Mouse Mode shortcut (combo + hold seconds) to Web Gamepad fallback
+  useEffect(() => {
+    controllerBus.setMouseModeShortcut(
+      settings.dualsense.mouseModeCombo,
+      settings.dualsense.mouseModeHoldSeconds,
+    );
+  }, [settings.dualsense.mouseModeCombo, settings.dualsense.mouseModeHoldSeconds]);
 
   // Boot PrimeStation store & backend sync
   useEffect(() => {
@@ -320,6 +330,14 @@ export function App() {
         setDesktopMouse(payload);
         const st = usePrimeStore.getState();
         const isHu = st.settings.language === "hu";
+        const comboStr = formatMouseModeCombo(
+          st.settings.dualsense.mouseModeCombo,
+          st.settings.language,
+        );
+        const holdStr = formatHoldSeconds(
+          st.settings.dualsense.mouseModeHoldSeconds,
+          st.settings.language,
+        );
         if (payload.active) {
           st.pushToast({
             title: isHu
@@ -330,16 +348,16 @@ export function App() {
                 ? "Mouse Mode Active (Forced)"
                 : "Mouse Mode Active",
             subtitle: isHu
-              ? "Karok/Touchpad = Egér • ✕/R2 = Klikk • Touchpad 3mp = Kontroller mód"
-              : "Sticks/Touchpad = Cursor • ✕/R2 = Click • Hold Touchpad 3s = Controller Mode",
+              ? `Karok/Touchpad = Egér • ✕/R2 = Klikk • ${comboStr} (${holdStr}) = Ki`
+              : `Sticks/Touchpad = Cursor • ✕/R2 = Click • ${comboStr} (${holdStr}) = Off`,
             kind: "controller",
           });
         } else {
           st.pushToast({
             title: isHu ? "Kontroller mód aktív" : "Controller Mode Active",
             subtitle: isHu
-              ? "Teljes konzol irányítás visszaállítva • Touchpad 3mp = Egér mód"
-              : "Console navigation restored • Hold Touchpad 3s = Mouse Mode",
+              ? `Teljes konzol irányítás visszaállítva • ${comboStr} (${holdStr}) = Egér mód`
+              : `Console navigation restored • ${comboStr} (${holdStr}) = Mouse Mode`,
             kind: "controller",
           });
         }
@@ -604,15 +622,25 @@ export function App() {
         <div className="fixed bottom-12 left-1/2 -translate-x-1/2 z-[112] flex items-center gap-3 px-5 py-2.5 rounded-full bg-[#091124]/95 border border-cyan-400/55 shadow-[0_12px_40px_rgba(0,0,0,0.85)] max-w-[95vw]">
           <span className="w-2.5 h-2.5 rounded-full bg-cyan-400 animate-pulse shrink-0" />
           <span className="text-xs font-semibold text-white truncate">
-            {desktopMouse.forced
-              ? settings.language === "hu"
-                ? "FORCED Egér mód • Karok/Touchpad = Egér • ✕/R2 = Bal klikk • □/L2 = Jobb • △ = Enter • Touchpad 3mp = Ki"
-                : "FORCED Mouse Mode • Sticks/Touchpad = Cursor • ✕/R2 = Left • □/L2 = Right • △ = Enter • Touchpad 3s = Off"
-              : `${runningInstaller?.title || "Setup"} • ${
-                  settings.language === "hu"
-                    ? "Kontroller Egér aktív • Karok = Egér • ✕/R2 = Klikk • Touchpad 3mp = Forced mód"
-                    : "Controller Mouse Active • Sticks = Cursor • ✕/R2 = Click • Hold Touchpad 3s = Forced"
-                }`}
+            {(() => {
+              const comboStr = formatMouseModeCombo(
+                settings.dualsense.mouseModeCombo,
+                settings.language,
+              );
+              const holdStr = formatHoldSeconds(
+                settings.dualsense.mouseModeHoldSeconds,
+                settings.language,
+              );
+              return desktopMouse.forced
+                ? settings.language === "hu"
+                  ? `FORCED Egér mód • Karok = Egér • ✕/R2 = Bal klikk • □/L2 = Jobb • △ = Enter • ${comboStr} (${holdStr}) = Ki`
+                  : `FORCED Mouse Mode • Sticks = Cursor • ✕/R2 = Left • □/L2 = Right • △ = Enter • ${comboStr} (${holdStr}) = Off`
+                : `${runningInstaller?.title || "Setup"} • ${
+                    settings.language === "hu"
+                      ? `Kontroller Egér aktív • Karok = Egér • ✕/R2 = Klikk • ${comboStr} (${holdStr}) = Forced mód`
+                      : `Controller Mouse Active • Sticks = Cursor • ✕/R2 = Click • ${comboStr} (${holdStr}) = Forced`
+                  }`;
+            })()}
           </span>
           {!systemInfo?.isElevated && systemInfo?.platform === "windows" && (
             <button

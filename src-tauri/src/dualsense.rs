@@ -334,9 +334,11 @@ pub enum DualSenseCommand {
     /// Sticks & Touchpad move the real Windows mouse pointer; Cross/R2 = Left Click, Square/L2 = Right Click,
     /// Triangle = Enter, Circle = Escape, D-Pad = Arrow Keys, L1/R1 = Mouse Wheel!
     SetDesktopMouseMode(bool),
-    /// Manual Forced Controller-Mouse Mode (also toggled anytime by holding DualSense Touchpad Click for 3 seconds!).
+    /// Manual Forced Controller-Mouse Mode (toggled anytime by holding the user's configured button combo!).
     /// Independent of installer mode — stays ON until the user explicitly turns it off!
     SetForcedMouseMode(bool),
+    /// Updates the customizable button combination & hold duration (ms) for Forced Controller-Mouse Mode.
+    SetMouseModeShortcut { combo: Vec<String>, hold_ms: u64 },
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -1331,6 +1333,14 @@ fn run_controller_loop(
     let self_elevated = crate::system::is_process_elevated();
     let mut dm_last_uipi_warn = Instant::now() - Duration::from_secs(60);
     let mut dm_last_uipi_probe = Instant::now() - Duration::from_secs(60);
+    // Default Mouse Mode toggle shortcut: D-Pad Down + Touchpad + R2 (Right Trigger) held for 3.0s
+    // so it NEVER accidentally conflicts with in-game Touchpad menus or maps!
+    let mut mouse_combo: Vec<String> = vec![
+        "dpad_down".to_string(),
+        "touchpad".to_string(),
+        "r2".to_string(),
+    ];
+    let mut mouse_hold_ms: u64 = 3000;
     let mut touchpad_held_since: Option<Instant> = None;
     let mut touchpad_long_fired = false;
     let mut touchpad_tick_stage: u8 = 0;
@@ -1382,6 +1392,14 @@ fn run_controller_loop(
                             dm_right_down = false;
                         }
                     }
+                }
+                DualSenseCommand::SetMouseModeShortcut { combo, hold_ms } => {
+                    mouse_combo = combo;
+                    mouse_hold_ms = hold_ms.clamp(500, 10_000);
+                    touchpad_held_since = None;
+                    touchpad_long_fired = false;
+                    touchpad_tick_stage = 0;
+                    touchpad_osd_last_pct = 0;
                 }
                 DualSenseCommand::TriggerHaptic { .. } => {}
             }
@@ -1436,6 +1454,8 @@ fn run_controller_loop(
         let mut buf = [0u8; 128];
         let mut drain_buf = [0u8; 128];
         let mut prev_buttons = ButtonSnapshot::default();
+        let mut prev_l2_raw: u8 = 0;
+        let mut prev_r2_raw: u8 = 0;
         let mut active_nav_dir: Option<&'static str> = None;
         let mut prev_stick_dir: Option<&'static str> = None;
         let mut next_nav_repeat = Instant::now();
@@ -1568,7 +1588,7 @@ fn run_controller_loop(
                                 crate::overlay_hud::set_cursor_overlay(true);
                                 crate::launcher::set_primestation_topmost(&app, false, false);
                                 if !prev_active {
-                                    show_native_mode_osd(&app, true);
+                                    show_native_mode_osd(&app, true, &mouse_combo, mouse_hold_ms);
                                 }
                             } else {
                                 crate::overlay_hud::set_cursor_overlay(false);
@@ -1590,7 +1610,7 @@ fn run_controller_loop(
                                     crate::restore_main_window_from_taskbar(&app);
                                 }
                                 if prev_active {
-                                    show_native_mode_osd(&app, false);
+                                    show_native_mode_osd(&app, false, &mouse_combo, mouse_hold_ms);
                                 }
                             }
                         }
@@ -1624,7 +1644,7 @@ fn run_controller_loop(
                                 crate::overlay_hud::set_cursor_overlay(true);
                                 crate::launcher::set_primestation_topmost(&app, false, false);
                                 if !prev_active {
-                                    show_native_mode_osd(&app, true);
+                                    show_native_mode_osd(&app, true, &mouse_combo, mouse_hold_ms);
                                 }
                             } else {
                                 crate::overlay_hud::set_cursor_overlay(false);
@@ -1646,10 +1666,18 @@ fn run_controller_loop(
                                     crate::restore_main_window_from_taskbar(&app);
                                 }
                                 if prev_active {
-                                    show_native_mode_osd(&app, false);
+                                    show_native_mode_osd(&app, false, &mouse_combo, mouse_hold_ms);
                                 }
                             }
                         }
+                    }
+                    DualSenseCommand::SetMouseModeShortcut { combo, hold_ms } => {
+                        mouse_combo = combo;
+                        mouse_hold_ms = hold_ms.clamp(500, 10_000);
+                        touchpad_held_since = None;
+                        touchpad_long_fired = false;
+                        touchpad_tick_stage = 0;
+                        touchpad_osd_last_pct = 0;
                     }
                 }
             }
@@ -1687,7 +1715,7 @@ fn run_controller_loop(
                         dm_right_down = false;
                     }
                     if was_mouse_active {
-                        show_native_mode_osd(&app, false);
+                        show_native_mode_osd(&app, false, &mouse_combo, mouse_hold_ms);
                         let _ = app.emit(
                             "desktop-mouse-mode-changed",
                             DesktopMouseModePayload {
@@ -1720,37 +1748,55 @@ fn run_controller_loop(
                 ps_long_fired = false;
             }
 
-            // 3-SECOND TOUCHPAD CLICK LONG-PRESS -> GLOBAL FORCED CONTROLLER-MOUSE TOGGLE!
-            // Works ANYWHERE, ANYTIME (installers, Windows desktop, browser, games) and NEVER auto-cancels
-            // until the user holds Touchpad Click for 3 seconds again!
-            if prev_buttons.touchpad {
+            // CUSTOMIZABLE HOLD COMBO -> GLOBAL FORCED CONTROLLER-MOUSE TOGGLE!
+            // Default: D-Pad Down + Touchpad + R2 (Right Trigger) held for 3.0s so it NEVER collides
+            // with in-game Touchpad menus, while working ANYWHERE (desktop, installers, browser, games)!
+            let combo_currently_held =
+                is_mouse_combo_held(&mouse_combo, prev_buttons, prev_l2_raw, prev_r2_raw);
+            if combo_currently_held {
                 let started = touchpad_held_since.get_or_insert_with(Instant::now);
-                let held_ms = started.elapsed().as_millis();
-                // Show live native Always-on-Top OSD progress bar after 350ms so the user SEES the 3s hold!
-                if !touchpad_long_fired && held_ms >= 350 && held_ms < 3000 {
-                    let pct = ((held_ms as u64 * 100) / 3000).clamp(10, 99) as u8;
+                let held_ms = started.elapsed().as_millis() as u64;
+                let progress_delay_ms = (mouse_hold_ms / 6).clamp(180, 350);
+                let hold_secs = mouse_hold_ms as f32 / 1000.0;
+                // Show live native Always-on-Top OSD progress bar so the user SEES the combo hold!
+                if !touchpad_long_fired && held_ms >= progress_delay_ms && held_ms < mouse_hold_ms {
+                    let pct = ((held_ms * 100) / mouse_hold_ms.max(1)).clamp(10, 99) as u8;
                     if pct.saturating_sub(touchpad_osd_last_pct) >= 8 || touchpad_osd_last_pct == 0 {
                         touchpad_osd_last_pct = pct;
+                        let is_hu = is_app_hungarian(&app);
+                        let label = format_combo_label(&mouse_combo, is_hu);
                         crate::overlay_hud::show_touchpad_hold_progress(
                             !forced_mouse_mode,
                             pct,
-                            is_app_hungarian(&app),
+                            &label,
+                            hold_secs,
+                            is_hu,
                         );
                     }
                 }
-                // Tactile 1s / 2s haptic countdown ticks so the user feels the 3s hold progressing!
-                if !touchpad_long_fired && touchpad_tick_stage == 0 && held_ms >= 1000 {
+                // Evenly spaced tactile haptic countdown ticks at ~33% and ~66% of configured hold time!
+                let tick1_ms = mouse_hold_ms / 3;
+                let tick2_ms = (mouse_hold_ms * 2) / 3;
+                if !touchpad_long_fired
+                    && mouse_hold_ms >= 1200
+                    && touchpad_tick_stage == 0
+                    && held_ms >= tick1_ms
+                {
                     touchpad_tick_stage = 1;
                     active_rumble = Some(((45, 45), Instant::now() + Duration::from_millis(35)));
                     pending_output = true;
                     urgent_haptic = true;
-                } else if !touchpad_long_fired && touchpad_tick_stage == 1 && held_ms >= 2000 {
+                } else if !touchpad_long_fired
+                    && mouse_hold_ms >= 1800
+                    && touchpad_tick_stage == 1
+                    && held_ms >= tick2_ms
+                {
                     touchpad_tick_stage = 2;
                     active_rumble = Some(((80, 80), Instant::now() + Duration::from_millis(45)));
                     pending_output = true;
                     urgent_haptic = true;
                 }
-                if !touchpad_long_fired && held_ms >= 3000 {
+                if !touchpad_long_fired && held_ms >= mouse_hold_ms {
                     touchpad_long_fired = true;
                     touchpad_tick_stage = 3;
                     touchpad_osd_last_pct = 0;
@@ -1763,8 +1809,8 @@ fn run_controller_loop(
                     crate::logger::info(
                         "dualsense",
                         &format!(
-                            "3s Touchpad Long-Press toggled FORCED Controller-Mouse Mode -> {}",
-                            forced_mouse_mode
+                            "Mouse-mode combo ({:?} for {}ms) toggled FORCED Controller-Mouse Mode -> {}",
+                            mouse_combo, mouse_hold_ms, forced_mouse_mode
                         ),
                     );
                     if active {
@@ -1780,7 +1826,7 @@ fn run_controller_loop(
                         crate::overlay_hud::set_cursor_overlay(true);
                         // Drop Always-on-Top synchronously so PrimeStation never floats over desktop/installer windows and swallows clicks!
                         crate::launcher::set_primestation_topmost(&app, false, false);
-                        show_native_mode_osd(&app, true);
+                        show_native_mode_osd(&app, true, &mouse_combo, mouse_hold_ms);
                     } else {
                         crate::overlay_hud::set_cursor_overlay(false);
                         crate::set_main_cursor_visible(&app, false);
@@ -1804,7 +1850,7 @@ fn run_controller_loop(
                         if !game_locked && !game_active {
                             crate::restore_main_window_from_taskbar(&app);
                         }
-                        show_native_mode_osd(&app, false);
+                        show_native_mode_osd(&app, false, &mouse_combo, mouse_hold_ms);
                     }
                     pending_output = true;
                     urgent_haptic = true;
@@ -1950,49 +1996,66 @@ fn run_controller_loop(
                         0.0
                     };
 
-                    // 0. NATIVE WINDOWS DESKTOP CONTROLLER-MOUSE MODE (for ISO setup.exe / 3s Touchpad Forced Mode!)
+                    prev_l2_raw = parsed.l2;
+                    prev_r2_raw = parsed.r2;
+                    let combo_held_packet =
+                        is_mouse_combo_held(&mouse_combo, parsed.buttons, parsed.l2, parsed.r2);
+
+                    // 0. NATIVE WINDOWS DESKTOP CONTROLLER-MOUSE MODE (for ISO setup.exe / Forced Mouse Mode!)
                     // Drives the real OS mouse cursor, Left/Right click, Enter/Escape/Arrows/Wheel at ~125Hz!
-                    // NOTE: Touchpad Click is reserved strictly for the 3-second Forced Mouse toggle (never drags!).
+                    // Suppress clicks & arrow taps while the user holds the Mouse Mode exit combo so
+                    // exiting via e.g. D-Pad Down + Touchpad + R2 never triggers an accidental click!
                     if desktop_mouse_mode {
-                        // Left click: Cross OR R2 (supports click & drag!)
-                        let want_left = parsed.buttons.cross || r2 > 0.55;
-                        if want_left != dm_left_down {
-                            dm_left_down = want_left;
-                            win32_desktop_mouse::set_left_button(want_left);
-                        }
-                        // Right click: Square OR L2
-                        let want_right = parsed.buttons.square || l2 > 0.55;
-                        if want_right != dm_right_down {
-                            dm_right_down = want_right;
-                            win32_desktop_mouse::set_right_button(want_right);
-                        }
-                        // Rising-edge keyboard & scroll-wheel shortcuts
-                        if !prev_buttons.triangle && parsed.buttons.triangle {
-                            win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_RETURN);
-                        }
-                        if !prev_buttons.circle && parsed.buttons.circle {
-                            win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_ESCAPE);
-                        }
-                        if !prev_buttons.options && parsed.buttons.options {
-                            win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_TAB);
-                        }
-                        if !prev_buttons.dpad_up && parsed.buttons.dpad_up {
-                            win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_UP);
-                        }
-                        if !prev_buttons.dpad_down && parsed.buttons.dpad_down {
-                            win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_DOWN);
-                        }
-                        if !prev_buttons.dpad_left && parsed.buttons.dpad_left {
-                            win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_LEFT);
-                        }
-                        if !prev_buttons.dpad_right && parsed.buttons.dpad_right {
-                            win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_RIGHT);
-                        }
-                        if !prev_buttons.l1 && parsed.buttons.l1 {
-                            win32_desktop_mouse::scroll_wheel(120);
-                        }
-                        if !prev_buttons.r1 && parsed.buttons.r1 {
-                            win32_desktop_mouse::scroll_wheel(-120);
+                        if combo_held_packet {
+                            if dm_left_down {
+                                win32_desktop_mouse::set_left_button(false);
+                                dm_left_down = false;
+                            }
+                            if dm_right_down {
+                                win32_desktop_mouse::set_right_button(false);
+                                dm_right_down = false;
+                            }
+                        } else {
+                            // Left click: Cross OR R2 (supports click & drag!)
+                            let want_left = parsed.buttons.cross || r2 > 0.55;
+                            if want_left != dm_left_down {
+                                dm_left_down = want_left;
+                                win32_desktop_mouse::set_left_button(want_left);
+                            }
+                            // Right click: Square OR L2
+                            let want_right = parsed.buttons.square || l2 > 0.55;
+                            if want_right != dm_right_down {
+                                dm_right_down = want_right;
+                                win32_desktop_mouse::set_right_button(want_right);
+                            }
+                            // Rising-edge keyboard & scroll-wheel shortcuts
+                            if !prev_buttons.triangle && parsed.buttons.triangle {
+                                win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_RETURN);
+                            }
+                            if !prev_buttons.circle && parsed.buttons.circle {
+                                win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_ESCAPE);
+                            }
+                            if !prev_buttons.options && parsed.buttons.options {
+                                win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_TAB);
+                            }
+                            if !prev_buttons.dpad_up && parsed.buttons.dpad_up {
+                                win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_UP);
+                            }
+                            if !prev_buttons.dpad_down && parsed.buttons.dpad_down {
+                                win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_DOWN);
+                            }
+                            if !prev_buttons.dpad_left && parsed.buttons.dpad_left {
+                                win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_LEFT);
+                            }
+                            if !prev_buttons.dpad_right && parsed.buttons.dpad_right {
+                                win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_RIGHT);
+                            }
+                            if !prev_buttons.l1 && parsed.buttons.l1 {
+                                win32_desktop_mouse::scroll_wheel(120);
+                            }
+                            if !prev_buttons.r1 && parsed.buttons.r1 {
+                                win32_desktop_mouse::scroll_wheel(-120);
+                            }
                         }
 
                         // Smooth quadratic stick-to-mouse velocity (Left OR Right stick — whichever is deflected more!)
@@ -2035,10 +2098,11 @@ fn run_controller_loop(
                         }
                     }
 
-                    // 1. Instant 0ms non-directional button presses
+                    // 1. Instant 0ms non-directional button presses (suppressed while holding Mouse Mode combo!)
+                    let nav_suppressed = suppressed || combo_held_packet;
                     if parsed.buttons != prev_buttons {
                         last_user_input = Instant::now();
-                        if !suppressed {
+                        if !nav_suppressed {
                             emit_non_dir_presses(&app, prev_buttons, parsed.buttons);
                         }
                         prev_buttons = parsed.buttons;
@@ -2046,7 +2110,7 @@ fn run_controller_loop(
 
                     // 2. Hardware-driven D-Pad + Left Stick navigation & repeat (100% in Rust!):
                     // Stops the EXACT millisecond the physical button/stick is released & emits instant stop signal!
-                    if !suppressed {
+                    if !nav_suppressed {
                         let (desired_dir, next_stick_dir) =
                             compute_hardware_dir(parsed.buttons, lx, ly, prev_stick_dir);
                         prev_stick_dir = next_stick_dir;
@@ -2394,10 +2458,78 @@ fn is_app_hungarian(app: &AppHandle) -> bool {
         .unwrap_or(false)
 }
 
+/// Evaluates whether EVERY button in the user's configured Mouse Mode shortcut combo is
+/// currently held simultaneously. Accepts both digital trigger bits and analog trigger pull >= 130.
+fn is_mouse_combo_held(combo: &[String], buttons: ButtonSnapshot, l2_raw: u8, r2_raw: u8) -> bool {
+    if combo.is_empty() {
+        return false;
+    }
+    combo.iter().all(|tok| match tok.as_str() {
+        "dpad_down" => buttons.dpad_down,
+        "dpad_up" => buttons.dpad_up,
+        "dpad_left" => buttons.dpad_left,
+        "dpad_right" => buttons.dpad_right,
+        "touchpad" => buttons.touchpad,
+        "r2" => buttons.r2 || r2_raw >= 130,
+        "l2" => buttons.l2 || l2_raw >= 130,
+        "l1" => buttons.l1,
+        "r1" => buttons.r1,
+        "l3" => buttons.l3,
+        "r3" => buttons.r3,
+        "options" => buttons.options,
+        "create" => buttons.create,
+        "cross" => buttons.cross,
+        "circle" => buttons.circle,
+        "square" => buttons.square,
+        "triangle" => buttons.triangle,
+        _ => false,
+    })
+}
+
+fn format_combo_label(combo: &[String], is_hu: bool) -> String {
+    if combo.is_empty() {
+        return if is_hu {
+            "Kikapcsolva".to_string()
+        } else {
+            "Disabled".to_string()
+        };
+    }
+    combo
+        .iter()
+        .map(|tok| match (tok.as_str(), is_hu) {
+            ("dpad_down", true) => "D-Pad Le",
+            ("dpad_down", false) => "D-Pad Down",
+            ("dpad_up", true) => "D-Pad Fel",
+            ("dpad_up", false) => "D-Pad Up",
+            ("dpad_left", true) => "D-Pad Bal",
+            ("dpad_left", false) => "D-Pad Left",
+            ("dpad_right", true) => "D-Pad Jobb",
+            ("dpad_right", false) => "D-Pad Right",
+            ("touchpad", _) => "Touchpad",
+            ("r2", _) => "R2",
+            ("l2", _) => "L2",
+            ("l1", _) => "L1",
+            ("r1", _) => "R1",
+            ("l3", _) => "L3",
+            ("r3", _) => "R3",
+            ("options", _) => "Options",
+            ("create", _) => "Create",
+            ("cross", _) => "✕",
+            ("circle", _) => "○",
+            ("square", _) => "□",
+            ("triangle", _) => "△",
+            (other, _) => other,
+        })
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
+
 /// Displays the native Win32 Always-on-Top Click-Through OSD Notification Pill in <5ms
 /// (guaranteed visible over PrimeStation, Desktop, installers, and when minimized to taskbar!).
-fn show_native_mode_osd(app: &AppHandle, mouse_mode: bool) {
-    crate::overlay_hud::show_mode_osd(mouse_mode, is_app_hungarian(app));
+fn show_native_mode_osd(app: &AppHandle, mouse_mode: bool, combo: &[String], hold_ms: u64) {
+    let is_hu = is_app_hungarian(app);
+    let label = format_combo_label(combo, is_hu);
+    crate::overlay_hud::show_mode_osd(mouse_mode, &label, hold_ms as f32 / 1000.0, is_hu);
 }
 
 /// Converts a virtual-desktop screen pixel `(nx, ny)` into the exact Win32 `SendInput`
@@ -2597,5 +2729,42 @@ mod tests {
         // Firmware quirk: status=0x2 with level_raw=7 (75%) must NOT decode as 100%
         let (pct, chg, full, lvl, _) = decode_dualsense_battery_byte(0x27);
         assert_eq!((pct, chg, full, lvl), (75, true, false, 7));
+    }
+
+    #[test]
+    fn mouse_mode_combo_requires_all_configured_buttons_including_analog_r2() {
+        let default_combo = vec![
+            "dpad_down".to_string(),
+            "touchpad".to_string(),
+            "r2".to_string(),
+        ];
+
+        // Touchpad alone must NOT trigger default combo (prevents in-game map/menu collisions!)
+        let mut b = ButtonSnapshot::default();
+        b.touchpad = true;
+        assert!(!is_mouse_combo_held(&default_combo, b, 0, 0));
+
+        // D-Pad Down + Touchpad without R2 must NOT trigger
+        b.dpad_down = true;
+        assert!(!is_mouse_combo_held(&default_combo, b, 0, 40));
+
+        // Pulling R2 analog trigger (>= 130) alongside D-Pad Down + Touchpad triggers cleanly!
+        assert!(is_mouse_combo_held(&default_combo, b, 0, 180));
+
+        // Digital R2 bit also triggers
+        b.r2 = true;
+        assert!(is_mouse_combo_held(&default_combo, b, 0, 0));
+
+        // Empty combo disables the shortcut safely
+        assert!(!is_mouse_combo_held(&[], b, 255, 255));
+
+        assert_eq!(
+            format_combo_label(&default_combo, true),
+            "D-Pad Le + Touchpad + R2"
+        );
+        assert_eq!(
+            format_combo_label(&default_combo, false),
+            "D-Pad Down + Touchpad + R2"
+        );
     }
 }

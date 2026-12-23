@@ -41,7 +41,16 @@ import {
 } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
-import { controllerBus, useConsoleInput } from "../input/controllerEngine";
+import {
+  controllerBus,
+  DEFAULT_MOUSE_MODE_COMBO,
+  DEFAULT_MOUSE_MODE_HOLD_SECONDS,
+  formatHoldSeconds,
+  formatMouseModeCombo,
+  MOUSE_MODE_BUTTON_OPTIONS,
+  MOUSE_MODE_PRESETS,
+  useConsoleInput,
+} from "../input/controllerEngine";
 import {
   activateSpatialFocus,
   clearSpatialFocus,
@@ -2303,7 +2312,9 @@ export const SettingsScreen: React.FC = () => {
                     }}
                     className="px-4 py-2.5 rounded-full bg-cyan-500/20 hover:bg-cyan-400 border border-cyan-400/45 text-cyan-100 hover:text-slate-950 text-xs font-semibold cursor-pointer transition shrink-0"
                   >
-                    {settings.language === "hu" ? "Egér mód (3mp Touchpad)" : "Mouse Mode (3s Touchpad)"}
+                    {settings.language === "hu"
+                      ? `Egér mód (${formatMouseModeCombo(settings.dualsense.mouseModeCombo, settings.language)} • ${formatHoldSeconds(settings.dualsense.mouseModeHoldSeconds, settings.language)})`
+                      : `Mouse Mode (${formatMouseModeCombo(settings.dualsense.mouseModeCombo, settings.language)} • ${formatHoldSeconds(settings.dualsense.mouseModeHoldSeconds, settings.language)})`}
                   </button>
                   <button
                     onClick={() => {
@@ -2534,6 +2545,183 @@ export const SettingsScreen: React.FC = () => {
                   })
                 }
               />
+
+              {/* CUSTOMIZABLE MOUSE MODE ACTIVATION COMBO & HOLD DURATION */}
+              {(() => {
+                const isHu = settings.language === "hu";
+                const activeCombo = settings.dualsense.mouseModeCombo ?? DEFAULT_MOUSE_MODE_COMBO;
+                const activeHold =
+                  settings.dualsense.mouseModeHoldSeconds ?? DEFAULT_MOUSE_MODE_HOLD_SECONDS;
+
+                const saveMouseShortcut = (nextCombo: string[], nextHold: number) => {
+                  const clampedHold = Math.round(Math.min(10, Math.max(0.5, nextHold)) * 2) / 2;
+                  ps5Audio.playSelect();
+                  void updateSettings({
+                    dualsense: {
+                      ...settings.dualsense,
+                      mouseModeCombo: nextCombo,
+                      mouseModeHoldSeconds: clampedHold,
+                    },
+                  });
+                };
+
+                const toggleButtonInCombo = (btnId: string) => {
+                  const exists = activeCombo.includes(btnId);
+                  const next = exists
+                    ? activeCombo.filter((b) => b !== btnId)
+                    : [...activeCombo, btnId];
+                  saveMouseShortcut(next, activeHold);
+                };
+
+                const isSameCombo = (a: string[], b: string[]) =>
+                  a.length === b.length && a.every((x) => b.includes(x));
+
+                return (
+                  <div className="p-5 rounded-2xl bg-gradient-to-br from-cyan-500/12 via-slate-900/45 to-black/40 border border-cyan-400/30 space-y-4">
+                    <div className="flex items-start justify-between gap-3 flex-wrap">
+                      <div>
+                        <p className="text-base font-semibold text-white">
+                          {isHu
+                            ? "Egérmód aktiválási billentyűkombináció"
+                            : "Mouse Mode Activation Shortcut"}
+                        </p>
+                        <p className="text-xs text-white/60 mt-0.5 leading-relaxed">
+                          {isHu
+                            ? "Állítsd be, mely gombok együttes nyomva tartásával és hány másodperc után váltson a kontroller kényszerített egérmódba (és vissza)."
+                            : "Choose which controller buttons to hold together and for how many seconds to toggle Forced Mouse Mode on and off."}
+                        </p>
+                      </div>
+                      <button
+                        onClick={() =>
+                          saveMouseShortcut(
+                            [...DEFAULT_MOUSE_MODE_COMBO],
+                            DEFAULT_MOUSE_MODE_HOLD_SECONDS,
+                          )
+                        }
+                        className="px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-[11px] font-semibold text-cyan-200 transition cursor-pointer shrink-0"
+                      >
+                        {isHu ? "Alapértelmezett visszaállítása" : "Reset to Default"}
+                      </button>
+                    </div>
+
+                    {/* Active Combo & Hold Summary Banner */}
+                    <div className="rounded-2xl bg-black/40 border border-cyan-400/25 px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
+                      <span className="text-xs text-white/60 font-medium">
+                        {isHu ? "Aktív billentyűkombináció:" : "Active Shortcut:"}
+                      </span>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="px-3 py-1 rounded-full bg-cyan-500/20 border border-cyan-400/40 text-cyan-100 text-xs font-bold">
+                          {formatMouseModeCombo(activeCombo, settings.language)}
+                        </span>
+                        {activeCombo.length > 0 && (
+                          <span className="px-3 py-1 rounded-full bg-white/12 border border-white/15 text-white text-xs font-bold tabular-nums">
+                            ⏱ {formatHoldSeconds(activeHold, settings.language)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Hold Duration Picker */}
+                    <div className="space-y-2">
+                      <p className="text-xs uppercase tracking-[0.16em] text-white/55 font-semibold">
+                        {isHu ? "Nyomva tartás időtartama" : "Hold Duration"}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          onClick={() => saveMouseShortcut(activeCombo, activeHold - 0.5)}
+                          disabled={activeHold <= 0.5}
+                          className="w-9 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white text-sm font-bold transition cursor-pointer disabled:opacity-35"
+                        >
+                          −
+                        </button>
+                        {[1, 1.5, 2, 3, 4, 5, 7].map((sec) => (
+                          <button
+                            key={sec}
+                            onClick={() => saveMouseShortcut(activeCombo, sec)}
+                            className={`px-3.5 py-1.5 rounded-full text-xs font-semibold tabular-nums transition cursor-pointer ${
+                              Math.abs(activeHold - sec) < 0.05
+                                ? "bg-white text-slate-950 shadow"
+                                : "bg-white/10 text-white/80 hover:bg-white/20"
+                            }`}
+                          >
+                            {formatHoldSeconds(sec, settings.language)}
+                          </button>
+                        ))}
+                        <button
+                          onClick={() => saveMouseShortcut(activeCombo, activeHold + 0.5)}
+                          disabled={activeHold >= 10}
+                          className="w-9 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white text-sm font-bold transition cursor-pointer disabled:opacity-35"
+                        >
+                          +
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Quick Presets */}
+                    <div className="space-y-2">
+                      <p className="text-xs uppercase tracking-[0.16em] text-white/55 font-semibold">
+                        {isHu ? "Gyors sablonok" : "Quick Presets"}
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        {MOUSE_MODE_PRESETS.map((preset) => {
+                          const selected = isSameCombo(activeCombo, preset.combo);
+                          return (
+                            <button
+                              key={preset.id}
+                              onClick={() => saveMouseShortcut([...preset.combo], preset.holdSeconds)}
+                              className={`px-3.5 py-2 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+                                selected
+                                  ? "bg-cyan-500 text-slate-950 border-cyan-300 shadow"
+                                  : "bg-white/[0.07] text-white/85 border-white/10 hover:bg-white/15"
+                              }`}
+                            >
+                              {isHu ? preset.nameHu : preset.nameEn}
+                            </button>
+                          );
+                        })}
+                        <button
+                          onClick={() => saveMouseShortcut([], activeHold)}
+                          className={`px-3.5 py-2 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+                            activeCombo.length === 0
+                              ? "bg-rose-500 text-white border-rose-300 shadow"
+                              : "bg-white/[0.07] text-white/65 border-white/10 hover:bg-white/15"
+                          }`}
+                        >
+                          {isHu ? "Kikapcsolva" : "Disabled"}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Custom Multi-Button Combination Builder */}
+                    <div className="space-y-2 pt-1 border-t border-white/10">
+                      <p className="text-xs uppercase tracking-[0.16em] text-white/55 font-semibold">
+                        {isHu
+                          ? "Egyéni gombkombináció (válassz tetszőleges gombokat)"
+                          : "Custom Button Combo (toggle any buttons to hold together)"}
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        {MOUSE_MODE_BUTTON_OPTIONS.map((btn) => {
+                          const active = activeCombo.includes(btn.id);
+                          return (
+                            <button
+                              key={btn.id}
+                              onClick={() => toggleButtonInCombo(btn.id)}
+                              className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition cursor-pointer ${
+                                active
+                                  ? "bg-sky-400 text-slate-950 border-sky-200 shadow"
+                                  : "bg-white/[0.06] text-white/75 border-white/10 hover:bg-white/15"
+                              }`}
+                            >
+                              {active ? "✓ " : "+ "}
+                              {isHu ? btn.labelHu : btn.labelEn}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
             </>
           )}
 

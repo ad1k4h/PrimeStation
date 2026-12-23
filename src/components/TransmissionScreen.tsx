@@ -26,7 +26,11 @@ import {
 } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
-import { useConsoleInput } from "../input/controllerEngine";
+import {
+  formatHoldSeconds,
+  formatMouseModeCombo,
+  useConsoleInput,
+} from "../input/controllerEngine";
 import {
   activateSpatialFocus,
   clearSpatialFocus,
@@ -1096,9 +1100,19 @@ export const TransmissionScreen: React.FC = () => {
                   {/* Controller-Mouse Tip + Admin Elevation Button for UAC setup.exe Installers */}
                   <div className="p-3.5 rounded-2xl bg-cyan-500/10 border border-cyan-400/30 flex items-center justify-between gap-3 flex-wrap">
                     <p className="text-xs text-cyan-100/90 leading-relaxed flex-1 min-w-[220px]">
-                      {settings.language === "hu"
-                        ? "Kontroller-Egér: A Touchpad 3 mp nyomva tartásával bármikor kényszerített egér módba válthatsz (✕/R2 = klikk, △ = Enter)."
-                        : "Controller-Mouse: Hold Touchpad Click for 3s anytime to toggle Forced Mouse Mode (✕/R2 = Click, △ = Enter)."}
+                      {(() => {
+                        const comboStr = formatMouseModeCombo(
+                          settings.dualsense.mouseModeCombo,
+                          settings.language,
+                        );
+                        const holdStr = formatHoldSeconds(
+                          settings.dualsense.mouseModeHoldSeconds,
+                          settings.language,
+                        );
+                        return settings.language === "hu"
+                          ? `Kontroller-Egér: ${comboStr} (${holdStr}) nyomva tartásával bármikor kényszerített egér módba válthatsz (✕/R2 = klikk, △ = Enter).`
+                          : `Controller-Mouse: Hold ${comboStr} (${holdStr}) anytime to toggle Forced Mouse Mode (✕/R2 = Click, △ = Enter).`;
+                      })()}
                     </p>
                     {!systemInfo?.isElevated && systemInfo?.platform === "windows" && (
                       <button

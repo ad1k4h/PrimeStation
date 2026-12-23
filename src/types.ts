@@ -82,6 +82,8 @@ export interface DualSenseSettings {
   hapticsEnabled: boolean;
   adaptiveTriggersEnabled: boolean;
   touchpadMouseEnabled: boolean;
+  mouseModeCombo?: string[];
+  mouseModeHoldSeconds?: number;
 }
 
 export interface TransmissionSettings {
