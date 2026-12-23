@@ -1,4 +1,7 @@
-use crate::models::{TorrentFile, TorrentItem, TransmissionSettings, TransmissionState};
+use crate::models::{
+    TorrentFile, TorrentInspectFile, TorrentInspectInfo, TorrentItem, TransmissionSettings,
+    TransmissionState,
+};
 use base64::Engine;
 use librqbit::{
     api::TorrentIdOrHash, generate_azereus_style, limits::LimitsConfig, AddTorrent,
@@ -622,8 +625,20 @@ impl TransmissionManager {
         settings: &TransmissionSettings,
         file_path: &Path,
         download_dir: Option<String>,
+        only_files: Option<Vec<usize>>,
     ) -> Result<(), String> {
         let bytes = fs::read(file_path).map_err(|e| e.to_string())?;
+        let selected_files = only_files.filter(|v| !v.is_empty());
+
+        crate::logger::info(
+            "torrent",
+            &format!(
+                "Adding .torrent file '{}' -> dir={:?}, only_files={:?}",
+                file_path.display(),
+                download_dir,
+                selected_files.as_ref().map(|v| v.len())
+            ),
+        );
 
         if settings.engine_mode == "external_rpc" {
             let metainfo = base64::engine::general_purpose::STANDARD.encode(&bytes);
@@ -631,6 +646,20 @@ impl TransmissionManager {
             if let Some(dir) = download_dir.filter(|d| !d.trim().is_empty()) {
                 let _ = fs::create_dir_all(&dir);
                 args["download-dir"] = json!(dir);
+            }
+            if let Some(ref wanted) = selected_files {
+                if let Ok(info) = inspect_torrent_bytes(&bytes) {
+                    let wanted_set: HashSet<usize> = wanted.iter().copied().collect();
+                    let unwanted: Vec<usize> = info
+                        .files
+                        .iter()
+                        .map(|f| f.index)
+                        .filter(|i| !wanted_set.contains(i))
+                        .collect();
+                    if !unwanted.is_empty() {
+                        args["files-unwanted"] = json!(unwanted);
+                    }
+                }
             }
             self.rpc_call(settings, "torrent-add", args).await?;
             return Ok(());
@@ -646,6 +675,7 @@ impl TransmissionManager {
         let opts = AddTorrentOptions {
             overwrite: true,
             output_folder: target_dir,
+            only_files: selected_files,
             ..Default::default()
         };
         sess.add_torrent(AddTorrent::from_bytes(bytes), Some(opts))
@@ -986,5 +1016,222 @@ impl TransmissionManager {
             _ => return Err(format!("Unknown action: {}", action)),
         }
         Ok(())
+    }
+}
+
+// =========================================================================
+// FAST ZERO-DEPENDENCY BENCODE .TORRENT INSPECTOR
+// Parses single-file & multi-file .torrent metadata in <1ms completely offline
+// so PrimeStation can show every file + size BEFORE starting the download!
+// =========================================================================
+#[derive(Debug)]
+enum BVal {
+    Int(i64),
+    Bytes(Vec<u8>),
+    List(Vec<BVal>),
+    Dict(Vec<(Vec<u8>, BVal)>),
+}
+
+impl BVal {
+    fn as_dict(&self) -> Option<&[(Vec<u8>, BVal)]> {
+        if let BVal::Dict(d) = self {
+            Some(d)
+        } else {
+            None
+        }
+    }
+
+    fn dict_get(&self, key: &[u8]) -> Option<&BVal> {
+        self.as_dict()?
+            .iter()
+            .find(|(k, _)| k.as_slice() == key)
+            .map(|(_, v)| v)
+    }
+
+    fn as_str_lossy(&self) -> Option<String> {
+        if let BVal::Bytes(b) = self {
+            Some(String::from_utf8_lossy(b).to_string())
+        } else {
+            None
+        }
+    }
+
+    fn as_u64(&self) -> Option<u64> {
+        if let BVal::Int(i) = self {
+            u64::try_from(*i).ok()
+        } else {
+            None
+        }
+    }
+}
+
+fn parse_bencode(data: &[u8], pos: &mut usize, depth: usize) -> Option<BVal> {
+    if depth > 32 || *pos >= data.len() {
+        return None;
+    }
+    match data[*pos] {
+        b'i' => {
+            *pos += 1;
+            let start = *pos;
+            while *pos < data.len() && data[*pos] != b'e' {
+                *pos += 1;
+            }
+            if *pos >= data.len() {
+                return None;
+            }
+            let s = std::str::from_utf8(&data[start..*pos]).ok()?;
+            *pos += 1;
+            Some(BVal::Int(s.parse::<i64>().ok()?))
+        }
+        b'l' => {
+            *pos += 1;
+            let mut list = Vec::new();
+            while *pos < data.len() && data[*pos] != b'e' {
+                list.push(parse_bencode(data, pos, depth + 1)?);
+            }
+            if *pos >= data.len() {
+                return None;
+            }
+            *pos += 1;
+            Some(BVal::List(list))
+        }
+        b'd' => {
+            *pos += 1;
+            let mut entries = Vec::new();
+            while *pos < data.len() && data[*pos] != b'e' {
+                let key = match parse_bencode(data, pos, depth + 1)? {
+                    BVal::Bytes(b) => b,
+                    _ => return None,
+                };
+                let val = parse_bencode(data, pos, depth + 1)?;
+                entries.push((key, val));
+            }
+            if *pos >= data.len() {
+                return None;
+            }
+            *pos += 1;
+            Some(BVal::Dict(entries))
+        }
+        b'0'..=b'9' => {
+            let start = *pos;
+            while *pos < data.len() && data[*pos] != b':' {
+                *pos += 1;
+            }
+            if *pos >= data.len() {
+                return None;
+            }
+            let len: usize = std::str::from_utf8(&data[start..*pos]).ok()?.parse().ok()?;
+            *pos += 1;
+            if *pos + len > data.len() {
+                return None;
+            }
+            let bytes = data[*pos..*pos + len].to_vec();
+            *pos += len;
+            Some(BVal::Bytes(bytes))
+        }
+        _ => None,
+    }
+}
+
+pub fn inspect_torrent_bytes(bytes: &[u8]) -> Result<TorrentInspectInfo, String> {
+    let mut pos = 0usize;
+    let root = parse_bencode(bytes, &mut pos, 0)
+        .ok_or_else(|| "Invalid or corrupted .torrent file".to_string())?;
+    let info = root
+        .dict_get(b"info")
+        .ok_or_else(|| "Missing 'info' dictionary in .torrent file".to_string())?;
+
+    let name = info
+        .dict_get(b"name.utf-8")
+        .or_else(|| info.dict_get(b"name"))
+        .and_then(|v| v.as_str_lossy())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Torrent".to_string());
+
+    let mut files = Vec::new();
+    let mut total_bytes: u64 = 0;
+
+    if let Some(BVal::List(file_entries)) = info.dict_get(b"files") {
+        for (idx, entry) in file_entries.iter().enumerate() {
+            let size = entry
+                .dict_get(b"length")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let path_parts: Vec<String> = entry
+                .dict_get(b"path.utf-8")
+                .or_else(|| entry.dict_get(b"path"))
+                .and_then(|v| {
+                    if let BVal::List(parts) = v {
+                        Some(
+                            parts
+                                .iter()
+                                .filter_map(|p| p.as_str_lossy())
+                                .collect::<Vec<_>>(),
+                        )
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_default();
+            let path = if path_parts.is_empty() {
+                format!("file_{}", idx)
+            } else {
+                path_parts.join("/")
+            };
+            total_bytes = total_bytes.saturating_add(size);
+            files.push(TorrentInspectFile {
+                index: idx,
+                path,
+                size,
+            });
+        }
+    } else {
+        let size = info
+            .dict_get(b"length")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        total_bytes = size;
+        files.push(TorrentInspectFile {
+            index: 0,
+            path: name.clone(),
+            size,
+        });
+    }
+
+    Ok(TorrentInspectInfo {
+        name,
+        total_bytes,
+        files,
+    })
+}
+
+pub fn inspect_torrent_file(path: &Path) -> Result<TorrentInspectInfo, String> {
+    let bytes = fs::read(path).map_err(|e| format!("Failed to read .torrent file: {}", e))?;
+    inspect_torrent_bytes(&bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inspects_multifile_and_singlefile_bencode_torrents() {
+        let multi = b"d8:announce19:http://example.test4:infod5:filesld6:lengthi1048576e4:pathl8:game.isoee\
+d6:lengthi2048e4:pathl4:docs10:readme.nfoeee4:name16:AwesomeGame-RUNEe";
+        // Close top dict with 'e'
+        let mut multi_bytes = multi.to_vec();
+        multi_bytes.push(b'e');
+        let info = inspect_torrent_bytes(&multi_bytes).expect("should parse multi-file torrent");
+        assert_eq!(info.name, "AwesomeGame-RUNE");
+        assert_eq!(info.total_bytes, 1_048_576 + 2048);
+        assert_eq!(info.files.len(), 2);
+        assert_eq!(info.files[0].path, "game.iso");
+        assert_eq!(info.files[1].path, "docs/readme.nfo");
+
+        let single = b"d4:infod6:lengthi4096e4:name9:setup.exeee";
+        let sinfo = inspect_torrent_bytes(single).expect("should parse single-file torrent");
+        assert_eq!(sinfo.name, "setup.exe");
+        assert_eq!(sinfo.total_bytes, 4096);
+        assert_eq!(sinfo.files.len(), 1);
     }
 }

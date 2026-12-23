@@ -811,10 +811,16 @@ async fn transmission_add_magnet(
 }
 
 #[tauri::command]
+fn transmission_inspect_torrent_file(file_path: String) -> Result<crate::models::TorrentInspectInfo, String> {
+    transmission::inspect_torrent_file(&PathBuf::from(file_path))
+}
+
+#[tauri::command]
 async fn transmission_add_file(
     state: State<'_, AppState>,
     file_path: String,
     download_dir: Option<String>,
+    only_files: Option<Vec<usize>>,
 ) -> Result<(), String> {
     let tx_settings = state
         .settings
@@ -823,7 +829,7 @@ async fn transmission_add_file(
         .unwrap_or_default();
     state
         .transmission
-        .add_torrent_file(&tx_settings, &PathBuf::from(file_path), download_dir)
+        .add_torrent_file(&tx_settings, &PathBuf::from(file_path), download_dir, only_files)
         .await
 }
 
@@ -877,8 +883,18 @@ async fn browser_open(
     width: f64,
     height: f64,
 ) -> Result<String, String> {
-    let profile_dir = state.storage.base_dir.join("browser_profile");
-    browser::open_or_navigate(&app, &profile_dir, &url, x, y, width, height)
+    let base_dir = state.storage.base_dir.clone();
+    browser::open_or_navigate(&app, &base_dir, &url, x, y, width, height)
+}
+
+#[tauri::command]
+fn get_saved_browser_logins_cmd(state: State<AppState>) -> Vec<crate::models::SavedBrowserLoginInfo> {
+    browser::list_saved_logins(&state.storage.base_dir)
+}
+
+#[tauri::command]
+fn delete_saved_browser_login_cmd(state: State<AppState>, host: String) -> Result<(), String> {
+    browser::delete_saved_login(&state.storage.base_dir, &host)
 }
 
 #[tauri::command]
@@ -1415,10 +1431,13 @@ pub fn run() {
             launch_iso_installer_cmd,
             stop_running_installer_cmd,
             transmission_add_magnet,
+            transmission_inspect_torrent_file,
             transmission_add_file,
             transmission_control,
             transmission_set_options,
             browser_open,
+            get_saved_browser_logins_cmd,
+            delete_saved_browser_login_cmd,
             browser_set_bounds,
             browser_set_visible,
             browser_set_zoom,

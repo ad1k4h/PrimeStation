@@ -27,7 +27,12 @@ import {
 } from "./input/controllerEngine";
 import { api, isTauriRuntime, safeListen } from "./lib/tauri";
 import { usePrimeStore } from "./store/usePrimeStore";
-import type { ControllerStatus, Game, RunningGameInfo } from "./types";
+import type {
+  BrowserTorrentDownloadedPayload,
+  ControllerStatus,
+  Game,
+  RunningGameInfo,
+} from "./types";
 
 export function App() {
   const initialize = usePrimeStore((s) => s.initialize);
@@ -263,6 +268,7 @@ export function App() {
     void safeListen<string>("browser-magnet", (magnet) => {
       const st = usePrimeStore.getState();
       const t = getTranslations(st.settings.language);
+      st.setActiveScreen("torrents");
       st.pushToast({
         title: t.browser.magnetIntercepted,
         subtitle: magnet.slice(0, 60),
@@ -272,6 +278,53 @@ export function App() {
         kind: "magnet",
         value: magnet,
         label: magnet.slice(0, 80),
+      });
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<BrowserTorrentDownloadedPayload>("browser-torrent-downloaded", (payload) => {
+      const st = usePrimeStore.getState();
+      const isHu = st.settings.language === "hu";
+      // Switch cleanly to PrimeTorrent & open the selective File + Folder Import Picker!
+      st.setActiveScreen("torrents");
+      st.pushToast({
+        title: isHu ? "Torrent fájl fogadva" : "Torrent file received",
+        subtitle: payload.filename.replace(/^dl_\d+_/, ""),
+        kind: "download",
+      });
+      st.requestTorrentImport({
+        kind: "file",
+        value: payload.path,
+        label: payload.filename.replace(/^dl_\d+_/, ""),
+      });
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<BrowserTorrentDownloadedPayload>("browser-file-downloaded", (payload) => {
+      const st = usePrimeStore.getState();
+      const isHu = st.settings.language === "hu";
+      st.pushToast({
+        title: isHu ? "Letöltés kész" : "Download finished",
+        subtitle: payload.filename.replace(/^dl_\d+_/, ""),
+        kind: "success",
+      });
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<string>("browser-credential-saved", (host) => {
+      const st = usePrimeStore.getState();
+      const isHu = st.settings.language === "hu";
+      st.pushToast({
+        title: isHu ? "Bejelentkezés elmentve" : "Login saved",
+        subtitle: host,
+        kind: "success",
+      });
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<string>("browser-autofill-applied", (host) => {
+      const st = usePrimeStore.getState();
+      const isHu = st.settings.language === "hu";
+      st.pushToast({
+        title: isHu ? "Mentett jelszó kitöltve" : "Saved password auto-filled",
+        subtitle: host,
+        kind: "info",
       });
     }).then((u) => unlisteners.push(u));
 

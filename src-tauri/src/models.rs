@@ -484,6 +484,30 @@ pub struct TorrentFile {
     pub bytes_completed: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TorrentInspectFile {
+    pub index: usize,
+    pub path: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TorrentInspectInfo {
+    pub name: String,
+    pub total_bytes: u64,
+    pub files: Vec<TorrentInspectFile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedBrowserLoginInfo {
+    pub host: String,
+    pub username: String,
+    pub updated_at: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TorrentItem {

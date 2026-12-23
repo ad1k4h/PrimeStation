@@ -500,6 +500,30 @@ export interface BrowserSelectRequest {
   options: BrowserSelectOption[];
 }
 
+export interface TorrentInspectFile {
+  index: number;
+  path: string;
+  size: number;
+}
+
+export interface TorrentInspectInfo {
+  name: string;
+  totalBytes: number;
+  files: TorrentInspectFile[];
+}
+
+export interface SavedBrowserLoginInfo {
+  host: string;
+  username: string;
+  updatedAt: string;
+}
+
+export interface BrowserTorrentDownloadedPayload {
+  path: string;
+  filename: string;
+  url: string;
+}
+
 export interface FileBrowserRequest {
   title: string;
   mode: "folder" | "file";

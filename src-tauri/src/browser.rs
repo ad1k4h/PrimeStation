@@ -1,6 +1,14 @@
 use crate::logger;
-use std::path::Path;
-use tauri::webview::{NewWindowResponse, PageLoadEvent};
+use crate::models::SavedBrowserLoginInfo;
+use base64::Engine;
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use tauri::webview::{
+    DownloadEvent, NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse,
+};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewBuilder, WebviewUrl};
 
 const BROWSER_LABEL: &str = "prime-browser";
@@ -612,12 +620,111 @@ const CONTROLLER_BRIDGE_SCRIPT: &str = r#"
     }
 
     // 3. Normal button / link / checkbox click
+    // If clicking a submit/login button, capture any filled username+password right before submit!
+    var btn = target.closest ? target.closest('button, input[type="submit"], input[type="button"], a') : null;
+    if (btn) {
+      captureAndSaveCredentials(btn.form || (btn.closest ? btn.closest('form') : null) || document);
+    }
     if (typeof target.focus === 'function') {
       try { target.focus({ preventScroll: true }); } catch (_) {}
     }
     target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: cx, clientY: cy }));
     target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: cx, clientY: cy }));
     target.click();
+  };
+
+  var lastSavedSig = '';
+  function findLoginPair(root) {
+    try {
+      var scope = root || document;
+      var pwInputs = Array.prototype.slice.call(scope.querySelectorAll('input[type="password"]')).filter(function(el) {
+        return !el.disabled && el.offsetParent !== null;
+      });
+      if (pwInputs.length === 0) return null;
+      var pw = pwInputs[0];
+      var form = pw.form || (pw.closest ? pw.closest('form') : null) || scope;
+      var textInputs = Array.prototype.slice.call(
+        form.querySelectorAll('input[type="text"], input[type="email"], input:not([type])')
+      ).filter(function(el) {
+        return !el.disabled && el.offsetParent !== null;
+      });
+      if (textInputs.length === 0) return null;
+      // Pick the text/email input right before the password field if possible
+      var allInputs = Array.prototype.slice.call(form.querySelectorAll('input'));
+      var pwIdx = allInputs.indexOf(pw);
+      var user = textInputs[0];
+      for (var i = textInputs.length - 1; i >= 0; i--) {
+        if (allInputs.indexOf(textInputs[i]) < pwIdx) {
+          user = textInputs[i];
+          break;
+        }
+      }
+      return { user: user, pw: pw, form: form };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function captureAndSaveCredentials(root) {
+    try {
+      var pair = findLoginPair(root);
+      if (!pair) return;
+      var u = (pair.user.value || '').trim();
+      var p = (pair.pw.value || '');
+      if (!u || !p) return;
+      var host = (window.location.hostname || '').toLowerCase();
+      if (!host) return;
+      var sig = host + '|' + u + '|' + p.length;
+      if (sig === lastSavedSig) return;
+      lastSavedSig = sig;
+      sendBridge('save_cred', { host: host, username: u.slice(0, 160), password: p.slice(0, 200) });
+    } catch (_) {}
+  }
+
+  document.addEventListener('submit', function(ev) {
+    captureAndSaveCredentials(ev.target || document);
+  }, true);
+
+  function setNativeValue(el, val) {
+    var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    var setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    if (setter) setter.call(el, val);
+    else el.value = val;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  // Automatically fills saved login credentials on page load & snaps cursor to Login button!
+  window.__primeAutofillLogin = function(username, password) {
+    var applied = false;
+    function tryFill() {
+      if (applied) return;
+      var pair = findLoginPair(document);
+      if (!pair) return;
+      applied = true;
+      suppressClickUntil = Date.now() + 500;
+      setNativeValue(pair.user, username);
+      setNativeValue(pair.pw, password);
+      // Auto-check "Remember me" / "Maradjak belépve" checkbox inside the login form if present
+      try {
+        var cbs = pair.form.querySelectorAll('input[type="checkbox"]');
+        for (var i = 0; i < cbs.length; i++) {
+          var cb = cbs[i];
+          var hint = ((cb.name || '') + ' ' + (cb.id || '') + ' ' + ((cb.closest && cb.closest('label')) ? cb.closest('label').textContent : '')).toLowerCase();
+          if (!cb.checked && (hint.indexOf('remember') >= 0 || hint.indexOf('keep') >= 0 || hint.indexOf('marad') >= 0 || hint.indexOf('belep') >= 0 || hint.indexOf('stay') >= 0 || hint.indexOf('set_lang') < 0 && cbs.length === 1)) {
+            cb.checked = true;
+            cb.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        }
+        var submitBtn = pair.form.querySelector('input[type="submit"], button[type="submit"], button:not([type="button"])');
+        if (submitBtn) snapCursorToElement(submitBtn);
+      } catch (_) {}
+      lastSavedSig = (window.location.hostname || '').toLowerCase() + '|' + username + '|' + password.length;
+      sendBridge('autofilled', { host: window.location.hostname || '' });
+    }
+    tryFill();
+    setTimeout(tryFill, 350);
+    setTimeout(tryFill, 950);
   };
 
   window.__primeScroll = function(dx, dy) {
@@ -651,6 +758,13 @@ const CONTROLLER_BRIDGE_SCRIPT: &str = r#"
       else active.value = text;
       active.dispatchEvent(new Event('input', { bubbles: true }));
       active.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+
+    // If user just finished typing a password and username is already present, auto-save login right away!
+    if ((active.type || '').toLowerCase() === 'password' && text) {
+      setTimeout(function() {
+        captureAndSaveCredentials(active.form || document);
+      }, 60);
     }
 
     // Smart Console Form Behavior:
@@ -793,11 +907,178 @@ pub struct BrowserSelectRequestPayload {
     pub options: Vec<BrowserSelectOption>,
 }
 
+#[derive(serde::Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserTorrentDownloadedPayload {
+    pub path: String,
+    pub filename: String,
+    pub url: String,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum ParsedBridgeRequest {
     Keyboard(BrowserInputRequestPayload),
     Dialog(BrowserDialogRequestPayload),
     Select(BrowserSelectRequestPayload),
+    SaveCredential {
+        host: String,
+        username: String,
+        password: String,
+    },
+    Autofilled {
+        host: String,
+    },
+}
+
+// =========================================================================
+// CONSOLE WEBSITE PASSWORD VAULT (`browser_credentials.json`)
+// =========================================================================
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredCredential {
+    host: String,
+    username: String,
+    secret: String,
+    updated_at: String,
+}
+
+fn normalize_cred_host(raw: &str) -> String {
+    raw.trim()
+        .to_lowercase()
+        .trim_start_matches("www.")
+        .to_string()
+}
+
+fn obfuscate_secret(host: &str, plain: &str) -> String {
+    let key = format!("PrimeStation2027::{}::vault", host);
+    let kb = key.as_bytes();
+    let xored: Vec<u8> = plain
+        .as_bytes()
+        .iter()
+        .enumerate()
+        .map(|(i, b)| b ^ kb[i % kb.len()])
+        .collect();
+    base64::engine::general_purpose::STANDARD.encode(xored)
+}
+
+fn deobfuscate_secret(host: &str, encoded: &str) -> Option<String> {
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(encoded.trim())
+        .ok()?;
+    let key = format!("PrimeStation2027::{}::vault", host);
+    let kb = key.as_bytes();
+    let plain: Vec<u8> = raw
+        .iter()
+        .enumerate()
+        .map(|(i, b)| b ^ kb[i % kb.len()])
+        .collect();
+    String::from_utf8(plain).ok()
+}
+
+fn creds_file_path(base_dir: &Path) -> PathBuf {
+    base_dir.join("browser_credentials.json")
+}
+
+fn read_all_creds(base_dir: &Path) -> Vec<StoredCredential> {
+    let path = creds_file_path(base_dir);
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<StoredCredential>>(&s).ok())
+        .unwrap_or_default()
+}
+
+fn write_all_creds(base_dir: &Path, list: &[StoredCredential]) -> Result<(), String> {
+    let path = creds_file_path(base_dir);
+    let bytes = serde_json::to_vec_pretty(list).map_err(|e| e.to_string())?;
+    crate::cache::atomic_write_bytes(&path, &bytes)
+}
+
+pub fn save_credential(base_dir: &Path, raw_host: &str, username: &str, password: &str) {
+    let host = normalize_cred_host(raw_host);
+    let user = username.trim();
+    if host.is_empty() || user.is_empty() || password.is_empty() {
+        return;
+    }
+    let mut list = read_all_creds(base_dir);
+    let secret = obfuscate_secret(&host, password);
+    let now = Utc::now().to_rfc3339();
+    if let Some(existing) = list.iter_mut().find(|c| c.host == host) {
+        existing.username = user.to_string();
+        existing.secret = secret;
+        existing.updated_at = now;
+    } else {
+        list.push(StoredCredential {
+            host: host.clone(),
+            username: user.to_string(),
+            secret,
+            updated_at: now,
+        });
+    }
+    if let Err(e) = write_all_creds(base_dir, &list) {
+        logger::error("browser", &format!("Failed to save login for {}: {}", host, e));
+    } else {
+        logger::info("browser", &format!("Saved browser login for host '{}' (user='{}')", host, user));
+    }
+}
+
+pub fn load_credential_for_host(base_dir: &Path, raw_host: &str) -> Option<(String, String)> {
+    let host = normalize_cred_host(raw_host);
+    if host.is_empty() {
+        return None;
+    }
+    let list = read_all_creds(base_dir);
+    let entry = list.into_iter().find(|c| c.host == host)?;
+    let plain = deobfuscate_secret(&host, &entry.secret)?;
+    Some((entry.username, plain))
+}
+
+pub fn list_saved_logins(base_dir: &Path) -> Vec<SavedBrowserLoginInfo> {
+    read_all_creds(base_dir)
+        .into_iter()
+        .map(|c| SavedBrowserLoginInfo {
+            host: c.host,
+            username: c.username,
+            updated_at: c.updated_at,
+        })
+        .collect()
+}
+
+pub fn delete_saved_login(base_dir: &Path, raw_host: &str) -> Result<(), String> {
+    let host = normalize_cred_host(raw_host);
+    let mut list = read_all_creds(base_dir);
+    list.retain(|c| c.host != host);
+    write_all_creds(base_dir, &list)
+}
+
+fn is_likely_torrent_file(path: &Path, url: &url::Url) -> bool {
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("torrent"))
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    let url_l = url.as_str().to_lowercase();
+    if url_l.contains(".torrent") || url_l.contains("action=download") {
+        // Confirm bencode structure if file exists
+        if let Ok(bytes) = std::fs::read(path) {
+            if bytes.first() == Some(&b'd') {
+                return true;
+            }
+        }
+    }
+    // Pure bencode magic check for any filename
+    if let Ok(bytes) = std::fs::read(path) {
+        let head = &bytes[..bytes.len().min(4096)];
+        if head.first() == Some(&b'd')
+            && (head.windows(6).any(|w| w == b"4:info")
+                || head.windows(10).any(|w| w == b"8:announce"))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn parse_bridge_url(nav_url: &url::Url) -> Option<ParsedBridgeRequest> {
@@ -845,11 +1126,19 @@ fn parse_bridge_url(nav_url: &url::Url) -> Option<ParsedBridgeRequest> {
                 options,
             }))
         }
+        "save_cred" => Some(ParsedBridgeRequest::SaveCredential {
+            host: params.get("host").cloned().unwrap_or_default(),
+            username: params.get("username").cloned().unwrap_or_default(),
+            password: params.get("password").cloned().unwrap_or_default(),
+        }),
+        "autofilled" => Some(ParsedBridgeRequest::Autofilled {
+            host: params.get("host").cloned().unwrap_or_default(),
+        }),
         _ => None,
     }
 }
 
-fn handle_bridge_url(app: &AppHandle, nav_url: &url::Url) {
+fn handle_bridge_url(app: &AppHandle, base_dir: &Path, nav_url: &url::Url) {
     match parse_bridge_url(nav_url) {
         Some(ParsedBridgeRequest::Keyboard(payload)) => {
             logger::info(
@@ -883,6 +1172,17 @@ fn handle_bridge_url(app: &AppHandle, nav_url: &url::Url) {
             );
             let _ = app.emit("browser-select-request", payload);
         }
+        Some(ParsedBridgeRequest::SaveCredential {
+            host,
+            username,
+            password,
+        }) => {
+            save_credential(base_dir, &host, &username, &password);
+            let _ = app.emit("browser-credential-saved", normalize_cred_host(&host));
+        }
+        Some(ParsedBridgeRequest::Autofilled { host }) => {
+            let _ = app.emit("browser-autofill-applied", normalize_cred_host(&host));
+        }
         None => {}
     }
 }
@@ -891,7 +1191,7 @@ fn handle_bridge_url(app: &AppHandle, nav_url: &url::Url) {
 /// Calling `window.add_child(...)` from a synchronous command on Windows deadlocks WebView2 COM creation.
 pub fn open_or_navigate(
     app: &AppHandle,
-    profile_dir: &Path,
+    base_dir: &Path,
     raw_url: &str,
     x: f64,
     y: f64,
@@ -954,13 +1254,21 @@ pub fn open_or_navigate(
         msg
     })?;
 
-    // Dedicated persistent browser profile directory (cookies/logins like nCore persist cleanly
-    // and never contend with the main console WebView2 environment on Windows!).
-    let _ = std::fs::create_dir_all(profile_dir);
+    // Dedicated persistent browser profile & silent downloads directory
+    // (cookies/logins like nCore persist cleanly & .torrent downloads bypass WebView2's Allow/Block prompt!)
+    let profile_dir = base_dir.join("browser_profile");
+    let downloads_dir = base_dir.join("cache").join("downloads");
+    let _ = std::fs::create_dir_all(&profile_dir);
+    let _ = std::fs::create_dir_all(&downloads_dir);
 
     let app_for_nav = app.clone();
+    let base_for_nav = base_dir.to_path_buf();
     let app_for_load = app.clone();
+    let base_for_load = base_dir.to_path_buf();
     let app_for_popup = app.clone();
+    let app_for_dl = app.clone();
+    let dl_dir_for_cb = downloads_dir.clone();
+    let pending_dl_paths: Arc<Mutex<HashMap<String, PathBuf>>> = Arc::new(Mutex::new(HashMap::new()));
 
     #[allow(unused_mut)]
     let mut builder = WebviewBuilder::new(BROWSER_LABEL, WebviewUrl::External(parsed.clone()))
@@ -969,7 +1277,7 @@ pub fn open_or_navigate(
         .initialization_script(CONTROLLER_BRIDGE_SCRIPT)
         .on_navigation(move |nav_url| {
             if nav_url.host_str() == Some(BRIDGE_HOST) {
-                handle_bridge_url(&app_for_nav, nav_url);
+                handle_bridge_url(&app_for_nav, &base_for_nav, nav_url);
                 return false;
             }
             let scheme = nav_url.scheme();
@@ -983,7 +1291,7 @@ pub fn open_or_navigate(
             }
             true
         })
-        .on_page_load(move |_wv, payload| {
+        .on_page_load(move |wv, payload| {
             let url_str = payload.url().to_string();
             match payload.event() {
                 PageLoadEvent::Started => {
@@ -1003,11 +1311,136 @@ pub fn open_or_navigate(
                         "browser-load-state",
                         BrowserLoadStatePayload {
                             status: "finished".into(),
-                            url: url_str,
+                            url: url_str.clone(),
                             error: None,
                         },
                     );
+                    // Auto-fill saved login credentials whenever visiting a site with stored credentials!
+                    if let Some(host) = payload.url().host_str() {
+                        if let Some((user, pass)) = load_credential_for_host(&base_for_load, host) {
+                            let u_json = serde_json::to_string(&user).unwrap_or_else(|_| "\"\"".into());
+                            let p_json = serde_json::to_string(&pass).unwrap_or_else(|_| "\"\"".into());
+                            logger::info("browser", &format!("Injecting saved login autofill for '{}'", host));
+                            let _ = wv.eval(&format!(
+                                "window.__primeAutofillLogin && window.__primeAutofillLogin({}, {});",
+                                u_json, p_json
+                            ));
+                        }
+                    }
                 }
+            }
+        })
+        .on_permission_request(|_wv, kind| {
+            // Eliminate unreachable Windows WebView2 permission bubbles ("wants to download multiple files Allow/Block",
+            // "wants to show notifications", etc.) so console browsing is 100% frictionless!
+            logger::info("browser", &format!("on_permission_request: {:?}", kind));
+            match kind {
+                PermissionKind::AutomaticDownloads
+                | PermissionKind::Autoplay
+                | PermissionKind::ClipboardRead
+                | PermissionKind::FileSystemAccess => PermissionResponse::Allow,
+                PermissionKind::Notifications | PermissionKind::Geolocation => {
+                    PermissionResponse::Deny
+                }
+                _ => PermissionResponse::Allow,
+            }
+        })
+        .on_download(move |_wv, event| {
+            match event {
+                DownloadEvent::Requested { url, destination } => {
+                    let _ = std::fs::create_dir_all(&dl_dir_for_cb);
+                    let suggested_name = destination
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|s| s.to_string())
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| {
+                            url.path_segments()
+                                .and_then(|mut s| s.next_back())
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("download.torrent")
+                                .to_string()
+                        });
+                    let mut clean_name: String = suggested_name
+                        .chars()
+                        .map(|c| {
+                            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ') {
+                                c
+                            } else {
+                                '_'
+                            }
+                        })
+                        .collect();
+                    let url_l = url.as_str().to_lowercase();
+                    if (url_l.contains(".torrent") || url_l.contains("action=download"))
+                        && !clean_name.to_lowercase().ends_with(".torrent")
+                    {
+                        clean_name.push_str(".torrent");
+                    }
+                    let ts = Utc::now().timestamp_millis();
+                    let target = dl_dir_for_cb.join(format!("dl_{}_{}", ts, clean_name));
+                    logger::info(
+                        "browser",
+                        &format!(
+                            "on_download REQUESTED url={} -> silently saving to {}",
+                            url,
+                            target.display()
+                        ),
+                    );
+                    if let Ok(mut map) = pending_dl_paths.lock() {
+                        map.insert(url.to_string(), target.clone());
+                    }
+                    *destination = target;
+                    true
+                }
+                DownloadEvent::Finished { url, path, success } => {
+                    let fallback = pending_dl_paths
+                        .lock()
+                        .ok()
+                        .and_then(|mut m| m.remove(url.as_str()));
+                    let final_path = path.or(fallback);
+                    logger::info(
+                        "browser",
+                        &format!(
+                            "on_download FINISHED url={} success={} path={:?}",
+                            url, success, final_path
+                        ),
+                    );
+                    if success {
+                        if let Some(p) = final_path {
+                            let filename = p
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("download")
+                                .to_string();
+                            if is_likely_torrent_file(&p, &url) {
+                                logger::info(
+                                    "browser",
+                                    &format!("Routing downloaded .torrent directly to PrimeTorrent: {}", p.display()),
+                                );
+                                let _ = app_for_dl.emit(
+                                    "browser-torrent-downloaded",
+                                    BrowserTorrentDownloadedPayload {
+                                        path: p.to_string_lossy().to_string(),
+                                        filename,
+                                        url: url.to_string(),
+                                    },
+                                );
+                            } else {
+                                let _ = app_for_dl.emit(
+                                    "browser-file-downloaded",
+                                    BrowserTorrentDownloadedPayload {
+                                        path: p.to_string_lossy().to_string(),
+                                        filename,
+                                        url: url.to_string(),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    true
+                }
+                _ => true,
             }
         })
         .on_new_window(move |popup_url, _features| {
@@ -1027,7 +1460,7 @@ pub fn open_or_navigate(
 
     #[cfg(target_os = "windows")]
     {
-        builder = builder.data_directory(profile_dir.to_path_buf());
+        builder = builder.data_directory(profile_dir);
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -1278,5 +1711,34 @@ mod tests {
 
         let real_url = url::Url::parse("https://ncore.pro/login.php").unwrap();
         assert_eq!(parse_bridge_url(&real_url), None);
+
+        let cred_url = url::Url::parse(
+            "https://__primestation_bridge__.invalid/save_cred?host=www.ncore.pro&username=ad1k4h&password=MySecret123!",
+        )
+        .unwrap();
+        assert_eq!(
+            parse_bridge_url(&cred_url),
+            Some(ParsedBridgeRequest::SaveCredential {
+                host: "www.ncore.pro".into(),
+                username: "ad1k4h".into(),
+                password: "MySecret123!".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn saves_loads_and_deletes_browser_credentials() {
+        let dir = std::env::temp_dir().join(format!("primestation_creds_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        save_credential(&dir, "www.ncore.pro", "ad1k4h", "S3cr3tP@ss!");
+        let loaded = load_credential_for_host(&dir, "ncore.pro").expect("should load saved creds");
+        assert_eq!(loaded, ("ad1k4h".to_string(), "S3cr3tP@ss!".to_string()));
+        assert_eq!(list_saved_logins(&dir).len(), 1);
+
+        delete_saved_login(&dir, "ncore.pro").unwrap();
+        assert!(load_credential_for_host(&dir, "ncore.pro").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

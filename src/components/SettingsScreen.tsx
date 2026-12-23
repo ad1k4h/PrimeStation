@@ -52,7 +52,12 @@ import {
 } from "../input/spatialNav";
 import { api, isTauriRuntime, resolveAssetUrl } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
-import type { DiagnosticLogsInfo, OnlineWallpaper, WifiNetwork } from "../types";
+import type {
+  DiagnosticLogsInfo,
+  OnlineWallpaper,
+  SavedBrowserLoginInfo,
+  WifiNetwork,
+} from "../types";
 import { WALLPAPER_PRESETS } from "./AmbientBackdrop";
 import { BottomHintBar } from "./BottomHintBar";
 import { BrandIcon } from "./BrandIcons";
@@ -187,7 +192,18 @@ export const SettingsScreen: React.FC = () => {
   const [wpApplyingId, setWpApplyingId] = useState<string | null>(null);
   const [diagLogs, setDiagLogs] = useState<DiagnosticLogsInfo | null>(null);
   const [diagLogsLoading, setDiagLogsLoading] = useState(false);
+  const [savedLogins, setSavedLogins] = useState<SavedBrowserLoginInfo[]>([]);
   const wpAutoLoadedRef = useRef(false);
+
+  const loadSavedLogins = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const list = await api.getSavedBrowserLogins();
+      setSavedLogins(list);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const loadDiagnosticLogs = useCallback(async () => {
     if (!isTauriRuntime()) {
@@ -267,8 +283,9 @@ export const SettingsScreen: React.FC = () => {
       void loadOnlineWallpapers(wpCategory, 1);
     } else if (activeCat === "system") {
       void loadDiagnosticLogs();
+      void loadSavedLogins();
     }
-  }, [activeCat, pollNetwork, pollBluetooth, pollSystemAudio, loadOnlineWallpapers, wpCategory, loadDiagnosticLogs]);
+  }, [activeCat, pollNetwork, pollBluetooth, pollSystemAudio, loadOnlineWallpapers, wpCategory, loadDiagnosticLogs, loadSavedLogins]);
 
   // Reset detail scroll/focus memory ONLY when switching categories
   useEffect(() => {
@@ -3176,6 +3193,59 @@ export const SettingsScreen: React.FC = () => {
                   )}
                 </div>
               )}
+
+              {/* Saved Browser Logins (Console Password Vault) */}
+              <div className="p-6 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3.5">
+                <div className="flex items-center gap-2.5">
+                  <Lock className="w-5 h-5 text-sky-400 shrink-0" />
+                  <div>
+                    <p className="text-base font-semibold text-white">
+                      {settings.language === "hu"
+                        ? "Mentett weboldal jelszavak (PrimeBrowser)"
+                        : "Saved Website Passwords (PrimeBrowser)"}
+                    </p>
+                    <p className="text-xs text-white/55 mt-0.5">
+                      {settings.language === "hu"
+                        ? "A bejelentkezési adatok automatikusan mentődnek és kitöltődnek (pl. nCore)."
+                        : "Logins are automatically saved and auto-filled on revisit (e.g. nCore)."}
+                    </p>
+                  </div>
+                </div>
+                {savedLogins.length === 0 ? (
+                  <p className="text-xs text-white/45 px-1">
+                    {settings.language === "hu"
+                      ? "Még nincs mentett weboldal bejelentkezés."
+                      : "No saved website logins yet."}
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {savedLogins.map((entry) => (
+                      <div
+                        key={entry.host}
+                        className="px-4 py-2.5 rounded-xl bg-black/35 border border-white/10 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-white truncate">{entry.host}</p>
+                          <p className="text-xs text-sky-300/80 truncate">{entry.username} • ••••••••</p>
+                        </div>
+                        <button
+                          onClick={async () => {
+                            ps5Audio.playBack();
+                            if (isTauriRuntime()) {
+                              await api.deleteSavedBrowserLogin(entry.host);
+                              await loadSavedLogins();
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-full bg-rose-500/20 hover:bg-rose-500 text-rose-100 hover:text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{settings.language === "hu" ? "Törlés" : "Remove"}</span>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
 
               {/* Local Diagnostic Logs Panel (primestation.log) */}
               <div className="p-6 rounded-2xl bg-white/[0.06] border border-white/10 space-y-4">

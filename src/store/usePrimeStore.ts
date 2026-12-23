@@ -221,7 +221,7 @@ interface PrimeStore {
   stopRunningInstaller: () => Promise<void>;
   requestTorrentImport: (req: PendingTorrentImport) => void;
   closeTorrentImportModal: () => void;
-  confirmTorrentImport: (downloadDir: string) => Promise<void>;
+  confirmTorrentImport: (downloadDir: string, onlyFiles?: number[]) => Promise<void>;
   setControlCenterOpen: (open: boolean) => void;
   openPowerMenu: () => void;
   clearControlCenterInitialPanel: () => void;
@@ -281,7 +281,7 @@ interface PrimeStore {
   setSystemVolume: (percent: number) => Promise<void>;
   setSystemMuted: (muted: boolean) => Promise<void>;
   addMagnetToTransmission: (magnet: string, downloadDir?: string) => Promise<void>;
-  addFileToTransmission: (filePath: string, downloadDir?: string) => Promise<void>;
+  addFileToTransmission: (filePath: string, downloadDir?: string, onlyFiles?: number[]) => Promise<void>;
   checkForUpdates: (silent?: boolean) => Promise<void>;
   installUpdateNow: () => Promise<void>;
   syncAccentToDualSense: (hex: string) => void;
@@ -562,17 +562,18 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     }
   },
 
-  confirmTorrentImport: async (downloadDir) => {
+  confirmTorrentImport: async (downloadDir, onlyFiles) => {
     const req = get().pendingTorrentImport;
     set({ pendingTorrentImport: null });
-    if (get().activeScreen === "browser" && !get().controlCenterOpen && isTauriRuntime()) {
-      void api.browserSetVisible(true);
-    }
     if (!req) return;
+    // Always open PrimeTorrent so the user immediately sees their live download progress!
+    if (get().activeScreen !== "torrents") {
+      get().setActiveScreen("torrents");
+    }
     if (req.kind === "magnet") {
       await get().addMagnetToTransmission(req.value, downloadDir);
     } else {
-      await get().addFileToTransmission(req.value, downloadDir);
+      await get().addFileToTransmission(req.value, downloadDir, onlyFiles);
     }
   },
 
@@ -1244,14 +1245,18 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     }
   },
 
-  addFileToTransmission: async (filePath, downloadDir) => {
+  addFileToTransmission: async (filePath, downloadDir, onlyFiles) => {
     if (!isTauriRuntime()) return;
     try {
-      await api.transmissionAddFile(filePath, downloadDir || get().settings.transmission.downloadDir);
+      await api.transmissionAddFile(
+        filePath,
+        downloadDir || get().settings.transmission.downloadDir,
+        onlyFiles,
+      );
       const t = getTranslations(get().settings.language);
       get().pushToast({
         title: t.toasts.torrentAdded,
-        subtitle: filePath,
+        subtitle: filePath.split(/[\\/]/).pop() || filePath,
         kind: "download",
       });
       void get().pollTransmission();

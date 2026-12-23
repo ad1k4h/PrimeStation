@@ -16,9 +16,11 @@ import type {
   NewsPortalInfo,
   OnlineWallpaper,
   RunningGameInfo,
+  SavedBrowserLoginInfo,
   ScanSummary,
   SystemAudioState,
   SystemInfo,
+  TorrentInspectInfo,
   TransmissionState,
   UpdateInfo,
   WifiNetwork,
@@ -101,8 +103,14 @@ export const api = {
   stopRunningInstaller: () => invoke<void>("stop_running_installer_cmd"),
   transmissionAddMagnet: (magnet: string, downloadDir?: string) =>
     invoke<void>("transmission_add_magnet", { magnet, downloadDir: downloadDir || null }),
-  transmissionAddFile: (filePath: string, downloadDir?: string) =>
-    invoke<void>("transmission_add_file", { filePath, downloadDir: downloadDir || null }),
+  transmissionInspectTorrentFile: (filePath: string) =>
+    invoke<TorrentInspectInfo>("transmission_inspect_torrent_file", { filePath }),
+  transmissionAddFile: (filePath: string, downloadDir?: string, onlyFiles?: number[]) =>
+    invoke<void>("transmission_add_file", {
+      filePath,
+      downloadDir: downloadDir || null,
+      onlyFiles: onlyFiles && onlyFiles.length > 0 ? onlyFiles : null,
+    }),
   transmissionControl: (id: number, action: string, deleteLocalData = false) =>
     invoke<void>("transmission_control", { id, action, deleteLocalData }),
   transmissionSetOptions: (altSpeedEnabled?: boolean, downloadDir?: string) =>
@@ -113,6 +121,9 @@ export const api = {
 
   browserOpen: (url: string, x: number, y: number, width: number, height: number) =>
     invoke<string>("browser_open", { url, x, y, width, height }),
+  getSavedBrowserLogins: () => invoke<SavedBrowserLoginInfo[]>("get_saved_browser_logins_cmd"),
+  deleteSavedBrowserLogin: (host: string) =>
+    invoke<void>("delete_saved_browser_login_cmd", { host }),
   browserSetBounds: (x: number, y: number, width: number, height: number) =>
     invoke<void>("browser_set_bounds", { x, y, width, height }),
   browserSetVisible: (visible: boolean) => invoke<void>("browser_set_visible", { visible }),
