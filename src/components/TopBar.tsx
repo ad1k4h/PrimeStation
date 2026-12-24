@@ -197,24 +197,48 @@ export const TopBar: React.FC<TopBarProps> = ({ topBarRef }) => {
           </button>
         )}
 
-        {/* Live PrimeTorrent Download Badge */}
-        {w.topBarTorrentSpeed && transmission.connected && transmission.activeCount > 0 && (
-          <button
-            onClick={() => {
-              ps5Audio.playSelect();
-              setActiveScreen("torrents");
-            }}
-            className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-sky-500/20 border border-sky-400/35 text-sky-200 text-xs font-medium hover:bg-sky-500/30 transition cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5 animate-bounce" />
-            <span>{transmission.activeCount}</span>
-            {transmission.downloadSpeed > 0 && (
-              <span className="text-sky-300 font-semibold tabular-nums">
-                {formatSpeed(transmission.downloadSpeed)}
-              </span>
-            )}
-          </button>
-        )}
+        {/* Live PrimeTorrent Download & Seed/Upload Badge */}
+        {w.topBarTorrentSpeed &&
+          transmission.connected &&
+          (() => {
+            const dlCount = transmission.torrents.filter(
+              (x) => x.status === 2 || x.status === 3 || x.status === 4,
+            ).length;
+            const seedCount = transmission.torrents.filter(
+              (x) => x.status === 5 || x.status === 6,
+            ).length;
+            if (transmission.activeCount === 0 && seedCount === 0) return null;
+            return (
+              <button
+                onClick={() => {
+                  ps5Audio.playSelect();
+                  setActiveScreen("torrents");
+                }}
+                className={`flex items-center gap-2 px-3 py-1.5 rounded-full border text-xs font-medium transition cursor-pointer ${
+                  dlCount > 0
+                    ? "bg-sky-500/20 border-sky-400/35 text-sky-200 hover:bg-sky-500/30"
+                    : "bg-emerald-500/18 border-emerald-400/35 text-emerald-200 hover:bg-emerald-500/28"
+                }`}
+              >
+                <Download className={`w-3.5 h-3.5 ${dlCount > 0 ? "animate-bounce" : ""}`} />
+                <span className="tabular-nums">
+                  {dlCount > 0 ? `↓${dlCount}` : ""}
+                  {dlCount > 0 && seedCount > 0 ? " · " : ""}
+                  {seedCount > 0 ? `↑${seedCount}` : dlCount === 0 ? transmission.activeCount : ""}
+                </span>
+                {transmission.downloadSpeed > 0 && (
+                  <span className="text-sky-300 font-semibold tabular-nums">
+                    ↓ {formatSpeed(transmission.downloadSpeed)}
+                  </span>
+                )}
+                {(transmission.uploadSpeed > 0 || seedCount > 0) && (
+                  <span className="text-emerald-300 font-semibold tabular-nums">
+                    ↑ {formatSpeed(transmission.uploadSpeed)}
+                  </span>
+                )}
+              </button>
+            );
+          })()}
 
         {/* Search Button */}
         <button

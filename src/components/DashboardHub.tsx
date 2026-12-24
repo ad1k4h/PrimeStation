@@ -1132,87 +1132,156 @@ export const DashboardHub: React.FC<{
           </motion.div>
         )}
 
-        {/* 4. PRIMETORRENT LIVE ACTIVITY TILE */}
-        {w.showTorrents && (
-          <motion.div
-            initial={{ opacity: 0, y: 14 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.35, delay: 0.16 }}
-            className="col-span-12 lg:col-span-5 ps5-glass ps5-card-sheen rounded-[28px] p-6 flex flex-col justify-between space-y-4"
-          >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <Download className="w-5 h-5 text-rose-400" />
-                <div>
-                  <h3 className="text-base font-semibold text-white">PrimeTorrent</h3>
-                  <p className="text-[10px] font-mono text-sky-300/85">
-                    Port {transmission.listenPort || 6881} • {transmission.activeCount}{" "}
-                    {t.torrents.active}
-                  </p>
-                </div>
-              </div>
-              <button
-                onClick={() => {
-                  ps5Audio.playSelect();
-                  setActiveScreen("torrents");
-                }}
-                className="px-3.5 py-1.5 rounded-full bg-white/12 hover:bg-white hover:text-slate-950 text-xs font-semibold transition cursor-pointer"
-              >
-                {t.common.open}
-              </button>
-            </div>
+        {/* 4. PRIMETORRENT LIVE ACTIVITY TILE (DOWNLOADING + SEEDING + UPLOAD SPEED!) */}
+        {w.showTorrents && (() => {
+          const isHu = settings.language === "hu";
+          const downloadingList = transmission.torrents.filter(
+            (x) => x.status === 2 || x.status === 3 || x.status === 4,
+          );
+          const seedingList = transmission.torrents.filter(
+            (x) => x.status === 5 || x.status === 6,
+          );
+          // Show active downloads AND active seeded torrents together (up to 4 rows) so seeded
+          // torrents and their live upload speeds are ALWAYS visible on the Dashboard widget!
+          const prioritized = [
+            ...downloadingList,
+            ...seedingList,
+            ...transmission.torrents.filter((x) => x.status === 0),
+          ].slice(0, 4);
 
-            <div className="grid grid-cols-2 gap-3">
-              <div className="rounded-2xl bg-white/[0.05] p-3.5 flex items-center justify-between">
-                <div>
-                  <p className="text-[11px] text-white/55">{t.torrents.downloadSpeed}</p>
-                  <p className="text-lg font-semibold text-sky-300 tabular-nums">
-                    {formatSpeed(transmission.downloadSpeed)}
-                  </p>
+          return (
+            <motion.div
+              initial={{ opacity: 0, y: 14 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.35, delay: 0.16 }}
+              className="col-span-12 lg:col-span-5 ps5-glass ps5-card-sheen rounded-[28px] p-6 flex flex-col justify-between space-y-4"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Download className="w-5 h-5 text-rose-400 shrink-0" />
+                  <div className="min-w-0">
+                    <h3 className="text-base font-semibold text-white">PrimeTorrent</h3>
+                    <p className="text-[10px] font-mono text-sky-300/85 truncate">
+                      Port {transmission.listenPort || 6881} • ↓ {downloadingList.length}{" "}
+                      {isHu ? "letöltés" : "dl"} • ↑ {seedingList.length}{" "}
+                      {isHu ? "seedelve" : "seeding"}
+                    </p>
+                  </div>
                 </div>
-                <ArrowDown className="w-5 h-5 text-sky-400/70" />
+                <button
+                  onClick={() => {
+                    ps5Audio.playSelect();
+                    setActiveScreen("torrents");
+                  }}
+                  className="px-3.5 py-1.5 rounded-full bg-white/12 hover:bg-white hover:text-slate-950 text-xs font-semibold transition cursor-pointer shrink-0"
+                >
+                  {t.common.open}
+                </button>
               </div>
-              <div className="rounded-2xl bg-white/[0.05] p-3.5 flex items-center justify-between">
-                <div>
-                  <p className="text-[11px] text-white/55">{t.torrents.uploadSpeed}</p>
-                  <p className="text-lg font-semibold text-emerald-300 tabular-nums">
-                    {formatSpeed(transmission.uploadSpeed)}
-                  </p>
-                </div>
-                <ArrowUp className="w-5 h-5 text-emerald-400/70" />
-              </div>
-            </div>
 
-            {transmission.torrents.length > 0 ? (
-              <div className="space-y-2">
-                {transmission.torrents.slice(0, 2).map((item) => {
-                  const pct = Math.round(item.percentDone * 100);
-                  return (
-                    <div key={item.id} className="space-y-1">
-                      <div className="flex justify-between text-xs">
-                        <span className="text-white/85 truncate pr-2">{item.name}</span>
-                        <span className="text-sky-300 font-semibold tabular-nums shrink-0">
-                          {pct}%
-                        </span>
-                      </div>
-                      <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
-                        <div
-                          className="h-full rounded-full bg-sky-400"
-                          style={{ width: `${pct}%` }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
+              <div className="grid grid-cols-2 gap-3">
+                <div className="rounded-2xl bg-white/[0.05] border border-white/8 p-3.5 flex items-center justify-between">
+                  <div>
+                    <p className="text-[11px] text-white/55">{t.torrents.downloadSpeed}</p>
+                    <p className="text-lg font-semibold text-sky-300 tabular-nums">
+                      {formatSpeed(transmission.downloadSpeed)}
+                    </p>
+                  </div>
+                  <ArrowDown className="w-5 h-5 text-sky-400/70" />
+                </div>
+                <div
+                  className={`rounded-2xl p-3.5 flex items-center justify-between border transition ${
+                    seedingList.length > 0 || transmission.uploadSpeed > 0
+                      ? "bg-emerald-500/12 border-emerald-400/35"
+                      : "bg-white/[0.05] border-white/8"
+                  }`}
+                >
+                  <div>
+                    <p className="text-[11px] text-white/60">
+                      {t.torrents.uploadSpeed}
+                      {seedingList.length > 0 ? ` (${seedingList.length})` : ""}
+                    </p>
+                    <p className="text-lg font-semibold text-emerald-300 tabular-nums">
+                      {formatSpeed(transmission.uploadSpeed)}
+                    </p>
+                  </div>
+                  <ArrowUp className="w-5 h-5 text-emerald-400/85" />
+                </div>
               </div>
-            ) : (
-              <p className="text-xs text-white/50 truncate font-mono">
-                {t.torrents.downloadDir}:{" "}
-                {transmission.downloadDir || settings.transmission.downloadDir}
-              </p>
-            )}
-          </motion.div>
-        )}
+
+              {prioritized.length > 0 ? (
+                <div className="space-y-2.5">
+                  {prioritized.map((item) => {
+                    const pct = Math.round(item.percentDone * 100);
+                    const isSeeding = item.status === 5 || item.status === 6;
+                    const isPaused = item.status === 0;
+                    return (
+                      <div key={item.id} className="space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase shrink-0 ${
+                                isSeeding
+                                  ? "bg-emerald-500/20 text-emerald-300 border border-emerald-400/35"
+                                  : isPaused
+                                    ? "bg-amber-500/20 text-amber-200 border border-amber-400/30"
+                                    : "bg-sky-500/20 text-sky-200 border border-sky-400/35"
+                              }`}
+                            >
+                              {isSeeding
+                                ? "SEED"
+                                : isPaused
+                                  ? isHu
+                                    ? "SZÜNET"
+                                    : "PAUSED"
+                                  : `${pct}%`}
+                            </span>
+                            <span className="text-white/85 truncate">{item.name}</span>
+                          </div>
+                          <span className="text-[11px] font-semibold tabular-nums shrink-0 flex items-center gap-1.5">
+                            {isSeeding ? (
+                              <span className="text-emerald-300">
+                                ↑ {formatSpeed(item.rateUpload)}
+                              </span>
+                            ) : (
+                              <>
+                                <span className="text-sky-300">
+                                  ↓ {formatSpeed(item.rateDownload)}
+                                </span>
+                                {item.rateUpload > 0 && (
+                                  <span className="text-emerald-300/90">
+                                    ↑ {formatSpeed(item.rateUpload)}
+                                  </span>
+                                )}
+                              </>
+                            )}
+                          </span>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${
+                              isSeeding
+                                ? "bg-emerald-400"
+                                : isPaused
+                                  ? "bg-amber-400/65"
+                                  : "bg-sky-400"
+                            }`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="text-xs text-white/50 truncate font-mono">
+                  {t.torrents.downloadDir}:{" "}
+                  {transmission.downloadDir || settings.transmission.downloadDir}
+                </p>
+              )}
+            </motion.div>
+          );
+        })()}
 
         {/* 5. QUICK RESUME / RECENT GAMES TILE */}
         {w.showRecentGames && (

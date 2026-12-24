@@ -227,6 +227,18 @@ export const TorrentDestModal: React.FC = () => {
                   <p className="text-[11px] font-mono text-sky-300/85 truncate mt-0.5">
                     {pending.label}
                   </p>
+                  {selectedDir && (
+                    <p className="text-[11px] font-mono text-emerald-300/85 truncate mt-0.5">
+                      →{" "}
+                      {selectedDir.replace(/[\\/]+$/, "")}
+                      {selectedDir.includes("\\") ? "\\" : "/"}
+                      {(inspectInfo?.name || pending.label)
+                        .replace(/\.(iso|torrent|rar|zip|7z)$/i, "")
+                        .replace(/[<>:"/\\|?*]/g, "_")
+                        .slice(0, 64)}
+                      {selectedDir.includes("\\") ? "\\" : "/"}
+                    </p>
+                  )}
                 </div>
               </div>
               <button

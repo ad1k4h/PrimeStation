@@ -15,6 +15,8 @@ import {
   Gauge,
   HardDrive,
   Link2,
+  Lock,
+  MoreHorizontal,
   Pause,
   Play,
   Power,
@@ -70,10 +72,31 @@ function joinTorrentPath(baseDir: string, relFile: string): string {
   return cleanBase ? `${cleanBase}${sep}${normalizedRel}` : normalizedRel;
 }
 
+function isTorrentFullyDownloaded(item: TorrentItem): boolean {
+  if (item.percentDone < 0.9999) return false;
+  if (item.totalSize > 0 && item.downloadedEver < item.totalSize) return false;
+  return true;
+}
+
 function findIsoPathForTorrent(item: TorrentItem): string | null {
   const isoFile = item.files.find((f) => f.name.toLowerCase().endsWith(".iso"));
   if (!isoFile) return null;
   return joinTorrentPath(item.downloadDir, isoFile.name);
+}
+
+type RowActionId = "iso" | "play_pause" | "move_up" | "move_down" | "options";
+
+function getRowActions(item: TorrentItem, idx: number, total: number): RowActionId[] {
+  const actions: RowActionId[] = [];
+  const isoPath = findIsoPathForTorrent(item);
+  if (isoPath && isTorrentFullyDownloaded(item)) {
+    actions.push("iso");
+  }
+  actions.push("play_pause");
+  if (idx > 0) actions.push("move_up");
+  if (idx < total - 1) actions.push("move_down");
+  actions.push("options");
+  return actions;
 }
 
 export const TransmissionScreen: React.FC = () => {
@@ -100,7 +123,8 @@ export const TransmissionScreen: React.FC = () => {
   const fileBrowser = usePrimeStore((s) => s.fileBrowser);
 
   const t = getTranslations(settings.language);
-  const [focusZone, setFocusZone] = useState<"header" | "list">("list");
+  const [focusZone, setFocusZone] = useState<"header" | "list" | "row_actions">("list");
+  const [rowActionIdx, setRowActionIdx] = useState(0);
   const [tabIdx, setTabIdx] = useState(0);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [actionMenuTorrent, setActionMenuTorrent] = useState<TorrentItem | null>(null);
@@ -157,10 +181,20 @@ export const TransmissionScreen: React.FC = () => {
   // Automatically focus the Top Header Bar when the torrent list is empty so controller users
   // can immediately navigate Back, Mount ISO, Add Magnet, Add .torrent, Settings, and Power!
   useEffect(() => {
-    if (filtered.length === 0 && focusZone === "list") {
+    if (filtered.length === 0 && focusZone !== "header") {
       setFocusZone("header");
     }
   }, [filtered.length, focusZone]);
+
+  // Clamp rowActionIdx safely when the selected row or its available actions change
+  const selectedRowActions = useMemo(
+    () => (selectedTorrent ? getRowActions(selectedTorrent, clampedIdx, filtered.length) : []),
+    [selectedTorrent, clampedIdx, filtered.length],
+  );
+  const clampedRowActionIdx = Math.max(
+    0,
+    Math.min(rowActionIdx, Math.max(0, selectedRowActions.length - 1)),
+  );
 
   useEffect(() => {
     if (focusZone === "header" && !isoModalOpen && !actionMenuTorrent) {
@@ -342,6 +376,7 @@ export const TransmissionScreen: React.FC = () => {
     if (!actionMenuTorrent) return [];
     const isPaused = actionMenuTorrent.status === 0;
     const isoPath = findIsoPathForTorrent(actionMenuTorrent);
+    const isoReady = Boolean(isoPath && isTorrentFullyDownloaded(actionMenuTorrent));
 
     const actions = [
       {
@@ -349,16 +384,36 @@ export const TransmissionScreen: React.FC = () => {
         label: isPaused ? t.torrents.actions.resume : t.torrents.actions.pause,
         icon: isPaused ? Play : Pause,
         danger: false,
+        disabled: false,
         run: () => void controlSelected(actionMenuTorrent.id, isPaused ? "start" : "stop"),
       },
       ...(isoPath
         ? [
             {
               id: "mount-iso",
-              label: t.torrents.actions.mountIso,
-              icon: Disc3,
+              label: isoReady
+                ? t.torrents.actions.mountIso
+                : settings.language === "hu"
+                  ? `${t.torrents.actions.mountIso} (${(actionMenuTorrent.percentDone * 100).toFixed(1)}% — csak 100%-nál)`
+                  : `${t.torrents.actions.mountIso} (${(actionMenuTorrent.percentDone * 100).toFixed(1)}% — requires 100%)`,
+              icon: isoReady ? Disc3 : Lock,
               danger: false,
-              run: () => void handleMountIsoPath(isoPath),
+              disabled: !isoReady,
+              run: () => {
+                if (!isoReady) {
+                  ps5Audio.playError();
+                  pushToast({
+                    title: t.torrents.iso.title,
+                    subtitle:
+                      settings.language === "hu"
+                        ? "Az ISO csak 100%-os letöltés után mountolható."
+                        : "ISO can only be mounted once the torrent reaches 100%.",
+                    kind: "warning",
+                  });
+                  return;
+                }
+                void handleMountIsoPath(isoPath);
+              },
             },
           ]
         : []),
@@ -367,6 +422,7 @@ export const TransmissionScreen: React.FC = () => {
         label: t.torrents.actions.moveUp,
         icon: ChevronUp,
         danger: false,
+        disabled: false,
         run: () => void moveTorrentQueue(actionMenuTorrent.hashString, "up"),
       },
       {
@@ -374,6 +430,7 @@ export const TransmissionScreen: React.FC = () => {
         label: t.torrents.actions.moveDown,
         icon: ChevronDown,
         danger: false,
+        disabled: false,
         run: () => void moveTorrentQueue(actionMenuTorrent.hashString, "down"),
       },
       {
@@ -381,6 +438,7 @@ export const TransmissionScreen: React.FC = () => {
         label: t.torrents.actions.verify,
         icon: ShieldCheck,
         danger: false,
+        disabled: false,
         run: () => void controlSelected(actionMenuTorrent.id, "verify"),
       },
       {
@@ -388,6 +446,7 @@ export const TransmissionScreen: React.FC = () => {
         label: t.torrents.actions.openFolder,
         icon: FolderOpen,
         danger: false,
+        disabled: false,
         run: () => {
           if (isTauriRuntime() && actionMenuTorrent.downloadDir) {
             void api.revealPath(actionMenuTorrent.downloadDir);
@@ -399,6 +458,7 @@ export const TransmissionScreen: React.FC = () => {
         label: t.torrents.actions.removeKeep,
         icon: Trash2,
         danger: true,
+        disabled: false,
         run: () => void controlSelected(actionMenuTorrent.id, "remove", false),
       },
       {
@@ -406,11 +466,12 @@ export const TransmissionScreen: React.FC = () => {
         label: t.torrents.actions.removeDelete,
         icon: Trash2,
         danger: true,
+        disabled: false,
         run: () => void controlSelected(actionMenuTorrent.id, "remove", true),
       },
     ];
     return actions;
-  }, [actionMenuTorrent, t, controlSelected, handleMountIsoPath, moveTorrentQueue]);
+  }, [actionMenuTorrent, t, settings.language, controlSelected, handleMountIsoPath, moveTorrentQueue, pushToast]);
 
   const isActive =
     activeScreen === "torrents" &&
@@ -459,7 +520,11 @@ export const TransmissionScreen: React.FC = () => {
 
         if (action === "circle") {
           ps5Audio.playBack();
-          setActiveScreen("home");
+          if (focusZone === "row_actions") {
+            setFocusZone("list");
+          } else {
+            setActiveScreen("home");
+          }
           return true;
         }
         if (action === "triangle") {
@@ -474,12 +539,14 @@ export const TransmissionScreen: React.FC = () => {
           ps5Audio.playTab();
           setTabIdx((i) => (i - 1 + TABS.length) % TABS.length);
           setSelectedIdx(0);
+          setFocusZone("list");
           return true;
         }
         if (action === "r1") {
           ps5Audio.playTab();
           setTabIdx((i) => (i + 1) % TABS.length);
           setSelectedIdx(0);
+          setFocusZone("list");
           return true;
         }
 
@@ -499,10 +566,93 @@ export const TransmissionScreen: React.FC = () => {
           return true;
         }
 
+        // Right-side Row Action Controls (ISO Mount / Play-Pause / Queue Up-Down / Options!)
+        if (focusZone === "row_actions" && selectedTorrent) {
+          if (action === "left") {
+            ps5Audio.playMove();
+            if (clampedRowActionIdx === 0) {
+              setFocusZone("list");
+            } else {
+              setRowActionIdx(clampedRowActionIdx - 1);
+            }
+            return true;
+          }
+          if (action === "right") {
+            if (clampedRowActionIdx < selectedRowActions.length - 1) {
+              ps5Audio.playMove();
+              setRowActionIdx(clampedRowActionIdx + 1);
+            }
+            return true;
+          }
+          if (action === "up") {
+            ps5Audio.playMove();
+            if (clampedIdx === 0) {
+              setFocusZone("header");
+            } else {
+              setSelectedIdx((i) => Math.max(0, i - 1));
+              setFocusZone("list");
+            }
+            return true;
+          }
+          if (action === "down") {
+            ps5Audio.playMove();
+            setSelectedIdx((i) => Math.min(Math.max(0, filtered.length - 1), i + 1));
+            setFocusZone("list");
+            return true;
+          }
+          if (action === "create") {
+            ps5Audio.playMove();
+            setFocusZone("header");
+            return true;
+          }
+          if (action === "options") {
+            ps5Audio.playSelect();
+            setActionIdx(0);
+            setActionMenuTorrent(selectedTorrent);
+            return true;
+          }
+          if (action === "cross") {
+            const actId = selectedRowActions[clampedRowActionIdx];
+            if (actId === "iso") {
+              const isoPath = findIsoPathForTorrent(selectedTorrent);
+              if (isoPath && isTorrentFullyDownloaded(selectedTorrent)) {
+                void handleMountIsoPath(isoPath);
+              }
+            } else if (actId === "play_pause") {
+              ps5Audio.playSelect();
+              void controlSelected(
+                selectedTorrent.id,
+                selectedTorrent.status === 0 ? "start" : "stop",
+              );
+            } else if (actId === "move_up") {
+              ps5Audio.playMove();
+              void moveTorrentQueue(selectedTorrent.hashString, "up");
+            } else if (actId === "move_down") {
+              ps5Audio.playMove();
+              void moveTorrentQueue(selectedTorrent.hashString, "down");
+            } else if (actId === "options") {
+              ps5Audio.playSelect();
+              setActionIdx(0);
+              setActionMenuTorrent(selectedTorrent);
+            }
+            return true;
+          }
+          return true;
+        }
+
         if (action === "create") {
           // Instant shortcut from anywhere in the list straight up to the Top Header Bar!
           ps5Audio.playMove();
           setFocusZone("header");
+          return true;
+        }
+
+        if (action === "right" && selectedTorrent && selectedRowActions.length > 0) {
+          // Pressing Right from any selected torrent jumps STRAIGHT onto its right-side buttons
+          // (focusing ISO Mount first whenever a 100% completed ISO is ready!)
+          ps5Audio.playMove();
+          setRowActionIdx(0);
+          setFocusZone("row_actions");
           return true;
         }
 
@@ -533,6 +683,8 @@ export const TransmissionScreen: React.FC = () => {
       [
         focusZone,
         clampedIdx,
+        clampedRowActionIdx,
+        selectedRowActions,
         isoModalOpen,
         actionMenuTorrent,
         torrentActions,
@@ -542,6 +694,8 @@ export const TransmissionScreen: React.FC = () => {
         setActiveScreen,
         handleAddMagnet,
         handleAddFile,
+        handleMountIsoPath,
+        moveTorrentQueue,
         controlSelected,
       ],
     ),
@@ -805,9 +959,14 @@ export const TransmissionScreen: React.FC = () => {
           </div>
         ) : (
           filtered.map((item, idx) => {
-            const focused = idx === clampedIdx;
+            const isSelectedRow = idx === clampedIdx;
+            const focusedRow = isSelectedRow && focusZone === "list";
+            const focusedActions = isSelectedRow && focusZone === "row_actions";
+            const activeActionId = focusedActions
+              ? selectedRowActions[clampedRowActionIdx]
+              : null;
             const pct = Math.round(item.percentDone * 1000) / 10;
-            const isComplete = item.percentDone >= 0.9999;
+            const isComplete = isTorrentFullyDownloaded(item);
             const isPaused = item.status === 0;
             const isoPath = findIsoPathForTorrent(item);
 
@@ -832,9 +991,11 @@ export const TransmissionScreen: React.FC = () => {
                   setActionMenuTorrent(item);
                 }}
                 className={`rounded-3xl p-5 transition cursor-pointer ${
-                  focused
+                  focusedRow
                     ? "ps5-glass ps5-focus-ring"
-                    : "ps5-glass opacity-85 hover:opacity-100"
+                    : focusedActions
+                      ? "ps5-glass border border-sky-400/55 shadow-[0_0_24px_rgba(56,189,248,0.18)]"
+                      : "ps5-glass opacity-85 hover:opacity-100"
                 }`}
               >
                 <div className="flex items-center justify-between gap-5">
@@ -854,8 +1015,14 @@ export const TransmissionScreen: React.FC = () => {
                         {item.name}
                       </h3>
                       {isoPath && (
-                        <span className="px-2 py-0.5 rounded-md bg-indigo-500/25 border border-indigo-400/35 text-[10px] font-semibold text-indigo-200 shrink-0">
-                          ISO
+                        <span
+                          className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold shrink-0 ${
+                            isComplete
+                              ? "bg-indigo-500/25 border-indigo-400/35 text-indigo-200"
+                              : "bg-white/8 border-white/15 text-white/55"
+                          }`}
+                        >
+                          {isComplete ? "ISO" : `ISO ${pct.toFixed(0)}%`}
                         </span>
                       )}
                     </div>
@@ -899,21 +1066,60 @@ export const TransmissionScreen: React.FC = () => {
                     )}
                   </div>
 
-                  {/* Row Controls: Queue Up/Down + Mount ISO + Play/Pause */}
+                  {/* Row Controls (100% Controller Reachable by pressing Right from the torrent row!) */}
                   <div className="flex items-center gap-2 shrink-0">
-                    {isoPath && (
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleMountIsoPath(isoPath);
-                        }}
-                        title={t.torrents.actions.mountIso}
-                        className="h-10 px-3.5 rounded-full bg-indigo-500/25 hover:bg-indigo-500 border border-indigo-400/40 text-indigo-100 hover:text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
-                      >
-                        <Disc3 className="w-4 h-4" />
-                        <span>ISO</span>
-                      </button>
-                    )}
+                    {isoPath &&
+                      (isComplete ? (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleMountIsoPath(isoPath);
+                          }}
+                          title={t.torrents.actions.mountIso}
+                          className={`h-10 px-4 rounded-full border text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer ${
+                            activeActionId === "iso"
+                              ? "bg-white text-slate-950 border-white ps5-focus-ring scale-105"
+                              : "bg-indigo-500/25 hover:bg-indigo-500 border-indigo-400/45 text-indigo-100 hover:text-white"
+                          }`}
+                        >
+                          <Disc3 className="w-4 h-4" />
+                          <span>{settings.language === "hu" ? "ISO Mount" : "Mount ISO"}</span>
+                        </button>
+                      ) : (
+                        <button
+                          disabled
+                          onClick={(e) => e.stopPropagation()}
+                          title={
+                            settings.language === "hu"
+                              ? "Az ISO csak 100%-os letöltés után mountolható"
+                              : "ISO can only be mounted once 100% downloaded"
+                          }
+                          className="h-10 px-3.5 rounded-full bg-white/[0.05] border border-white/12 text-white/40 text-xs font-semibold flex items-center gap-1.5 cursor-not-allowed"
+                        >
+                          <Lock className="w-3.5 h-3.5" />
+                          <span>ISO {pct.toFixed(0)}%</span>
+                        </button>
+                      ))}
+
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        ps5Audio.playSelect();
+                        void controlSelected(item.id, isPaused ? "start" : "stop");
+                      }}
+                      title={isPaused ? t.torrents.actions.resume : t.torrents.actions.pause}
+                      className={`w-11 h-11 rounded-full flex items-center justify-center transition cursor-pointer ${
+                        activeActionId === "play_pause"
+                          ? "bg-white text-slate-950 ps5-focus-ring scale-110"
+                          : "bg-white/12 hover:bg-white hover:text-slate-950 text-white"
+                      }`}
+                    >
+                      {isPaused ? (
+                        <Play className="w-4 h-4 fill-current" />
+                      ) : (
+                        <Pause className="w-4 h-4" />
+                      )}
+                    </button>
 
                     <div className="flex flex-col gap-1">
                       <button
@@ -924,7 +1130,11 @@ export const TransmissionScreen: React.FC = () => {
                         }}
                         disabled={idx === 0}
                         title={t.torrents.actions.moveUp}
-                        className="w-7 h-5 rounded-md bg-white/10 hover:bg-white hover:text-slate-950 disabled:opacity-25 flex items-center justify-center transition cursor-pointer"
+                        className={`w-7 h-5 rounded-md disabled:opacity-25 flex items-center justify-center transition cursor-pointer ${
+                          activeActionId === "move_up"
+                            ? "bg-white text-slate-950 ps5-focus-ring scale-110"
+                            : "bg-white/10 hover:bg-white hover:text-slate-950 text-white"
+                        }`}
                       >
                         <ChevronUp className="w-3.5 h-3.5" />
                       </button>
@@ -936,7 +1146,11 @@ export const TransmissionScreen: React.FC = () => {
                         }}
                         disabled={idx === filtered.length - 1}
                         title={t.torrents.actions.moveDown}
-                        className="w-7 h-5 rounded-md bg-white/10 hover:bg-white hover:text-slate-950 disabled:opacity-25 flex items-center justify-center transition cursor-pointer"
+                        className={`w-7 h-5 rounded-md disabled:opacity-25 flex items-center justify-center transition cursor-pointer ${
+                          activeActionId === "move_down"
+                            ? "bg-white text-slate-950 ps5-focus-ring scale-110"
+                            : "bg-white/10 hover:bg-white hover:text-slate-950 text-white"
+                        }`}
                       >
                         <ChevronDown className="w-3.5 h-3.5" />
                       </button>
@@ -946,15 +1160,17 @@ export const TransmissionScreen: React.FC = () => {
                       onClick={(e) => {
                         e.stopPropagation();
                         ps5Audio.playSelect();
-                        void controlSelected(item.id, isPaused ? "start" : "stop");
+                        setActionIdx(0);
+                        setActionMenuTorrent(item);
                       }}
-                      className="w-11 h-11 rounded-full bg-white/12 hover:bg-white hover:text-slate-950 flex items-center justify-center transition cursor-pointer"
+                      title={t.common.options}
+                      className={`w-10 h-10 rounded-full flex items-center justify-center transition cursor-pointer ${
+                        activeActionId === "options"
+                          ? "bg-white text-slate-950 ps5-focus-ring scale-110"
+                          : "bg-white/10 hover:bg-white hover:text-slate-950 text-white/85"
+                      }`}
                     >
-                      {isPaused ? (
-                        <Play className="w-4 h-4 fill-current" />
-                      ) : (
-                        <Pause className="w-4 h-4" />
-                      )}
+                      <MoreHorizontal className="w-4 h-4" />
                     </button>
                   </div>
                 </div>
@@ -997,22 +1213,28 @@ export const TransmissionScreen: React.FC = () => {
                       key={act.id}
                       onMouseEnter={() => setActionIdx(idx)}
                       onClick={() => {
+                        if (act.disabled) {
+                          act.run();
+                          return;
+                        }
                         ps5Audio.playSelect();
                         act.run();
                         setActionMenuTorrent(null);
                       }}
-                      className={`w-full px-4 py-3 rounded-2xl flex items-center gap-3 text-sm transition cursor-pointer ${
-                        focused
-                          ? act.danger
-                            ? "bg-rose-500 text-white ps5-focus-ring"
-                            : "bg-white text-slate-950 font-semibold ps5-focus-ring"
-                          : act.danger
-                            ? "bg-rose-500/12 text-rose-300 hover:bg-rose-500/22"
-                            : "bg-white/8 text-white/85 hover:bg-white/15"
+                      className={`w-full px-4 py-3 rounded-2xl flex items-center gap-3 text-sm transition ${
+                        act.disabled
+                          ? "bg-white/[0.04] text-white/40 cursor-not-allowed"
+                          : focused
+                            ? act.danger
+                              ? "bg-rose-500 text-white ps5-focus-ring cursor-pointer"
+                              : "bg-white text-slate-950 font-semibold ps5-focus-ring cursor-pointer"
+                            : act.danger
+                              ? "bg-rose-500/12 text-rose-300 hover:bg-rose-500/22 cursor-pointer"
+                              : "bg-white/8 text-white/85 hover:bg-white/15 cursor-pointer"
                       }`}
                     >
                       <Icon className="w-4 h-4 shrink-0" />
-                      <span>{act.label}</span>
+                      <span className="text-left">{act.label}</span>
                     </button>
                   );
                 })}
@@ -1196,8 +1418,24 @@ export const TransmissionScreen: React.FC = () => {
 
       <BottomHintBar
         hints={[
-          { button: "dpad", label: settings.language === "hu" ? "↑ Felső menü" : "↑ Top Bar" },
-          { button: "cross", label: focusZone === "header" ? t.hints.select : "Play / Pause" },
+          {
+            button: "dpad",
+            label:
+              focusZone === "row_actions"
+                ? settings.language === "hu"
+                  ? "← Lista • → Gombok"
+                  : "← List • → Actions"
+                : settings.language === "hu"
+                  ? "↑ Felső menü • → ISO / Gombok"
+                  : "↑ Top Bar • → ISO / Actions",
+          },
+          {
+            button: "cross",
+            label:
+              focusZone === "header" || focusZone === "row_actions"
+                ? t.hints.select
+                : "Play / Pause",
+          },
           { button: "options", label: t.hints.options },
           { button: "triangle", label: t.hints.addMagnet },
           { button: "square", label: t.hints.addFile },

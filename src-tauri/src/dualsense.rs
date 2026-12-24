@@ -1680,11 +1680,27 @@ fn run_controller_loop(
                     }
                 }
                 DualSenseCommand::SetDesktopMouseMode(v) => {
-                    if installer_mouse_mode != v {
-                        let prev_active = installer_mouse_mode || forced_mouse_mode;
+                    let prev_active = installer_mouse_mode || forced_mouse_mode;
+                    // When an installer / setup / utility exits (`v == false`), ALWAYS exit Mouse Mode
+                    // cleanly (clearing `forced_mouse_mode` as well!) so the console returns automatically
+                    // to Controller Mode instead of staying stuck in Mouse Mode!
+                    let changed = if !v {
+                        installer_mouse_mode || forced_mouse_mode
+                    } else {
+                        !installer_mouse_mode
+                    };
+                    if changed {
                         installer_mouse_mode = v;
+                        if !v {
+                            forced_mouse_mode = false;
+                        }
                         let active = installer_mouse_mode || forced_mouse_mode;
                         DESKTOP_MOUSE_ACTIVE.store(active, Ordering::SeqCst);
+                        for s in &mut slots {
+                            if s.verified_alive {
+                                s.pending_output = true;
+                            }
+                        }
                         crate::logger::info(
                             "dualsense",
                             &format!(

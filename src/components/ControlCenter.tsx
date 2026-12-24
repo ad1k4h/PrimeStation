@@ -1275,9 +1275,9 @@ export const ControlCenter: React.FC = () => {
                   >
                     <Download className="w-4 h-4 text-sky-400" />
                     <span className="text-white/60">PrimeTorrent</span>
-                    <span className="font-semibold text-white">
+                    <span className="font-semibold text-white tabular-nums">
                       {transmission.connected
-                        ? `${formatSpeed(transmission.downloadSpeed)} • ${transmission.activeCount}`
+                        ? `↓ ${formatSpeed(transmission.downloadSpeed)} • ↑ ${formatSpeed(transmission.uploadSpeed)} • ${transmission.activeCount}`
                         : t.media.offline}
                     </span>
                   </button>

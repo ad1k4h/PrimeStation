@@ -420,6 +420,10 @@ export function App() {
     void safeListen<string>("iso-installer-finished", (isoPath) => {
       const st = usePrimeStore.getState();
       st.setRunningInstaller(null);
+      desktopMouseActiveRef.current = false;
+      setDesktopMouse({ active: false, forced: false });
+      document.documentElement.classList.add("ps5-cursor-hidden");
+      if (isTauriRuntime()) void api.setCursorVisible(false);
       if (isoPath) {
         const t = getTranslations(st.settings.language);
         st.pushToast({

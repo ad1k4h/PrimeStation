@@ -366,9 +366,11 @@ if ($wd -and (Test-Path -LiteralPath $wd)) {
         let _ = c.wait();
 
         // CRITICAL FIX FOR INNO SETUP / FITGIRL / RUNE / INSTALLSHIELD INSTALLERS:
-        // Many setup.exe bootstrappers unpack `setup.tmp` into %TEMP%\is-XXXX.tmp\ and exit in 2–5s!
-        // Keep tracking any newly spawned installer processes so Controller-Mouse Mode stays active
-        // for the ENTIRE installation instead of turning off right after unpacking!
+        // Many setup.exe bootstrappers unpack `setup.tmp` into %TEMP%\is-XXXX.tmp\ and exit in 2–5s,
+        // while Windows' background `msiexec.exe /V` daemon stays alive headless for 10+ minutes!
+        // Only keep tracking child installer processes that are genuine Inno Setup / setup children
+        // AND actually still have a visible window (on Windows) after the initial 4s unpack grace,
+        // so closing setup.exe ALWAYS switches back to Controller Mode within ~2 seconds!
         let mut sys = System::new();
         let mut tracked_installer_pids: HashSet<u32> = HashSet::new();
         let wait_started = Instant::now();
@@ -378,17 +380,17 @@ if ($wd -and (Test-Path -LiteralPath $wd)) {
             if RUNNING_INSTALLER_PID.load(Ordering::SeqCst) == 0 {
                 break;
             }
-            thread::sleep(Duration::from_millis(900));
+            thread::sleep(Duration::from_millis(800));
             sys.refresh_processes(ProcessesToUpdate::All, true);
 
-            let mut any_live = false;
+            let mut live_pids: HashSet<u32> = HashSet::new();
             for (pid_obj, proc_) in sys.processes() {
                 let p_u32 = pid_obj.as_u32();
                 if before_pids.contains(&p_u32) {
                     continue;
                 }
                 if tracked_installer_pids.contains(&p_u32) {
-                    any_live = true;
+                    live_pids.insert(p_u32);
                     continue;
                 }
                 let pname = proc_.name().to_string_lossy().to_lowercase();
@@ -396,15 +398,19 @@ if ($wd -and (Test-Path -LiteralPath $wd)) {
                     .exe()
                     .map(|p| p.to_string_lossy().to_lowercase())
                     .unwrap_or_default();
-                let is_installer_child = pname.contains("setup")
+                let parent_tracked = proc_
+                    .parent()
+                    .map(|pp| tracked_installer_pids.contains(&pp.as_u32()))
+                    .unwrap_or(false);
+                // Match genuine installer children (never headless Windows msiexec service unless it has a visible window!)
+                let is_installer_child = parent_tracked
+                    || pname.contains("setup")
                     || pname.contains("install")
-                    || pname.contains("msiexec")
-                    || pname.ends_with(".tmp")
                     || exe_s.contains("\\is-")
                     || exe_s.contains("setup.tmp");
                 if is_installer_child {
                     tracked_installer_pids.insert(p_u32);
-                    any_live = true;
+                    live_pids.insert(p_u32);
                     logger::info(
                         "iso",
                         &format!(
@@ -415,19 +421,39 @@ if ($wd -and (Test-Path -LiteralPath $wd)) {
                 }
             }
 
-            if any_live {
+            // Prune exited PIDs and verify a visible installer UI window is still open after 4s grace
+            tracked_installer_pids.retain(|p| live_pids.contains(p));
+
+            #[cfg(target_os = "windows")]
+            let any_visible_live = if live_pids.is_empty() {
+                false
+            } else if wait_started.elapsed() < Duration::from_secs(4) {
+                true
+            } else {
+                crate::launcher::win32_focus::find_visible_window_for_pids(&live_pids, 160, 100)
+                    .is_some()
+            };
+            #[cfg(not(target_os = "windows"))]
+            let any_visible_live = !live_pids.is_empty();
+
+            if any_visible_live {
                 empty_polls = 0;
             } else {
                 empty_polls += 1;
-                // Wait at least 3s grace right after parent setup.exe exits in case child is still spawning
-                if empty_polls >= 3 && wait_started.elapsed() >= Duration::from_secs(3) {
+                if empty_polls >= 2 && wait_started.elapsed() >= Duration::from_secs(2) {
                     break;
                 }
             }
         }
 
         RUNNING_INSTALLER_PID.store(0, Ordering::SeqCst);
-        logger::info("iso", &format!("ISO installer '{}' fully exited", installer_name));
+        logger::info(
+            "iso",
+            &format!(
+                "ISO installer '{}' exited — automatically returning to Controller Mode",
+                installer_name
+            ),
+        );
         if let Some(st) = app_clone.try_state::<AppState>() {
             st.dualsense
                 .send(DualSenseCommand::SetDesktopMouseMode(false));
@@ -438,15 +464,7 @@ if ($wd -and (Test-Path -LiteralPath $wd)) {
             .map(|st| st.launcher.get_running().is_some())
             .unwrap_or(false);
         if !game_active {
-            if let Some(win) = app_clone.get_webview_window("main") {
-                let is_fs = win.is_fullscreen().unwrap_or(false);
-                let _ = win.unminimize();
-                let _ = win.show();
-                if is_fs {
-                    crate::launcher::set_primestation_topmost(&app_clone, true, false);
-                }
-                let _ = win.set_focus();
-            }
+            crate::restore_main_window_from_taskbar(&app_clone);
         }
     });
 

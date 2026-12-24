@@ -1616,21 +1616,74 @@ pub async fn install_or_launch_dualsense_accessories(
                     st.dualsense
                         .send(crate::dualsense::DualSenseCommand::SetDesktopMouseMode(true));
                 }
-                if exe.starts_with("APPX:") {
+
+                let direct_child = if exe.starts_with("APPX:") {
                     let family = exe.trim_start_matches("APPX:");
                     let _ = Command::new("explorer")
                         .arg(format!("shell:AppsFolder\\{}!App", family))
                         .spawn();
+                    None
                 } else if exe.to_lowercase().ends_with(".lnk") {
-                    Command::new("cmd")
+                    let _ = Command::new("cmd")
                         .args(["/C", "start", "", &exe])
                         .spawn()
                         .map_err(|e| format!("Failed to launch PlayStation Accessories shortcut: {}", e))?;
+                    None
                 } else {
-                    Command::new(&exe)
-                        .spawn()
-                        .map_err(|e| format!("Failed to launch PlayStation Accessories: {}", e))?;
-                }
+                    Some(
+                        Command::new(&exe)
+                            .spawn()
+                            .map_err(|e| format!("Failed to launch PlayStation Accessories: {}", e))?,
+                    )
+                };
+
+                // Watch PlayStation Accessories until it closes, then automatically exit Mouse Mode
+                // and restore PrimeStation back to fullscreen Controller Mode!
+                let app_watch = app.clone();
+                let exe_stem = Path::new(&exe)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("accessories")
+                    .to_lowercase();
+                thread::spawn(move || {
+                    if let Some(mut c) = direct_child {
+                        let _ = c.wait();
+                    }
+                    let mut sys = System::new();
+                    let started = Instant::now();
+                    let mut saw_proc = false;
+                    let mut gone_ticks = 0u32;
+                    loop {
+                        thread::sleep(Duration::from_millis(900));
+                        sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+                        let running = sys.processes().values().any(|p| {
+                            let n = p.name().to_string_lossy().to_lowercase();
+                            n.contains("accessories")
+                                || n.contains("fwupdater")
+                                || (!exe_stem.is_empty() && n.contains(&exe_stem))
+                        });
+                        if running {
+                            saw_proc = true;
+                            gone_ticks = 0;
+                        } else {
+                            gone_ticks += 1;
+                            if (saw_proc && gone_ticks >= 2)
+                                || (!saw_proc && started.elapsed() >= Duration::from_secs(6))
+                            {
+                                break;
+                            }
+                        }
+                    }
+                    crate::logger::info(
+                        "dualsense",
+                        "PlayStation Accessories closed — returning to Controller Mode",
+                    );
+                    if let Some(st) = app_watch.try_state::<crate::AppState>() {
+                        st.dualsense
+                            .send(crate::dualsense::DualSenseCommand::SetDesktopMouseMode(false));
+                    }
+                    crate::restore_main_window_from_taskbar(&app_watch);
+                });
                 return Ok("launched".to_string());
             }
         }
@@ -1689,11 +1742,31 @@ pub async fn install_or_launch_dualsense_accessories(
         thread::spawn(move || {
             let _ = Command::new(&installer_str).status();
             let _ = fs::remove_file(&installer_str);
+            // If Sony's installer auto-launched PlayStation Accessories at the end, wait until it closes too!
+            let mut sys = System::new();
+            let mut gone = 0u32;
+            loop {
+                thread::sleep(Duration::from_millis(900));
+                sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+                let still_open = sys.processes().values().any(|p| {
+                    let n = p.name().to_string_lossy().to_lowercase();
+                    n.contains("playstationaccessories") || n.contains("accessories.exe") || n.contains("fwupdater")
+                });
+                if still_open {
+                    gone = 0;
+                } else {
+                    gone += 1;
+                    if gone >= 2 {
+                        break;
+                    }
+                }
+            }
             if let Some(st) = app_clone.try_state::<crate::AppState>() {
                 st.dualsense
                     .send(crate::dualsense::DualSenseCommand::SetDesktopMouseMode(false));
             }
             let _ = app_clone.emit("accessories-install-finished", true);
+            crate::restore_main_window_from_taskbar(&app_clone);
         });
 
         Ok("installing".to_string())

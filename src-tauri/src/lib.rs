@@ -1003,6 +1003,15 @@ fn transmission_move_queue(
 
 #[tauri::command]
 async fn mount_iso_cmd(state: State<'_, AppState>, iso_path: String) -> Result<IsoMountInfo, String> {
+    // STRICT 100% COMPLETION GUARD: Never mount a partial/incomplete ISO still downloading in PrimeTorrent!
+    if let Some((torrent_name, pct)) = state.transmission.find_incomplete_torrent_for_iso(&iso_path)
+    {
+        return Err(format!(
+            "ISO cannot be mounted yet: '{}' is only {:.1}% downloaded. Wait until it reaches 100%.",
+            torrent_name, pct
+        ));
+    }
+
     let tx_settings = state
         .settings
         .lock()

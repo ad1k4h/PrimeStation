@@ -682,6 +682,26 @@ impl TransmissionManager {
         (state, newly_completed_dirs)
     }
 
+    /// Checks whether `iso_path` belongs to any tracked torrent that has NOT yet reached 100%
+    /// completion (`percent_done < 0.9999`). Used to block mounting partial/corrupt ISO files!
+    pub fn find_incomplete_torrent_for_iso(&self, iso_path: &str) -> Option<(String, f64)> {
+        let guard = self.last_cached_state.lock().ok()?;
+        let st = guard.as_ref()?;
+        let target_norm = normalize_path_key(iso_path);
+        if target_norm.is_empty() {
+            return None;
+        }
+        for t in &st.torrents {
+            if t.percent_done >= 0.9999 {
+                continue;
+            }
+            if torrent_owns_iso_path(t, &target_norm) {
+                return Some((t.name.clone(), (t.percent_done * 100.0).clamp(0.0, 99.9)));
+            }
+        }
+        None
+    }
+
     pub async fn add_magnet(
         &self,
         settings: &TransmissionSettings,
@@ -689,26 +709,30 @@ impl TransmissionManager {
         download_dir: Option<String>,
     ) -> Result<(), String> {
         self.suspended_for_iso.store(false, Ordering::SeqCst);
+        let base_dir = download_dir
+            .filter(|d| !d.trim().is_empty())
+            .unwrap_or_else(|| settings.download_dir.clone());
+        let folder_label = extract_magnet_folder_name(magnet_or_url);
+        let per_torrent_dir = build_torrent_subfolder_path(&base_dir, &folder_label, false);
+        let _ = fs::create_dir_all(&per_torrent_dir);
+
         if settings.engine_mode == "external_rpc" {
             let mut args = json!({ "filename": magnet_or_url.trim() });
-            if let Some(dir) = download_dir.filter(|d| !d.trim().is_empty()) {
-                let _ = fs::create_dir_all(&dir);
-                args["download-dir"] = json!(dir);
+            if !per_torrent_dir.trim().is_empty() {
+                args["download-dir"] = json!(per_torrent_dir);
             }
             self.rpc_call(settings, "torrent-add", args).await?;
             return Ok(());
         }
 
         let sess = self.ensure_builtin_session(settings).await?;
-        let target_dir = download_dir
-            .filter(|d| !d.trim().is_empty())
-            .or_else(|| Some(settings.download_dir.clone()));
-        if let Some(ref d) = target_dir {
-            let _ = fs::create_dir_all(d);
-        }
         let opts = AddTorrentOptions {
             overwrite: true,
-            output_folder: target_dir,
+            output_folder: if per_torrent_dir.trim().is_empty() {
+                None
+            } else {
+                Some(per_torrent_dir)
+            },
             ..Default::default()
         };
         sess.add_torrent(AddTorrent::from_url(magnet_or_url.trim()), Some(opts))
@@ -727,13 +751,32 @@ impl TransmissionManager {
         self.suspended_for_iso.store(false, Ordering::SeqCst);
         let bytes = fs::read(file_path).map_err(|e| e.to_string())?;
         let selected_files = only_files.filter(|v| !v.is_empty());
+        let inspected = inspect_torrent_bytes(&bytes).ok();
+
+        let base_dir = download_dir
+            .filter(|d| !d.trim().is_empty())
+            .unwrap_or_else(|| settings.download_dir.clone());
+        let (torrent_name, is_single_file) = match &inspected {
+            Some(info) => (info.name.clone(), info.files.len() <= 1),
+            None => (
+                file_path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Torrent")
+                    .to_string(),
+                false,
+            ),
+        };
+        let per_torrent_dir =
+            build_torrent_subfolder_path(&base_dir, &torrent_name, is_single_file);
+        let _ = fs::create_dir_all(&per_torrent_dir);
 
         crate::logger::info(
             "torrent",
             &format!(
-                "Adding .torrent file '{}' -> dir={:?}, only_files={:?}",
+                "Adding .torrent file '{}' -> subfolder='{}', only_files={:?}",
                 file_path.display(),
-                download_dir,
+                per_torrent_dir,
                 selected_files.as_ref().map(|v| v.len())
             ),
         );
@@ -741,12 +784,11 @@ impl TransmissionManager {
         if settings.engine_mode == "external_rpc" {
             let metainfo = base64::engine::general_purpose::STANDARD.encode(&bytes);
             let mut args = json!({ "metainfo": metainfo });
-            if let Some(dir) = download_dir.filter(|d| !d.trim().is_empty()) {
-                let _ = fs::create_dir_all(&dir);
-                args["download-dir"] = json!(dir);
+            if !per_torrent_dir.trim().is_empty() {
+                args["download-dir"] = json!(per_torrent_dir);
             }
             if let Some(ref wanted) = selected_files {
-                if let Ok(info) = inspect_torrent_bytes(&bytes) {
+                if let Some(ref info) = inspected {
                     let wanted_set: HashSet<usize> = wanted.iter().copied().collect();
                     let unwanted: Vec<usize> = info
                         .files
@@ -764,15 +806,13 @@ impl TransmissionManager {
         }
 
         let sess = self.ensure_builtin_session(settings).await?;
-        let target_dir = download_dir
-            .filter(|d| !d.trim().is_empty())
-            .or_else(|| Some(settings.download_dir.clone()));
-        if let Some(ref d) = target_dir {
-            let _ = fs::create_dir_all(d);
-        }
         let opts = AddTorrentOptions {
             overwrite: true,
-            output_folder: target_dir,
+            output_folder: if per_torrent_dir.trim().is_empty() {
+                None
+            } else {
+                Some(per_torrent_dir)
+            },
             only_files: selected_files,
             ..Default::default()
         };
@@ -1065,10 +1105,18 @@ impl TransmissionManager {
                 set
             };
             let protected_roots: Vec<PathBuf> = {
-                let mut roots = base_dirs.clone();
+                // Only protect the user's top-level configured download roots so empty per-torrent
+                // subfolders (e.g. D:\Downloads\AwesomeGame-RUNE) ARE cleaned up cleanly on delete!
+                let mut roots: Vec<PathBuf> = Vec::new();
+                if !settings.download_dir.trim().is_empty() {
+                    roots.push(PathBuf::from(&settings.download_dir));
+                }
                 for d in &settings.download_dirs {
                     if !d.trim().is_empty() {
-                        roots.push(PathBuf::from(d));
+                        let p = PathBuf::from(d);
+                        if !roots.contains(&p) {
+                            roots.push(p);
+                        }
                     }
                 }
                 roots
@@ -1594,6 +1642,157 @@ pub fn inspect_torrent_file(path: &Path) -> Result<TorrentInspectInfo, String> {
     inspect_torrent_bytes(&bytes)
 }
 
+fn sanitize_torrent_folder_name(raw: &str, strip_single_file_ext: bool) -> String {
+    let mut name = raw.trim().to_string();
+    if strip_single_file_ext {
+        let lower = name.to_lowercase();
+        for ext in [
+            ".iso", ".rar", ".zip", ".7z", ".tar", ".gz", ".mkv", ".mp4", ".avi", ".exe", ".bin",
+            ".img", ".torrent",
+        ] {
+            if lower.ends_with(ext) && name.len() > ext.len() {
+                name.truncate(name.len() - ext.len());
+                break;
+            }
+        }
+    }
+    let cleaned: String = name
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if c.is_control() => ' ',
+            other => other,
+        })
+        .collect();
+    let trimmed = cleaned
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_matches(|c| c == '.' || c == ' ' || c == '_')
+        .to_string();
+    let truncated: String = trimmed.chars().take(120).collect();
+    let final_name = truncated
+        .trim_matches(|c| c == '.' || c == ' ')
+        .to_string();
+    if final_name.is_empty() || final_name == "." || final_name == ".." {
+        "Torrent".to_string()
+    } else {
+        final_name
+    }
+}
+
+/// Builds a dedicated per-torrent subfolder strictly inside the chosen download directory
+/// (e.g. `D:\Games` + `AwesomeGame-RUNE` -> `D:\Games\AwesomeGame-RUNE`), avoiding duplicate
+/// nesting if `base_dir` already ends with that folder name!
+pub fn build_torrent_subfolder_path(
+    base_dir: &str,
+    torrent_name: &str,
+    is_single_file: bool,
+) -> String {
+    let base_trimmed = base_dir.trim();
+    if base_trimmed.is_empty() {
+        return String::new();
+    }
+    let folder = sanitize_torrent_folder_name(torrent_name, is_single_file);
+    let base_path = Path::new(base_trimmed);
+    if let Some(last) = base_path.file_name().and_then(|s| s.to_str()) {
+        if last.eq_ignore_ascii_case(&folder) {
+            return base_trimmed.to_string();
+        }
+    }
+    base_path.join(folder).to_string_lossy().to_string()
+}
+
+fn percent_decode_url_component(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+            out.push(bytes[i]);
+            i += 1;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+pub fn extract_magnet_folder_name(magnet_or_url: &str) -> String {
+    let raw = magnet_or_url.trim();
+    if let Some(query_pos) = raw.find('?') {
+        let query = &raw[query_pos + 1..];
+        let mut dn_name: Option<String> = None;
+        let mut hash_fallback: Option<String> = None;
+        for part in query.split('&') {
+            if let Some(v) = part.strip_prefix("dn=") {
+                let dec = percent_decode_url_component(v);
+                if !dec.trim().is_empty() {
+                    dn_name = Some(dec);
+                }
+            } else if let Some(v) = part.strip_prefix("xt=") {
+                if let Some(h) = v.rsplit(':').next() {
+                    if h.len() >= 8 {
+                        hash_fallback = Some(format!("Torrent-{}", &h[..h.len().min(12)]));
+                    }
+                }
+            }
+        }
+        if let Some(dn) = dn_name {
+            return dn;
+        }
+        if let Some(h) = hash_fallback {
+            return h;
+        }
+    }
+    raw.rsplit(['/', '\\'])
+        .next()
+        .map(|s| s.split('?').next().unwrap_or(s))
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| percent_decode_url_component(s))
+        .unwrap_or_else(|| "Torrent".to_string())
+}
+
+fn normalize_path_key(p: &str) -> String {
+    p.trim()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase()
+}
+
+fn torrent_owns_iso_path(item: &TorrentItem, target_norm: &str) -> bool {
+    let base = normalize_path_key(&item.download_dir);
+    for f in &item.files {
+        if !f.name.to_lowercase().ends_with(".iso") {
+            continue;
+        }
+        let rel = f.name.replace('/', "\\").trim_start_matches('\\').to_lowercase();
+        let full = if base.is_empty() {
+            rel
+        } else {
+            format!("{}\\{}", base, rel)
+        };
+        if full == target_norm {
+            return true;
+        }
+    }
+    if !base.is_empty() && target_norm.starts_with(&format!("{}\\", base)) {
+        return true;
+    }
+    false
+}
+
 fn collect_torrent_iso_targets(
     item: &TorrentItem,
     settings: &TransmissionSettings,
@@ -1738,5 +1937,26 @@ d6:lengthi2048e4:pathl4:docs10:readme.nfoeee4:name16:AwesomeGame-RUNEe";
         assert!(!sub.exists());
         assert!(root.exists());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn builds_clean_per_torrent_subfolder_and_parses_magnet_names() {
+        let p_multi = build_torrent_subfolder_path("D:\\Games", "Cyberpunk 2077: Ultimate Edition [RUNE]", false);
+        assert!(p_multi.ends_with("Cyberpunk 2077_ Ultimate Edition [RUNE]"));
+
+        // Single-file ISO torrent gets a clean folder name without .iso suffix!
+        let p_single = build_torrent_subfolder_path("D:\\Games", "Dying.Light.The.Beast-RUNE.iso", true);
+        assert!(p_single.ends_with("Dying.Light.The.Beast-RUNE"));
+        assert!(!p_single.to_lowercase().ends_with(".iso"));
+
+        // Avoid double-nesting when base_dir already matches
+        let p_nodup = build_torrent_subfolder_path(&p_single, "Dying.Light.The.Beast-RUNE.iso", true);
+        assert_eq!(p_nodup, p_single);
+
+        // Magnet dn= extraction
+        let dn = extract_magnet_folder_name(
+            "magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567&dn=Elden+Ring%20Shadow%20of%20the%20Erdtree",
+        );
+        assert_eq!(dn, "Elden Ring Shadow of the Erdtree");
     }
 }
