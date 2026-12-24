@@ -18,7 +18,7 @@
 
 #![cfg_attr(not(target_os = "windows"), allow(dead_code))]
 
-use crate::models::SensorReading;
+use crate::models::{FanReading, SensorReading};
 #[cfg(target_os = "windows")]
 use std::time::{Duration, Instant};
 
@@ -28,6 +28,7 @@ pub struct CpuTempSample {
     pub gpu_temp_c: Option<f32>,
     pub source: Option<String>,
     pub extra_sensors: Vec<SensorReading>,
+    pub fans: Vec<FanReading>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,6 +246,7 @@ pub fn parse_hwinfo_sm2(buf: &[u8]) -> Option<CpuTempSample> {
     let mut best_cpu: Option<(u32, f32, String)> = None;
     let mut best_gpu: Option<(u32, f32)> = None;
     let mut extra_sensors: Vec<SensorReading> = Vec::new();
+    let mut fans: Vec<FanReading> = Vec::new();
 
     for i in 0..reading_count {
         let start = reading_offset.checked_add(i.checked_mul(reading_size)?)?;
@@ -254,45 +256,66 @@ pub fn parse_hwinfo_sm2(buf: &[u8]) -> Option<CpuTempSample> {
         }
         let rec = &buf[start..end];
         let reading_type = u32::from_le_bytes(rec[0..4].try_into().ok()?);
-        // SENSOR_TYPE_TEMP == 1
-        if reading_type != 1 {
-            continue;
-        }
         let label_orig = read_cstr(&rec[12..140]);
         let label_user = read_cstr(&rec[140..268]);
-        let val = f64::from_le_bytes(rec[284..292].try_into().ok()?);
-        if !val.is_finite() || val <= 1.0 || val > 130.0 {
-            continue;
-        }
-        let temp_c = ((val as f32) * 10.0).round() / 10.0;
-        let label = if !label_orig.is_empty() {
-            label_orig
-        } else {
+        let label = if !label_user.is_empty() {
             label_user
+        } else {
+            label_orig.clone()
         };
         if label.is_empty() {
             continue;
         }
+        let val = f64::from_le_bytes(rec[284..292].try_into().ok()?);
 
-        let cpu_score = score_cpu_temp_label(&label);
+        // SENSOR_TYPE_FAN == 3 (RPM)
+        if reading_type == 3 {
+            if val.is_finite() && (0.0..=15_000.0).contains(&val) && fans.len() < 12 {
+                let rpm = val.round() as u32;
+                if rpm > 0 || label.to_lowercase().contains("gpu") {
+                    fans.push(FanReading {
+                        label,
+                        rpm,
+                        percent: None,
+                    });
+                }
+            }
+            continue;
+        }
+
+        // SENSOR_TYPE_TEMP == 1
+        if reading_type != 1 {
+            continue;
+        }
+        if !val.is_finite() || val <= 1.0 || val > 130.0 {
+            continue;
+        }
+        let temp_c = ((val as f32) * 10.0).round() / 10.0;
+        let temp_label = if !label_orig.is_empty() {
+            label_orig
+        } else {
+            label
+        };
+
+        let cpu_score = score_cpu_temp_label(&temp_label);
         if cpu_score > 0 {
             if best_cpu.as_ref().map(|(s, _, _)| cpu_score > *s).unwrap_or(true) {
-                best_cpu = Some((cpu_score, temp_c, label.clone()));
+                best_cpu = Some((cpu_score, temp_c, temp_label.clone()));
             }
             if extra_sensors.len() < 8 {
                 extra_sensors.push(SensorReading {
-                    label: label.clone(),
+                    label: temp_label.clone(),
                     temp_c,
                 });
             }
         }
-        let gpu_score = score_gpu_temp_label(&label);
+        let gpu_score = score_gpu_temp_label(&temp_label);
         if gpu_score > 0 && best_gpu.as_ref().map(|(s, _)| gpu_score > *s).unwrap_or(true) {
             best_gpu = Some((gpu_score, temp_c));
         }
     }
 
-    if best_cpu.is_none() && best_gpu.is_none() {
+    if best_cpu.is_none() && best_gpu.is_none() && fans.is_empty() {
         return None;
     }
     Some(CpuTempSample {
@@ -300,6 +323,7 @@ pub fn parse_hwinfo_sm2(buf: &[u8]) -> Option<CpuTempSample> {
         gpu_temp_c: best_gpu.map(|(_, t)| t),
         source: Some("HWiNFO64".to_string()),
         extra_sensors,
+        fans,
     })
 }
 
@@ -325,6 +349,7 @@ pub fn parse_afterburner_mahm(buf: &[u8]) -> Option<CpuTempSample> {
     let mut best_cpu: Option<(u32, f32)> = None;
     let mut best_gpu: Option<(u32, f32)> = None;
     let mut extra_sensors: Vec<SensorReading> = Vec::new();
+    let mut fans: Vec<FanReading> = Vec::new();
 
     for i in 0..entry_count {
         let start = header_size.checked_add(i.checked_mul(entry_size)?)?;
@@ -336,12 +361,27 @@ pub fn parse_afterburner_mahm(buf: &[u8]) -> Option<CpuTempSample> {
         let name = read_cstr(&rec[0..260]);
         let units = read_cstr(&rec[260..520]);
         let val = f32::from_le_bytes(rec[1300..1304].try_into().ok()?);
-        if !val.is_finite() || val <= 1.0 || val > 130.0 {
+        if !val.is_finite() {
+            continue;
+        }
+        let units_l = units.to_lowercase();
+        let name_l = name.to_lowercase();
+
+        if units_l.contains("rpm") || name_l.contains("tachometer") {
+            if (0.0..=15_000.0).contains(&val) && fans.len() < 8 {
+                fans.push(FanReading {
+                    label: name.clone(),
+                    rpm: val.round() as u32,
+                    percent: None,
+                });
+            }
+            continue;
+        }
+
+        if val <= 1.0 || val > 130.0 {
             continue;
         }
         // Only temperature entries
-        let units_l = units.to_lowercase();
-        let name_l = name.to_lowercase();
         if !units_l.contains('c') && !units.contains('°') && !name_l.contains("temp") {
             continue;
         }
@@ -364,7 +404,7 @@ pub fn parse_afterburner_mahm(buf: &[u8]) -> Option<CpuTempSample> {
         }
     }
 
-    if best_cpu.is_none() && best_gpu.is_none() {
+    if best_cpu.is_none() && best_gpu.is_none() && fans.is_empty() {
         return None;
     }
     Some(CpuTempSample {
@@ -372,6 +412,7 @@ pub fn parse_afterburner_mahm(buf: &[u8]) -> Option<CpuTempSample> {
         gpu_temp_c: best_gpu.map(|(_, t)| t),
         source: Some("MSI Afterburner".to_string()),
         extra_sensors,
+        fans,
     })
 }
 
@@ -426,17 +467,19 @@ pub fn parse_coretemp_shm(buf: &[u8]) -> Option<CpuTempSample> {
         gpu_temp_c: None,
         source: Some("CoreTemp".to_string()),
         extra_sensors,
+        fans: Vec::new(),
     })
 }
 
 /// Pure parser for AIDA64 Shared Memory (`AIDA64_SensorValues` XML fragment).
 pub fn parse_aida64_xml(xml: &str) -> Option<CpuTempSample> {
-    if !xml.contains("<temp>") {
+    if !xml.contains("<temp>") && !xml.contains("<fan>") {
         return None;
     }
     let mut best_cpu: Option<(u32, f32)> = None;
     let mut best_gpu: Option<(u32, f32)> = None;
     let mut extra_sensors: Vec<SensorReading> = Vec::new();
+    let mut fans: Vec<FanReading> = Vec::new();
 
     let extract_tag = |block: &str, tag: &str| -> Option<String> {
         let open = format!("<{}>", tag);
@@ -497,7 +540,35 @@ pub fn parse_aida64_xml(xml: &str) -> Option<CpuTempSample> {
         }
     }
 
-    if best_cpu.is_none() && best_gpu.is_none() {
+    // Also extract AIDA64 `<fan>` RPM blocks
+    let mut fan_rest = xml;
+    while let Some(start) = fan_rest.find("<fan>") {
+        let after = &fan_rest[start + 5..];
+        let Some(end) = after.find("</fan>") else {
+            break;
+        };
+        let block = &after[..end];
+        fan_rest = &after[end + 6..];
+        let label = extract_tag(block, "label")
+            .or_else(|| extract_tag(block, "id"))
+            .unwrap_or_default();
+        let val_str = extract_tag(block, "value").unwrap_or_default();
+        if let Ok(rpm_f) = val_str.replace(',', ".").parse::<f32>() {
+            if !label.is_empty()
+                && rpm_f.is_finite()
+                && (0.0..=15_000.0).contains(&rpm_f)
+                && fans.len() < 12
+            {
+                fans.push(FanReading {
+                    label,
+                    rpm: rpm_f.round() as u32,
+                    percent: None,
+                });
+            }
+        }
+    }
+
+    if best_cpu.is_none() && best_gpu.is_none() && fans.is_empty() {
         return None;
     }
     Some(CpuTempSample {
@@ -505,6 +576,7 @@ pub fn parse_aida64_xml(xml: &str) -> Option<CpuTempSample> {
         gpu_temp_c: best_gpu.map(|(_, t)| t),
         source: Some("AIDA64".to_string()),
         extra_sensors,
+        fans,
     })
 }
 
@@ -697,6 +769,12 @@ pub struct WindowsSensorEngine {
     #[cfg(target_os = "windows")]
     wmi_empty_streak: u32,
     #[cfg(target_os = "windows")]
+    last_wmi_fan_poll: Instant,
+    #[cfg(target_os = "windows")]
+    cached_wmi_fans: Vec<FanReading>,
+    #[cfg(target_os = "windows")]
+    wmi_fan_empty_streak: u32,
+    #[cfg(target_os = "windows")]
     logged_source: Option<String>,
 }
 
@@ -725,6 +803,9 @@ impl WindowsSensorEngine {
                 last_wmi_poll: Instant::now() - Duration::from_secs(60),
                 last_wmi_sample: None,
                 wmi_empty_streak: 0,
+                last_wmi_fan_poll: Instant::now() - Duration::from_secs(60),
+                cached_wmi_fans: Vec::new(),
+                wmi_fan_empty_streak: 0,
                 logged_source: None,
             }
         }
@@ -756,8 +837,9 @@ impl WindowsSensorEngine {
                 self.pawnio = win32_sensors::PawnIoCpuSession::open(self.cpu_identity);
             }
             if let Some(ref session) = self.pawnio {
-                if let Some(sample) = session.read_temperature(&self.cpu_brand) {
+                if let Some(mut sample) = session.read_temperature(&self.cpu_brand) {
                     self.log_source_once(sample.source.as_deref());
+                    sample.fans = self.poll_fans_only();
                     return Some(sample);
                 }
             }
@@ -813,6 +895,48 @@ impl WindowsSensorEngine {
         {
             None
         }
+    }
+
+    /// Collects live Fan RPM sensors from HWiNFO64 / MSI Afterburner / AIDA64 zero-CPU shared memory
+    /// and smart-throttled LibreHardwareMonitor / OpenHardwareMonitor WMI even when PawnIO handles CPU °C!
+    #[cfg(target_os = "windows")]
+    pub fn poll_fans_only(&mut self) -> Vec<FanReading> {
+        let mut out: Vec<FanReading> = Vec::new();
+        let mut merge = |list: Vec<FanReading>| {
+            for f in list {
+                if !out.iter().any(|e| e.label.eq_ignore_ascii_case(&f.label)) && out.len() < 10 {
+                    out.push(f);
+                }
+            }
+        };
+        if let Some(s) = win32_sensors::read_hwinfo_shared_memory() {
+            merge(s.fans);
+        }
+        if let Some(s) = win32_sensors::read_afterburner_shared_memory() {
+            merge(s.fans);
+        }
+        if let Some(s) = win32_sensors::read_aida64_shared_memory() {
+            merge(s.fans);
+        }
+        if !out.is_empty() {
+            return out;
+        }
+        let interval = if self.wmi_fan_empty_streak >= 2 {
+            Duration::from_secs(30)
+        } else {
+            Duration::from_secs(6)
+        };
+        if self.last_wmi_fan_poll.elapsed() >= interval {
+            self.last_wmi_fan_poll = Instant::now();
+            let fans = win32_sensors::query_wmi_fan_rpms();
+            if fans.is_empty() {
+                self.wmi_fan_empty_streak = self.wmi_fan_empty_streak.saturating_add(1);
+            } else {
+                self.wmi_fan_empty_streak = 0;
+            }
+            self.cached_wmi_fans = fans;
+        }
+        self.cached_wmi_fans.clone()
     }
 
     #[cfg(target_os = "windows")]
@@ -1162,6 +1286,7 @@ mod win32_sensors {
                 gpu_temp_c: None,
                 source: Some("PawnIO (AMD Ryzen SMU)".to_string()),
                 extra_sensors: sensors,
+                fans: Vec::new(),
             })
         }
 
@@ -1186,6 +1311,7 @@ mod win32_sensors {
                     label: "CPU Package".to_string(),
                     temp_c: temp,
                 }],
+                fans: Vec::new(),
             })
         }
     }
@@ -1356,7 +1482,61 @@ if ($best -ne $null) {
             gpu_temp_c: None,
             source: Some(source),
             extra_sensors,
+            fans: query_wmi_fan_rpms(),
         })
+    }
+
+    pub fn query_wmi_fan_rpms() -> Vec<FanReading> {
+        let ps = r#"
+$fans = @()
+foreach ($ns in @('root\LibreHardwareMonitor', 'root\OpenHardwareMonitor')) {
+  if ($fans.Count -gt 0) { break }
+  try {
+    $sens = Get-CimInstance -Namespace $ns -ClassName Sensor -ErrorAction SilentlyContinue | Where-Object { $_.SensorType -eq 'Fan' }
+    foreach ($s in $sens) {
+      $rpm = [int][math]::Round([double]$s.Value)
+      if ($rpm -ge 0 -and $rpm -le 15000 -and ($rpm -gt 0 -or $s.Identifier -match 'gpu')) {
+        $fans += [PSCustomObject]@{ label = [string]$s.Name; rpm = $rpm }
+      }
+    }
+  } catch {}
+}
+if ($fans.Count -gt 0) { $fans | Select-Object -First 10 | ConvertTo-Json -Compress }
+"#;
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps])
+            .creation_flags(CREATE_NO_WINDOW);
+        let Some(txt) = crate::cache::run_command_with_timeout(cmd, Duration::from_secs(4)) else {
+            return Vec::new();
+        };
+        let trimmed = txt.trim();
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let arr: Vec<&serde_json::Value> = match &v {
+            serde_json::Value::Array(a) => a.iter().collect(),
+            serde_json::Value::Object(_) => vec![&v],
+            _ => Vec::new(),
+        };
+        for item in arr {
+            if let (Some(label), Some(rpm)) = (
+                item.get("label").and_then(|x| x.as_str()),
+                item.get("rpm").and_then(|x| x.as_u64()),
+            ) {
+                if !label.trim().is_empty() && rpm <= 15_000 {
+                    out.push(FanReading {
+                        label: label.trim().to_string(),
+                        rpm: rpm as u32,
+                        percent: None,
+                    });
+                }
+            }
+        }
+        out
     }
 }
 
@@ -1399,12 +1579,12 @@ mod tests {
         let status = (1u64 << 31) | (43u64 << 16);
         assert_eq!(decode_intel_msr_temp(status, Some(target)), Some(57.0));
 
-        // HWiNFO64 SM2 synthetic buffer with GPU + Ryzen 5800X3D CPU (Tctl/Tdie)
-        let mut buf = vec![0u8; 44 + 316 * 2];
+        // HWiNFO64 SM2 synthetic buffer with GPU + Ryzen 5800X3D CPU (Tctl/Tdie) + CPU Fan RPM
+        let mut buf = vec![0u8; 44 + 316 * 3];
         buf[0..4].copy_from_slice(&0x5369_5748u32.to_le_bytes()); // "HWiS"
         buf[32..36].copy_from_slice(&44u32.to_le_bytes()); // reading offset
         buf[36..40].copy_from_slice(&316u32.to_le_bytes()); // reading size
-        buf[40..44].copy_from_slice(&2u32.to_le_bytes()); // 2 readings
+        buf[40..44].copy_from_slice(&3u32.to_le_bytes()); // 3 readings
 
         // Entry 0: GPU Temperature = 51.0°C
         let r0 = &mut buf[44..44 + 316];
@@ -1418,15 +1598,26 @@ mod tests {
         r1[12..27].copy_from_slice(b"CPU (Tctl/Tdie)");
         r1[284..292].copy_from_slice(&63.4f64.to_le_bytes());
 
+        // Entry 2: CPU Fan = 1420 RPM (SENSOR_TYPE_FAN == 3)
+        let r2 = &mut buf[44 + 632..44 + 948];
+        r2[0..4].copy_from_slice(&3u32.to_le_bytes());
+        r2[12..19].copy_from_slice(b"CPU Fan");
+        r2[284..292].copy_from_slice(&1420.0f64.to_le_bytes());
+
         let hw = parse_hwinfo_sm2(&buf).unwrap();
         assert_eq!(hw.cpu_temp_c, Some(63.4));
         assert_eq!(hw.gpu_temp_c, Some(51.0));
         assert_eq!(hw.source.as_deref(), Some("HWiNFO64"));
+        assert_eq!(hw.fans.len(), 1);
+        assert_eq!(hw.fans[0].label, "CPU Fan");
+        assert_eq!(hw.fans[0].rpm, 1420);
 
-        // AIDA64 XML
-        let xml = "<temp><id>TMOBO</id><label>Motherboard</label><value>34</value></temp><temp><id>TCPUDIODE</id><label>CPU Diode</label><value>61.5</value></temp>";
+        // AIDA64 XML (temps + fans)
+        let xml = "<temp><id>TMOBO</id><label>Motherboard</label><value>34</value></temp><temp><id>TCPUDIODE</id><label>CPU Diode</label><value>61.5</value></temp><fan><id>FCPU</id><label>CPU Fan</label><value>1320</value></fan>";
         let aida = parse_aida64_xml(xml).unwrap();
         assert_eq!(aida.cpu_temp_c, Some(61.5));
         assert_eq!(aida.source.as_deref(), Some("AIDA64"));
+        assert_eq!(aida.fans.len(), 1);
+        assert_eq!(aida.fans[0].rpm, 1320);
     }
 }

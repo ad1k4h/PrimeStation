@@ -25,9 +25,9 @@ use crate::launcher::LauncherState;
 use crate::models::{
     AppSettings, BluetoothState, BrowserBookmark, ControllerStatus, DriverUpdateItem, ExcludedGame,
     FsEntry, Game, HardwareTelemetry, IsoMountInfo, MetadataCandidate, NetworkStatus, NewsArticle,
-    NewsPortalInfo, OnlineWallpaper, RunningGameInfo, ScanSummary, SystemAudioState, SystemInfo,
-    TelemetryHistoryPoint, TransmissionState, UpdateInfo, VirtualControllerDriverStatus,
-    WifiNetwork,
+    NewsPortalInfo, OnlineWallpaper, ProcessUsageItem, RunningGameInfo, ScanSummary,
+    SystemAudioState, SystemInfo, TelemetryHistoryPoint, TransmissionState, UpdateInfo,
+    VirtualControllerDriverStatus, WifiNetwork,
 };
 use crate::storage::Storage;
 use crate::system::TelemetryMonitor;
@@ -1496,6 +1496,22 @@ async fn get_telemetry_history_cmd(
 }
 
 #[tauri::command]
+async fn get_running_processes_cmd(
+    sort_by: Option<String>,
+) -> Result<Vec<ProcessUsageItem>, String> {
+    tauri::async_runtime::spawn_blocking(move || system::get_running_processes(sort_by.as_deref()))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn kill_process_cmd(pid: u32) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || system::kill_process_by_pid(pid))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn get_network_status_cmd(state: State<'_, AppState>) -> Result<NetworkStatus, String> {
     Ok(state.network.snapshot())
 }
@@ -2008,6 +2024,8 @@ pub fn run() {
             get_system_info_cmd,
             get_telemetry_cmd,
             get_telemetry_history_cmd,
+            get_running_processes_cmd,
+            kill_process_cmd,
             get_network_status_cmd,
             scan_wifi_cmd,
             connect_wifi_cmd,

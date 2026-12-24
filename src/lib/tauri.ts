@@ -17,6 +17,7 @@ import type {
   NewsArticle,
   NewsPortalInfo,
   OnlineWallpaper,
+  ProcessUsageItem,
   RunningGameInfo,
   SavedBrowserLoginInfo,
   ScanSummary,
@@ -184,6 +185,9 @@ export const api = {
   getSystemInfo: () => invoke<SystemInfo>("get_system_info_cmd"),
   getTelemetry: () => invoke<HardwareTelemetry>("get_telemetry_cmd"),
   getTelemetryHistory: () => invoke<TelemetryHistoryPoint[]>("get_telemetry_history_cmd"),
+  getRunningProcesses: (sortBy: "cpu" | "gpu" | "vram" | "ram" = "cpu") =>
+    invoke<ProcessUsageItem[]>("get_running_processes_cmd", { sortBy }),
+  killProcess: (pid: number) => invoke<string>("kill_process_cmd", { pid }),
   getNetworkStatus: () => invoke<NetworkStatus>("get_network_status_cmd"),
   scanWifi: () => invoke<WifiNetwork[]>("scan_wifi_cmd"),
   connectWifi: (ssid: string, password: string) =>

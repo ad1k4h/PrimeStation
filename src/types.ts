@@ -401,6 +401,23 @@ export interface SensorReading {
   tempC: number;
 }
 
+export interface FanReading {
+  label: string;
+  rpm: number;
+  percent?: number | null;
+}
+
+export interface ProcessUsageItem {
+  pid: number;
+  name: string;
+  cpuPercent: number;
+  memoryMb: number;
+  gpuPercent?: number | null;
+  vramMb?: number | null;
+  isSelf?: boolean;
+  isSystem?: boolean;
+}
+
 export interface TelemetryHistoryPoint {
   timestampMs: number;
   cpuTempC: number | null;
@@ -409,6 +426,12 @@ export interface TelemetryHistoryPoint {
   gpuUsagePercent: number | null;
   ramPercent: number;
   cpuClockMhz?: number | null;
+  gpuClockMhz?: number | null;
+  gpuVramUsedMb?: number | null;
+  gpuPowerW?: number | null;
+  gpuFanRpm?: number | null;
+  cpuFanRpm?: number | null;
+  gpuFanPercent?: number | null;
 }
 
 export interface HardwareTelemetry {
@@ -430,6 +453,7 @@ export interface HardwareTelemetry {
   gpuClockMhz: number | null;
   gpuPowerW: number | null;
   gpuFanPercent: number | null;
+  gpuFanRpm?: number | null;
   gpuDriver: string | null;
   ramUsedGb: number;
   ramTotalGb: number;
@@ -438,6 +462,9 @@ export interface HardwareTelemetry {
   diskTotalGb: number;
   uptimeSeconds: number;
   sensors: SensorReading[];
+  fans?: FanReading[];
+  topCpuProcess?: ProcessUsageItem | null;
+  topGpuProcess?: ProcessUsageItem | null;
 }
 
 export interface WifiNetwork {

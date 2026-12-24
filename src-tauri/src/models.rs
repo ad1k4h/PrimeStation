@@ -709,6 +709,32 @@ pub struct SensorReading {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct FanReading {
+    pub label: String,
+    pub rpm: u32,
+    #[serde(default)]
+    pub percent: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessUsageItem {
+    pub pid: u32,
+    pub name: String,
+    pub cpu_percent: f32,
+    pub memory_mb: u64,
+    #[serde(default)]
+    pub gpu_percent: Option<f32>,
+    #[serde(default)]
+    pub vram_mb: Option<u64>,
+    #[serde(default)]
+    pub is_self: bool,
+    #[serde(default)]
+    pub is_system: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TelemetryHistoryPoint {
     pub timestamp_ms: u64,
     pub cpu_temp_c: Option<f32>,
@@ -718,6 +744,18 @@ pub struct TelemetryHistoryPoint {
     pub ram_percent: f32,
     #[serde(default)]
     pub cpu_clock_mhz: Option<u32>,
+    #[serde(default)]
+    pub gpu_clock_mhz: Option<u32>,
+    #[serde(default)]
+    pub gpu_vram_used_mb: Option<u64>,
+    #[serde(default)]
+    pub gpu_power_w: Option<f32>,
+    #[serde(default)]
+    pub gpu_fan_rpm: Option<u32>,
+    #[serde(default)]
+    pub cpu_fan_rpm: Option<u32>,
+    #[serde(default)]
+    pub gpu_fan_percent: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -742,6 +780,8 @@ pub struct HardwareTelemetry {
     pub gpu_clock_mhz: Option<u32>,
     pub gpu_power_w: Option<f32>,
     pub gpu_fan_percent: Option<u32>,
+    #[serde(default)]
+    pub gpu_fan_rpm: Option<u32>,
     pub gpu_driver: Option<String>,
     pub ram_used_gb: f64,
     pub ram_total_gb: f64,
@@ -750,6 +790,12 @@ pub struct HardwareTelemetry {
     pub disk_total_gb: f64,
     pub uptime_seconds: u64,
     pub sensors: Vec<SensorReading>,
+    #[serde(default)]
+    pub fans: Vec<FanReading>,
+    #[serde(default)]
+    pub top_cpu_process: Option<ProcessUsageItem>,
+    #[serde(default)]
+    pub top_gpu_process: Option<ProcessUsageItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

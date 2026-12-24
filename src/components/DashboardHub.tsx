@@ -787,10 +787,19 @@ export const DashboardHub: React.FC<{
                     {telemetry.gpuPowerW.toFixed(0)} W
                   </span>
                 )}
-                {telemetry?.gpuFanPercent != null && (
-                  <span className="px-2.5 py-1 rounded-lg bg-black/35 border border-white/10 text-white/80 flex items-center gap-1">
+                {(telemetry?.gpuFanRpm != null || telemetry?.gpuFanPercent != null) && (
+                  <span className="px-2.5 py-1 rounded-lg bg-black/35 border border-white/10 text-cyan-200 flex items-center gap-1">
                     <Fan className="w-3 h-3" />
-                    {telemetry.gpuFanPercent}%
+                    {telemetry.gpuFanRpm != null && telemetry.gpuFanRpm > 0
+                      ? `${telemetry.gpuFanRpm} RPM`
+                      : telemetry.gpuFanPercent != null
+                        ? `${telemetry.gpuFanPercent}%`
+                        : "0 RPM"}
+                    {telemetry.gpuFanRpm != null &&
+                      telemetry.gpuFanRpm > 0 &&
+                      telemetry.gpuFanPercent != null && (
+                        <span className="text-white/50">({telemetry.gpuFanPercent}%)</span>
+                      )}
                   </span>
                 )}
                 {telemetry?.gpuDriver && (
@@ -800,6 +809,78 @@ export const DashboardHub: React.FC<{
                 )}
               </div>
             </div>
+
+            {/* Live Fan Speeds (RPM) Strip */}
+            {telemetry?.fans && telemetry.fans.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {telemetry.fans.slice(0, 6).map((f) => (
+                  <span
+                    key={f.label}
+                    className="px-2.5 py-1 rounded-lg bg-cyan-500/10 border border-cyan-400/20 text-[11px] flex items-center gap-1.5 tabular-nums"
+                  >
+                    <Fan className="w-3 h-3 text-cyan-300 shrink-0" />
+                    <span className="text-white/65 truncate max-w-[110px]">{f.label}</span>
+                    <span className="font-semibold text-cyan-200">
+                      {f.rpm > 0 ? `${f.rpm} RPM` : f.percent != null ? `${f.percent}%` : "0 RPM"}
+                    </span>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {/* Live Top CPU & GPU / VRAM Process Activity Strip (click to inspect & close processes!) */}
+            {(telemetry?.topCpuProcess || telemetry?.topGpuProcess) && (
+              <button
+                onClick={() => {
+                  ps5Audio.playSelect();
+                  setTelemetryHistoryOpen(true);
+                }}
+                className="w-full rounded-2xl bg-white/[0.045] hover:bg-white/[0.09] border border-white/10 hover:border-sky-400/35 px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap text-left transition cursor-pointer"
+              >
+                <div className="flex items-center gap-2.5 flex-wrap text-[11px] tabular-nums min-w-0">
+                  {telemetry.topCpuProcess && (
+                    <span
+                      className={`px-2.5 py-1 rounded-lg border flex items-center gap-1.5 ${
+                        telemetry.topCpuProcess.cpuPercent >= 50
+                          ? "bg-rose-500/18 border-rose-400/40 text-rose-200"
+                          : "bg-sky-500/12 border-sky-400/25 text-sky-200"
+                      }`}
+                    >
+                      <Cpu className="w-3 h-3 shrink-0" />
+                      <span className="font-semibold truncate max-w-[135px]">
+                        {telemetry.topCpuProcess.name}
+                      </span>
+                      <span className="font-bold">
+                        {telemetry.topCpuProcess.cpuPercent.toFixed(0)}%
+                      </span>
+                    </span>
+                  )}
+                  {telemetry.topGpuProcess && (
+                    <span className="px-2.5 py-1 rounded-lg bg-emerald-500/12 border border-emerald-400/25 text-emerald-200 flex items-center gap-1.5">
+                      <Flame className="w-3 h-3 shrink-0" />
+                      <span className="font-semibold truncate max-w-[135px]">
+                        {telemetry.topGpuProcess.name}
+                      </span>
+                      {telemetry.topGpuProcess.gpuPercent != null && (
+                        <span className="font-bold">
+                          {telemetry.topGpuProcess.gpuPercent.toFixed(0)}%
+                        </span>
+                      )}
+                      {telemetry.topGpuProcess.vramMb != null && telemetry.topGpuProcess.vramMb > 0 && (
+                        <span className="text-white/75">
+                          {telemetry.topGpuProcess.vramMb >= 1024
+                            ? `${(telemetry.topGpuProcess.vramMb / 1024).toFixed(1)} GB`
+                            : `${telemetry.topGpuProcess.vramMb} MB`}
+                        </span>
+                      )}
+                    </span>
+                  )}
+                </div>
+                <span className="text-[11px] font-semibold text-sky-300 shrink-0">
+                  {settings.language === "hu" ? "Folyamatok →" : "Processes →"}
+                </span>
+              </button>
+            )}
 
             {/* Individual Live Thermal Sensors Strip */}
             {telemetry && telemetry.sensors.length > 0 && (
@@ -894,17 +975,17 @@ export const DashboardHub: React.FC<{
               <span className="text-xs text-white/55">{systemInfo?.drives.length ?? 0}</span>
             </div>
 
-            <div className="space-y-3 flex-1">
-              {(systemInfo?.drives ?? []).slice(0, 3).map((drv) => {
+            <div className="space-y-2.5 flex-1 max-h-[320px] overflow-y-auto no-scrollbar pr-0.5">
+              {(systemInfo?.drives ?? []).map((drv) => {
                 const used = Math.max(0, drv.totalGb - drv.availableGb);
                 const pct = drv.totalGb > 0 ? (used / drv.totalGb) * 100 : 0;
                 return (
-                  <div key={drv.mountPoint} className="space-y-1.5">
-                    <div className="flex items-center justify-between text-xs">
+                  <div key={drv.mountPoint} className="space-y-1">
+                    <div className="flex items-center justify-between text-xs gap-2">
                       <span className="font-medium text-white/90 truncate max-w-[125px]">
                         {drv.name}
                       </span>
-                      <span className="text-sky-300 font-semibold tabular-nums">
+                      <span className="text-sky-300 font-semibold tabular-nums shrink-0">
                         {drv.availableGb} GB {t.widgets.free}
                       </span>
                     </div>
