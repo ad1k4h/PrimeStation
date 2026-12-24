@@ -35,6 +35,7 @@ import type {
   BrowserTorrentDownloadedPayload,
   ControllerBatteryAlertPayload,
   ControllerChargerPayload,
+  ControllerHoldProgressPayload,
   ControllerStatus,
   ControllerTakeoverPayload,
   Game,
@@ -385,6 +386,10 @@ export function App() {
       },
     ).then((u) => unlisteners.push(u));
 
+    void safeListen<ControllerHoldProgressPayload>("controller-hold-progress", (payload) => {
+      usePrimeStore.getState().setHoldProgress(payload);
+    }).then((u) => unlisteners.push(u));
+
     void safeListen<string>("vigembus-missing", (gameTitle) => {
       const st = usePrimeStore.getState();
       const isHu = st.settings.language === "hu";
@@ -393,8 +398,8 @@ export function App() {
           ? "ViGEmBus driver szükséges a kontroller-átfordításhoz"
           : "ViGEmBus Driver Required for Controller Translation",
         subtitle: isHu
-          ? `${gameTitle} • Telepítsd 1 kattintással: Beállítások → Kontroller`
-          : `${gameTitle} • Install with 1 click in Settings → Controllers`,
+          ? `${gameTitle} • Telepítsd 1 kattintással: Beállítások → Vezérlők és Bevitel`
+          : `${gameTitle} • Install with 1 click in Settings → Controllers & Input`,
         kind: "warning",
       });
     }).then((u) => unlisteners.push(u));
@@ -569,6 +574,20 @@ export function App() {
       }
     }, 8000);
 
+    // One-time silent background driver check (NVIDIA / AMD / ViGEmBus / PlayStation Accessories / PawnIO)
+    // 14s after startup when autoCheckUpdates is enabled on Windows and no game is active!
+    const driverStartupTimer = window.setTimeout(() => {
+      const st = usePrimeStore.getState();
+      if (
+        st.settings.autoCheckUpdates &&
+        st.systemInfo?.platform === "windows" &&
+        !st.runningGame &&
+        st.driverUpdates.length === 0
+      ) {
+        void st.checkDriverUpdates(true);
+      }
+    }, 14_000);
+
     // Periodic idle GitHub update check (every 30 min when autoCheckUpdates is enabled & no game is running)
     const updTimer = window.setInterval(() => {
       const st = usePrimeStore.getState();
@@ -606,6 +625,7 @@ export function App() {
       clearInterval(telTimer);
       clearInterval(netTimer);
       clearInterval(updTimer);
+      clearTimeout(driverStartupTimer);
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("dragover", preventNav);
       window.removeEventListener("drop", preventNav);

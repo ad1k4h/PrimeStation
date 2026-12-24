@@ -22,6 +22,31 @@ export interface VirtualControllerDriverStatus {
   targetName: string | null;
 }
 
+export interface ControllerHoldProgressPayload {
+  active: boolean;
+  kind: "mouse_mode" | "takeover" | string;
+  title: string;
+  subtitle: string;
+  percent: number;
+}
+
+export interface DriverUpdateItem {
+  id: string;
+  name: string;
+  category: "gpu" | "controller" | "sensor" | string;
+  vendor: string;
+  installed: boolean;
+  installedVersion: string | null;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  releaseDate: string | null;
+  downloadUrl: string | null;
+  infoUrl: string | null;
+  installKind: "vigembus" | "pawnio" | "ps_accessories" | "direct_exe" | "open_url" | "xbox_app" | string;
+  summaryEn: string;
+  summaryHu: string;
+}
+
 export interface Game {
   id: string;
   title: string;

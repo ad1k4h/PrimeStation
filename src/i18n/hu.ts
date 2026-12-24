@@ -225,7 +225,7 @@ export const hu: TranslationDict = {
       playstation: "Xbox kontroller használatakor virtuális DUALSHOCK 4 kontrollerként fordítja át indításkor.",
     },
     controllerSupportDisabledHint:
-      "Az automatikus kontroller-átfordítás jelenleg KI van kapcsolva a Beállítások → Kontroller menüben.",
+      "Az automatikus kontroller-átfordítás jelenleg KI van kapcsolva a Beállítások → Vezérlők és Bevitel menüben.",
     toggleFavorite: "Kedvenc ki/be",
     refreshMetadata: "Borító és trailerek frissítése (Steam / Epic / GOG / Wiki)",
     customMetadataSearch: "Kiválasztás adatbázisból (Cím és Borító)...",
@@ -385,7 +385,7 @@ export const hu: TranslationDict = {
       library: "Játékkönyvtár és Borítók",
       network: "Hálózat és Wi-Fi",
       bluetooth: "Bluetooth és Eszközök",
-      dualsense: "DualSense / DualShock",
+      dualsense: "Vezérlők és Bevitel",
       audio: "Hang és Kimenetek",
       transmission: "PrimeTorrent Hálózat",
       system: "Rendszer, Frissítés és Támogatás",
@@ -500,8 +500,8 @@ export const hu: TranslationDict = {
     sgdbKeyDesc: "Extra 4K közösségi borítók, háttérképek és átlátszó logók feloldása.",
     rawgKey: "RAWG.io API kulcs (Opcionális)",
     rawgKeyDesc: "850 000+ retró, konzolos és indie játék elérése a RAWG adatbázisból.",
-    dualsenseEnable: "Natív DualSense és DUALSHOCK 4 HID (USB / Bluetooth)",
-    dualsenseEnableDesc: "Valós idejű akkumulátorszint %, töltéskijelzés, PS gomb, touchpad kurzor, adaptív ravaszok, rezgés és dinamikus fénysáv.",
+    dualsenseEnable: "Natív kontroller motor (DualSense / DUALSHOCK 4 / Xbox)",
+    dualsenseEnableDesc: "500 Hz-es közvetlen USB / Bluetooth / Wireless Adapter motor: akkumulátor %, töltéskijelzés, rezgés, adaptív ravaszok, fénysáv és automatikus bemenet-átfordítás.",
     lightbarMode: "Fénysáv színmód",
     lightbarModes: {
       game_sync: "Szinkronizálás a kiválasztott játékkal",

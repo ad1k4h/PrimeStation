@@ -38,6 +38,40 @@ struct ControllerTakeoverEvent {
     glyph_family: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ControllerHoldProgressEvent {
+    active: bool,
+    kind: String, // "mouse_mode" | "takeover"
+    title: String,
+    subtitle: String,
+    percent: u8,
+}
+
+fn emit_hold_progress(
+    app: &AppHandle,
+    active: bool,
+    kind: &str,
+    title: String,
+    subtitle: String,
+    percent: u8,
+) {
+    let _ = app.emit(
+        "controller-hold-progress",
+        ControllerHoldProgressEvent {
+            active,
+            kind: kind.to_string(),
+            title,
+            subtitle,
+            percent,
+        },
+    );
+}
+
+fn clear_hold_progress(app: &AppHandle) {
+    emit_hold_progress(app, false, "", String::new(), String::new(), 0);
+}
+
 const TAKEOVER_HOLD_MS: u64 = 3000;
 const XBOX_GREEN_HEX: &str = "#22c55e";
 
@@ -2403,7 +2437,6 @@ fn run_controller_loop(
                     }
                 }
                 DualSenseCommand::SetDesktopMouseMode(v) => {
-                    let prev_active = installer_mouse_mode || forced_mouse_mode;
                     let changed = if !v {
                         installer_mouse_mode || forced_mouse_mode
                     } else {
@@ -2435,7 +2468,6 @@ fn run_controller_loop(
                                 forced: forced_mouse_mode,
                             },
                         );
-                        let is_xbox_osd = active_input_family == "xbox";
                         if active {
                             for s in &mut slots {
                                 s.active_nav_dir = None;
@@ -2452,15 +2484,6 @@ fn run_controller_loop(
                             crate::set_main_cursor_visible(&app, true);
                             crate::overlay_hud::set_cursor_overlay(true);
                             crate::launcher::set_primestation_topmost(&app, false, false);
-                            if !prev_active {
-                                show_native_mode_osd(
-                                    &app,
-                                    true,
-                                    &mouse_combo,
-                                    mouse_hold_ms,
-                                    is_xbox_osd,
-                                );
-                            }
                         } else {
                             crate::overlay_hud::set_cursor_overlay(false);
                             crate::set_main_cursor_visible(&app, false);
@@ -2492,21 +2515,11 @@ fn run_controller_loop(
                             if !game_locked && !game_active {
                                 crate::restore_main_window_from_taskbar(&app);
                             }
-                            if prev_active {
-                                show_native_mode_osd(
-                                    &app,
-                                    false,
-                                    &mouse_combo,
-                                    mouse_hold_ms,
-                                    is_xbox_osd,
-                                );
-                            }
                         }
                     }
                 }
                 DualSenseCommand::SetForcedMouseMode(v) => {
                     if forced_mouse_mode != v {
-                        let prev_active = installer_mouse_mode || forced_mouse_mode;
                         forced_mouse_mode = v;
                         if !v {
                             installer_mouse_mode = false;
@@ -2526,7 +2539,6 @@ fn run_controller_loop(
                                 forced: forced_mouse_mode,
                             },
                         );
-                        let is_xbox_osd = active_input_family == "xbox";
                         if active {
                             for s in &mut slots {
                                 s.active_nav_dir = None;
@@ -2543,15 +2555,6 @@ fn run_controller_loop(
                             crate::set_main_cursor_visible(&app, true);
                             crate::overlay_hud::set_cursor_overlay(true);
                             crate::launcher::set_primestation_topmost(&app, false, false);
-                            if !prev_active {
-                                show_native_mode_osd(
-                                    &app,
-                                    true,
-                                    &mouse_combo,
-                                    mouse_hold_ms,
-                                    is_xbox_osd,
-                                );
-                            }
                         } else {
                             crate::overlay_hud::set_cursor_overlay(false);
                             crate::set_main_cursor_visible(&app, false);
@@ -2582,15 +2585,6 @@ fn run_controller_loop(
                                 .unwrap_or(false);
                             if !game_locked && !game_active {
                                 crate::restore_main_window_from_taskbar(&app);
-                            }
-                            if prev_active {
-                                show_native_mode_osd(
-                                    &app,
-                                    false,
-                                    &mouse_combo,
-                                    mouse_hold_ms,
-                                    is_xbox_osd,
-                                );
                             }
                         }
                     }
@@ -2636,12 +2630,6 @@ fn run_controller_loop(
                                         status_dirty = true;
                                     }
                                 }
-                                let is_hu = is_app_hungarian(&app);
-                                crate::overlay_hud::show_translation_osd(
-                                    target_mode.as_str(),
-                                    &game_title,
-                                    is_hu,
-                                );
                                 let _ = app.emit(
                                     "controller-translation-changed",
                                     ControllerTranslationEvent {
@@ -2916,12 +2904,25 @@ fn run_controller_loop(
                         {
                             slots[idx].takeover_osd_last_pct = pct;
                             let is_hu = is_app_hungarian(&app);
-                            crate::overlay_hud::show_takeover_hold_progress(
-                                slot_num,
-                                slots[idx].kind.display_name(),
+                            emit_hold_progress(
+                                &app,
+                                true,
+                                "takeover",
+                                if is_hu {
+                                    format!("Irányítás átvétele (P{})...", slot_num)
+                                } else {
+                                    format!("Taking UI Control (P{})...", slot_num)
+                                },
+                                format!(
+                                    "{} • {}",
+                                    slots[idx].kind.display_name(),
+                                    if is_hu {
+                                        "D-Pad Fel + L2 + R2 (3 mp)"
+                                    } else {
+                                        "D-Pad Up + L2 + R2 (3s)"
+                                    }
+                                ),
                                 pct,
-                                false,
-                                is_hu,
                             );
                         }
                     }
@@ -2948,6 +2949,7 @@ fn run_controller_loop(
                         slots[idx].takeover_fired = true;
                         slots[idx].takeover_tick_stage = 3;
                         slots[idx].takeover_osd_last_pct = 0;
+                        clear_hold_progress(&app);
                         slots[idx].active_rumble =
                             Some(((180, 180), Instant::now() + Duration::from_millis(220)));
                         slots[idx].pending_output = true;
@@ -2960,7 +2962,7 @@ fn run_controller_loop(
                     }
                 } else {
                     if slots[idx].takeover_osd_last_pct > 0 && !slots[idx].takeover_fired {
-                        crate::overlay_hud::hide_osd();
+                        clear_hold_progress(&app);
                     }
                     slots[idx].takeover_held_since = None;
                     slots[idx].takeover_fired = false;
@@ -3002,7 +3004,6 @@ fn run_controller_loop(
                             dm_right_down = false;
                         }
                         if was_mouse_active {
-                            show_native_mode_osd(&app, false, &mouse_combo, mouse_hold_ms, false);
                             let _ = app.emit(
                                 "desktop-mouse-mode-changed",
                                 DesktopMouseModePayload {
@@ -3069,12 +3070,28 @@ fn run_controller_loop(
                             slots[idx].combo_osd_last_pct = pct;
                             let is_hu = is_app_hungarian(&app);
                             let label = format_combo_label(&mouse_combo, false, is_hu);
-                            crate::overlay_hud::show_touchpad_hold_progress(
-                                !forced_mouse_mode,
+                            let secs_str = if (hold_secs.fract()).abs() < 0.05 {
+                                format!("{}", hold_secs.round() as u32)
+                            } else {
+                                format!("{:.1}", hold_secs)
+                            };
+                            let entering = !forced_mouse_mode;
+                            emit_hold_progress(
+                                &app,
+                                true,
+                                "mouse_mode",
+                                match (entering, is_hu) {
+                                    (true, true) => "Egér mód aktiválása...".to_string(),
+                                    (true, false) => "Activating Mouse Mode...".to_string(),
+                                    (false, true) => "Vissza kontroller módba...".to_string(),
+                                    (false, false) => "Returning to Controller Mode...".to_string(),
+                                },
+                                if is_hu {
+                                    format!("Tartsd lenyomva: {} ({} mp)", label, secs_str)
+                                } else {
+                                    format!("Keep holding: {} ({}s)", label, secs_str)
+                                },
                                 pct,
-                                &label,
-                                hold_secs,
-                                is_hu,
                             );
                         }
                     }
@@ -3105,6 +3122,7 @@ fn run_controller_loop(
                         slots[idx].combo_long_fired = true;
                         slots[idx].combo_tick_stage = 3;
                         slots[idx].combo_osd_last_pct = 0;
+                        clear_hold_progress(&app);
                         switch_glyphs(
                             &app,
                             &mut active_input_family,
@@ -3134,7 +3152,6 @@ fn run_controller_loop(
                             crate::set_main_cursor_visible(&app, true);
                             crate::overlay_hud::set_cursor_overlay(true);
                             crate::launcher::set_primestation_topmost(&app, false, false);
-                            show_native_mode_osd(&app, true, &mouse_combo, mouse_hold_ms, false);
                         } else {
                             crate::overlay_hud::set_cursor_overlay(false);
                             crate::set_main_cursor_visible(&app, false);
@@ -3156,7 +3173,6 @@ fn run_controller_loop(
                             if !game_locked && !game_active {
                                 crate::restore_main_window_from_taskbar(&app);
                             }
-                            show_native_mode_osd(&app, false, &mouse_combo, mouse_hold_ms, false);
                         }
                         slots[idx].pending_output = true;
                         slots[idx].urgent_haptic = true;
@@ -3170,7 +3186,7 @@ fn run_controller_loop(
                     }
                 } else {
                     if slots[idx].combo_osd_last_pct > 0 && !slots[idx].combo_long_fired {
-                        crate::overlay_hud::hide_osd();
+                        clear_hold_progress(&app);
                     }
                     slots[idx].combo_held_since = None;
                     slots[idx].combo_long_fired = false;
@@ -3326,12 +3342,6 @@ fn run_controller_loop(
 
                         let controller_name = slots[idx].kind.display_name().to_string();
                         if cal.charger_just_connected {
-                            let is_hu = is_app_hungarian(&app);
-                            crate::overlay_hud::show_charger_connected_osd(
-                                cal.percent,
-                                &controller_name,
-                                is_hu,
-                            );
                             slots[idx].active_rumble =
                                 Some(((75, 55), Instant::now() + Duration::from_millis(90)));
                             slots[idx].pending_output = true;
@@ -3352,13 +3362,6 @@ fn run_controller_loop(
                             alert_tracker.check(cal.percent, cal.charging, cal.state_str)
                         {
                             let is_critical = alert == BatteryAlertLevel::Critical10;
-                            let is_hu = is_app_hungarian(&app);
-                            crate::overlay_hud::show_battery_osd(
-                                is_critical,
-                                cal.percent,
-                                &controller_name,
-                                is_hu,
-                            );
                             slots[idx].active_rumble = Some((
                                 if is_critical { (190, 190) } else { (110, 85) },
                                 Instant::now()
@@ -3844,8 +3847,6 @@ fn run_controller_loop(
                     let ctrl_name = xs.display_name();
                     if !was_charging && chg {
                         let pct = bat_pct.unwrap_or(100);
-                        let is_hu = is_app_hungarian(&app);
-                        crate::overlay_hud::show_charger_connected_osd(pct, &ctrl_name, is_hu);
                         xs.active_rumble =
                             Some(((75, 55), Instant::now() + Duration::from_millis(90)));
                         let _ = app.emit(
@@ -3862,13 +3863,6 @@ fn run_controller_loop(
                             .or_default();
                         if let Some(alert) = tracker.check(pct, chg, bat_state) {
                             let is_critical = alert == BatteryAlertLevel::Critical10;
-                            let is_hu = is_app_hungarian(&app);
-                            crate::overlay_hud::show_battery_osd(
-                                is_critical,
-                                pct,
-                                &ctrl_name,
-                                is_hu,
-                            );
                             xs.active_rumble = Some((
                                 if is_critical { (190, 190) } else { (110, 85) },
                                 Instant::now()
@@ -3940,12 +3934,25 @@ fn run_controller_loop(
                     {
                         xs.takeover_osd_last_pct = pct;
                         let is_hu = is_app_hungarian(&app);
-                        crate::overlay_hud::show_takeover_hold_progress(
-                            slot_num,
-                            &xs.display_name(),
-                            pct,
+                        emit_hold_progress(
+                            &app,
                             true,
-                            is_hu,
+                            "takeover",
+                            if is_hu {
+                                format!("Irányítás átvétele (P{})...", slot_num)
+                            } else {
+                                format!("Taking UI Control (P{})...", slot_num)
+                            },
+                            format!(
+                                "{} • {}",
+                                xs.display_name(),
+                                if is_hu {
+                                    "D-Pad Fel + LT + RT (3 mp)"
+                                } else {
+                                    "D-Pad Up + LT + RT (3s)"
+                                }
+                            ),
+                            pct,
                         );
                     }
                 }
@@ -3960,13 +3967,14 @@ fn run_controller_loop(
                     xs.takeover_fired = true;
                     xs.takeover_tick_stage = 3;
                     xs.takeover_osd_last_pct = 0;
+                    clear_hold_progress(&app);
                     xs.active_rumble =
                         Some(((180, 180), Instant::now() + Duration::from_millis(220)));
                     pending_takeover = Some((slot_num, xs.display_name(), "xbox"));
                 }
             } else {
                 if xs.takeover_osd_last_pct > 0 && !xs.takeover_fired {
-                    crate::overlay_hud::hide_osd();
+                    clear_hold_progress(&app);
                 }
                 xs.takeover_held_since = None;
                 xs.takeover_fired = false;
@@ -4014,7 +4022,6 @@ fn run_controller_loop(
                         dm_right_down = false;
                     }
                     if was_mouse_active {
-                        show_native_mode_osd(&app, false, &mouse_combo, mouse_hold_ms, true);
                         let _ = app.emit(
                             "desktop-mouse-mode-changed",
                             DesktopMouseModePayload {
@@ -4066,12 +4073,28 @@ fn run_controller_loop(
                         xs.combo_osd_last_pct = pct;
                         let is_hu = is_app_hungarian(&app);
                         let label = format_combo_label(&mouse_combo, true, is_hu);
-                        crate::overlay_hud::show_touchpad_hold_progress(
-                            !forced_mouse_mode,
+                        let secs_str = if (hold_secs.fract()).abs() < 0.05 {
+                            format!("{}", hold_secs.round() as u32)
+                        } else {
+                            format!("{:.1}", hold_secs)
+                        };
+                        let entering = !forced_mouse_mode;
+                        emit_hold_progress(
+                            &app,
+                            true,
+                            "mouse_mode",
+                            match (entering, is_hu) {
+                                (true, true) => "Egér mód aktiválása...".to_string(),
+                                (true, false) => "Activating Mouse Mode...".to_string(),
+                                (false, true) => "Vissza kontroller módba...".to_string(),
+                                (false, false) => "Returning to Controller Mode...".to_string(),
+                            },
+                            if is_hu {
+                                format!("Tartsd lenyomva: {} ({} mp)", label, secs_str)
+                            } else {
+                                format!("Keep holding: {} ({}s)", label, secs_str)
+                            },
                             pct,
-                            &label,
-                            hold_secs,
-                            is_hu,
                         );
                     }
                 }
@@ -4096,6 +4119,7 @@ fn run_controller_loop(
                     xs.combo_long_fired = true;
                     xs.combo_tick_stage = 3;
                     xs.combo_osd_last_pct = 0;
+                    clear_hold_progress(&app);
                     switch_glyphs(&app, &mut active_input_family, "xbox", &mut status_dirty);
                     forced_mouse_mode = !forced_mouse_mode;
                     if !forced_mouse_mode {
@@ -4113,7 +4137,6 @@ fn run_controller_loop(
                         crate::set_main_cursor_visible(&app, true);
                         crate::overlay_hud::set_cursor_overlay(true);
                         crate::launcher::set_primestation_topmost(&app, false, false);
-                        show_native_mode_osd(&app, true, &mouse_combo, mouse_hold_ms, true);
                     } else {
                         crate::overlay_hud::set_cursor_overlay(false);
                         crate::set_main_cursor_visible(&app, false);
@@ -4135,7 +4158,6 @@ fn run_controller_loop(
                         if !game_locked && !game_active {
                             crate::restore_main_window_from_taskbar(&app);
                         }
-                        show_native_mode_osd(&app, false, &mouse_combo, mouse_hold_ms, true);
                     }
                     let _ = app.emit(
                         "desktop-mouse-mode-changed",
@@ -4147,7 +4169,7 @@ fn run_controller_loop(
                 }
             } else {
                 if xs.combo_osd_last_pct > 0 && !xs.combo_long_fired {
-                    crate::overlay_hud::hide_osd();
+                    clear_hold_progress(&app);
                 }
                 xs.combo_held_since = None;
                 xs.combo_long_fired = false;
@@ -4329,13 +4351,6 @@ fn run_controller_loop(
                     },
                 );
             }
-            let is_hu = is_app_hungarian(&app);
-            crate::overlay_hud::show_takeover_complete_osd(
-                slot_num,
-                &ctrl_name,
-                family == "xbox",
-                is_hu,
-            );
             crate::logger::info(
                 "dualsense",
                 &format!(
@@ -4608,20 +4623,6 @@ fn format_combo_label(combo: &[String], is_xbox: bool, is_hu: bool) -> String {
         })
         .collect::<Vec<_>>()
         .join(" + ")
-}
-
-/// Displays the native Win32 Always-on-Top Click-Through OSD Notification Pill in <5ms
-/// (guaranteed visible over PrimeStation, Desktop, installers, and when minimized to taskbar!).
-fn show_native_mode_osd(
-    app: &AppHandle,
-    mouse_mode: bool,
-    combo: &[String],
-    hold_ms: u64,
-    is_xbox: bool,
-) {
-    let is_hu = is_app_hungarian(app);
-    let label = format_combo_label(combo, is_xbox, is_hu);
-    crate::overlay_hud::show_mode_osd(mouse_mode, &label, hold_ms as f32 / 1000.0, is_xbox, is_hu);
 }
 
 /// Converts a virtual-desktop screen pixel `(nx, ny)` into the exact Win32 `SendInput`

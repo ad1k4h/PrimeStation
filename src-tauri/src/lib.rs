@@ -1,6 +1,7 @@
 mod browser;
 mod cache;
 mod connectivity;
+mod drivers;
 mod dualsense;
 mod iso;
 mod launcher;
@@ -22,9 +23,9 @@ use crate::connectivity::NetworkMonitor;
 use crate::dualsense::{parse_hex_rgb, DualSenseCommand, DualSenseManager};
 use crate::launcher::LauncherState;
 use crate::models::{
-    AppSettings, BluetoothState, BrowserBookmark, ControllerStatus, ExcludedGame, FsEntry, Game,
-    HardwareTelemetry, IsoMountInfo, MetadataCandidate, NetworkStatus, NewsArticle, NewsPortalInfo,
-    OnlineWallpaper, RunningGameInfo, ScanSummary, SystemAudioState, SystemInfo,
+    AppSettings, BluetoothState, BrowserBookmark, ControllerStatus, DriverUpdateItem, ExcludedGame,
+    FsEntry, Game, HardwareTelemetry, IsoMountInfo, MetadataCandidate, NetworkStatus, NewsArticle,
+    NewsPortalInfo, OnlineWallpaper, RunningGameInfo, ScanSummary, SystemAudioState, SystemInfo,
     TelemetryHistoryPoint, TransmissionState, UpdateInfo, VirtualControllerDriverStatus,
     WifiNetwork,
 };
@@ -368,8 +369,76 @@ async fn get_virtual_driver_status_cmd() -> Result<VirtualControllerDriverStatus
 }
 
 #[tauri::command]
-async fn install_vigembus_driver_cmd(app: AppHandle) -> Result<String, String> {
-    translator::install_vigembus_driver(&app).await
+async fn install_vigembus_driver_cmd(
+    app: AppHandle,
+    download_url: Option<String>,
+    force_update: Option<bool>,
+) -> Result<String, String> {
+    translator::install_vigembus_driver(
+        &app,
+        download_url.as_deref(),
+        force_update.unwrap_or(false),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn check_driver_updates_cmd(
+    state: State<'_, AppState>,
+) -> Result<Vec<DriverUpdateItem>, String> {
+    let telemetry = state.telemetry.snapshot();
+    let token = state
+        .settings
+        .lock()
+        .map(|s| s.github_token.clone())
+        .unwrap_or_default();
+    Ok(drivers::check_all_driver_updates(telemetry, token).await)
+}
+
+#[tauri::command]
+async fn install_driver_update_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    driver_id: String,
+    download_url: Option<String>,
+    force_reinstall: Option<bool>,
+) -> Result<String, String> {
+    match driver_id.as_str() {
+        "vigembus" => {
+            translator::install_vigembus_driver(
+                &app,
+                download_url.as_deref(),
+                force_reinstall.unwrap_or(true),
+            )
+            .await
+        }
+        "pawnio" => {
+            let msg = sensors::install_pawnio_driver().await?;
+            state.telemetry.force_sensor_reprobe();
+            Ok(msg)
+        }
+        "ps_accessories" => {
+            system::install_or_launch_dualsense_accessories(&app, force_reinstall.unwrap_or(false))
+                .await
+        }
+        "xbox_accessories" => drivers::launch_xbox_accessories(&app),
+        "nvidia" => {
+            if let Some(url) = download_url.filter(|u| u.starts_with("https://")) {
+                drivers::download_and_launch_driver_exe(&app, "nvidia", &url).await
+            } else {
+                system::open_external_url("https://www.nvidia.com/en-us/drivers/")?;
+                Ok("opened_url".to_string())
+            }
+        }
+        "amd_radeon" => {
+            let url = download_url
+                .filter(|u| u.starts_with("https://"))
+                .unwrap_or_else(|| "https://www.amd.com/en/support/download/drivers.html".into());
+            system::open_external_url(&url)?;
+            Ok("opened_url".to_string())
+        }
+        other => Err(format!("Unknown driver id: {}", other)),
+    }
 }
 
 #[tauri::command]
@@ -1879,6 +1948,8 @@ pub fn run() {
             install_or_launch_dualsense_accessories_cmd,
             get_virtual_driver_status_cmd,
             install_vigembus_driver_cmd,
+            check_driver_updates_cmd,
+            install_driver_update_cmd,
             minimize_app,
             return_to_running_game,
             exit_app,

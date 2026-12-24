@@ -7,6 +7,7 @@ import type {
   BrowserBookmark,
   ControllerStatus,
   DiagnosticLogsInfo,
+  DriverUpdateItem,
   FsEntry,
   Game,
   HardwareTelemetry,
@@ -71,7 +72,22 @@ export const api = {
     invoke<string>("install_or_launch_dualsense_accessories_cmd", { forceReinstall }),
   getVirtualDriverStatus: () =>
     invoke<VirtualControllerDriverStatus>("get_virtual_driver_status_cmd"),
-  installVigembusDriver: () => invoke<string>("install_vigembus_driver_cmd"),
+  installVigembusDriver: (downloadUrl?: string | null, forceUpdate = false) =>
+    invoke<string>("install_vigembus_driver_cmd", {
+      downloadUrl: downloadUrl ?? null,
+      forceUpdate,
+    }),
+  checkDriverUpdates: () => invoke<DriverUpdateItem[]>("check_driver_updates_cmd"),
+  installDriverUpdate: (
+    driverId: string,
+    downloadUrl?: string | null,
+    forceReinstall = false,
+  ) =>
+    invoke<string>("install_driver_update_cmd", {
+      driverId,
+      downloadUrl: downloadUrl ?? null,
+      forceReinstall,
+    }),
   minimizeApp: () => invoke<void>("minimize_app"),
   returnToRunningGame: () => invoke<void>("return_to_running_game"),
   exitApp: () => invoke<void>("exit_app"),

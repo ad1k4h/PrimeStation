@@ -389,12 +389,16 @@ pub fn get_driver_status() -> VirtualControllerDriverStatus {
     }
 }
 
-/// Downloads and silently installs the official signed **ViGEmBus v1.22.0** kernel driver on Windows
-/// (`ViGEmBus_1.22.0_x64_x86_arm64.exe /qn /norestart`), streaming progress events (`vigem-download-progress`).
-pub async fn install_vigembus_driver(app: &AppHandle) -> Result<String, String> {
+/// Downloads and silently installs/updates the official signed **ViGEmBus** kernel driver on Windows
+/// (`ViGEmBus_*_x64_x86_arm64.exe /qn /norestart`), streaming progress events (`vigem-download-progress`).
+pub async fn install_vigembus_driver(
+    app: &AppHandle,
+    custom_download_url: Option<&str>,
+    force_update: bool,
+) -> Result<String, String> {
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = app;
+        let _ = (app, custom_download_url, force_update);
         Err("ViGEmBus virtual controller driver is only required on Windows.".into())
     }
 
@@ -405,13 +409,20 @@ pub async fn install_vigembus_driver(app: &AppHandle) -> Result<String, String> 
         use std::os::windows::process::CommandExt;
         use std::process::Command;
 
-        if is_vigembus_installed() && vigem_client::Client::connect().is_ok() {
+        if !force_update && is_vigembus_installed() && vigem_client::Client::connect().is_ok() {
             let _ = app.emit("vigem-install-finished", true);
             return Ok("ViGEmBus driver is already installed and ready.".into());
         }
 
+        let download_url = custom_download_url
+            .filter(|u| u.starts_with("https://"))
+            .unwrap_or(VIGEMBUS_DOWNLOAD_URL);
+
         let _ = app.emit("vigem-download-progress", 2u8);
-        crate::logger::info("translator", "Downloading ViGEmBus v1.22.0 installer...");
+        crate::logger::info(
+            "translator",
+            &format!("Downloading ViGEmBus installer from {}...", download_url),
+        );
 
         let client = reqwest::Client::builder()
             .user_agent("PrimeStation/1.0")
@@ -420,7 +431,7 @@ pub async fn install_vigembus_driver(app: &AppHandle) -> Result<String, String> 
             .map_err(|e| format!("HTTP client error: {}", e))?;
 
         let resp = client
-            .get(VIGEMBUS_DOWNLOAD_URL)
+            .get(download_url)
             .send()
             .await
             .map_err(|e| format!("Failed to download ViGEmBus installer: {}", e))?;

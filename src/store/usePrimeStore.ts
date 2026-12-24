@@ -8,7 +8,9 @@ import type {
   AppSettings,
   BluetoothState,
   BrowserBookmark,
+  ControllerHoldProgressPayload,
   ControllerStatus,
+  DriverUpdateItem,
   FileBrowserRequest,
   Game,
   HardwareTelemetry,
@@ -215,6 +217,9 @@ interface PrimeStore {
   isScanning: boolean;
   notifications: ToastItem[];
   toasts: ToastItem[];
+  holdProgress: ControllerHoldProgressPayload | null;
+  driverUpdates: DriverUpdateItem[];
+  driversChecking: boolean;
 
   initialize: () => Promise<void>;
   setBootComplete: (done: boolean) => void;
@@ -253,6 +258,8 @@ interface PrimeStore {
   closeFileBrowser: () => void;
 
   pushToast: (toast: Omit<ToastItem, "id">) => void;
+  setHoldProgress: (progress: ControllerHoldProgressPayload | null) => void;
+  checkDriverUpdates: (silent?: boolean) => Promise<DriverUpdateItem[]>;
   clearNotifications: () => void;
 
   setGames: (games: Game[]) => void;
@@ -307,6 +314,15 @@ interface PrimeStore {
 let settingsSaveQueue: Promise<void> = Promise.resolve();
 let initStarted = false;
 
+// Strictly single-at-a-time animated toast FIFO queue + 2.8s deduplication!
+const toastQueue: ToastItem[] = [];
+const recentToastTimestamps = new Map<string, number>();
+let activeToastTimer: number | null = null;
+let nextToastTimer: number | null = null;
+const TOAST_VISIBLE_MS = 4200;
+const TOAST_GAP_MS = 260;
+const TOAST_DEDUPE_MS = 2800;
+
 export const usePrimeStore = create<PrimeStore>((set, get) => ({
   initialized: false,
   bootComplete: false,
@@ -357,6 +373,9 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   isScanning: false,
   notifications: [],
   toasts: [],
+  holdProgress: null,
+  driverUpdates: [],
+  driversChecking: false,
 
   initialize: async () => {
     if (initStarted) return;
@@ -706,16 +725,122 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   },
 
   pushToast: (toast) => {
-    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const now = Date.now();
+    const dedupeKey = `${toast.kind}|${toast.title.trim().toLowerCase()}|${(toast.subtitle ?? "").trim().toLowerCase()}`;
+    const lastSeen = recentToastTimestamps.get(dedupeKey);
+    if (lastSeen && now - lastSeen < TOAST_DEDUPE_MS) {
+      return;
+    }
+    recentToastTimestamps.set(dedupeKey, now);
+    // Prune stale dedupe keys
+    for (const [k, ts] of recentToastTimestamps) {
+      if (now - ts > 15_000) recentToastTimestamps.delete(k);
+    }
+
+    const id = `${now}-${Math.random().toString(36).slice(2, 7)}`;
     const item: ToastItem = { ...toast, id };
-    ps5Audio.playToast();
+
+    const showItem = (nextItem: ToastItem) => {
+      if (activeToastTimer !== null) {
+        window.clearTimeout(activeToastTimer);
+        activeToastTimer = null;
+      }
+      if (nextToastTimer !== null) {
+        window.clearTimeout(nextToastTimer);
+        nextToastTimer = null;
+      }
+      ps5Audio.playToast();
+      set({ toasts: [nextItem] });
+      activeToastTimer = window.setTimeout(() => {
+        activeToastTimer = null;
+        set({ toasts: [] });
+        if (toastQueue.length > 0) {
+          const upcoming = toastQueue.shift()!;
+          nextToastTimer = window.setTimeout(() => {
+            nextToastTimer = null;
+            showItem(upcoming);
+          }, TOAST_GAP_MS);
+        }
+      }, TOAST_VISIBLE_MS);
+    };
+
+    // Always append to Control Center notification history
     set((s) => ({
-      toasts: [...s.toasts.slice(-3), item],
       notifications: [item, ...s.notifications].slice(0, 30),
     }));
-    window.setTimeout(() => {
-      set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
-    }, 4500);
+
+    const current = get().toasts[0] ?? null;
+    if (!current && nextToastTimer === null) {
+      showItem(item);
+      return;
+    }
+
+    // If a rapid same-category controller mode toggle (e.g. Mouse Mode <-> Controller Mode) or warning
+    // arrives while one is already on screen, replace cleanly so ONLY 1 toast ever shows and stays fresh!
+    if (current && current.kind === "controller" && item.kind === "controller") {
+      showItem(item);
+      return;
+    }
+
+    // Deduplicate against already queued items and keep queue bounded
+    const alreadyQueued = toastQueue.some(
+      (q) =>
+        q.kind === item.kind &&
+        q.title.trim().toLowerCase() === item.title.trim().toLowerCase() &&
+        (q.subtitle ?? "").trim().toLowerCase() === (item.subtitle ?? "").trim().toLowerCase(),
+    );
+    if (!alreadyQueued) {
+      if (toastQueue.length >= 4) toastQueue.shift();
+      toastQueue.push(item);
+    }
+  },
+
+  setHoldProgress: (holdProgress) =>
+    set({ holdProgress: holdProgress?.active ? holdProgress : null }),
+
+  checkDriverUpdates: async (silent = false) => {
+    if (!isTauriRuntime()) return [];
+    set({ driversChecking: true });
+    try {
+      const list = await api.checkDriverUpdates();
+      set({ driverUpdates: list });
+      const updates = list.filter((d) => d.updateAvailable);
+      const isHu = get().settings.language === "hu";
+      if (updates.length > 0) {
+        const names = updates
+          .map((u) => (u.latestVersion ? `${u.name} (${u.latestVersion})` : u.name))
+          .join(", ");
+        get().pushToast({
+          title: isHu
+            ? `Illesztőprogram-frissítés elérhető (${updates.length})`
+            : `Driver Update Available (${updates.length})`,
+          subtitle: names,
+          kind: "info",
+        });
+      } else if (!silent) {
+        get().pushToast({
+          title: isHu
+            ? "Minden illesztőprogram naprakész"
+            : "All Drivers Are Up to Date",
+          subtitle: isHu
+            ? "GPU, ViGEmBus, kontroller és szenzor driverek ellenőrizve"
+            : "GPU, ViGEmBus, controller, and sensor drivers checked",
+          kind: "success",
+        });
+      }
+      return list;
+    } catch (e) {
+      if (!silent) {
+        get().pushToast({
+          title: get().settings.language === "hu" ? "Driver ellenőrzés hiba" : "Driver Check Error",
+          subtitle: String(e),
+          kind: "warning",
+        });
+      }
+      return get().driverUpdates;
+    } finally {
+      set({ driversChecking: false });
+    }
   },
 
   clearNotifications: () => set({ notifications: [] }),

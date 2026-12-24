@@ -64,6 +64,7 @@ import { usePrimeStore } from "../store/usePrimeStore";
 import type {
   BluetoothDevice,
   DiagnosticLogsInfo,
+  DriverUpdateItem,
   OnlineWallpaper,
   SavedBrowserLoginInfo,
   VirtualControllerDriverStatus,
@@ -176,6 +177,9 @@ export const SettingsScreen: React.FC = () => {
   const updateProgress = usePrimeStore((s) => s.updateProgress);
   const checkForUpdates = usePrimeStore((s) => s.checkForUpdates);
   const installUpdateNow = usePrimeStore((s) => s.installUpdateNow);
+  const driverUpdates = usePrimeStore((s) => s.driverUpdates);
+  const driversChecking = usePrimeStore((s) => s.driversChecking);
+  const checkDriverUpdates = usePrimeStore((s) => s.checkDriverUpdates);
   const activeScreen = usePrimeStore((s) => s.activeScreen);
   const settingsInitialCategory = usePrimeStore((s) => s.settingsInitialCategory);
   const clearSettingsInitialCategory = usePrimeStore((s) => s.clearSettingsInitialCategory);
@@ -207,6 +211,9 @@ export const SettingsScreen: React.FC = () => {
   const [vigemStatus, setVigemStatus] = useState<VirtualControllerDriverStatus | null>(null);
   const [vigemBusy, setVigemBusy] = useState(false);
   const [vigemProgress, setVigemProgress] = useState<number | null>(null);
+  const [driverBusyId, setDriverBusyId] = useState<string | null>(null);
+  const [driverProgress, setDriverProgress] = useState<{ id: string; percent: number } | null>(null);
+  const driversAutoCheckedRef = useRef(false);
   const [wpCategory, setWpCategory] = useState<string>("gaming");
   const [wpPage, setWpPage] = useState(1);
   const [onlineWallpapers, setOnlineWallpapers] = useState<OnlineWallpaper[]>([]);
@@ -234,10 +241,21 @@ export const SettingsScreen: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (activeScreen === "settings" && CATEGORIES[catIdx]?.key === "dualsense") {
+    const key = CATEGORIES[catIdx]?.key;
+    if (activeScreen === "settings" && key === "dualsense") {
       void loadPsAccessoriesStatus();
     }
-  }, [activeScreen, catIdx, loadPsAccessoriesStatus]);
+    if (
+      activeScreen === "settings" &&
+      (key === "system" || key === "dualsense") &&
+      !driversAutoCheckedRef.current &&
+      driverUpdates.length === 0 &&
+      isTauriRuntime()
+    ) {
+      driversAutoCheckedRef.current = true;
+      void checkDriverUpdates(true);
+    }
+  }, [activeScreen, catIdx, loadPsAccessoriesStatus, driverUpdates.length, checkDriverUpdates]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -248,7 +266,9 @@ export const SettingsScreen: React.FC = () => {
     void safeListen<boolean>("accessories-install-finished", () => {
       setPsAccBusy(false);
       setPsAccProgress(null);
+      setDriverBusyId((cur) => (cur === "ps_accessories" ? null : cur));
       void loadPsAccessoriesStatus();
+      void checkDriverUpdates(true);
     }).then((u) => unsubs.push(u));
     void safeListen<number>("vigem-download-progress", (pct) => {
       setVigemProgress(pct);
@@ -256,10 +276,85 @@ export const SettingsScreen: React.FC = () => {
     void safeListen<boolean>("vigem-install-finished", () => {
       setVigemBusy(false);
       setVigemProgress(null);
+      setDriverBusyId((cur) => (cur === "vigembus" ? null : cur));
       void loadPsAccessoriesStatus();
+      void checkDriverUpdates(true);
+    }).then((u) => unsubs.push(u));
+    void safeListen<{ id: string; percent: number }>("driver-install-progress", (ev) => {
+      setDriverProgress(ev);
+    }).then((u) => unsubs.push(u));
+    void safeListen<string>("driver-install-finished", (id) => {
+      setDriverBusyId((cur) => (cur === id ? null : cur));
+      setDriverProgress((cur) => (cur?.id === id ? null : cur));
+      void checkDriverUpdates(true);
     }).then((u) => unsubs.push(u));
     return () => unsubs.forEach((u) => u());
-  }, [loadPsAccessoriesStatus]);
+  }, [loadPsAccessoriesStatus, checkDriverUpdates]);
+
+  const handleInstallDriverItem = useCallback(
+    async (item: DriverUpdateItem) => {
+      if (!isTauriRuntime() || driverBusyId) return;
+      ps5Audio.playSelect();
+      const isHu = settings.language === "hu";
+      setDriverBusyId(item.id);
+      if (item.installKind === "direct_exe") {
+        setDriverProgress({ id: item.id, percent: 1 });
+      }
+      try {
+        const res = await api.installDriverUpdate(
+          item.id,
+          item.downloadUrl,
+          item.updateAvailable || !item.installed,
+        );
+        if (res === "opened_url" || res === "store_opened") {
+          pushToast({
+            kind: "info",
+            title: item.name,
+            subtitle: isHu
+              ? "Hivatalos letöltési oldal megnyitva."
+              : "Official download page opened.",
+          });
+          setDriverBusyId(null);
+        } else if (res === "launched") {
+          pushToast({
+            kind: "success",
+            title: item.name,
+            subtitle: isHu
+              ? "Alkalmazás elindítva (Egér mód aktív)."
+              : "Application launched (Mouse Mode active).",
+          });
+          setDriverBusyId(null);
+        } else if (res === "installing") {
+          pushToast({
+            kind: "info",
+            title: item.name,
+            subtitle: isHu
+              ? "Telepítő elindítva — a kontroller-egérrel végigkattinthatod."
+              : "Installer started — use controller mouse to complete setup.",
+          });
+        } else {
+          pushToast({
+            kind: "success",
+            title: isHu ? `${item.name} frissítve!` : `${item.name} Updated!`,
+            subtitle: item.latestVersion ? `v${item.latestVersion}` : undefined,
+          });
+          setDriverBusyId(null);
+          setDriverProgress(null);
+          void loadPsAccessoriesStatus();
+          void checkDriverUpdates(true);
+        }
+      } catch (e) {
+        pushToast({
+          kind: "warning",
+          title: item.name,
+          subtitle: String(e),
+        });
+        setDriverBusyId(null);
+        setDriverProgress(null);
+      }
+    },
+    [driverBusyId, settings.language, pushToast, loadPsAccessoriesStatus, checkDriverUpdates],
+  );
 
   const loadSavedLogins = useCallback(async () => {
     if (!isTauriRuntime()) return;
@@ -2759,99 +2854,141 @@ export const SettingsScreen: React.FC = () => {
                       </div>
                     </div>
 
-                    {/* Windows ViGEmBus Kernel Driver Status & 1-Click Silent Installer */}
-                    {systemInfo?.platform === "windows" && (
-                      <div className="p-4 rounded-xl bg-black/35 border border-white/10 space-y-2.5">
-                        <div className="flex items-center justify-between gap-3 flex-wrap">
-                          <div className="space-y-0.5 min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="text-xs font-semibold text-white">
-                                {isHu
-                                  ? "ViGEmBus Virtuális Kontroller Illesztőprogram"
-                                  : "ViGEmBus Virtual Controller Driver"}
-                              </span>
-                              <span
-                                className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
-                                  vigemStatus?.installed
-                                    ? "bg-emerald-500/20 border-emerald-400/40 text-emerald-300"
-                                    : "bg-amber-500/20 border-amber-400/40 text-amber-200"
-                                }`}
-                              >
-                                {vigemStatus?.installed
-                                  ? isHu
-                                    ? "Telepítve • Kész"
-                                    : "Installed • Ready"
-                                  : isHu
-                                    ? "Telepítés szükséges"
-                                    : "Required for Emulation"}
-                              </span>
+                    {/* Windows ViGEmBus Kernel Driver Status, Version & 1-Click Install/Update */}
+                    {systemInfo?.platform === "windows" &&
+                      (() => {
+                        const vigemDriver = driverUpdates.find((d) => d.id === "vigembus");
+                        const vigemInstalled = Boolean(vigemStatus?.installed || vigemDriver?.installed);
+                        const vigemHasUpdate = Boolean(vigemDriver?.updateAvailable);
+                        return (
+                          <div className="p-4 rounded-xl bg-black/35 border border-white/10 space-y-2.5">
+                            <div className="flex items-center justify-between gap-3 flex-wrap">
+                              <div className="space-y-0.5 min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="text-xs font-semibold text-white">
+                                    {isHu
+                                      ? "ViGEmBus Virtuális Kontroller Illesztőprogram"
+                                      : "ViGEmBus Virtual Controller Driver"}
+                                  </span>
+                                  <span
+                                    className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                                      vigemHasUpdate
+                                        ? "bg-sky-500/25 border-sky-400/45 text-sky-200"
+                                        : vigemInstalled
+                                          ? "bg-emerald-500/20 border-emerald-400/40 text-emerald-300"
+                                          : "bg-amber-500/20 border-amber-400/40 text-amber-200"
+                                    }`}
+                                  >
+                                    {vigemHasUpdate
+                                      ? isHu
+                                        ? `Frissítés: v${vigemDriver?.latestVersion}`
+                                        : `Update: v${vigemDriver?.latestVersion}`
+                                      : vigemInstalled
+                                        ? isHu
+                                          ? `Telepítve${vigemDriver?.installedVersion ? ` (v${vigemDriver.installedVersion})` : " • Kész"}`
+                                          : `Installed${vigemDriver?.installedVersion ? ` (v${vigemDriver.installedVersion})` : " • Ready"}`
+                                        : isHu
+                                          ? "Telepítés szükséges"
+                                          : "Required for Emulation"}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-white/55">
+                                  {isHu
+                                    ? `Aláírt Windows kernel driver (${vigemDriver?.latestVersion ? `legújabb: v${vigemDriver.latestVersion}` : "v1.22.0"}), amely a játékok számára valódi Xbox 360 és DUALSHOCK 4 kontrollerként jeleníti meg az átfordított bemenetet.`
+                                    : `Signed Windows kernel driver (${vigemDriver?.latestVersion ? `latest: v${vigemDriver.latestVersion}` : "v1.22.0"}) that exposes translated controllers natively to every PC game.`}
+                                </p>
+                              </div>
+
+                              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                                {(!vigemInstalled || vigemHasUpdate) && (
+                                  <button
+                                    disabled={vigemBusy}
+                                    onClick={async () => {
+                                      if (!isTauriRuntime() || vigemBusy) return;
+                                      ps5Audio.playSelect();
+                                      setVigemBusy(true);
+                                      setVigemProgress(2);
+                                      try {
+                                        await api.installVigembusDriver(
+                                          vigemDriver?.downloadUrl ?? null,
+                                          vigemHasUpdate,
+                                        );
+                                        pushToast({
+                                          kind: "success",
+                                          title: isHu
+                                            ? vigemHasUpdate
+                                              ? "ViGEmBus frissítve!"
+                                              : "ViGEmBus driver telepítve!"
+                                            : vigemHasUpdate
+                                              ? "ViGEmBus Updated!"
+                                              : "ViGEmBus Driver Installed!",
+                                          subtitle: isHu
+                                            ? "A kontroller-átfordítás azonnal használatra kész."
+                                            : "Virtual controller translation is now ready to use.",
+                                        });
+                                      } catch (e) {
+                                        pushToast({
+                                          kind: "warning",
+                                          title: "ViGEmBus",
+                                          subtitle: String(e),
+                                        });
+                                      } finally {
+                                        setVigemBusy(false);
+                                        setVigemProgress(null);
+                                        void loadPsAccessoriesStatus();
+                                        void checkDriverUpdates(true);
+                                      }
+                                    }}
+                                    className="px-4 py-2 rounded-full bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition shrink-0 disabled:opacity-50"
+                                  >
+                                    <Download className="w-3.5 h-3.5" />
+                                    <span>
+                                      {vigemBusy
+                                        ? vigemProgress != null && vigemProgress < 95
+                                          ? `${isHu ? "Letöltés" : "Downloading"} ${vigemProgress}%`
+                                          : isHu
+                                            ? "Csendes telepítés..."
+                                            : "Installing silently..."
+                                        : vigemHasUpdate
+                                          ? isHu
+                                            ? `ViGEmBus frissítése (v${vigemDriver?.latestVersion})`
+                                            : `Update ViGEmBus (v${vigemDriver?.latestVersion})`
+                                          : isHu
+                                            ? "ViGEmBus telepítése (1 kattintás)"
+                                            : "Install ViGEmBus (1-Click)"}
+                                    </span>
+                                  </button>
+                                )}
+
+                                <button
+                                  disabled={driversChecking}
+                                  onClick={() => {
+                                    ps5Audio.playSelect();
+                                    void checkDriverUpdates(false);
+                                  }}
+                                  className="px-3.5 py-2 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition disabled:opacity-50"
+                                >
+                                  <RefreshCw
+                                    className={`w-3.5 h-3.5 ${driversChecking ? "animate-spin" : ""}`}
+                                  />
+                                  <span>
+                                    {isHu ? "Frissítés keresése" : "Check Updates"}
+                                  </span>
+                                </button>
+                              </div>
                             </div>
-                            <p className="text-[11px] text-white/55">
-                              {isHu
-                                ? "Aláírt Windows kernel driver (v1.22.0), amely a játékok számára valódi Xbox 360 és DUALSHOCK 4 kontrollerként jeleníti meg az átfordított bemenetet."
-                                : "Signed Windows kernel driver (v1.22.0) that exposes translated controllers natively to every PC game."}
-                            </p>
-                          </div>
 
-                          {!vigemStatus?.installed && (
-                            <button
-                              disabled={vigemBusy}
-                              onClick={async () => {
-                                if (!isTauriRuntime() || vigemBusy) return;
-                                ps5Audio.playSelect();
-                                setVigemBusy(true);
-                                setVigemProgress(2);
-                                try {
-                                  await api.installVigembusDriver();
-                                  pushToast({
-                                    kind: "success",
-                                    title: isHu
-                                      ? "ViGEmBus driver telepítve!"
-                                      : "ViGEmBus Driver Installed!",
-                                    subtitle: isHu
-                                      ? "A kontroller-átfordítás azonnal használatra kész."
-                                      : "Virtual controller translation is now ready to use.",
-                                  });
-                                } catch (e) {
-                                  pushToast({
-                                    kind: "warning",
-                                    title: "ViGEmBus",
-                                    subtitle: String(e),
-                                  });
-                                } finally {
-                                  setVigemBusy(false);
-                                  setVigemProgress(null);
-                                  void loadPsAccessoriesStatus();
-                                }
-                              }}
-                              className="px-4 py-2 rounded-full bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition shrink-0 disabled:opacity-50"
-                            >
-                              <Download className="w-3.5 h-3.5" />
-                              <span>
-                                {vigemBusy
-                                  ? vigemProgress != null && vigemProgress < 95
-                                    ? `${isHu ? "Letöltés" : "Downloading"} ${vigemProgress}%`
-                                    : isHu
-                                      ? "Csendes telepítés..."
-                                      : "Installing silently..."
-                                  : isHu
-                                    ? "ViGEmBus telepítése (1 kattintás)"
-                                    : "Install ViGEmBus (1-Click)"}
-                              </span>
-                            </button>
-                          )}
-                        </div>
-
-                        {vigemProgress != null && (
-                          <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
-                            <div
-                              className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-sky-400 transition-all duration-200"
-                              style={{ width: `${Math.min(100, vigemProgress)}%` }}
-                            />
+                            {vigemProgress != null && (
+                              <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                                <div
+                                  className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-sky-400 transition-all duration-200"
+                                  style={{ width: `${Math.min(100, vigemProgress)}%` }}
+                                />
+                              </div>
+                            )}
                           </div>
-                        )}
-                      </div>
-                    )}
+                        );
+                      })()}
 
                     {/* Master Toggle */}
                     <ToggleRow
@@ -2955,25 +3092,36 @@ export const SettingsScreen: React.FC = () => {
                     <div className="space-y-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <p className="text-base font-semibold text-white">
-                          PlayStation Accessories (DualSense Firmware)
+                          PlayStation Accessories (DualSense Driver &amp; Firmware)
                         </p>
-                        {psAccStatus && (
-                          <span
-                            className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
-                              psAccStatus.installed
-                                ? "bg-emerald-500/20 border-emerald-400/40 text-emerald-300"
-                                : "bg-white/10 border-white/15 text-white/70"
-                            }`}
-                          >
-                            {psAccStatus.installed
-                              ? settings.language === "hu"
-                                ? "Telepítve"
-                                : "Installed"
-                              : settings.language === "hu"
-                                ? "Nincs telepítve"
-                                : "Not Installed"}
-                          </span>
-                        )}
+                        {(() => {
+                          const psDriver = driverUpdates.find((d) => d.id === "ps_accessories");
+                          const hasUpd = Boolean(psDriver?.updateAvailable);
+                          const inst = Boolean(psAccStatus?.installed || psDriver?.installed);
+                          return (
+                            <span
+                              className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                                hasUpd
+                                  ? "bg-sky-500/25 border-sky-400/45 text-sky-200"
+                                  : inst
+                                    ? "bg-emerald-500/20 border-emerald-400/40 text-emerald-300"
+                                    : "bg-white/10 border-white/15 text-white/70"
+                              }`}
+                            >
+                              {hasUpd
+                                ? settings.language === "hu"
+                                  ? `Frissítés: v${psDriver?.latestVersion}`
+                                  : `Update: v${psDriver?.latestVersion}`
+                                : inst
+                                  ? settings.language === "hu"
+                                    ? `Telepítve${psDriver?.installedVersion ? ` (v${psDriver.installedVersion})` : ""}`
+                                    : `Installed${psDriver?.installedVersion ? ` (v${psDriver.installedVersion})` : ""}`
+                                  : settings.language === "hu"
+                                    ? "Nincs telepítve"
+                                    : "Not Installed"}
+                            </span>
+                          );
+                        })()}
                       </div>
                       <p className="text-xs text-white/65 leading-relaxed">
                         {settings.language === "hu"
@@ -4121,6 +4269,195 @@ export const SettingsScreen: React.FC = () => {
                     {t.settings.githubTokenGuideDesc}
                   </p>
                 </div>
+              </div>
+
+              {/* UNIFIED DRIVERS & SYSTEM COMPONENTS UPDATE CENTER (NVIDIA / AMD RADEON / VIGEMBUS / PS / XBOX / PAWNIO) */}
+              <div className="p-6 rounded-2xl bg-gradient-to-br from-emerald-500/10 via-sky-500/8 to-black/40 border border-white/14 space-y-4">
+                <div className="flex items-start justify-between gap-4 flex-wrap">
+                  <div>
+                    <div className="flex items-center gap-2.5 flex-wrap">
+                      <p className="text-lg font-semibold text-white">
+                        {settings.language === "hu"
+                          ? "Illesztőprogramok és Rendszerkomponensek"
+                          : "Drivers & System Components"}
+                      </p>
+                      {driverUpdates.filter((d) => d.updateAvailable).length > 0 && (
+                        <span className="px-2.5 py-0.5 rounded-full bg-sky-500/25 border border-sky-400/45 text-sky-200 text-[11px] font-bold">
+                          {driverUpdates.filter((d) => d.updateAvailable).length}{" "}
+                          {settings.language === "hu" ? "frissítés" : "updates"}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-white/60 mt-0.5 leading-relaxed">
+                      {settings.language === "hu"
+                        ? "Automatikus verzióellenőrzés és frissítés: NVIDIA GeForce, AMD Radeon Adrenalin, ViGEmBus, PlayStation Accessories, Xbox Accessories és PawnIO CPU szenzor."
+                        : "Live version checks & 1-click updates for NVIDIA GeForce, AMD Radeon Adrenalin, ViGEmBus, PlayStation Accessories, Xbox Accessories, and PawnIO CPU sensors."}
+                    </p>
+                  </div>
+                  <button
+                    disabled={driversChecking}
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      void checkDriverUpdates(false);
+                    }}
+                    className="px-5 py-2.5 rounded-full bg-white text-slate-950 text-xs font-semibold flex items-center gap-2 cursor-pointer shrink-0 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${driversChecking ? "animate-spin" : ""}`} />
+                    <span>
+                      {driversChecking
+                        ? settings.language === "hu"
+                          ? "Ellenőrzés..."
+                          : "Checking..."
+                        : settings.language === "hu"
+                          ? "Összes driver ellenőrzése"
+                          : "Check All Drivers"}
+                    </span>
+                  </button>
+                </div>
+
+                {driverUpdates.length === 0 ? (
+                  <p className="text-xs text-white/55 py-2">
+                    {driversChecking
+                      ? settings.language === "hu"
+                        ? "GPU, kontroller és szenzor illesztőprogramok ellenőrzése..."
+                        : "Checking GPU, controller, and sensor drivers..."
+                      : settings.language === "hu"
+                        ? "Nyomd meg az „Összes driver ellenőrzése” gombot a frissítések lekérdezéséhez."
+                        : "Press Check All Drivers to inspect installed & latest official versions."}
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {driverUpdates.map((drv) => {
+                      const isHu = settings.language === "hu";
+                      const isBusy = driverBusyId === drv.id;
+                      const prog = driverProgress?.id === drv.id ? driverProgress.percent : null;
+                      const statusPill = drv.updateAvailable
+                        ? {
+                            cls: "bg-sky-500/25 border-sky-400/45 text-sky-200",
+                            text: isHu
+                              ? `Frissítés: v${drv.latestVersion}`
+                              : `Update: v${drv.latestVersion}`,
+                          }
+                        : drv.installed
+                          ? {
+                              cls: "bg-emerald-500/20 border-emerald-400/40 text-emerald-300",
+                              text: isHu ? "Naprakész ✓" : "Up to Date ✓",
+                            }
+                          : {
+                              cls: "bg-white/10 border-white/15 text-white/65",
+                              text: isHu ? "Nincs telepítve" : "Not Installed",
+                            };
+
+                      const actionLabel = isBusy
+                        ? prog != null && prog < 100
+                          ? `${isHu ? "Letöltés" : "Downloading"} ${prog}%`
+                          : isHu
+                            ? "Folyamatban..."
+                            : "Installing..."
+                        : drv.updateAvailable
+                          ? isHu
+                            ? "Frissítés"
+                            : "Update"
+                          : !drv.installed
+                            ? drv.installKind === "open_url"
+                              ? isHu
+                                ? "Letöltés"
+                                : "Download"
+                              : isHu
+                                ? "Telepítés"
+                                : "Install"
+                            : drv.installKind === "ps_accessories" || drv.installKind === "xbox_app"
+                              ? isHu
+                                ? "Indítás"
+                                : "Launch"
+                              : drv.installKind === "open_url"
+                                ? isHu
+                                  ? "Weboldal"
+                                  : "Website"
+                                : isHu
+                                  ? "Újratelepítés"
+                                  : "Reinstall";
+
+                      return (
+                        <div
+                          key={drv.id}
+                          className="p-4 rounded-xl bg-black/35 border border-white/10 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-3 flex-wrap">
+                            <div className="min-w-0 space-y-0.5 flex-1">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-sm font-semibold text-white">
+                                  {drv.name}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${statusPill.cls}`}
+                                >
+                                  {statusPill.text}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-white/55">
+                                {isHu ? drv.summaryHu : drv.summaryEn}
+                              </p>
+                              <div className="flex items-center gap-3 text-[11px] text-white/60 font-mono flex-wrap pt-0.5">
+                                <span>
+                                  {isHu ? "Telepítve:" : "Installed:"}{" "}
+                                  <strong className="text-white/90">
+                                    {drv.installedVersion
+                                      ? `v${drv.installedVersion}`
+                                      : drv.installed
+                                        ? isHu
+                                          ? "Igen"
+                                          : "Yes"
+                                        : "—"}
+                                  </strong>
+                                </span>
+                                {drv.latestVersion && (
+                                  <span>
+                                    {isHu ? "Legújabb:" : "Latest:"}{" "}
+                                    <strong
+                                      className={
+                                        drv.updateAvailable ? "text-sky-300" : "text-emerald-300"
+                                      }
+                                    >
+                                      v{drv.latestVersion}
+                                    </strong>
+                                    {drv.releaseDate ? ` (${drv.releaseDate})` : ""}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            {systemInfo?.platform === "windows" && (
+                              <button
+                                disabled={Boolean(driverBusyId)}
+                                onClick={() => void handleInstallDriverItem(drv)}
+                                className={`px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition shrink-0 disabled:opacity-50 ${
+                                  drv.updateAvailable
+                                    ? "bg-sky-500 hover:bg-sky-400 text-white shadow"
+                                    : !drv.installed
+                                      ? "bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold"
+                                      : "bg-white/12 hover:bg-white hover:text-slate-950 text-white"
+                                }`}
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span>{actionLabel}</span>
+                              </button>
+                            )}
+                          </div>
+
+                          {prog != null && (
+                            <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                              <div
+                                className="h-full rounded-full bg-gradient-to-r from-sky-400 to-emerald-400 transition-all duration-200"
+                                style={{ width: `${Math.min(100, prog)}%` }}
+                              />
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               {systemInfo && (

@@ -223,7 +223,7 @@ export const en = {
       playstation: "Translates Xbox controllers to a virtual DUALSHOCK 4 controller on launch.",
     },
     controllerSupportDisabledHint:
-      "Automatic translation is currently OFF in Settings → Controllers.",
+      "Automatic translation is currently OFF in Settings → Controllers & Input.",
     toggleFavorite: "Toggle Favorite",
     refreshMetadata: "Refresh Artwork & Trailers (Steam / Epic / GOG / Wiki)",
     customMetadataSearch: "Choose from Database (Title & Cover)...",
@@ -383,7 +383,7 @@ export const en = {
       library: "Game Library & Artwork",
       network: "Network & Wi-Fi",
       bluetooth: "Bluetooth & Accessories",
-      dualsense: "DualSense / DualShock",
+      dualsense: "Controllers & Input",
       audio: "Sound & Audio Output",
       transmission: "PrimeTorrent Network",
       system: "System, Updates & Donate",
@@ -498,8 +498,8 @@ export const en = {
     sgdbKeyDesc: "Unlocks extra 4K community covers, heroes, and transparent logos.",
     rawgKey: "RAWG.io API Key (Optional)",
     rawgKeyDesc: "Unlocks 850,000+ retro, console, and indie titles from RAWG.",
-    dualsenseEnable: "Native DualSense & DUALSHOCK 4 HID (USB / Bluetooth)",
-    dualsenseEnableDesc: "Enables real-time battery %, charging state, PS button, touchpad cursor, adaptive triggers, haptics, and dynamic RGB lightbar.",
+    dualsenseEnable: "Native Controller Engine (DualSense / DUALSHOCK 4 / Xbox)",
+    dualsenseEnableDesc: "Direct 500Hz USB / Bluetooth / Wireless Adapter engine for battery %, charging state, haptics, adaptive triggers, lightbar, and automatic input translation.",
     lightbarMode: "Lightbar Color Mode",
     lightbarModes: {
       game_sync: "Sync with Selected Game",

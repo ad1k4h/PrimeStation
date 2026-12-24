@@ -123,6 +123,25 @@ pub struct VirtualControllerDriverStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriverUpdateItem {
+    pub id: String,
+    pub name: String,
+    pub category: String, // "gpu" | "controller" | "sensor"
+    pub vendor: String,
+    pub installed: bool,
+    pub installed_version: Option<String>,
+    pub latest_version: Option<String>,
+    pub update_available: bool,
+    pub release_date: Option<String>,
+    pub download_url: Option<String>,
+    pub info_url: Option<String>,
+    pub install_kind: String, // "vigembus" | "pawnio" | "ps_accessories" | "direct_exe" | "open_url" | "xbox_app"
+    pub summary_en: String,
+    pub summary_hu: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DualSenseSettings {
     pub enabled: bool,
