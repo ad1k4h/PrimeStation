@@ -467,40 +467,63 @@ pub async fn install_vigembus_driver(
         drop(file);
         let _ = app.emit("vigem-download-progress", 95u8);
 
-        crate::logger::info("translator", "Running ViGEmBus silent install (/qn /norestart)...");
+        crate::logger::info(
+            "translator",
+            "Running ViGEmBus silent install (/exenoui /qn /norestart)...",
+        );
         let path_for_run = installer_path.clone();
         let install_res = tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
             const CREATE_NO_WINDOW: u32 = 0x08000000;
             let elevated = crate::system::is_process_elevated();
-            if elevated {
-                let status = Command::new(&path_for_run)
-                    .args(["/qn", "/norestart"])
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .status()
-                    .map_err(|e| format!("Failed to launch ViGEmBus installer: {}", e))?;
-                let code = status.code().unwrap_or(-1);
-                // 0 = Success, 3010 = Success (reboot not required for ViGEmBus)
-                if !status.success() && code != 3010 {
-                    return Err(format!("ViGEmBus installer exited with code {}", code));
+
+            let run_once = || -> Result<(), String> {
+                if elevated {
+                    let status = Command::new(&path_for_run)
+                        .args(["/exenoui", "/qn", "/norestart"])
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .status()
+                        .map_err(|e| format!("Failed to launch ViGEmBus installer: {}", e))?;
+                    let code = status.code().unwrap_or(-1);
+                    // 0 = Success, 3010 = Success (reboot not required for ViGEmBus)
+                    if !status.success() && code != 3010 {
+                        return Err(format!("ViGEmBus installer exited with code {}", code));
+                    }
+                } else {
+                    let escaped = path_for_run.to_string_lossy().replace('\'', "''");
+                    let ps = format!(
+                        "$p = Start-Process -FilePath '{}' -ArgumentList '/exenoui','/qn','/norestart' -Verb RunAs -Wait -PassThru; exit $p.ExitCode",
+                        escaped
+                    );
+                    let status = Command::new("powershell")
+                        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .status()
+                        .map_err(|e| format!("Failed to run elevated ViGEmBus installer: {}", e))?;
+                    let code = status.code().unwrap_or(-1);
+                    if !status.success() && code != 3010 {
+                        return Err(format!(
+                            "Elevated ViGEmBus installer exited with code {}",
+                            code
+                        ));
+                    }
                 }
-            } else {
-                let escaped = path_for_run.to_string_lossy().replace('\'', "''");
-                let ps = format!(
-                    "$p = Start-Process -FilePath '{}' -ArgumentList '/qn','/norestart' -Verb RunAs -Wait -PassThru; exit $p.ExitCode",
-                    escaped
+                Ok(())
+            };
+
+            run_once()?;
+
+            // Official ViGEmBus v1.22.0 release notes warn that in-place upgrades over older
+            // installs (e.g. 1.21.442) may require running the setup twice. If the driver
+            // disappeared or registry version did not yet reach 1.22.0, run a 2nd pass once!
+            if force_update
+                && (!is_vigembus_installed()
+                    || !crate::drivers::is_vigembus_package_version_at_least("1.22.0"))
+            {
+                crate::logger::info(
+                    "translator",
+                    "ViGEmBus in-place upgrade pass 1 did not finalize 1.22.0; running 2nd pass...",
                 );
-                let status = Command::new("powershell")
-                    .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .status()
-                    .map_err(|e| format!("Failed to run elevated ViGEmBus installer: {}", e))?;
-                let code = status.code().unwrap_or(-1);
-                if !status.success() && code != 3010 {
-                    return Err(format!(
-                        "Elevated ViGEmBus installer exited with code {}",
-                        code
-                    ));
-                }
+                let _ = run_once();
             }
 
             // Wait briefly for Windows PnP to start the ViGEmBus kernel service

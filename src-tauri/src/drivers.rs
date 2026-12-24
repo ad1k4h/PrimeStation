@@ -27,7 +27,9 @@ struct DriverInstallProgressEvent {
 
 #[derive(Debug, Clone, Default)]
 struct LocalDriverVersions {
-    vigembus: Option<String>,
+    vigembus_reg_candidates: Vec<String>,
+    vigembus_file_candidates: Vec<String>,
+    vigembus_1_22_0_product_present: bool,
     pawnio: Option<String>,
     ps_accessories: Option<String>,
     nvidia_wmi: Option<String>,
@@ -37,6 +39,84 @@ struct LocalDriverVersions {
     xbox_app_installed: bool,
     xbox_app_version: Option<String>,
     xbox_driver_version: Option<String>,
+}
+
+/// Official MSI ProductCode for ViGEmBus v1.22.0 (final EOL release).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+const VIGEMBUS_1_22_0_PRODUCT_CODE: &str = "{9C581C76-2D68-40F8-AA6F-94D3C5215C05}";
+
+/// Picks the highest valid numeric version across multiple candidate strings (e.g. Registry
+/// `DisplayVersion` `"1.22.0"` vs. frozen `.sys` binary `FileVersion` `"1.21.442.0"`).
+/// On numeric ties (e.g. `"1.22.0"` vs. `"1.22.0.0"`), prefers the shorter/cleaner representation.
+pub fn pick_highest_version<S: AsRef<str>>(candidates: &[S]) -> Option<String> {
+    let mut best: Option<String> = None;
+    for cand in candidates {
+        let trimmed = cand.as_ref().trim().trim_start_matches(['v', 'V']);
+        if trimmed.is_empty() || parse_numeric_version(trimmed).is_empty() {
+            continue;
+        }
+        match &best {
+            None => best = Some(trimmed.to_string()),
+            Some(cur) => {
+                if is_version_newer(cur, trimmed) {
+                    best = Some(trimmed.to_string());
+                } else if !is_version_newer(trimmed, cur) && trimmed.len() < cur.len() {
+                    best = Some(trimmed.to_string());
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Resolves the effective installed ViGEmBus version and whether an update is genuinely needed.
+///
+/// Nefarius's final EOL release `ViGEmBus Setup 1.22.0` explicitly kept the signed `ViGEmBus.sys`
+/// kernel driver binary unchanged (`1.21.442.0` / `1.17.333.0`) while bumping only the installer
+/// package/registry version to `1.22.0` to remove the defunct updater. Prioritizing Registry /
+/// MSI package versions over the frozen `.sys` binary version prevents infinite false-positive
+/// update notifications when `v1.22.0` is already installed.
+pub fn resolve_vigembus_status(
+    reg_candidates: &[String],
+    file_candidates: &[String],
+    product_1_22_0_present: bool,
+    latest_version: Option<&str>,
+) -> (Option<String>, bool) {
+    let mut all_reg: Vec<String> = reg_candidates.to_vec();
+    if product_1_22_0_present {
+        all_reg.push("1.22.0".to_string());
+    }
+    let best_reg = pick_highest_version(&all_reg);
+    let best_file = pick_highest_version(file_candidates);
+
+    let mut combined: Vec<String> = Vec::new();
+    if let Some(r) = &best_reg {
+        combined.push(r.clone());
+    }
+    if let Some(f) = &best_file {
+        combined.push(f.clone());
+    }
+    let effective = pick_highest_version(&combined);
+
+    let update_available = match (&effective, latest_version) {
+        (Some(inst), Some(lat)) => {
+            if !is_version_newer(inst, lat) {
+                false
+            } else if best_reg.is_none()
+                && !is_version_newer(inst, "1.21.442")
+                && !is_version_newer("1.22.0", lat)
+            {
+                // Driver-only / INF install with no MSI registry entry, already running the
+                // exact final `1.21.442` kernel binary shipped in EOL `v1.22.0`.
+                false
+            } else {
+                true
+            }
+        }
+        _ => false,
+    };
+
+    (effective, update_available)
 }
 
 /// Parses dot-separated numeric version components (`"v1.22.0.0"` -> `[1, 22]`), trimming trailing zeros
@@ -164,9 +244,209 @@ pub fn parse_amd_adrenalin_version_html(html: &str) -> Option<String> {
     best
 }
 
-fn probe_local_windows_driver_versions() -> LocalDriverVersions {
+/// Builds the PowerShell probe script for Windows local driver versions.
+/// Kept platform-independent so format strings and balanced braces are verified by tests on all OSes.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn build_windows_driver_probe_script(ps_acc_exe_hint: Option<&str>) -> String {
+    let ps_exe_escaped = ps_acc_exe_hint.unwrap_or("").replace('\'', "''");
+    format!(
+        r#"
+$ErrorActionPreference = 'SilentlyContinue'
+$vigemReg = New-Object System.Collections.Generic.List[string]
+$vigemFile = New-Object System.Collections.Generic.List[string]
+$vigem122Present = $false
+$pawnCands = New-Object System.Collections.Generic.List[string]
+$psAccCands = New-Object System.Collections.Generic.List[string]
+$nvVer = $null
+$amdVer = $null
+$amdGpu = $false
+$nvGpu = $false
+$xbApp = $false
+$xbAppVer = $null
+$xbDrvVer = $null
+
+function Add-Cand($list, $val) {{
+  if ($null -ne $val) {{
+    $s = [string]$val
+    $s = $s.Trim()
+    if ($s -and -not $list.Contains($s)) {{ $list.Add($s) }}
+  }}
+}}
+
+function Add-FileVers($list, $p) {{
+  if ($p -and (Test-Path -LiteralPath $p)) {{
+    $vi = (Get-Item -LiteralPath $p).VersionInfo
+    if ($vi.ProductVersion) {{ Add-Cand $list $vi.ProductVersion }}
+    if ($vi.FileVersion) {{ Add-Cand $list $vi.FileVersion }}
+  }}
+}}
+
+# 1. Official Nefarius registry keys (written directly by ViGEmBus Setup to ProductVersion = 1.22.0)
+$nefKeys = @(
+  'HKLM:\SOFTWARE\Nefarius Software Solutions e.U.\ViGEm Bus Driver',
+  'HKLM:\SOFTWARE\WOW6432Node\Nefarius Software Solutions e.U.\ViGEm Bus Driver',
+  'HKCU:\SOFTWARE\Nefarius Software Solutions e.U.\ViGEm Bus Driver'
+)
+foreach ($nk in $nefKeys) {{
+  $item = Get-ItemProperty $nk
+  if ($item -and $item.Version) {{ Add-Cand $vigemReg $item.Version }}
+}}
+
+# 2. Advanced Installer LZMA product key for ViGEmBus 1.22.0 ({prod_code})
+$aiKeys = @(
+  'HKLM:\SOFTWARE\Caphyon\Advanced Installer\LZMA\{prod_code}',
+  'HKLM:\SOFTWARE\WOW6432Node\Caphyon\Advanced Installer\LZMA\{prod_code}'
+)
+foreach ($ak in $aiKeys) {{
+  if (Test-Path -LiteralPath $ak) {{
+    $vigem122Present = $true
+    Get-ChildItem -LiteralPath $ak | ForEach-Object {{ Add-Cand $vigemReg $_.PSChildName }}
+  }}
+}}
+
+# 3. Windows Uninstall hives + Windows Installer MSI Product database
+#    Always scan ALL hives (never short-circuit on .sys FileVersion, because ViGEmBus.sys
+#    remained frozen at 1.21.442.0 inside ViGEmBus Setup 1.22.0!).
+$prodEsc = [regex]::Escape('{prod_code}')
+$regRoots = @(
+  'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+  'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+  'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+  'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData\S-1-5-18\Products\*\InstallProperties'
+)
+foreach ($root in $regRoots) {{
+  Get-ItemProperty $root | ForEach-Object {{
+    $dn = [string]$_.DisplayName
+    $dv = [string]$_.DisplayVersion
+    $kn = [string]$_.PSChildName
+    $us = [string]$_.UninstallString
+    if ($kn -ieq '{prod_code}' -or ($us -and $us -match $prodEsc)) {{ $vigem122Present = $true }}
+    if (-not $dv) {{ return }}
+    if ($dn -match 'ViGEm|Virtual Gamepad Emulation Bus') {{ Add-Cand $vigemReg $dv }}
+    if ($dn -match 'PawnIO') {{ Add-Cand $pawnCands $dv }}
+    if ($dn -match 'PlayStation.*Accessories|DualSense.*Updater') {{ Add-Cand $psAccCands $dv }}
+  }}
+}}
+
+# 4. Kernel driver binaries & executable version info (collected as fallback/secondary candidates)
+Add-FileVers $vigemFile 'C:\Windows\System32\drivers\ViGEmBus.sys'
+Add-FileVers $pawnCands 'C:\Windows\System32\drivers\PawnIO.sys'
+Add-FileVers $pawnCands 'C:\Program Files\PawnIO\PawnIO.sys'
+$psHint = '{ps_exe_escaped}'
+if ($psHint) {{ Add-FileVers $psAccCands $psHint }}
+
+$amdCn = Get-ItemProperty 'HKLM:\SOFTWARE\AMD\CN'
+if ($amdCn -and $amdCn.RadeonSoftwareVersion) {{ $amdVer = [string]$amdCn.RadeonSoftwareVersion }}
+if (-not $amdVer) {{
+  $amdDch = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{{4d36e968-e325-11ce-bfc1-08002be10318}}\0*' | Where-Object {{ $_.RadeonSoftwareVersion }} | Select-Object -First 1
+  if ($amdDch) {{ $amdVer = [string]$amdDch.RadeonSoftwareVersion }}
+}}
+
+Get-CimInstance Win32_VideoController | ForEach-Object {{
+  $n = [string]$_.Name
+  $dv = [string]$_.DriverVersion
+  if ($n -match 'NVIDIA|GeForce|RTX|GTX') {{
+    $nvGpu = $true
+    if (-not $nvVer -and $dv) {{ $nvVer = $dv.Trim() }}
+  }}
+  if ($n -match 'AMD|Radeon') {{
+    $amdGpu = $true
+    if (-not $amdVer -and $dv) {{ $amdVer = $dv.Trim() }}
+  }}
+}}
+
+$xbPkg = Get-AppxPackage -Name '*XboxAccessories*' | Select-Object -First 1
+if ($xbPkg) {{
+  $xbApp = $true
+  $xbAppVer = [string]$xbPkg.Version
+}}
+Get-CimInstance Win32_PnPSignedDriver | ForEach-Object {{
+  $dn = [string]$_.DeviceName
+  $dv = [string]$_.DriverVersion
+  if (-not $dv) {{ return }}
+  if (-not $xbDrvVer -and $dn -match 'Xbox Wireless Adapter|Xbox.*Controller|Xbox ACC') {{
+    $xbDrvVer = $dv.Trim()
+  }}
+  if ($dn -match 'ViGEm|Virtual Gamepad Emulation Bus') {{
+    Add-Cand $vigemFile $dv
+  }}
+}}
+
+[PSCustomObject]@{{
+  vigemReg = [string[]]$vigemReg.ToArray()
+  vigemFile = [string[]]$vigemFile.ToArray()
+  vigem122Present = $vigem122Present
+  pawnCands = [string[]]$pawnCands.ToArray()
+  psAccCands = [string[]]$psAccCands.ToArray()
+  nvVer = $nvVer
+  amdVer = $amdVer
+  amdGpu = $amdGpu
+  nvGpu = $nvGpu
+  xbApp = $xbApp
+  xbAppVer = $xbAppVer
+  xbDrvVer = $xbDrvVer
+}} | ConvertTo-Json -Compress
+"#,
+        prod_code = VIGEMBUS_1_22_0_PRODUCT_CODE,
+        ps_exe_escaped = ps_exe_escaped
+    )
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn parse_local_driver_versions_json(raw: &str) -> LocalDriverVersions {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(raw.trim()) else {
+        return LocalDriverVersions::default();
+    };
+    let s = |k: &str| {
+        v.get(k)
+            .and_then(|x| x.as_str())
+            .map(|x| x.trim().to_string())
+            .filter(|x| !x.is_empty())
+    };
+    let str_list = |k: &str| -> Vec<String> {
+        match v.get(k) {
+            Some(serde_json::Value::Array(arr)) => arr
+                .iter()
+                .filter_map(|x| x.as_str())
+                .map(|x| x.trim().to_string())
+                .filter(|x| !x.is_empty())
+                .collect(),
+            Some(serde_json::Value::String(single)) => {
+                let t = single.trim();
+                if t.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![t.to_string()]
+                }
+            }
+            _ => Vec::new(),
+        }
+    };
+    let pawn_cands = str_list("pawnCands");
+    let ps_acc_cands = str_list("psAccCands");
+    LocalDriverVersions {
+        vigembus_reg_candidates: str_list("vigemReg"),
+        vigembus_file_candidates: str_list("vigemFile"),
+        vigembus_1_22_0_product_present: v
+            .get("vigem122Present")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false),
+        pawnio: pick_highest_version(&pawn_cands),
+        ps_accessories: pick_highest_version(&ps_acc_cands),
+        nvidia_wmi: s("nvVer"),
+        amd_radeon: s("amdVer"),
+        amd_gpu_detected: v.get("amdGpu").and_then(|x| x.as_bool()).unwrap_or(false),
+        nvidia_gpu_detected: v.get("nvGpu").and_then(|x| x.as_bool()).unwrap_or(false),
+        xbox_app_installed: v.get("xbApp").and_then(|x| x.as_bool()).unwrap_or(false),
+        xbox_app_version: s("xbAppVer"),
+        xbox_driver_version: s("xbDrvVer"),
+    }
+}
+
+fn probe_local_windows_driver_versions(ps_acc_exe_hint: Option<&str>) -> LocalDriverVersions {
     #[cfg(not(target_os = "windows"))]
     {
+        let _ = ps_acc_exe_hint;
         LocalDriverVersions::default()
     }
 
@@ -176,116 +456,31 @@ fn probe_local_windows_driver_versions() -> LocalDriverVersions {
         use std::process::Command;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-        let ps = r#"
-$ErrorActionPreference = 'SilentlyContinue'
-$vigem = $null
-$pawn = $null
-$psAcc = $null
-$nvVer = $null
-$amdVer = $null
-$amdGpu = $false
-$nvGpu = $false
-$xbApp = $false
-$xbAppVer = $null
-$xbDrvVer = $null
-
-function Get-FileVer($p) {
-  if (Test-Path $p) {
-    $vi = (Get-Item $p).VersionInfo
-    if ($vi.ProductVersion -and $vi.ProductVersion.Trim()) { return $vi.ProductVersion.Trim() }
-    if ($vi.FileVersion -and $vi.FileVersion.Trim()) { return $vi.FileVersion.Trim() }
-  }
-  return $null
-}
-
-$vigem = Get-FileVer 'C:\Windows\System32\drivers\ViGEmBus.sys'
-$pawn = Get-FileVer 'C:\Windows\System32\drivers\PawnIO.sys'
-
-$regRoots = @(
-  'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
-  'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
-  'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
-)
-foreach ($root in $regRoots) {
-  Get-ItemProperty $root | ForEach-Object {
-    $dn = [string]$_.DisplayName
-    $dv = [string]$_.DisplayVersion
-    if (-not $dv) { return }
-    if (-not $vigem -and $dn -match 'ViGEm') { $vigem = $dv.Trim() }
-    if (-not $pawn -and $dn -match 'PawnIO') { $pawn = $dv.Trim() }
-    if (-not $psAcc -and $dn -match 'PlayStation.*Accessories|DualSense.*Updater') { $psAcc = $dv.Trim() }
-  }
-}
-
-$amdCn = Get-ItemProperty 'HKLM:\SOFTWARE\AMD\CN'
-if ($amdCn -and $amdCn.RadeonSoftwareVersion) { $amdVer = [string]$amdCn.RadeonSoftwareVersion }
-if (-not $amdVer) {
-  $amdDch = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0*' | Where-Object { $_.RadeonSoftwareVersion } | Select-Object -First 1
-  if ($amdDch) { $amdVer = [string]$amdDch.RadeonSoftwareVersion }
-}
-
-Get-CimInstance Win32_VideoController | ForEach-Object {
-  $n = [string]$_.Name
-  $dv = [string]$_.DriverVersion
-  if ($n -match 'NVIDIA|GeForce|RTX|GTX') {
-    $nvGpu = $true
-    if (-not $nvVer -and $dv) { $nvVer = $dv.Trim() }
-  }
-  if ($n -match 'AMD|Radeon') {
-    $amdGpu = $true
-    if (-not $amdVer -and $dv) { $amdVer = $dv.Trim() }
-  }
-}
-
-$xbPkg = Get-AppxPackage -Name '*XboxAccessories*' | Select-Object -First 1
-if ($xbPkg) {
-  $xbApp = $true
-  $xbAppVer = [string]$xbPkg.Version
-}
-$xbDrv = Get-CimInstance Win32_PnPSignedDriver | Where-Object { $_.DeviceName -match 'Xbox Wireless Adapter|Xbox.*Controller|Xbox ACC' } | Select-Object -First 1
-if ($xbDrv -and $xbDrv.DriverVersion) { $xbDrvVer = [string]$xbDrv.DriverVersion }
-
-[PSCustomObject]@{
-  vigem = $vigem
-  pawn = $pawn
-  psAcc = $psAcc
-  nvVer = $nvVer
-  amdVer = $amdVer
-  amdGpu = $amdGpu
-  nvGpu = $nvGpu
-  xbApp = $xbApp
-  xbAppVer = $xbAppVer
-  xbDrvVer = $xbDrvVer
-} | ConvertTo-Json -Compress
-"#;
-
+        let ps = build_windows_driver_probe_script(ps_acc_exe_hint);
         let mut cmd = Command::new("powershell");
-        cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps])
+        cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
             .creation_flags(CREATE_NO_WINDOW);
-        let Some(raw) = crate::cache::run_command_with_timeout(cmd, Duration::from_secs(6)) else {
+        let Some(raw) = crate::cache::run_command_with_timeout(cmd, Duration::from_secs(9)) else {
             return LocalDriverVersions::default();
         };
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(raw.trim()) else {
-            return LocalDriverVersions::default();
-        };
-        let s = |k: &str| {
-            v.get(k)
-                .and_then(|x| x.as_str())
-                .map(|x| x.trim().to_string())
-                .filter(|x| !x.is_empty())
-        };
-        LocalDriverVersions {
-            vigembus: s("vigem"),
-            pawnio: s("pawn"),
-            ps_accessories: s("psAcc"),
-            nvidia_wmi: s("nvVer"),
-            amd_radeon: s("amdVer"),
-            amd_gpu_detected: v.get("amdGpu").and_then(|x| x.as_bool()).unwrap_or(false),
-            nvidia_gpu_detected: v.get("nvGpu").and_then(|x| x.as_bool()).unwrap_or(false),
-            xbox_app_installed: v.get("xbApp").and_then(|x| x.as_bool()).unwrap_or(false),
-            xbox_app_version: s("xbAppVer"),
-            xbox_driver_version: s("xbDrvVer"),
-        }
+        parse_local_driver_versions_json(&raw)
+    }
+}
+
+/// Quick registry check used after ViGEmBus installation to verify whether the package
+/// reached at least `min_version` (handles Nefarius's documented v1.22.0 in-place upgrade quirk).
+#[cfg(target_os = "windows")]
+pub fn is_vigembus_package_version_at_least(min_version: &str) -> bool {
+    let local = probe_local_windows_driver_versions(None);
+    let (effective, _) = resolve_vigembus_status(
+        &local.vigembus_reg_candidates,
+        &local.vigembus_file_candidates,
+        local.vigembus_1_22_0_product_present,
+        Some(min_version),
+    );
+    match effective {
+        Some(ver) => !is_version_newer(&ver, min_version),
+        None => false,
     }
 }
 
@@ -444,19 +639,26 @@ pub async fn check_all_driver_updates(
     telemetry: HardwareTelemetry,
     github_token: String,
 ) -> Vec<DriverUpdateItem> {
-    let local_fut = tauri::async_runtime::spawn_blocking(probe_local_windows_driver_versions);
     let ps_acc_fut = tauri::async_runtime::spawn_blocking(crate::system::get_dualsense_accessories_status);
     let vigem_installed_fut = tauri::async_runtime::spawn_blocking(crate::translator::is_vigembus_installed);
 
-    let (local_res, ps_acc_res, vigem_inst_res) =
-        tokio::join!(local_fut, ps_acc_fut, vigem_installed_fut);
+    let (ps_acc_res, vigem_inst_res) = tokio::join!(ps_acc_fut, vigem_installed_fut);
 
-    let local = local_res.unwrap_or_default();
     let ps_acc_status = ps_acc_res.unwrap_or(crate::system::DualSenseAccessoriesStatus {
         installed: false,
         exe_path: None,
     });
-    let vigem_installed = vigem_inst_res.unwrap_or(false) || local.vigembus.is_some();
+    let ps_exe_hint = ps_acc_status.exe_path.clone();
+    let local = tauri::async_runtime::spawn_blocking(move || {
+        probe_local_windows_driver_versions(ps_exe_hint.as_deref())
+    })
+    .await
+    .unwrap_or_default();
+
+    let vigem_installed = vigem_inst_res.unwrap_or(false)
+        || local.vigembus_1_22_0_product_present
+        || !local.vigembus_reg_candidates.is_empty()
+        || !local.vigembus_file_candidates.is_empty();
 
     let gpu_vendor_upper = telemetry
         .gpu_vendor
@@ -569,17 +771,31 @@ pub async fn check_all_driver_updates(
     // 3. ViGEmBus Virtual Controller Driver (Xbox 360 / DUALSHOCK 4 Translation)
     {
         let latest_ver = vigem_gh.version.or_else(|| Some("1.22.0".to_string()));
-        let update_avail = match (&local.vigembus, &latest_ver) {
-            (Some(inst), Some(lat)) => is_version_newer(inst, lat),
-            _ => false,
-        };
+        let (installed_ver, update_avail) = resolve_vigembus_status(
+            &local.vigembus_reg_candidates,
+            &local.vigembus_file_candidates,
+            local.vigembus_1_22_0_product_present,
+            latest_ver.as_deref(),
+        );
+        crate::logger::info(
+            "drivers",
+            &format!(
+                "ViGEmBus check: reg={:?} file={:?} prod122={} -> installed={:?} latest={:?} update={}",
+                local.vigembus_reg_candidates,
+                local.vigembus_file_candidates,
+                local.vigembus_1_22_0_product_present,
+                installed_ver,
+                latest_ver,
+                update_avail
+            ),
+        );
         items.push(DriverUpdateItem {
             id: "vigembus".to_string(),
             name: "ViGEmBus Virtual Controller Driver".to_string(),
             category: "controller".to_string(),
             vendor: "Nefarius".to_string(),
             installed: vigem_installed,
-            installed_version: local.vigembus.clone(),
+            installed_version: installed_ver,
             latest_version: latest_ver,
             update_available: update_avail,
             release_date: vigem_gh.release_date,
@@ -811,7 +1027,7 @@ pub fn launch_xbox_accessories(app: &AppHandle) -> Result<String, String> {
     #[cfg(target_os = "windows")]
     {
         use std::process::Command;
-        let local = probe_local_windows_driver_versions();
+        let local = probe_local_windows_driver_versions(None);
         let uri = if local.xbox_app_installed {
             "ms-xboxaccessories:"
         } else {
@@ -864,6 +1080,81 @@ mod tests {
         // AMD Radeon Software Adrenalin
         assert!(is_version_newer("26.11.2", "26.12.1"));
         assert!(!is_version_newer("26.12.1", "26.12.1"));
+    }
+
+    #[test]
+    fn resolves_vigembus_1_22_0_without_false_positive_updates() {
+        // ViGEmBus Setup 1.22.0 ships ViGEmBus.sys frozen at 1.21.442.0 (or 1.17.333.0),
+        // while Registry / Uninstall / MSI ProductCode record 1.22.0.
+        let (ver, upd) = resolve_vigembus_status(
+            &["1.22.0".to_string()],
+            &["1.21.442.0".to_string()],
+            true,
+            Some("1.22.0"),
+        );
+        assert_eq!(ver.as_deref(), Some("1.22.0"));
+        assert!(!upd);
+
+        // Even if only the 1.22.0 MSI ProductCode is detected alongside an older .sys FileVersion:
+        let (ver2, upd2) = resolve_vigembus_status(
+            &[],
+            &["1.17.333.0".to_string()],
+            true,
+            Some("1.22.0"),
+        );
+        assert_eq!(ver2.as_deref(), Some("1.22.0"));
+        assert!(!upd2);
+
+        // Driver-only / manual INF install with final 1.21.442.0 kernel binary and no registry entry:
+        let (ver3, upd3) = resolve_vigembus_status(
+            &[],
+            &["1.21.442.0".to_string()],
+            false,
+            Some("1.22.0"),
+        );
+        assert_eq!(ver3.as_deref(), Some("1.21.442.0"));
+        assert!(!upd3);
+
+        // Genuinely old install (1.17.333 in both registry & .sys) SHOULD still offer 1.22.0:
+        let (ver4, upd4) = resolve_vigembus_status(
+            &["1.17.333".to_string()],
+            &["1.17.333.0".to_string()],
+            false,
+            Some("1.22.0"),
+        );
+        assert_eq!(ver4.as_deref(), Some("1.17.333"));
+        assert!(upd4);
+
+        // pick_highest_version prefers shorter canonical format on numeric tie (1.22.0 vs 1.22.0.0)
+        assert_eq!(
+            pick_highest_version(&["1.21.442.0", "1.22.0.0", "1.22.0"]).as_deref(),
+            Some("1.22.0")
+        );
+        assert_eq!(
+            pick_highest_version(&["2.0.1.0", "2.2.0"]).as_deref(),
+            Some("2.2.0")
+        );
+
+        // Verify PowerShell probe generation & JSON parsing (both array and scalar forms)
+        let ps = build_windows_driver_probe_script(Some(r"C:\Program Files\Sony\PlayStation Accessories\PlayStationAccessories.exe"));
+        assert!(ps.contains("{9C581C76-2D68-40F8-AA6F-94D3C5215C05}"));
+        assert!(ps.contains("Nefarius Software Solutions e.U.\\ViGEm Bus Driver"));
+        assert!(ps.contains("Virtual Gamepad Emulation Bus"));
+        assert_eq!(ps.matches('{').count(), ps.matches('}').count());
+
+        let parsed = parse_local_driver_versions_json(
+            r#"{"vigemReg":"1.22.0","vigemFile":["1.21.442.0"],"vigem122Present":true,"pawnCands":["2.0.1.0","2.2.0"],"psAccCands":["2.2.1.0"]}"#,
+        );
+        let (eff, has_upd) = resolve_vigembus_status(
+            &parsed.vigembus_reg_candidates,
+            &parsed.vigembus_file_candidates,
+            parsed.vigembus_1_22_0_product_present,
+            Some("1.22.0"),
+        );
+        assert_eq!(eff.as_deref(), Some("1.22.0"));
+        assert!(!has_upd);
+        assert_eq!(parsed.pawnio.as_deref(), Some("2.2.0"));
+        assert_eq!(parsed.ps_accessories.as_deref(), Some("2.2.1.0"));
     }
 
     #[test]
