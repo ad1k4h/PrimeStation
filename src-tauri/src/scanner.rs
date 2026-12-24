@@ -212,6 +212,7 @@ pub fn make_game_entry(
         hidden: false,
         metadata_fetched: false,
         metadata_uncertain: false,
+        controller_support: "both".to_string(),
     }
 }
 

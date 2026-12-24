@@ -211,6 +211,19 @@ export const en = {
   gameOptions: {
     title: "Game Options",
     playGame: "Launch Game",
+    controllerSupport: "Game Controller Support",
+    controllerSupportModes: {
+      both: "Both (Native)",
+      xbox: "Xbox Only (XInput)",
+      playstation: "DualShock / DualSense Only",
+    },
+    controllerSupportDesc: {
+      both: "Native support for Xbox and DualShock / DualSense — no translation needed.",
+      xbox: "Translates DualSense / DUALSHOCK 4 to a virtual Xbox 360 controller on launch.",
+      playstation: "Translates Xbox controllers to a virtual DUALSHOCK 4 controller on launch.",
+    },
+    controllerSupportDisabledHint:
+      "Automatic translation is currently OFF in Settings → Controllers.",
     toggleFavorite: "Toggle Favorite",
     refreshMetadata: "Refresh Artwork & Trailers (Steam / Epic / GOG / Wiki)",
     customMetadataSearch: "Choose from Database (Title & Cover)...",

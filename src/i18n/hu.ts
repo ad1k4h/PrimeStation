@@ -213,6 +213,19 @@ export const hu: TranslationDict = {
   gameOptions: {
     title: "Játék beállítások",
     playGame: "Játék indítása",
+    controllerSupport: "Játék kontroller támogatottsága",
+    controllerSupportModes: {
+      both: "Mindkettő (Natív)",
+      xbox: "Csak Xbox (XInput)",
+      playstation: "Csak DualShock / DualSense",
+    },
+    controllerSupportDesc: {
+      both: "A játék natívan kezeli az Xbox és a DualShock / DualSense kontrollereket is — nem kell átfordítás.",
+      xbox: "DualSense / DUALSHOCK 4 használatakor virtuális Xbox 360 kontrollerként fordítja át indításkor.",
+      playstation: "Xbox kontroller használatakor virtuális DUALSHOCK 4 kontrollerként fordítja át indításkor.",
+    },
+    controllerSupportDisabledHint:
+      "Az automatikus kontroller-átfordítás jelenleg KI van kapcsolva a Beállítások → Kontroller menüben.",
     toggleFavorite: "Kedvenc ki/be",
     refreshMetadata: "Borító és trailerek frissítése (Steam / Epic / GOG / Wiki)",
     customMetadataSearch: "Kiválasztás adatbázisból (Cím és Borító)...",

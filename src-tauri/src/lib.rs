@@ -13,6 +13,7 @@ mod scanner;
 mod sensors;
 mod storage;
 mod system;
+mod translator;
 mod transmission;
 mod updater;
 mod wallpapers;
@@ -24,7 +25,8 @@ use crate::models::{
     AppSettings, BluetoothState, BrowserBookmark, ControllerStatus, ExcludedGame, FsEntry, Game,
     HardwareTelemetry, IsoMountInfo, MetadataCandidate, NetworkStatus, NewsArticle, NewsPortalInfo,
     OnlineWallpaper, RunningGameInfo, ScanSummary, SystemAudioState, SystemInfo,
-    TelemetryHistoryPoint, TransmissionState, UpdateInfo, WifiNetwork,
+    TelemetryHistoryPoint, TransmissionState, UpdateInfo, VirtualControllerDriverStatus,
+    WifiNetwork,
 };
 use crate::storage::Storage;
 use crate::system::TelemetryMonitor;
@@ -359,8 +361,26 @@ async fn install_or_launch_dualsense_accessories_cmd(
 }
 
 #[tauri::command]
+async fn get_virtual_driver_status_cmd() -> Result<VirtualControllerDriverStatus, String> {
+    tauri::async_runtime::spawn_blocking(translator::get_driver_status)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn install_vigembus_driver_cmd(app: AppHandle) -> Result<String, String> {
+    translator::install_vigembus_driver(&app).await
+}
+
+#[tauri::command]
 fn exit_app(app: AppHandle, state: State<AppState>) {
     logger::info("app", "exit_app invoked — shutting down PrimeStation cleanly");
+    // Unplug any active virtual controller cleanly BEFORE process exit so Windows never keeps a ghost pad!
+    state.dualsense.send(DualSenseCommand::SetGameTranslation {
+        mode: "none".to_string(),
+        rumble_passthrough: false,
+        game_title: String::new(),
+    });
     // Guaranteed unstoppable exit (<= 300ms): close embedded browser, drop Always-on-Top,
     // shut down torrent daemon non-blockingly, and guarantee process exit even if WebView2 hangs!
     let _ = browser::close(&app);
@@ -707,23 +727,75 @@ fn launch_game_cmd(
             .ok_or_else(|| "Game not found".to_string())?
     };
 
-    let (haptics_enabled, perf_settings, tx_settings) = state
+    let (ds_settings, perf_settings, tx_settings) = state
         .settings
         .lock()
         .map(|s| {
             (
-                s.dualsense.haptics_enabled,
+                s.dualsense.clone(),
                 s.performance.clone(),
                 s.transmission.clone(),
             )
         })
         .unwrap_or_default();
 
-    if haptics_enabled {
+    if ds_settings.haptics_enabled {
         state.dualsense.send(DualSenseCommand::TriggerHaptic {
             left: 110,
             right: 85,
             duration_ms: 140,
+        });
+    }
+
+    // Per-game Automatic Virtual Controller Input Translation (ViGEmBus):
+    // Plug in the virtual Xbox 360 or DUALSHOCK 4 BEFORE spawning the game process so the game
+    // immediately detects the translated controller on startup!
+    let ctrl_status = state.dualsense.get_status();
+    let has_sony = ctrl_status.connected_controllers.iter().any(|c| {
+        matches!(
+            c.controller_type.as_str(),
+            "dualsense" | "dualsense_edge" | "dualshock4"
+        )
+    });
+    let has_xbox = ctrl_status
+        .connected_controllers
+        .iter()
+        .any(|c| c.controller_type == "xbox");
+
+    let desired_translation = translator::resolve_translation_mode(
+        &game.controller_support,
+        ds_settings.input_translation_enabled,
+        ds_settings.translate_ps_to_xbox,
+        ds_settings.translate_xbox_to_ps,
+        has_sony,
+        has_xbox,
+    );
+
+    if desired_translation != translator::TranslationMode::None {
+        if cfg!(target_os = "windows") && !translator::is_vigembus_installed() {
+            logger::warn(
+                "translator",
+                &format!(
+                    "Game '{}' requested {:?} translation, but ViGEmBus driver is not installed yet.",
+                    game.title, desired_translation
+                ),
+            );
+            let _ = app.emit("vigembus-missing", game.title.clone());
+        } else {
+            state.dualsense.send(DualSenseCommand::SetGameTranslation {
+                mode: desired_translation.as_str().to_string(),
+                rumble_passthrough: ds_settings.translation_rumble_passthrough,
+                game_title: game.title.clone(),
+            });
+            // Brief settle pause so Windows PnP registers the virtual controller before the game boots!
+            #[cfg(target_os = "windows")]
+            std::thread::sleep(std::time::Duration::from_millis(180));
+        }
+    } else {
+        state.dualsense.send(DualSenseCommand::SetGameTranslation {
+            mode: "none".to_string(),
+            rumble_passthrough: false,
+            game_title: String::new(),
         });
     }
 
@@ -770,11 +842,16 @@ fn launch_game_cmd(
             }
         }),
         Box::new(move |gid, elapsed_mins| {
-            // Restore full performance & unlock PrimeStation input immediately upon game exit
+            // Restore full performance, unplug virtual controller & unlock PrimeStation input immediately upon game exit
             system::set_process_low_priority(false);
             if let Some(st) = app_for_save.try_state::<AppState>() {
                 st.dualsense.send(DualSenseCommand::SetGameLocked(false));
                 st.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
+                st.dualsense.send(DualSenseCommand::SetGameTranslation {
+                    mode: "none".to_string(),
+                    rumble_passthrough: false,
+                    game_title: String::new(),
+                });
                 st.telemetry.set_paused(false);
                 st.network.set_paused(false);
             }
@@ -805,6 +882,11 @@ fn launch_game_cmd(
         system::set_process_low_priority(false);
         state.dualsense.send(DualSenseCommand::SetGameLocked(false));
         state.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
+        state.dualsense.send(DualSenseCommand::SetGameTranslation {
+            mode: "none".to_string(),
+            rumble_passthrough: false,
+            game_title: String::new(),
+        });
         state.telemetry.set_paused(false);
         state.network.set_paused(false);
         if let Some(win) = app.get_webview_window("main") {
@@ -835,6 +917,11 @@ fn stop_running_game_inner(app: &AppHandle, state: &AppState) -> Result<(), Stri
     system::set_process_low_priority(false);
     state.dualsense.send(DualSenseCommand::SetGameLocked(false));
     state.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
+    state.dualsense.send(DualSenseCommand::SetGameTranslation {
+        mode: "none".to_string(),
+        rumble_passthrough: false,
+        game_title: String::new(),
+    });
     state.telemetry.set_paused(false);
     state.network.set_paused(false);
     let (resume_tx, tx_cfg) = state
@@ -1753,6 +1840,11 @@ pub fn run() {
                     let _ = window.set_always_on_top(false);
                     let _ = window.hide();
                     if let Some(state) = window.try_state::<AppState>() {
+                        state.dualsense.send(DualSenseCommand::SetGameTranslation {
+                            mode: "none".to_string(),
+                            rumble_passthrough: false,
+                            game_title: String::new(),
+                        });
                         state.transmission.shutdown_daemon();
                     }
                     std::thread::spawn(|| {
@@ -1764,6 +1856,11 @@ pub fn run() {
                 tauri::WindowEvent::Destroyed => {
                     logger::info("app", "Main window Destroyed — ensuring daemon shutdown");
                     if let Some(state) = window.try_state::<AppState>() {
+                        state.dualsense.send(DualSenseCommand::SetGameTranslation {
+                            mode: "none".to_string(),
+                            rumble_passthrough: false,
+                            game_title: String::new(),
+                        });
                         state.transmission.shutdown_daemon();
                     }
                 }
@@ -1780,6 +1877,8 @@ pub fn run() {
             install_cpu_sensor_driver_cmd,
             get_dualsense_accessories_status_cmd,
             install_or_launch_dualsense_accessories_cmd,
+            get_virtual_driver_status_cmd,
+            install_vigembus_driver_cmd,
             minimize_app,
             return_to_running_game,
             exit_app,

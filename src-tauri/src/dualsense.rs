@@ -355,6 +355,19 @@ pub enum DualSenseCommand {
     SetForcedMouseMode(bool),
     /// Updates the customizable button combination & hold duration (ms) for Forced Controller-Mouse Mode.
     SetMouseModeShortcut { combo: Vec<String>, hold_ms: u64 },
+    /// Activates or stops per-game virtual controller input translation (DualSense/DS4 <-> Xbox 360/DS4 via ViGEmBus).
+    SetGameTranslation {
+        mode: String,
+        rumble_passthrough: bool,
+        game_title: String,
+    },
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ControllerTranslationEvent {
+    mode: String,
+    game_title: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -1581,6 +1594,7 @@ fn discover_new_sony_controllers(
     open_keys: &HashSet<String>,
     probe_backoff: &mut HashMap<String, Instant>,
     calibrators: &mut HashMap<String, BatteryCalibrator>,
+    suppress_virtual_ds4: bool,
 ) -> Vec<ControllerSlot> {
     if open_keys.len() >= MAX_SONY_SLOTS {
         return Vec::new();
@@ -1604,6 +1618,10 @@ fn discover_new_sony_controllers(
         let is_bt = info.interface_number() == -1
             || path_lower.contains("bth")
             || path_lower.contains("00001124");
+        // LOOPBACK PROTECTION: Never open our own ViGEmBus virtual wired DUALSHOCK 4 (054C:05C4)!
+        if suppress_virtual_ds4 && !is_bt && info.product_id() == DUALSHOCK4_V1_PID {
+            continue;
+        }
         let serial_or_path = info
             .serial_number()
             .filter(|s| !s.trim().is_empty())
@@ -1748,6 +1766,7 @@ struct XInputSlot {
     dm_stick_y: f32,
     active_rumble: Option<((u8, u8), Instant)>,
     rumble_applied: (u8, u8),
+    last_translated_packet: Option<u32>,
 }
 
 impl XInputSlot {
@@ -1790,6 +1809,7 @@ impl XInputSlot {
             dm_stick_y: 0.0,
             active_rumble: None,
             rumble_applied: (0, 0),
+            last_translated_packet: None,
         }
     }
 
@@ -2131,6 +2151,10 @@ fn run_controller_loop(
     // Up to 4 simultaneous Windows XInput Xbox controllers (Wireless Adapter / Bluetooth / USB)
     let mut xinput_slots: [Option<XInputSlot>; 4] = [None, None, None, None];
     let xbox_probe = win32_xinput::XboxTransportProbe::new();
+    // Per-game Virtual Controller Translation Bridge (DualSense/DS4 <-> Virtual Xbox 360 / DS4 via ViGEmBus)
+    let mut translator = crate::translator::VirtualControllerBridge::new();
+    let mut last_virtual_rumble: (u8, u8) = (0, 0);
+    let mut last_virtual_rumble_write = Instant::now() - Duration::from_secs(1);
     // Per-controller battery calibration & alert trackers (persist across 25s BT <-> USB hot-plug!)
     let mut calibrators: HashMap<String, BatteryCalibrator> = HashMap::new();
     let mut alert_trackers: HashMap<String, BatteryAlertTracker> = HashMap::new();
@@ -2251,6 +2275,8 @@ fn run_controller_loop(
                 DualSenseCommand::SetEnabled(v) => {
                     enabled = v;
                     if !enabled {
+                        translator.stop();
+                        last_virtual_rumble = (0, 0);
                         let had_any = !slots.is_empty() || xinput_slots.iter().any(|s| s.is_some());
                         slots.clear();
                         for xs in xinput_slots.iter_mut() {
@@ -2320,6 +2346,20 @@ fn run_controller_loop(
                 DualSenseCommand::SetGameLocked(v) => {
                     if game_locked != v {
                         game_locked = v;
+                        if !v && translator.is_active() {
+                            // User opened PrimeStation's In-Game Overlay: center the virtual controller
+                            // immediately so overlay navigation never bleeds into the paused game!
+                            translator.send_neutral();
+                            if last_virtual_rumble != (0, 0) {
+                                last_virtual_rumble = (0, 0);
+                                for s in &mut slots {
+                                    if s.verified_alive {
+                                        s.pending_output = true;
+                                        s.urgent_haptic = true;
+                                    }
+                                }
+                            }
+                        }
                         if v {
                             for s in &mut slots {
                                 s.active_nav_dir = None;
@@ -2571,6 +2611,72 @@ fn run_controller_loop(
                         xs.combo_osd_last_pct = 0;
                     }
                 }
+                DualSenseCommand::SetGameTranslation {
+                    mode,
+                    rumble_passthrough,
+                    game_title,
+                } => {
+                    let target_mode = crate::translator::TranslationMode::from_str(&mode);
+                    let existing_xinput_mask = [
+                        xinput_slots[0].is_some(),
+                        xinput_slots[1].is_some(),
+                        xinput_slots[2].is_some(),
+                        xinput_slots[3].is_some(),
+                    ];
+                    last_virtual_rumble = (0, 0);
+                    for xs in xinput_slots.iter_mut().flatten() {
+                        xs.last_translated_packet = None;
+                    }
+                    match translator.start(target_mode, rumble_passthrough, existing_xinput_mask) {
+                        Ok(()) => {
+                            if target_mode != crate::translator::TranslationMode::None {
+                                if let Some(virt_xi) = translator.ignored_xinput_index() {
+                                    if (virt_xi as usize) < 4 && xinput_slots[virt_xi as usize].is_some() {
+                                        xinput_slots[virt_xi as usize] = None;
+                                        status_dirty = true;
+                                    }
+                                }
+                                let is_hu = is_app_hungarian(&app);
+                                crate::overlay_hud::show_translation_osd(
+                                    target_mode.as_str(),
+                                    &game_title,
+                                    is_hu,
+                                );
+                                let _ = app.emit(
+                                    "controller-translation-changed",
+                                    ControllerTranslationEvent {
+                                        mode: target_mode.as_str().to_string(),
+                                        game_title,
+                                    },
+                                );
+                            } else {
+                                for s in &mut slots {
+                                    if s.verified_alive {
+                                        s.pending_output = true;
+                                    }
+                                }
+                                let _ = app.emit(
+                                    "controller-translation-changed",
+                                    ControllerTranslationEvent {
+                                        mode: "none".to_string(),
+                                        game_title: String::new(),
+                                    },
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            crate::logger::warn(
+                                "translator",
+                                &format!("Failed to start virtual controller translation: {}", err),
+                            );
+                            if !crate::translator::is_vigembus_installed() {
+                                let _ = app.emit("vigembus-missing", game_title);
+                            } else {
+                                let _ = app.emit("controller-translation-error", err);
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -2608,6 +2714,7 @@ fn run_controller_loop(
                 &open_keys,
                 &mut probe_backoff,
                 &mut calibrators,
+                translator.suppresses_virtual_ds4(),
             );
             for slot in newly_opened {
                 if slot.verified_alive {
@@ -2628,11 +2735,16 @@ fn run_controller_loop(
 
         // Windows Native XInput Xbox Controller Discovery (Microsoft Wireless Adapter / Bluetooth / USB)
         // Scan unconnected XInput slots every ~700ms (connected slots are polled EVERY 2ms below!).
+        // LOOPBACK GUARD: Always skip the XInput user index owned by our own virtual Xbox 360 controller!
+        let ignored_xinput_idx = translator.ignored_xinput_index();
         let scan_unconnected_xinput = last_xinput_scan.elapsed() >= Duration::from_millis(700);
         if scan_unconnected_xinput {
             last_xinput_scan = Instant::now();
             let x_transport = xbox_probe.snapshot();
             for xi in 0..4usize {
+                if ignored_xinput_idx == Some(xi as u32) {
+                    continue;
+                }
                 if xinput_slots[xi].is_none() {
                     if win32_xinput::get_state(xi as u32).is_some() {
                         let (conn_type, bat_pct, chg, bat_state) =
@@ -2711,6 +2823,56 @@ fn run_controller_loop(
         let mut dead_indices: Vec<usize> = Vec::new();
         let mut verified_counter: u8 = 0;
         let mut pending_takeover: Option<(u8, String, &'static str)> = None;
+
+        // Designate exactly ONE physical Sony slot for PS->Xbox translation (prefers the active UI-controlling Sony slot)
+        let ps_translation_source_idx: Option<usize> =
+            if translator.mode() == crate::translator::TranslationMode::PlayStationToXbox {
+                let mut ui_preferred = None;
+                let mut first_verified = None;
+                let mut v_c: u8 = 0;
+                for (i, s) in slots.iter().enumerate() {
+                    if !s.verified_alive {
+                        continue;
+                    }
+                    v_c += 1;
+                    if first_verified.is_none() {
+                        first_verified = Some(i);
+                    }
+                    if ui_preferred.is_none()
+                        && slot_controls_ui(v_c, &primary_controller_mode, total_verified)
+                    {
+                        ui_preferred = Some(i);
+                    }
+                }
+                ui_preferred.or(first_verified)
+            } else {
+                None
+            };
+
+        // Designate exactly ONE physical Xbox slot for Xbox->DS4 translation (prefers active UI-controlling Xbox slot)
+        let xbox_translation_source_xi: Option<usize> =
+            if translator.mode() == crate::translator::TranslationMode::XboxToPlayStation {
+                let mut ui_preferred = None;
+                let mut first_connected = None;
+                let mut v_c: u8 = sony_verified_count as u8;
+                for (xi, opt) in xinput_slots.iter().enumerate() {
+                    if opt.is_none() || ignored_xinput_idx == Some(xi as u32) {
+                        continue;
+                    }
+                    v_c += 1;
+                    if first_connected.is_none() {
+                        first_connected = Some(xi);
+                    }
+                    if ui_preferred.is_none()
+                        && slot_controls_ui(v_c, &primary_controller_mode, total_verified)
+                    {
+                        ui_preferred = Some(xi);
+                    }
+                }
+                ui_preferred.or(first_connected)
+            } else {
+                None
+            };
 
         // =====================================================================
         // PART A: SONY HID CONTROLLERS (DualSense / DualSense Edge / DUALSHOCK 4)
@@ -2823,6 +2985,10 @@ fn run_controller_loop(
                         let was_mouse_active = installer_mouse_mode || forced_mouse_mode;
                         in_game_low_power = false;
                         game_locked = false;
+                        if translator.is_active() {
+                            translator.send_neutral();
+                            last_virtual_rumble = (0, 0);
+                        }
                         installer_mouse_mode = false;
                         forced_mouse_mode = false;
                         DESKTOP_MOUSE_ACTIVE.store(false, Ordering::SeqCst);
@@ -3215,6 +3381,41 @@ fn run_controller_loop(
                     slots[idx].prev_l2_raw = parsed.l2;
                     slots[idx].prev_r2_raw = parsed.r2;
 
+                    // LIVE 500Hz VIRTUAL XBOX 360 TRANSLATION (DualSense / DUALSHOCK 4 -> XInput)
+                    // Runs in-game while PrimeStation UI is locked so Xbox-only games receive instant zero-latency XInput!
+                    if ps_translation_source_idx == Some(idx)
+                        && game_locked
+                        && !desktop_mouse_mode
+                    {
+                        let raw_in = crate::translator::RawControllerInput {
+                            dpad_up: parsed.buttons.dpad_up,
+                            dpad_down: parsed.buttons.dpad_down,
+                            dpad_left: parsed.buttons.dpad_left,
+                            dpad_right: parsed.buttons.dpad_right,
+                            south: parsed.buttons.cross,
+                            east: parsed.buttons.circle,
+                            west: parsed.buttons.square,
+                            north: parsed.buttons.triangle,
+                            l1: parsed.buttons.l1,
+                            r1: parsed.buttons.r1,
+                            l2_digital: parsed.buttons.l2,
+                            r2_digital: parsed.buttons.r2,
+                            select: parsed.buttons.create,
+                            start: parsed.buttons.options,
+                            l3: parsed.buttons.l3,
+                            r3: parsed.buttons.r3,
+                            touchpad: parsed.buttons.touchpad,
+                            lx_u8: parsed.lx,
+                            ly_u8: parsed.ly,
+                            rx_u8: parsed.rx,
+                            ry_u8: parsed.ry,
+                            l2: parsed.l2,
+                            r2: parsed.r2,
+                            ..Default::default()
+                        };
+                        translator.update_from_sony(&raw_in);
+                    }
+
                     if !controls_ui {
                         slots[idx].prev_buttons = parsed.buttons;
                         slots[idx].dm_want_left = false;
@@ -3537,6 +3738,36 @@ fn run_controller_loop(
                     }
                 }
             }
+
+            // LIVE VIRTUAL XBOX 360 RUMBLE PASSTHROUGH -> PHYSICAL DUALSENSE / DUALSHOCK 4
+            if ps_translation_source_idx == Some(idx)
+                && game_locked
+                && !desktop_mouse_mode
+                && slots[idx].verified_alive
+                && slots[idx].bt_full_mode
+                && translator.rumble_passthrough()
+            {
+                let v_rumble = translator.current_virtual_xbox_rumble();
+                if v_rumble != last_virtual_rumble
+                    && (v_rumble == (0, 0)
+                        || last_virtual_rumble_write.elapsed() >= Duration::from_millis(35))
+                {
+                    last_virtual_rumble = v_rumble;
+                    last_virtual_rumble_write = Instant::now();
+                    let slot_rgb =
+                        player_slot_lightbar_rgb(slot_num, lightbar_rgb, p2_lightbar_rgb);
+                    send_output(
+                        &slots[idx].dev,
+                        slots[idx].kind,
+                        slots[idx].is_bt,
+                        slot_rgb,
+                        v_rumble,
+                        false,
+                        slot_num,
+                    );
+                    slots[idx].last_output_write = Instant::now();
+                }
+            }
         }
 
         // =====================================================================
@@ -3545,6 +3776,13 @@ fn run_controller_loop(
         // =====================================================================
         let x_transport = xbox_probe.snapshot();
         for xi in 0..4usize {
+            if ignored_xinput_idx == Some(xi as u32) {
+                if xinput_slots[xi].is_some() {
+                    xinput_slots[xi] = None;
+                    status_dirty = true;
+                }
+                continue;
+            }
             let Some(ref mut xs) = xinput_slots[xi] else {
                 continue;
             };
@@ -3654,6 +3892,41 @@ fn run_controller_loop(
             xs.prev_l2_raw = parsed.l2_raw;
             xs.prev_r2_raw = parsed.r2_raw;
 
+            // LIVE 500Hz VIRTUAL DUALSHOCK 4 TRANSLATION (Xbox -> Virtual DUALSHOCK 4)
+            // Runs in-game while PrimeStation UI is locked so PlayStation-only games receive crisp DS4 HID reports!
+            if xbox_translation_source_xi == Some(xi) && game_locked && !(forced_mouse_mode || installer_mouse_mode) {
+                if xs.last_translated_packet != Some(raw_state.dw_packet_number) {
+                    xs.last_translated_packet = Some(raw_state.dw_packet_number);
+                    let raw_in = crate::translator::RawControllerInput {
+                        dpad_up: parsed.buttons.dpad_up,
+                        dpad_down: parsed.buttons.dpad_down,
+                        dpad_left: parsed.buttons.dpad_left,
+                        dpad_right: parsed.buttons.dpad_right,
+                        south: parsed.buttons.cross,
+                        east: parsed.buttons.circle,
+                        west: parsed.buttons.square,
+                        north: parsed.buttons.triangle,
+                        l1: parsed.buttons.l1,
+                        r1: parsed.buttons.r1,
+                        l2_digital: parsed.buttons.l2,
+                        r2_digital: parsed.buttons.r2,
+                        select: parsed.buttons.create,
+                        start: parsed.buttons.options,
+                        l3: parsed.buttons.l3,
+                        r3: parsed.buttons.r3,
+                        touchpad: false,
+                        lx_i16: raw_state.gamepad.s_thumb_lx,
+                        ly_i16: raw_state.gamepad.s_thumb_ly,
+                        rx_i16: raw_state.gamepad.s_thumb_rx,
+                        ry_i16: raw_state.gamepad.s_thumb_ry,
+                        l2: parsed.l2_raw,
+                        r2: parsed.r2_raw,
+                        ..Default::default()
+                    };
+                    translator.update_from_xbox(&raw_in);
+                }
+            }
+
             // 1. UNIVERSAL 3-SECOND TAKEOVER KEYSTROKE (D-Pad Up + LT + RT) — works even when !controls_ui!
             let takeover_held =
                 is_takeover_combo_held(parsed.buttons, parsed.l2_raw, parsed.r2_raw);
@@ -3725,6 +3998,9 @@ fn run_controller_loop(
                     let was_mouse_active = installer_mouse_mode || forced_mouse_mode;
                     in_game_low_power = false;
                     game_locked = false;
+                    if translator.is_active() {
+                        translator.send_neutral();
+                    }
                     installer_mouse_mode = false;
                     forced_mouse_mode = false;
                     DESKTOP_MOUSE_ACTIVE.store(false, Ordering::SeqCst);
@@ -4234,7 +4510,10 @@ fn run_controller_loop(
             }
         }
 
-        let low_power_sleep = (in_game_low_power || game_locked) && !desktop_mouse_mode;
+        // Keep true 500Hz (2ms) polling while Virtual Controller Translation is active in-game!
+        let translation_active = translator.is_active();
+        let low_power_sleep =
+            (in_game_low_power || game_locked) && !desktop_mouse_mode && !translation_active;
         thread::sleep(Duration::from_millis(if low_power_sleep { 18 } else { 2 }));
     }
 }

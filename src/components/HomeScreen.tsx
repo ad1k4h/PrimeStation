@@ -1004,6 +1004,18 @@ export const HomeScreen: React.FC = () => {
                           {activeGame.videos.length}
                         </span>
                       )}
+                      {activeGame.controllerSupport === "xbox" && (
+                        <span className="px-2.5 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-xs font-semibold flex items-center gap-1">
+                          <Gamepad2 className="w-3 h-3" />
+                          <span>{t.gameOptions.controllerSupportModes.xbox}</span>
+                        </span>
+                      )}
+                      {activeGame.controllerSupport === "playstation" && (
+                        <span className="px-2.5 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/40 text-sky-200 text-xs font-semibold flex items-center gap-1">
+                          <Gamepad2 className="w-3 h-3" />
+                          <span>{t.gameOptions.controllerSupportModes.playstation}</span>
+                        </span>
+                      )}
                     </div>
 
                     {resolveAssetUrl(activeGame.logoPath) ? (

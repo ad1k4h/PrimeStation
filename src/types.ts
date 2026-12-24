@@ -13,6 +13,15 @@ export interface GameVideo {
   url: string;
 }
 
+export type GameControllerSupport = "both" | "xbox" | "playstation";
+
+export interface VirtualControllerDriverStatus {
+  installed: boolean;
+  supported: boolean;
+  activeMode: "none" | "ps_to_xbox" | "xbox_to_ps" | string;
+  targetName: string | null;
+}
+
 export interface Game {
   id: string;
   title: string;
@@ -46,6 +55,7 @@ export interface Game {
   hidden: boolean;
   metadataFetched: boolean;
   metadataUncertain?: boolean;
+  controllerSupport?: GameControllerSupport;
 }
 
 export interface MetadataCandidate {
@@ -86,6 +96,10 @@ export interface DualSenseSettings {
   touchpadMouseEnabled: boolean;
   mouseModeCombo?: string[];
   mouseModeHoldSeconds?: number;
+  inputTranslationEnabled?: boolean;
+  translatePsToXbox?: boolean;
+  translateXboxToPs?: boolean;
+  translationRumblePassthrough?: boolean;
 }
 
 export interface TransmissionSettings {

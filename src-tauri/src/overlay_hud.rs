@@ -1089,6 +1089,38 @@ pub fn show_charger_connected_osd(percent: u8, controller_name: &str, is_hu: boo
     win32_hud::show_osd(&title, &sub, (16, 185, 129), Some(percent.clamp(5, 100)), 4000);
 }
 
+pub fn show_translation_osd(mode: &str, game_title: &str, is_hu: bool) {
+    match mode {
+        "ps_to_xbox" => {
+            let title = if is_hu {
+                "DualSense / DS4 → Virtuális Xbox 360"
+            } else {
+                "DualSense / DS4 → Virtual Xbox 360"
+            };
+            let sub = if is_hu {
+                format!("{} • Automatikus XInput átfordítás aktív", game_title)
+            } else {
+                format!("{} • Automatic XInput translation active", game_title)
+            };
+            win32_hud::show_osd(title, &sub, (34, 197, 94), None, 4400);
+        }
+        "xbox_to_ps" => {
+            let title = if is_hu {
+                "Xbox → Virtuális DUALSHOCK 4"
+            } else {
+                "Xbox → Virtual DUALSHOCK 4"
+            };
+            let sub = if is_hu {
+                format!("{} • Automatikus DualShock átfordítás aktív", game_title)
+            } else {
+                format!("{} • Automatic DualShock translation active", game_title)
+            };
+            win32_hud::show_osd(title, &sub, (0, 112, 209), None, 4400);
+        }
+        _ => {}
+    }
+}
+
 pub fn hide_osd() {
     win32_hud::hide_osd();
 }

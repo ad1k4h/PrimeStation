@@ -364,6 +364,51 @@ export function App() {
       });
     }).then((u) => unlisteners.push(u));
 
+    void safeListen<{ mode: string; gameTitle: string }>(
+      "controller-translation-changed",
+      (ev) => {
+        if (!ev || ev.mode === "none") return;
+        const st = usePrimeStore.getState();
+        const isHu = st.settings.language === "hu";
+        st.pushToast({
+          title:
+            ev.mode === "ps_to_xbox"
+              ? isHu
+                ? "DualSense / DS4 → Virtuális Xbox 360 aktív"
+                : "DualSense / DS4 → Virtual Xbox 360 Active"
+              : isHu
+                ? "Xbox → Virtuális DUALSHOCK 4 aktív"
+                : "Xbox → Virtual DUALSHOCK 4 Active",
+          subtitle: ev.gameTitle || undefined,
+          kind: "controller",
+        });
+      },
+    ).then((u) => unlisteners.push(u));
+
+    void safeListen<string>("vigembus-missing", (gameTitle) => {
+      const st = usePrimeStore.getState();
+      const isHu = st.settings.language === "hu";
+      st.pushToast({
+        title: isHu
+          ? "ViGEmBus driver szükséges a kontroller-átfordításhoz"
+          : "ViGEmBus Driver Required for Controller Translation",
+        subtitle: isHu
+          ? `${gameTitle} • Telepítsd 1 kattintással: Beállítások → Kontroller`
+          : `${gameTitle} • Install with 1 click in Settings → Controllers`,
+        kind: "warning",
+      });
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<string>("controller-translation-error", (err) => {
+      const st = usePrimeStore.getState();
+      const isHu = st.settings.language === "hu";
+      st.pushToast({
+        title: isHu ? "Kontroller-átfordítás hiba" : "Controller Translation Error",
+        subtitle: err,
+        kind: "warning",
+      });
+    }).then((u) => unlisteners.push(u));
+
     void safeListen<boolean>("ps-long-overlay", () => {
       usePrimeStore.getState().openInGameOverlay();
     }).then((u) => unlisteners.push(u));

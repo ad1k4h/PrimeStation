@@ -73,6 +73,12 @@ pub struct Game {
     pub metadata_fetched: bool,
     #[serde(default)]
     pub metadata_uncertain: bool,
+    /// Per-game controller support declaration for automatic virtual controller input translation:
+    /// `"both"` (native Xbox + DualShock/DualSense, no translation),
+    /// `"xbox"` (Xbox / XInput only -> translates DualSense/DS4 to virtual Xbox 360),
+    /// `"playstation"` (DualShock/DualSense only -> translates Xbox controller to virtual DUALSHOCK 4).
+    #[serde(default = "default_controller_support")]
+    pub controller_support: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -103,6 +109,19 @@ fn default_accent() -> String {
     "#0070d1".to_string()
 }
 
+fn default_controller_support() -> String {
+    "both".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VirtualControllerDriverStatus {
+    pub installed: bool,
+    pub supported: bool,
+    pub active_mode: String, // "none" | "ps_to_xbox" | "xbox_to_ps"
+    pub target_name: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DualSenseSettings {
@@ -122,6 +141,14 @@ pub struct DualSenseSettings {
     pub primary_controller_mode: String,
     /// Player 2 controller lightbar color (default crimson red `#e11d48` to distinguish from Player 1 blue!).
     pub p2_lightbar_color: String,
+    /// Master switch for per-game automatic virtual controller input translation (ViGEmBus).
+    pub input_translation_enabled: bool,
+    /// Translate DualSense / DUALSHOCK 4 -> virtual Xbox 360 (XInput) for Xbox-only games.
+    pub translate_ps_to_xbox: bool,
+    /// Translate Xbox controllers -> virtual DUALSHOCK 4 for DualShock/DualSense-only games.
+    pub translate_xbox_to_ps: bool,
+    /// Forward virtual controller rumble feedback back to the physical controller.
+    pub translation_rumble_passthrough: bool,
 }
 
 impl Default for DualSenseSettings {
@@ -141,6 +168,10 @@ impl Default for DualSenseSettings {
             mouse_mode_hold_seconds: 3.0,
             primary_controller_mode: "both".to_string(),
             p2_lightbar_color: "#e11d48".to_string(),
+            input_translation_enabled: true,
+            translate_ps_to_xbox: true,
+            translate_xbox_to_ps: true,
+            translation_rumble_passthrough: true,
         }
     }
 }

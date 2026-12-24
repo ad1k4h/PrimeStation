@@ -1,9 +1,12 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Ban,
+  ChevronLeft,
+  ChevronRight,
   Edit3,
   FolderOpen,
+  Gamepad2,
   Image,
   Play,
   RefreshCw,
@@ -19,6 +22,9 @@ import { getTranslations } from "../i18n";
 import { useConsoleInput } from "../input/controllerEngine";
 import { api, isTauriRuntime } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
+import type { GameControllerSupport } from "../types";
+
+const CONTROLLER_SUPPORT_ORDER: GameControllerSupport[] = ["both", "xbox", "playstation"];
 
 export const GameOptionsModal: React.FC = () => {
   const settings = usePrimeStore((s) => s.settings);
@@ -44,6 +50,28 @@ export const GameOptionsModal: React.FC = () => {
   const t = getTranslations(settings.language);
   const game = useMemo(() => games.find((g) => g.id === gameId) ?? null, [games, gameId]);
   const [selectedIdx, setSelectedIdx] = useState(0);
+
+  useEffect(() => {
+    setSelectedIdx(0);
+  }, [gameId]);
+
+  const currentControllerSupport: GameControllerSupport =
+    game?.controllerSupport === "xbox" || game?.controllerSupport === "playstation"
+      ? game.controllerSupport
+      : "both";
+
+  const cycleControllerSupport = useCallback(
+    (delta: 1 | -1) => {
+      if (!game) return;
+      const curIdx = CONTROLLER_SUPPORT_ORDER.indexOf(currentControllerSupport);
+      const nextMode =
+        CONTROLLER_SUPPORT_ORDER[
+          (curIdx + delta + CONTROLLER_SUPPORT_ORDER.length) % CONTROLLER_SUPPORT_ORDER.length
+        ];
+      void saveGameChanges({ ...game, controllerSupport: nextMode });
+    },
+    [game, currentControllerSupport, saveGameChanges],
+  );
 
   const items = useMemo(() => {
     if (!game) return [];
@@ -84,6 +112,13 @@ export const GameOptionsModal: React.FC = () => {
               },
             },
           ]),
+      {
+        id: "controller-support",
+        label: t.gameOptions.controllerSupport,
+        icon: Gamepad2,
+        danger: false,
+        action: () => cycleControllerSupport(1),
+      },
       {
         id: "fav",
         label: `${t.gameOptions.toggleFavorite} (${game.favorite ? t.common.on : t.common.off})`,
@@ -246,6 +281,7 @@ export const GameOptionsModal: React.FC = () => {
     openMetadataPicker,
     excludeGame,
     deleteGame,
+    cycleControllerSupport,
   ]);
 
   useConsoleInput(
@@ -264,13 +300,19 @@ export const GameOptionsModal: React.FC = () => {
         } else if (action === "down") {
           ps5Audio.playMove();
           setSelectedIdx((i) => (i + 1) % items.length);
+        } else if (
+          (action === "left" || action === "right") &&
+          items[selectedIdx]?.id === "controller-support"
+        ) {
+          ps5Audio.playSelect();
+          cycleControllerSupport(action === "right" ? 1 : -1);
         } else if (action === "cross") {
           ps5Audio.playSelect();
           items[selectedIdx]?.action();
         }
         return true;
       },
-      [items, selectedIdx, setGameOptionsGameId],
+      [items, selectedIdx, setGameOptionsGameId, cycleControllerSupport],
     ),
   );
 
@@ -305,6 +347,71 @@ export const GameOptionsModal: React.FC = () => {
               {items.map((item, idx) => {
                 const Icon = item.icon;
                 const focused = idx === selectedIdx;
+
+                if (item.id === "controller-support") {
+                  const translationEnabled = settings.dualsense.inputTranslationEnabled ?? true;
+                  const modeLabel = t.gameOptions.controllerSupportModes[currentControllerSupport];
+                  const modeDesc = t.gameOptions.controllerSupportDesc[currentControllerSupport];
+                  const badgeClass =
+                    currentControllerSupport === "xbox"
+                      ? focused
+                        ? "bg-emerald-600 text-white"
+                        : "bg-emerald-500/20 text-emerald-300 border border-emerald-400/35"
+                      : currentControllerSupport === "playstation"
+                        ? focused
+                          ? "bg-sky-600 text-white"
+                          : "bg-sky-500/20 text-sky-200 border border-sky-400/35"
+                        : focused
+                          ? "bg-slate-900/15 text-slate-900"
+                          : "bg-white/12 text-white/85 border border-white/15";
+
+                  return (
+                    <button
+                      key={item.id}
+                      onMouseEnter={() => setSelectedIdx(idx)}
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        item.action();
+                      }}
+                      className={`w-full px-4 py-3.5 rounded-2xl text-left transition cursor-pointer space-y-2 ${
+                        focused
+                          ? "bg-white text-slate-950 ps5-focus-ring"
+                          : "bg-white/8 text-white/90 hover:bg-white/14 border border-white/10"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <Icon className="w-4 h-4 shrink-0" />
+                          <span className="text-sm font-semibold truncate">{item.label}</span>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <ChevronLeft className="w-3.5 h-3.5 opacity-60" />
+                          <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${badgeClass}`}>
+                            {modeLabel}
+                          </span>
+                          <ChevronRight className="w-3.5 h-3.5 opacity-60" />
+                        </div>
+                      </div>
+                      <p
+                        className={`text-[11px] leading-relaxed ${
+                          focused ? "text-slate-700" : "text-white/60"
+                        }`}
+                      >
+                        {modeDesc}
+                      </p>
+                      {currentControllerSupport !== "both" && !translationEnabled && (
+                        <p
+                          className={`text-[11px] font-medium ${
+                            focused ? "text-amber-700" : "text-amber-300"
+                          }`}
+                        >
+                          {t.gameOptions.controllerSupportDisabledHint}
+                        </p>
+                      )}
+                    </button>
+                  );
+                }
+
                 return (
                   <button
                     key={item.id}

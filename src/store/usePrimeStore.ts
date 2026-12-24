@@ -61,6 +61,10 @@ const DEFAULT_SETTINGS: AppSettings = {
     touchpadMouseEnabled: true,
     mouseModeCombo: ["dpad_down", "touchpad", "r2"],
     mouseModeHoldSeconds: 3,
+    inputTranslationEnabled: true,
+    translatePsToXbox: true,
+    translateXboxToPs: true,
+    translationRumblePassthrough: true,
   },
   transmission: {
     engineMode: "builtin",

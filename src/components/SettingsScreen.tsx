@@ -66,6 +66,7 @@ import type {
   DiagnosticLogsInfo,
   OnlineWallpaper,
   SavedBrowserLoginInfo,
+  VirtualControllerDriverStatus,
   WifiNetwork,
 } from "../types";
 import { WALLPAPER_PRESETS } from "./AmbientBackdrop";
@@ -203,6 +204,9 @@ export const SettingsScreen: React.FC = () => {
   const [psAccStatus, setPsAccStatus] = useState<{ installed: boolean; exePath: string | null } | null>(null);
   const [psAccBusy, setPsAccBusy] = useState(false);
   const [psAccProgress, setPsAccProgress] = useState<number | null>(null);
+  const [vigemStatus, setVigemStatus] = useState<VirtualControllerDriverStatus | null>(null);
+  const [vigemBusy, setVigemBusy] = useState(false);
+  const [vigemProgress, setVigemProgress] = useState<number | null>(null);
   const [wpCategory, setWpCategory] = useState<string>("gaming");
   const [wpPage, setWpPage] = useState(1);
   const [onlineWallpapers, setOnlineWallpapers] = useState<OnlineWallpaper[]>([]);
@@ -218,8 +222,12 @@ export const SettingsScreen: React.FC = () => {
   const loadPsAccessoriesStatus = useCallback(async () => {
     if (!isTauriRuntime()) return;
     try {
-      const st = await api.getDualSenseAccessoriesStatus();
+      const [st, vigem] = await Promise.all([
+        api.getDualSenseAccessoriesStatus(),
+        api.getVirtualDriverStatus().catch(() => null),
+      ]);
       setPsAccStatus(st);
+      if (vigem) setVigemStatus(vigem);
     } catch {
       // ignore
     }
@@ -240,6 +248,14 @@ export const SettingsScreen: React.FC = () => {
     void safeListen<boolean>("accessories-install-finished", () => {
       setPsAccBusy(false);
       setPsAccProgress(null);
+      void loadPsAccessoriesStatus();
+    }).then((u) => unsubs.push(u));
+    void safeListen<number>("vigem-download-progress", (pct) => {
+      setVigemProgress(pct);
+    }).then((u) => unsubs.push(u));
+    void safeListen<boolean>("vigem-install-finished", () => {
+      setVigemBusy(false);
+      setVigemProgress(null);
       void loadPsAccessoriesStatus();
     }).then((u) => unsubs.push(u));
     return () => unsubs.forEach((u) => u());
@@ -2703,6 +2719,234 @@ export const SettingsScreen: React.FC = () => {
                   })}
                 </div>
               </div>
+
+              {/* PER-GAME AUTOMATIC CONTROLLER INPUT TRANSLATION (XBOX <-> DUALSENSE / DUALSHOCK 4) */}
+              {(() => {
+                const isHu = settings.language === "hu";
+                const masterOn = settings.dualsense.inputTranslationEnabled ?? true;
+                const psToXbox = settings.dualsense.translatePsToXbox ?? true;
+                const xboxToPs = settings.dualsense.translateXboxToPs ?? true;
+                const rumblePass = settings.dualsense.translationRumblePassthrough ?? true;
+
+                return (
+                  <div className="p-5 rounded-2xl bg-gradient-to-br from-emerald-500/12 via-sky-500/10 to-black/40 border border-emerald-400/30 space-y-4">
+                    <div className="flex items-start justify-between gap-4 flex-wrap">
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <Gamepad2 className="w-4 h-4 text-emerald-300 shrink-0" />
+                          <p className="text-base font-semibold text-white">
+                            {isHu
+                              ? "Kontroller bemenet-átfordítás (Xbox ↔ DualSense / DUALSHOCK 4)"
+                              : "Controller Input Translation (Xbox ↔ DualSense / DUALSHOCK 4)"}
+                          </p>
+                          {vigemStatus?.activeMode && vigemStatus.activeMode !== "none" && (
+                            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-sky-500/25 border border-sky-400/40 text-sky-200">
+                              {vigemStatus.activeMode === "ps_to_xbox"
+                                ? isHu
+                                  ? "Aktív: Virtuális Xbox 360"
+                                  : "Active: Virtual Xbox 360"
+                                : isHu
+                                  ? "Aktív: Virtuális DUALSHOCK 4"
+                                  : "Active: Virtual DUALSHOCK 4"}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-white/65 leading-relaxed">
+                          {isHu
+                            ? "Ha egy játék csak Xbox kontrollert támogat, a DualSense / DUALSHOCK 4 bemenetet automatikusan virtuális Xbox 360 kontrollerként fordítja át — és ugyanígy fordítva a csak DualShock / DualSense támogatású játékoknál. Játékonként az Options (Xbox: Menu) gomb menüjében állítható be."
+                            : "Automatically translates DualSense / DUALSHOCK 4 to a virtual Xbox 360 controller for Xbox-only games, and translates Xbox controllers to a virtual DUALSHOCK 4 for PlayStation-only games. Configure per title via Options (Xbox: Menu) → Game Controller Support."}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Windows ViGEmBus Kernel Driver Status & 1-Click Silent Installer */}
+                    {systemInfo?.platform === "windows" && (
+                      <div className="p-4 rounded-xl bg-black/35 border border-white/10 space-y-2.5">
+                        <div className="flex items-center justify-between gap-3 flex-wrap">
+                          <div className="space-y-0.5 min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-xs font-semibold text-white">
+                                {isHu
+                                  ? "ViGEmBus Virtuális Kontroller Illesztőprogram"
+                                  : "ViGEmBus Virtual Controller Driver"}
+                              </span>
+                              <span
+                                className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                                  vigemStatus?.installed
+                                    ? "bg-emerald-500/20 border-emerald-400/40 text-emerald-300"
+                                    : "bg-amber-500/20 border-amber-400/40 text-amber-200"
+                                }`}
+                              >
+                                {vigemStatus?.installed
+                                  ? isHu
+                                    ? "Telepítve • Kész"
+                                    : "Installed • Ready"
+                                  : isHu
+                                    ? "Telepítés szükséges"
+                                    : "Required for Emulation"}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-white/55">
+                              {isHu
+                                ? "Aláírt Windows kernel driver (v1.22.0), amely a játékok számára valódi Xbox 360 és DUALSHOCK 4 kontrollerként jeleníti meg az átfordított bemenetet."
+                                : "Signed Windows kernel driver (v1.22.0) that exposes translated controllers natively to every PC game."}
+                            </p>
+                          </div>
+
+                          {!vigemStatus?.installed && (
+                            <button
+                              disabled={vigemBusy}
+                              onClick={async () => {
+                                if (!isTauriRuntime() || vigemBusy) return;
+                                ps5Audio.playSelect();
+                                setVigemBusy(true);
+                                setVigemProgress(2);
+                                try {
+                                  await api.installVigembusDriver();
+                                  pushToast({
+                                    kind: "success",
+                                    title: isHu
+                                      ? "ViGEmBus driver telepítve!"
+                                      : "ViGEmBus Driver Installed!",
+                                    subtitle: isHu
+                                      ? "A kontroller-átfordítás azonnal használatra kész."
+                                      : "Virtual controller translation is now ready to use.",
+                                  });
+                                } catch (e) {
+                                  pushToast({
+                                    kind: "warning",
+                                    title: "ViGEmBus",
+                                    subtitle: String(e),
+                                  });
+                                } finally {
+                                  setVigemBusy(false);
+                                  setVigemProgress(null);
+                                  void loadPsAccessoriesStatus();
+                                }
+                              }}
+                              className="px-4 py-2 rounded-full bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition shrink-0 disabled:opacity-50"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>
+                                {vigemBusy
+                                  ? vigemProgress != null && vigemProgress < 95
+                                    ? `${isHu ? "Letöltés" : "Downloading"} ${vigemProgress}%`
+                                    : isHu
+                                      ? "Csendes telepítés..."
+                                      : "Installing silently..."
+                                  : isHu
+                                    ? "ViGEmBus telepítése (1 kattintás)"
+                                    : "Install ViGEmBus (1-Click)"}
+                              </span>
+                            </button>
+                          )}
+                        </div>
+
+                        {vigemProgress != null && (
+                          <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-sky-400 transition-all duration-200"
+                              style={{ width: `${Math.min(100, vigemProgress)}%` }}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Master Toggle */}
+                    <ToggleRow
+                      title={
+                        isHu
+                          ? "Automatikus kontroller-átfordítás engedélyezése"
+                          : "Enable Automatic Controller Translation"
+                      }
+                      desc={
+                        isHu
+                          ? "Játék indításakor automatikusan elindítja a játék profiljához szükséges virtuális kontrollert, kilépéskor pedig leválasztja."
+                          : "Automatically activates the needed virtual controller when launching a game and unplugs it cleanly when you exit."
+                      }
+                      checked={masterOn}
+                      onToggle={() =>
+                        void updateSettings({
+                          dualsense: {
+                            ...settings.dualsense,
+                            inputTranslationEnabled: !masterOn,
+                          },
+                        })
+                      }
+                    />
+
+                    {/* Granular Direction & Rumble Controls */}
+                    <div className={`space-y-2.5 transition-opacity ${masterOn ? "opacity-100" : "opacity-45"}`}>
+                      <ToggleRow
+                        title={
+                          isHu
+                            ? "DualSense / DUALSHOCK 4 → Xbox 360 (XInput)"
+                            : "DualSense / DUALSHOCK 4 → Xbox 360 (XInput)"
+                        }
+                        desc={
+                          isHu
+                            ? "Csak Xbox támogatású játékoknál a Sony kontroller bemenetét valódi Xbox 360 kontrollerként adja át a játéknak."
+                            : "For Xbox-only games, translates DualSense / DUALSHOCK 4 input into a standard virtual Xbox 360 controller."
+                        }
+                        checked={psToXbox}
+                        onToggle={() =>
+                          void updateSettings({
+                            dualsense: {
+                              ...settings.dualsense,
+                              translatePsToXbox: !psToXbox,
+                            },
+                          })
+                        }
+                      />
+
+                      <ToggleRow
+                        title={
+                          isHu
+                            ? "Xbox → DUALSHOCK 4"
+                            : "Xbox → DUALSHOCK 4"
+                        }
+                        desc={
+                          isHu
+                            ? "Csak DualShock / DualSense támogatású játékoknál az Xbox kontroller bemenetét virtuális DUALSHOCK 4 kontrollerként adja át."
+                            : "For DualShock / DualSense-only games, translates Xbox controller input into a virtual wired DUALSHOCK 4."
+                        }
+                        checked={xboxToPs}
+                        onToggle={() =>
+                          void updateSettings({
+                            dualsense: {
+                              ...settings.dualsense,
+                              translateXboxToPs: !xboxToPs,
+                            },
+                          })
+                        }
+                      />
+
+                      <ToggleRow
+                        title={
+                          isHu
+                            ? "Rezgés-visszacsatolás továbbítása"
+                            : "Rumble Feedback Passthrough"
+                        }
+                        desc={
+                          isHu
+                            ? "Az Xbox-only játékok által küldött rezgést valós időben továbbítja a fizikai DualSense / DUALSHOCK 4 motorjaira."
+                            : "Forwards in-game Xbox vibration feedback in real time back to your physical DualSense / DUALSHOCK 4 motors."
+                        }
+                        checked={rumblePass}
+                        onToggle={() =>
+                          void updateSettings({
+                            dualsense: {
+                              ...settings.dualsense,
+                              translationRumblePassthrough: !rumblePass,
+                            },
+                          })
+                        }
+                      />
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Windows-only Official PlayStation Accessories Installer & Firmware Updater */}
               {systemInfo?.platform === "windows" && (

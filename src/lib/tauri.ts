@@ -25,6 +25,7 @@ import type {
   TorrentInspectInfo,
   TransmissionState,
   UpdateInfo,
+  VirtualControllerDriverStatus,
   WifiNetwork,
 } from "../types";
 
@@ -68,6 +69,9 @@ export const api = {
     invoke<{ installed: boolean; exePath: string | null }>("get_dualsense_accessories_status_cmd"),
   installOrLaunchDualSenseAccessories: (forceReinstall = false) =>
     invoke<string>("install_or_launch_dualsense_accessories_cmd", { forceReinstall }),
+  getVirtualDriverStatus: () =>
+    invoke<VirtualControllerDriverStatus>("get_virtual_driver_status_cmd"),
+  installVigembusDriver: () => invoke<string>("install_vigembus_driver_cmd"),
   minimizeApp: () => invoke<void>("minimize_app"),
   returnToRunningGame: () => invoke<void>("return_to_running_game"),
   exitApp: () => invoke<void>("exit_app"),
