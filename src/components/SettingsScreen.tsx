@@ -62,6 +62,7 @@ import {
 import { api, isTauriRuntime, resolveAssetUrl, safeListen } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import type {
+  BluetoothDevice,
   DiagnosticLogsInfo,
   OnlineWallpaper,
   SavedBrowserLoginInfo,
@@ -192,6 +193,10 @@ export const SettingsScreen: React.FC = () => {
   const [wifiList, setWifiList] = useState<WifiNetwork[]>([]);
   const [scanningWifi, setScanningWifi] = useState(false);
   const [btLoading, setBtLoading] = useState(false);
+  const [btDiscovering, setBtDiscovering] = useState(false);
+  const [btDiscovered, setBtDiscovered] = useState<BluetoothDevice[]>([]);
+  const [btDiscoveryRan, setBtDiscoveryRan] = useState(false);
+  const [btPairingId, setBtPairingId] = useState<string | null>(null);
   const [btForgetConfirmId, setBtForgetConfirmId] = useState<string | null>(null);
   const [installingCpuSensor, setInstallingCpuSensor] = useState(false);
   const [psAccStatus, setPsAccStatus] = useState<{ installed: boolean; exePath: string | null } | null>(null);
@@ -2142,6 +2147,54 @@ export const SettingsScreen: React.FC = () => {
 
                 <div className="flex items-center gap-2.5 flex-wrap">
                   <button
+                    disabled={btDiscovering}
+                    onClick={async () => {
+                      if (!isTauriRuntime() || btDiscovering) return;
+                      ps5Audio.playSelect();
+                      setBtDiscovering(true);
+                      setBtDiscoveryRan(true);
+                      try {
+                        const found = await api.bluetoothDiscover();
+                        setBtDiscovered(found);
+                        void pollBluetooth();
+                        if (found.length === 0) {
+                          pushToast({
+                            kind: "info",
+                            title:
+                              settings.language === "hu"
+                                ? "Nem található új Bluetooth eszköz"
+                                : "No nearby unpaired devices found",
+                            subtitle:
+                              settings.language === "hu"
+                                ? "Tedd párosítási módba a kontrollert (DualSense: Create+PS • DS4: Share+PS villogásig)!"
+                                : "Put controller in pairing mode (DualSense: Create+PS • DS4: Share+PS until flashing)!",
+                          });
+                        }
+                      } catch (e) {
+                        pushToast({
+                          kind: "warning",
+                          title: "Bluetooth",
+                          subtitle: String(e),
+                        });
+                      } finally {
+                        setBtDiscovering(false);
+                      }
+                    }}
+                    className="h-10 px-5 rounded-full bg-white hover:bg-sky-100 text-slate-950 text-xs font-semibold flex items-center gap-2 cursor-pointer shadow transition disabled:opacity-60"
+                  >
+                    <Plus className={`w-4 h-4 ${btDiscovering ? "animate-spin" : ""}`} />
+                    <span>
+                      {btDiscovering
+                        ? settings.language === "hu"
+                          ? "Keresés (5 mp)..."
+                          : "Scanning (5s)..."
+                        : settings.language === "hu"
+                          ? "Közeli eszközök keresése"
+                          : "Scan Nearby Devices"}
+                    </span>
+                  </button>
+
+                  <button
                     onClick={() => {
                       ps5Audio.playSelect();
                       setBtLoading(true);
@@ -2158,15 +2211,138 @@ export const SettingsScreen: React.FC = () => {
                       ps5Audio.playSelect();
                       if (isTauriRuntime()) void api.openOsSettings("bluetooth_pair");
                     }}
-                    className="h-10 px-5 rounded-full bg-white hover:bg-sky-100 text-slate-950 text-xs font-semibold flex items-center gap-2 cursor-pointer shadow transition"
+                    className="h-10 px-4 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-white/85 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition"
                   >
-                    <Plus className="w-4 h-4" />
-                    <span>{t.settings.bluetoothPairNew}</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>{settings.language === "hu" ? "Windows Bluetooth" : "OS Settings"}</span>
                   </button>
                 </div>
               </div>
 
-              <p className="text-xs text-white/55 px-1">{t.settings.bluetoothPairHint}</p>
+              <div className="p-4 rounded-2xl bg-sky-500/10 border border-sky-400/25 text-xs text-sky-100/90 leading-relaxed">
+                {settings.language === "hu"
+                  ? "Új kontroller felvétele közvetlenül itt: Tartsd nyomva a DualSense-en a Create + PS gombot (vagy DUALSHOCK 4-en a Share + PS gombot), amíg gyorsan villog a fénycsík, majd nyomd meg a „Közeli eszközök keresése” gombot!"
+                  : "Pair directly inside PrimeStation: Hold Create + PS on DualSense (or Share + PS on DUALSHOCK 4) until the lightbar flashes rapidly, then click Scan Nearby Devices!"}
+              </div>
+
+              {/* IN-APP DISCOVERED NEARBY UNPAIRED BLUETOOTH DEVICES */}
+              {(btDiscovering || btDiscovered.length > 0 || btDiscoveryRan) && (
+                <div className="p-5 rounded-2xl bg-gradient-to-br from-sky-500/14 via-indigo-950/35 to-black/35 border border-sky-400/35 space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="text-xs uppercase tracking-[0.2em] text-sky-300 font-semibold">
+                      {settings.language === "hu"
+                        ? `Felfedezett új eszközök (${btDiscovered.length})`
+                        : `Nearby Unpaired Devices (${btDiscovered.length})`}
+                    </p>
+                    {btDiscovering && (
+                      <span className="text-xs text-sky-200 flex items-center gap-1.5">
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        <span>
+                          {settings.language === "hu"
+                            ? "Bluetooth rádió keresése..."
+                            : "Inquiring Bluetooth radio..."}
+                        </span>
+                      </span>
+                    )}
+                  </div>
+
+                  {btDiscovered.length === 0 && !btDiscovering ? (
+                    <p className="text-xs text-white/60 py-1">
+                      {settings.language === "hu"
+                        ? "Nem látszott párosítási módban lévő Bluetooth eszköz. Győződj meg róla, hogy gyorsan villog az eszköz, majd próbáld újra!"
+                        : "No discoverable devices replied. Make sure your controller or headset is flashing in pairing mode and scan again!"}
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {btDiscovered.map((dev) => {
+                        const DevIcon =
+                          dev.deviceType === "controller"
+                            ? Gamepad2
+                            : dev.deviceType === "audio"
+                              ? Headphones
+                              : dev.deviceType === "input"
+                                ? Keyboard
+                                : Bluetooth;
+                        const isPairing = btPairingId === dev.id;
+                        return (
+                          <div
+                            key={dev.id}
+                            className="p-3.5 rounded-2xl bg-black/40 border border-white/12 flex items-center justify-between gap-4"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className="w-10 h-10 rounded-xl bg-sky-500/20 border border-sky-400/35 text-sky-300 flex items-center justify-center shrink-0">
+                                <DevIcon className="w-5 h-5" />
+                              </div>
+                              <div className="min-w-0">
+                                <p className="text-sm font-semibold text-white truncate">
+                                  {dev.name}
+                                </p>
+                                <p className="text-[11px] font-mono text-white/50 truncate">
+                                  {dev.macAddress || dev.deviceType}
+                                </p>
+                              </div>
+                            </div>
+
+                            <button
+                              disabled={Boolean(btPairingId)}
+                              onClick={async () => {
+                                if (!isTauriRuntime() || btPairingId) return;
+                                ps5Audio.playSelect();
+                                setBtPairingId(dev.id);
+                                try {
+                                  await api.bluetoothPair(dev.id, dev.macAddress);
+                                  setBtDiscovered((prev) => prev.filter((d) => d.id !== dev.id));
+                                  pushToast({
+                                    kind: "success",
+                                    title:
+                                      settings.language === "hu"
+                                        ? "Bluetooth eszköz párosítva!"
+                                        : "Bluetooth Device Paired!",
+                                    subtitle: dev.name,
+                                  });
+                                  window.setTimeout(() => void pollBluetooth(), 1200);
+                                } catch (e) {
+                                  pushToast({
+                                    kind: "warning",
+                                    title:
+                                      settings.language === "hu"
+                                        ? "Párosítás sikertelen"
+                                        : "Pairing Failed",
+                                    subtitle: String(e),
+                                  });
+                                } finally {
+                                  setBtPairingId(null);
+                                }
+                              }}
+                              className="h-9 px-4 rounded-full bg-sky-500 hover:bg-sky-400 text-white text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer transition disabled:opacity-50"
+                            >
+                              {isPairing ? (
+                                <>
+                                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                  <span>
+                                    {settings.language === "hu" ? "Párosítás..." : "Pairing..."}
+                                  </span>
+                                </>
+                              ) : (
+                                <>
+                                  <Plus className="w-3.5 h-3.5" />
+                                  <span>
+                                    {settings.language === "hu" ? "Párosítás" : "Pair"}
+                                  </span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <p className="text-xs uppercase tracking-[0.2em] text-white/50 font-semibold pt-1 px-1">
+                {settings.language === "hu" ? "Párosított eszközök" : "Paired Devices"}
+              </p>
 
               <div className="space-y-2.5">
                 {!bluetoothState || bluetoothState.devices.length === 0 ? (
@@ -2273,58 +2449,208 @@ export const SettingsScreen: React.FC = () => {
 
           {activeCat === "dualsense" && (
             <>
-              <div className="p-5 rounded-2xl bg-sky-500/12 border border-sky-400/30 flex items-center justify-between gap-4">
-                <div className="space-y-1.5">
-                  <p className="text-base font-semibold text-white">
-                    {controller.connected
-                      ? controller.name
-                      : t.controlCenter.controllerDisconnected}
-                  </p>
-                  {controller.connected ? (
-                    <div className="flex items-center gap-3 text-xs text-white/75">
-                      <span className="uppercase font-mono px-2 py-0.5 rounded bg-white/10">
-                        {controller.connectionType}
-                      </span>
-                      <ControllerBatteryBadge
-                        percent={controller.batteryPercent}
-                        charging={controller.charging}
-                        batteryState={controller.batteryState}
-                      />
-                      <span>
-                        {controller.charging
-                          ? controller.batteryState === "full"
-                            ? t.dashboard.batteryFull
-                            : t.controlCenter.charging
-                          : t.dashboard.onBattery}
-                      </span>
-                    </div>
-                  ) : (
-                    <p className="text-xs text-white/60">
-                      {t.controlCenter.gamepadFallbackHint}
+              <div className="p-5 rounded-2xl bg-sky-500/12 border border-sky-400/30 space-y-3">
+                <div className="flex items-center justify-between gap-4 flex-wrap">
+                  <div className="space-y-1">
+                    <p className="text-base font-semibold text-white">
+                      {controller.connected
+                        ? settings.language === "hu"
+                          ? `Csatlakoztatott kontrollerek (${controller.connectedControllers?.length || 1})`
+                          : `Connected Controllers (${controller.connectedControllers?.length || 1})`
+                        : t.controlCenter.controllerDisconnected}
                     </p>
-                  )}
+                    {!controller.connected && (
+                      <p className="text-xs text-white/60">
+                        {t.controlCenter.gamepadFallbackHint}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                    <button
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        if (isTauriRuntime()) void api.setForcedMouseMode(true);
+                      }}
+                      className="px-4 py-2.5 rounded-full bg-cyan-500/20 hover:bg-cyan-400 border border-cyan-400/45 text-cyan-100 hover:text-slate-950 text-xs font-semibold cursor-pointer transition shrink-0"
+                    >
+                      {settings.language === "hu"
+                        ? `Egér mód (${formatMouseModeCombo(settings.dualsense.mouseModeCombo, settings.language)} • ${formatHoldSeconds(settings.dualsense.mouseModeHoldSeconds, settings.language)})`
+                        : `Mouse Mode (${formatMouseModeCombo(settings.dualsense.mouseModeCombo, settings.language)} • ${formatHoldSeconds(settings.dualsense.mouseModeHoldSeconds, settings.language)})`}
+                    </button>
+                    <button
+                      onClick={() => {
+                        ps5Audio.playLaunch();
+                        if (isTauriRuntime()) void api.triggerDualSenseHaptic(180, 150, 260);
+                      }}
+                      className="px-5 py-2.5 rounded-full bg-white text-slate-950 text-xs font-semibold cursor-pointer shrink-0"
+                    >
+                      {t.controlCenter.testRumble}
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                  <button
-                    onClick={() => {
-                      ps5Audio.playSelect();
-                      if (isTauriRuntime()) void api.setForcedMouseMode(true);
-                    }}
-                    className="px-4 py-2.5 rounded-full bg-cyan-500/20 hover:bg-cyan-400 border border-cyan-400/45 text-cyan-100 hover:text-slate-950 text-xs font-semibold cursor-pointer transition shrink-0"
-                  >
+
+                {controller.connected && (
+                  <div className="space-y-2 pt-1">
+                    {(controller.connectedControllers && controller.connectedControllers.length > 0
+                      ? controller.connectedControllers
+                      : [
+                          {
+                            id: "primary",
+                            slot: 1,
+                            name: controller.name,
+                            controllerType: controller.controllerType,
+                            isDualsense: controller.isDualsense,
+                            connectionType: controller.connectionType,
+                            batteryPercent:
+                              controller.batteryState === "unknown"
+                                ? null
+                                : controller.batteryPercent,
+                            charging: controller.charging,
+                            batteryState: controller.batteryState,
+                            lightbarColor: controller.lightbarColor,
+                          },
+                        ]
+                    ).map((ctrl, idx) => (
+                      <div
+                        key={ctrl.id}
+                        className="px-4 py-2.5 rounded-xl bg-black/35 border border-white/10 flex items-center justify-between gap-3 flex-wrap"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span
+                            className="w-3 h-3 rounded-full shrink-0"
+                            style={{
+                              backgroundColor: ctrl.lightbarColor || "#0070d1",
+                              boxShadow: `0 0 10px ${ctrl.lightbarColor || "#0070d1"}`,
+                            }}
+                          />
+                          <span className="px-2 py-0.5 rounded bg-white/10 text-[11px] font-bold text-white">
+                            P{idx + 1}
+                          </span>
+                          <span className="text-sm font-semibold text-white truncate">
+                            {ctrl.name}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-3 text-xs text-white/80 shrink-0">
+                          <span className="uppercase font-mono px-2 py-0.5 rounded bg-white/10 text-[10px]">
+                            {ctrl.connectionType}
+                          </span>
+                          {ctrl.batteryPercent != null && (
+                            <ControllerBatteryBadge
+                              percent={ctrl.batteryPercent}
+                              charging={ctrl.charging}
+                              batteryState={ctrl.batteryState}
+                            />
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* PRIMARY UI CONTROLLER SELECTOR (P1 / P2 / BOTH) */}
+              <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+                <div>
+                  <p className="text-base font-medium text-white">
                     {settings.language === "hu"
-                      ? `Egér mód (${formatMouseModeCombo(settings.dualsense.mouseModeCombo, settings.language)} • ${formatHoldSeconds(settings.dualsense.mouseModeHoldSeconds, settings.language)})`
-                      : `Mouse Mode (${formatMouseModeCombo(settings.dualsense.mouseModeCombo, settings.language)} • ${formatHoldSeconds(settings.dualsense.mouseModeHoldSeconds, settings.language)})`}
-                  </button>
-                  <button
-                    onClick={() => {
-                      ps5Audio.playLaunch();
-                      if (isTauriRuntime()) void api.triggerDualSenseHaptic(180, 150, 260);
-                    }}
-                    className="px-5 py-2.5 rounded-full bg-white text-slate-950 text-xs font-semibold cursor-pointer shrink-0"
-                  >
-                    {t.controlCenter.testRumble}
-                  </button>
+                      ? "Elsődleges vezérlő kontroller (UI irányítás)"
+                      : "Primary UI Controller"}
+                  </p>
+                  <p className="text-xs text-white/55 mt-0.5 leading-relaxed">
+                    {settings.language === "hu"
+                      ? "Válaszd ki, hogy melyik kontroller irányíthassa a PrimeStation felületét, amikor több kontroller (pl. DualSense + DUALSHOCK 4) is csatlakozik."
+                      : "Choose which controller(s) can navigate PrimeStation when multiple controllers (e.g. DualSense + DUALSHOCK 4) are connected."}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {(
+                    [
+                      [
+                        "both",
+                        settings.language === "hu" ? "Mindkettő (P1 + P2)" : "Both (P1 + P2)",
+                      ],
+                      ["p1", settings.language === "hu" ? "Csak P1 (1. kontroller)" : "P1 Only"],
+                      ["p2", settings.language === "hu" ? "Csak P2 (2. kontroller)" : "P2 Only"],
+                    ] as const
+                  ).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        void updateSettings({
+                          dualsense: {
+                            ...settings.dualsense,
+                            primaryControllerMode: mode,
+                          },
+                        });
+                      }}
+                      className={`px-4 py-2 rounded-full text-xs font-semibold transition cursor-pointer ${
+                        (settings.dualsense.primaryControllerMode ?? "both") === mode
+                          ? "bg-white text-slate-950"
+                          : "bg-white/10 text-white/80 hover:bg-white/20"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* PLAYER 2 (P2) DISTINCT LIGHTBAR COLOR PICKER */}
+              <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+                <div>
+                  <p className="text-base font-medium text-white">
+                    {settings.language === "hu"
+                      ? "2. kontroller (P2) fénysáv színe"
+                      : "Player 2 (P2) Lightbar Color"}
+                  </p>
+                  <p className="text-xs text-white/55 mt-0.5">
+                    {settings.language === "hu"
+                      ? "A 2. csatlakoztatott kontroller (pl. DUALSHOCK 4) automatikusan külön színt kap (alapértelmezett: piros), hogy ne keveredjen az 1-essel."
+                      : "The second connected controller (e.g. DUALSHOCK 4) automatically uses a distinct LED color (default: crimson red) so P1 and P2 are instantly distinguishable."}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {[
+                    { hex: "#e11d48", labelHu: "Piros", labelEn: "Red" },
+                    { hex: "#10b981", labelHu: "Zöld", labelEn: "Green" },
+                    { hex: "#a855f7", labelHu: "Lila", labelEn: "Violet" },
+                    { hex: "#f97316", labelHu: "Narancs", labelEn: "Orange" },
+                    { hex: "#06b6d4", labelHu: "Cián", labelEn: "Cyan" },
+                    { hex: "#eab308", labelHu: "Sárga", labelEn: "Amber" },
+                    { hex: "#ec4899", labelHu: "Rózsaszín", labelEn: "Pink" },
+                  ].map((sw) => {
+                    const active =
+                      (settings.dualsense.p2LightbarColor || "#e11d48").toLowerCase() === sw.hex;
+                    return (
+                      <button
+                        key={sw.hex}
+                        onClick={() => {
+                          ps5Audio.playSelect();
+                          void updateSettings({
+                            dualsense: {
+                              ...settings.dualsense,
+                              p2LightbarColor: sw.hex,
+                            },
+                          });
+                        }}
+                        className={`px-3.5 py-1.5 rounded-full text-xs font-semibold flex items-center gap-2 transition cursor-pointer border ${
+                          active
+                            ? "bg-white text-slate-950 border-white"
+                            : "bg-white/8 text-white/85 border-white/12 hover:bg-white/16"
+                        }`}
+                      >
+                        <span
+                          className="w-3 h-3 rounded-full shrink-0"
+                          style={{
+                            backgroundColor: sw.hex,
+                            boxShadow: `0 0 8px ${sw.hex}`,
+                          }}
+                        />
+                        <span>{settings.language === "hu" ? sw.labelHu : sw.labelEn}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 

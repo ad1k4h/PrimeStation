@@ -2,6 +2,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppSettings,
+  BluetoothDevice,
   BluetoothState,
   BrowserBookmark,
   ControllerStatus,
@@ -169,6 +170,13 @@ export const api = {
     invoke<void>("connect_wifi_cmd", { ssid, password }),
   disconnectWifi: () => invoke<void>("disconnect_wifi_cmd"),
   getBluetoothState: () => invoke<BluetoothState>("get_bluetooth_state_cmd"),
+  bluetoothDiscover: () => invoke<BluetoothDevice[]>("bluetooth_discover_cmd"),
+  bluetoothPair: (deviceId: string, macAddress?: string | null, pin?: string | null) =>
+    invoke<void>("bluetooth_pair_cmd", {
+      deviceId,
+      macAddress: macAddress ?? null,
+      pin: pin ?? null,
+    }),
   bluetoothDisconnect: (deviceId: string, macAddress?: string | null) =>
     invoke<void>("bluetooth_disconnect_cmd", { deviceId, macAddress: macAddress ?? null }),
   bluetoothRemove: (deviceId: string, macAddress?: string | null) =>

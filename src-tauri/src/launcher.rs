@@ -68,17 +68,25 @@ pub mod win32_focus {
 
     const ASFW_ANY: u32 = 0xFFFF_FFFF;
     const SW_SHOW: i32 = 5;
+    const SW_MINIMIZE: i32 = 6;
     const SW_RESTORE: i32 = 9;
+    const SW_FORCEMINIMIZE: i32 = 11;
     const HWND_BOTTOM: HWND = 1 as HWND;
     const HWND_TOPMOST: HWND = -1isize as HWND;
     const HWND_NOTOPMOST: HWND = -2isize as HWND;
     const SWP_NOSIZE: UINT = 0x0001;
     const SWP_NOMOVE: UINT = 0x0002;
+    const SWP_NOZORDER: UINT = 0x0004;
     const SWP_NOACTIVATE: UINT = 0x0010;
     const SWP_FRAMECHANGED: UINT = 0x0020;
     const SWP_SHOWWINDOW: UINT = 0x0040;
+    const GWL_STYLE: i32 = -16;
     const GWL_EXSTYLE: i32 = -20;
+    const WS_MINIMIZEBOX: isize = 0x0002_0000;
+    const WS_SYSMENU: isize = 0x0008_0000;
     const WS_EX_TOPMOST: isize = 0x0000_0008;
+    const WM_SYSCOMMAND: UINT = 0x0112;
+    const SC_MINIMIZE: usize = 0xF020;
     const MONITOR_DEFAULTTONEAREST: u32 = 2;
 
     #[repr(C)]
@@ -124,6 +132,7 @@ pub mod win32_focus {
         fn SetForegroundWindow(hWnd: HWND) -> BOOL;
         fn SetActiveWindow(hWnd: HWND) -> HWND;
         fn SetFocus(hWnd: HWND) -> HWND;
+        fn PostMessageW(hWnd: HWND, msg: UINT, wParam: usize, lParam: LPARAM) -> BOOL;
         fn SetWindowPos(
             hWnd: HWND,
             hWndInsertAfter: HWND,
@@ -449,6 +458,43 @@ pub mod win32_focus {
             }
         }
     }
+
+    /// Reliably minimizes a borderless/undecorated PrimeStation window straight to the Windows
+    /// Taskbar, bypassing tao's Windows `apply_diff` bug (which calls `ShowWindow(SW_SHOW)` right
+    /// after `SW_MINIMIZE` and `SetWindowPlacement(SW_SHOWNORMAL)` on `set_fullscreen(false)`!).
+    pub fn minimize_window_force_sync(prime_hwnd_raw: isize) {
+        if prime_hwnd_raw == 0 {
+            return;
+        }
+        unsafe {
+            let hwnd = prime_hwnd_raw as HWND;
+            if IsWindow(hwnd) == 0 {
+                return;
+            }
+            set_window_topmost_sync(prime_hwnd_raw, false, true);
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            let needed = WS_MINIMIZEBOX | WS_SYSMENU;
+            if (style & needed) != needed {
+                let _ = SetWindowLongPtrW(hwnd, GWL_STYLE, style | needed);
+                let _ = SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            }
+            let _ = ShowWindow(hwnd, SW_MINIMIZE);
+            if IsIconic(hwnd) == 0 {
+                let _ = ShowWindow(hwnd, SW_FORCEMINIMIZE);
+            }
+            if IsIconic(hwnd) == 0 {
+                let _ = PostMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -501,6 +547,42 @@ pub fn enforce_console_fullscreen_foreground(app: &AppHandle) {
             }
         }
     }
+}
+
+/// Reliably minimizes PrimeStation to the Windows Taskbar in BOTH Controller Mode and Mouse Mode!
+/// Executes synchronous Win32 `HWND_NOTOPMOST` + `WS_MINIMIZEBOX` + `ShowWindow(SW_MINIMIZE)` on the
+/// UI thread AFTER `tao`'s `set_fullscreen(false)`, plus a 120ms follow-up check so `tao`'s
+/// `SetWindowPlacement(SW_SHOWNORMAL)` can never bounce the window back up!
+pub fn minimize_primestation_to_taskbar(app: &AppHandle) -> Result<(), String> {
+    let Some(win) = app.get_webview_window("main") else {
+        return Ok(());
+    };
+    let was_fs = win.is_fullscreen().unwrap_or(false);
+    let _ = win.set_always_on_top(false);
+    if was_fs {
+        let _ = win.set_fullscreen(false);
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(hwnd) = win.hwnd() {
+            let raw = hwnd.0 as isize;
+            let _ = app.run_on_main_thread(move || {
+                win32_focus::minimize_window_force_sync(raw);
+            });
+            // Follow-up pass after tao finishes any queued SetWindowPlacement from set_fullscreen(false)
+            let app_follow = app.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(120));
+                let _ = app_follow.run_on_main_thread(move || {
+                    win32_focus::minimize_window_force_sync(raw);
+                });
+            });
+            return Ok(());
+        }
+    }
+
+    win.minimize().map_err(|e| e.to_string())
 }
 
 /// Lifts PrimeStation cleanly over a running game (e.g. PS Long-Press Overlay) WITHOUT setting

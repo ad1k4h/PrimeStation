@@ -53,6 +53,8 @@ const DEFAULT_SETTINGS: AppSettings = {
     enabled: true,
     lightbarMode: "game_sync",
     lightbarColor: "#0070d1",
+    p2LightbarColor: "#e11d48",
+    primaryControllerMode: "both",
     hapticsEnabled: true,
     adaptiveTriggersEnabled: true,
     touchpadMouseEnabled: true,

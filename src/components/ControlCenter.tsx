@@ -938,6 +938,71 @@ export const ControlCenter: React.FC = () => {
                     )}
                   </div>
 
+                  {controller.connectedControllers && controller.connectedControllers.length >= 2 && (
+                    <div className="space-y-2">
+                      {controller.connectedControllers.map((ctrl, idx) => (
+                        <div
+                          key={ctrl.id}
+                          className="px-3.5 py-2 rounded-xl bg-white/[0.06] border border-white/10 flex items-center justify-between gap-3 text-xs"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{
+                                backgroundColor: ctrl.lightbarColor || "#0070d1",
+                                boxShadow: `0 0 8px ${ctrl.lightbarColor || "#0070d1"}`,
+                              }}
+                            />
+                            <span className="font-bold text-white/70">P{idx + 1}</span>
+                            <span className="text-white font-semibold truncate">{ctrl.name}</span>
+                          </div>
+                          {ctrl.batteryPercent != null && (
+                            <ControllerBatteryBadge
+                              percent={ctrl.batteryPercent}
+                              charging={ctrl.charging}
+                              batteryState={ctrl.batteryState}
+                            />
+                          )}
+                        </div>
+                      ))}
+
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <span className="text-[11px] text-white/60 font-medium">
+                          {settings.language === "hu" ? "UI vezérlés:" : "UI Control:"}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {(
+                            [
+                              ["both", settings.language === "hu" ? "Mindkettő" : "Both"],
+                              ["p1", "P1"],
+                              ["p2", "P2"],
+                            ] as const
+                          ).map(([mode, label]) => (
+                            <button
+                              key={mode}
+                              onClick={() => {
+                                ps5Audio.playSelect();
+                                void updateSettings({
+                                  dualsense: {
+                                    ...settings.dualsense,
+                                    primaryControllerMode: mode,
+                                  },
+                                });
+                              }}
+                              className={`px-3 py-1 rounded-full text-[11px] font-semibold cursor-pointer transition ${
+                                (settings.dualsense.primaryControllerMode ?? "both") === mode
+                                  ? "bg-white text-slate-950"
+                                  : "bg-white/10 text-white/75 hover:bg-white/20"
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
                   <div>
                     <p className="text-xs uppercase tracking-widest text-white/55 mb-2.5">
                       {t.controlCenter.lightbarColor}

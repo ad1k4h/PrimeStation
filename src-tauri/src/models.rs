@@ -117,6 +117,11 @@ pub struct DualSenseSettings {
     pub mouse_mode_combo: Vec<String>,
     /// Hold duration in seconds (0.5 – 10.0, default 3.0s) required to toggle Forced Mouse Mode.
     pub mouse_mode_hold_seconds: f32,
+    /// Which connected controller(s) control the PrimeStation console UI:
+    /// `"both"` (default — P1 & P2 both navigate), `"p1"` (Slot 1 only), or `"p2"` (Slot 2 only, with auto-fallback if P2 disconnects).
+    pub primary_controller_mode: String,
+    /// Player 2 controller lightbar color (default crimson red `#e11d48` to distinguish from Player 1 blue!).
+    pub p2_lightbar_color: String,
 }
 
 impl Default for DualSenseSettings {
@@ -134,6 +139,8 @@ impl Default for DualSenseSettings {
                 "r2".to_string(),
             ],
             mouse_mode_hold_seconds: 3.0,
+            primary_controller_mode: "both".to_string(),
+            p2_lightbar_color: "#e11d48".to_string(),
         }
     }
 }

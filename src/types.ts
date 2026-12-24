@@ -79,6 +79,8 @@ export interface DualSenseSettings {
   enabled: boolean;
   lightbarMode: "game_sync" | "ps5_blue" | "custom" | "off";
   lightbarColor: string;
+  p2LightbarColor?: string;
+  primaryControllerMode?: "both" | "p1" | "p2";
   hapticsEnabled: boolean;
   adaptiveTriggersEnabled: boolean;
   touchpadMouseEnabled: boolean;

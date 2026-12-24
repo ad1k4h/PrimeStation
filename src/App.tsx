@@ -180,16 +180,33 @@ export function App() {
     }).then((u) => unlisteners.push(u));
 
     void safeListen<ControllerStatus>("dualsense-status", (status) => {
-      const prevConnected = usePrimeStore.getState().controller.connected;
+      const prevCtrl = usePrimeStore.getState().controller;
+      const prevIds = new Set((prevCtrl.connectedControllers ?? []).map((c) => c.id));
+      const prevConnected = prevCtrl.connected;
       controllerBus.setNativeDualSenseActive(status.connected);
       usePrimeStore.getState().setController(status);
+      const t = getTranslations(usePrimeStore.getState().settings.language);
       if (status.connected && !prevConnected) {
-        const t = getTranslations(usePrimeStore.getState().settings.language);
         usePrimeStore.getState().pushToast({
           title: t.toasts.controllerConnected,
-          subtitle: `${status.name} • ${status.batteryPercent}%`,
+          subtitle:
+            status.batteryState !== "unknown"
+              ? `${status.name} • ${status.batteryPercent}%`
+              : status.name,
           kind: "controller",
         });
+      } else if (status.connected && status.connectedControllers) {
+        const newlyJoined = status.connectedControllers.find((c) => !prevIds.has(c.id));
+        if (newlyJoined && prevIds.size > 0) {
+          usePrimeStore.getState().pushToast({
+            title: `${t.toasts.controllerConnected} (P${newlyJoined.slot})`,
+            subtitle:
+              newlyJoined.batteryPercent != null
+                ? `${newlyJoined.name} • ${newlyJoined.batteryPercent}%`
+                : newlyJoined.name,
+            kind: "controller",
+          });
+        }
       }
     }).then((u) => unlisteners.push(u));
 

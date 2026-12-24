@@ -70,6 +70,15 @@ async fn save_settings(
             hold_ms: (settings.dualsense.mouse_mode_hold_seconds.clamp(0.5, 10.0) * 1000.0)
                 .round() as u64,
         });
+    state
+        .dualsense
+        .send(DualSenseCommand::SetPrimaryControllerMode(
+            settings.dualsense.primary_controller_mode.clone(),
+        ));
+    let (p2r, p2g, p2b) = parse_hex_rgb(&settings.dualsense.p2_lightbar_color);
+    state
+        .dualsense
+        .send(DualSenseCommand::SetP2Lightbar(p2r, p2g, p2b));
     if settings.dualsense.lightbar_mode == "off" {
         state.dualsense.send(DualSenseCommand::SetLightbar(0, 0, 0));
     } else if settings.dualsense.lightbar_mode == "ps5_blue" {
@@ -183,15 +192,10 @@ fn minimize_app(app: AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("main") {
         let was_fs = win.is_fullscreen().unwrap_or(false);
         WAS_FULLSCREEN_BEFORE_MINIMIZE.store(was_fs, std::sync::atomic::Ordering::SeqCst);
-        launcher::set_primestation_topmost(&app, false, false);
         dualsense::unpark_desktop_cursor_if_parked();
         set_main_cursor_visible(&app, true);
-        if was_fs {
-            let _ = win.set_fullscreen(false);
-        }
-        win.minimize().map_err(|e| e.to_string())?;
     }
-    Ok(())
+    launcher::minimize_primestation_to_taskbar(&app)
 }
 
 #[tauri::command]
@@ -1368,6 +1372,27 @@ async fn get_bluetooth_state_cmd() -> Result<BluetoothState, String> {
 }
 
 #[tauri::command]
+async fn bluetooth_discover_cmd() -> Result<Vec<crate::models::BluetoothDevice>, String> {
+    tauri::async_runtime::spawn_blocking(connectivity::discover_bluetooth_devices)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn bluetooth_pair_cmd(
+    app: AppHandle,
+    device_id: String,
+    mac_address: Option<String>,
+    pin: Option<String>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        connectivity::pair_bluetooth_device(&app, &device_id, mac_address.as_deref(), pin.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn bluetooth_disconnect_cmd(
     app: AppHandle,
     device_id: String,
@@ -1560,6 +1585,19 @@ pub fn run() {
                 hold_ms: (settings.dualsense.mouse_mode_hold_seconds.clamp(0.5, 10.0) * 1000.0)
                     .round() as u64,
             });
+            dualsense.send(DualSenseCommand::SetPrimaryControllerMode(
+                settings.dualsense.primary_controller_mode.clone(),
+            ));
+            let (p2r, p2g, p2b) = parse_hex_rgb(&settings.dualsense.p2_lightbar_color);
+            dualsense.send(DualSenseCommand::SetP2Lightbar(p2r, p2g, p2b));
+            if settings.dualsense.lightbar_mode == "off" {
+                dualsense.send(DualSenseCommand::SetLightbar(0, 0, 0));
+            } else if settings.dualsense.lightbar_mode == "ps5_blue" {
+                dualsense.send(DualSenseCommand::SetLightbar(0, 112, 209));
+            } else if settings.dualsense.lightbar_mode == "custom" {
+                let (r, g, b) = parse_hex_rgb(&settings.dualsense.lightbar_color);
+                dualsense.send(DualSenseCommand::SetLightbar(r, g, b));
+            }
 
             let force_windowed = std::env::var("PRIMESTATION_WINDOWED").is_ok();
             let start_fs = settings.start_fullscreen && !force_windowed;
@@ -1796,6 +1834,8 @@ pub fn run() {
             connect_wifi_cmd,
             disconnect_wifi_cmd,
             get_bluetooth_state_cmd,
+            bluetooth_discover_cmd,
+            bluetooth_pair_cmd,
             bluetooth_disconnect_cmd,
             bluetooth_remove_cmd,
             get_system_audio_cmd,

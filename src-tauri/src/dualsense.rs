@@ -3,7 +3,7 @@ use crate::models::{
 };
 use hidapi::{HidApi, HidDevice};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -322,6 +322,10 @@ impl ControllerKind {
 #[derive(Debug, Clone)]
 pub enum DualSenseCommand {
     SetLightbar(u8, u8, u8),
+    /// Sets Player 2's distinct lightbar color (default: #e11d48 Crimson Red).
+    SetP2Lightbar(u8, u8, u8),
+    /// Selects which controller slot(s) control the PrimeStation UI: `"both"` | `"p1"` | `"p2"`.
+    SetPrimaryControllerMode(String),
     TriggerHaptic { left: u8, right: u8, duration_ms: u64 },
     SetAdaptiveTriggers(bool),
     SetEnabled(bool),
@@ -862,12 +866,60 @@ fn compute_hardware_dir(
     (dpad_dir.or(stick_dir), stick_dir)
 }
 
+const MAX_SONY_SLOTS: usize = 4;
+
+/// Returns whether a verified controller in `slot_num` (1-indexed: P1=1, P2=2, ...) is allowed
+/// to drive the PrimeStation UI under `mode` (`"both"` | `"p1"` | `"p2"`).
+/// Safety fallback: if `"p2"` is selected while fewer than 2 controllers are connected, P1 retains
+/// UI control so the living-room console can never deadlock without a keyboard/mouse!
+pub fn slot_controls_ui(slot_num: u8, mode: &str, total_verified: usize) -> bool {
+    match mode {
+        "p1" => slot_num == 1,
+        "p2" => {
+            if total_verified >= 2 {
+                slot_num == 2
+            } else {
+                slot_num == 1
+            }
+        }
+        _ => true,
+    }
+}
+
+/// Distinct per-player lightbar colors so P1 & P2 controllers are immediately distinguishable:
+/// - P1: configured primary lightbar color (default PS5 Cobalt Blue `#0070d1`)
+/// - P2: configured P2 lightbar color (default Crimson Red `#e11d48`)
+/// - P3: Emerald `#10b981`
+/// - P4: Violet `#a855f7`
+pub fn player_slot_lightbar_rgb(
+    slot_num: u8,
+    p1_rgb: (u8, u8, u8),
+    p2_rgb: (u8, u8, u8),
+) -> (u8, u8, u8) {
+    match slot_num {
+        1 => p1_rgb,
+        2 => p2_rgb,
+        3 => (16, 185, 129),
+        _ => (168, 85, 247),
+    }
+}
+
+fn dualsense_player_led_mask(slot_num: u8) -> u8 {
+    match slot_num {
+        1 => 0x04, // 1 center dot (P1)
+        2 => 0x0A, // 2 dots (P2)
+        3 => 0x15, // 3 dots (P3)
+        _ => 0x1B, // 4 dots (P4)
+    }
+}
+
 fn send_dualsense_output(
     dev: &HidDevice,
     is_bt: bool,
     rgb: (u8, u8, u8),
     rumble: (u8, u8),
     adaptive_triggers: bool,
+    player_slot: u8,
 ) {
     let mut payload = [0u8; 47];
     payload[0] = 0x03 | 0x04 | 0x08;
@@ -892,7 +944,7 @@ fn send_dualsense_output(
 
     payload[38] = 0x02;
     payload[42] = 0x00;
-    payload[43] = 0x04;
+    payload[43] = dualsense_player_led_mask(player_slot);
     payload[44] = rgb.0;
     payload[45] = rgb.1;
     payload[46] = rgb.2;
@@ -921,7 +973,7 @@ fn send_ds4_output(dev: &HidDevice, is_bt: bool, rgb: (u8, u8, u8), rumble: (u8,
     if !is_bt {
         let mut usb = [0u8; 32];
         usb[0] = 0x05;
-        usb[1] = 0xFF; // enable rumble + LED + flash
+        usb[1] = 0x07; // enable rumble (0x01) + lightbar LED (0x02) + flash (0x04)
         usb[4] = rumble.1; // weak/right motor
         usb[5] = rumble.0; // strong/left motor
         usb[6] = rgb.0;
@@ -955,9 +1007,10 @@ fn send_output(
     rgb: (u8, u8, u8),
     rumble: (u8, u8),
     adaptive_triggers: bool,
+    player_slot: u8,
 ) {
     if kind.is_dualsense() {
-        send_dualsense_output(dev, is_bt, rgb, rumble, adaptive_triggers);
+        send_dualsense_output(dev, is_bt, rgb, rumble, adaptive_triggers, player_slot);
     } else {
         send_ds4_output(dev, is_bt, rgb, rumble);
     }
@@ -974,12 +1027,82 @@ fn classify_sony_pid(pid: u16) -> Option<ControllerKind> {
     }
 }
 
-fn open_sony_controller(api: &mut HidApi) -> Option<(HidDevice, ControllerKind, bool, String)> {
-    let _ = api.refresh_devices();
+/// Issues Sony's Bluetooth calibration Feature Report (`0x05` for DualSense/Edge, `0x02` for DUALSHOCK 4).
+/// Serves TWO critical roles simultaneously:
+/// 1. Switches Bluetooth DualSense / DUALSHOCK 4 into full `0x31` / `0x11` report mode (unlocking live battery % + LED control!).
+/// 2. Acts as an over-the-air Bluetooth radio liveness probe on Windows: paired-but-powered-off controllers
+///    fail `HidD_GetFeature` immediately so ghost controllers are NEVER shown on the Dashboard!
+fn probe_sony_bt_feature(dev: &HidDevice, kind: ControllerKind) -> bool {
+    if kind.is_dualsense() {
+        let mut feat = [0u8; 41];
+        feat[0] = 0x05;
+        dev.get_feature_report(&mut feat).is_ok()
+    } else {
+        let mut feat = [0u8; 37];
+        feat[0] = 0x02;
+        dev.get_feature_report(&mut feat).is_ok()
+    }
+}
 
-    // Collect all Sony controller HID interfaces and prefer the true Gamepad interface
-    // (usage_page 0x01 Generic Desktop, usage 0x05 Gamepad / 0x04 Joystick) so Windows never opens an audio/vendor sub-interface.
-    let mut candidates: Vec<(&hidapi::DeviceInfo, ControllerKind, bool, u8)> = Vec::new();
+struct ControllerSlot {
+    dev: HidDevice,
+    kind: ControllerKind,
+    is_bt: bool,
+    device_key: String,
+    verified_alive: bool,
+    opened_at: Instant,
+    last_packet_at: Instant,
+    last_probe_at: Instant,
+    bt_full_mode: bool,
+    last_bt_wake: Instant,
+    last_output_write: Instant,
+    last_user_input: Instant,
+    pending_output: bool,
+    urgent_haptic: bool,
+    active_rumble: Option<((u8, u8), Instant)>,
+    prev_buttons: ButtonSnapshot,
+    prev_l2_raw: u8,
+    prev_r2_raw: u8,
+    active_nav_dir: Option<&'static str>,
+    prev_stick_dir: Option<&'static str>,
+    next_nav_repeat: Instant,
+    ps_pressed_since: Option<Instant>,
+    ps_long_fired: bool,
+    combo_held_since: Option<Instant>,
+    combo_long_fired: bool,
+    combo_tick_stage: u8,
+    combo_osd_last_pct: u8,
+    prev_touch: Option<(u16, u16)>,
+    last_stick_emit: Instant,
+    last_touch_emit: Instant,
+    right_stick_was_active: bool,
+    dm_want_left: bool,
+    dm_want_right: bool,
+    dm_stick_x: f32,
+    dm_stick_y: f32,
+    battery_percent: u8,
+    charging: bool,
+    battery_state: String,
+    last_raw_bat_byte: u8,
+}
+
+fn discover_new_sony_controllers(
+    api: &mut HidApi,
+    open_keys: &HashSet<String>,
+    probe_backoff: &mut HashMap<String, Instant>,
+    calibrators: &mut HashMap<String, BatteryCalibrator>,
+) -> Vec<ControllerSlot> {
+    if open_keys.len() >= MAX_SONY_SLOTS {
+        return Vec::new();
+    }
+    let _ = api.refresh_devices();
+    let now = Instant::now();
+    probe_backoff.retain(|_, until| *until > now);
+
+    // Collect all Sony controller HID interfaces; sort deterministically so DualSense/Edge claims P1
+    // before DUALSHOCK 4 when both boot simultaneously, and prefer the true Gamepad usage interface!
+    let mut candidates: Vec<(&hidapi::DeviceInfo, ControllerKind, bool, String, u8, u8)> =
+        Vec::new();
     for info in api.device_list() {
         if info.vendor_id() != SONY_VID {
             continue;
@@ -991,122 +1114,175 @@ fn open_sony_controller(api: &mut HidApi) -> Option<(HidDevice, ControllerKind, 
         let is_bt = info.interface_number() == -1
             || path_lower.contains("bth")
             || path_lower.contains("00001124");
-        let priority = if info.usage_page() == 0x01 && (info.usage() == 0x05 || info.usage() == 0x04)
-        {
-            0
-        } else if info.interface_number() == 3 || info.interface_number() == -1 {
-            1
-        } else {
-            2
-        };
-        candidates.push((info, kind, is_bt, priority));
-    }
-    candidates.sort_by_key(|c| c.3);
-
-    for (info, kind, is_bt, _) in candidates {
-        let primary_key = info
+        let serial_or_path = info
             .serial_number()
             .filter(|s| !s.trim().is_empty())
             .map(|s| s.trim().to_lowercase())
-            .unwrap_or_else(|| info.path().to_string_lossy().to_lowercase());
-        if let Ok(dev) = info.open_device(api) {
-            // CRITICAL FOR WINDOWS BLUETOOTH REALTIME LATENCY:
-            // Non-blocking mode keeps ONE overlapped ReadFile armed in the Windows HID kernel
-            // WITHOUT ever calling CancelIo() (unlike hid_read_timeout(0)), delivering <2ms realtime reads!
-            let _ = dev.set_blocking_mode(false);
-
-            if is_bt {
-                if kind.is_dualsense() {
-                    // Reading Feature Report 0x05 switches Bluetooth DualSense into full 0x31 report mode (with battery!)
-                    let mut feat = [0u8; 41];
-                    feat[0] = 0x05;
-                    let _ = dev.get_feature_report(&mut feat);
-                } else {
-                    // Reading Feature Report 0x02 switches Bluetooth DualShock 4 into full 0x11 report mode (with battery!)
-                    let mut feat = [0u8; 37];
-                    feat[0] = 0x02;
-                    let _ = dev.get_feature_report(&mut feat);
-                }
-            }
-
-            return Some((dev, kind, is_bt, primary_key));
+            .unwrap_or_else(|| path_lower.clone());
+        let device_key = format!("{:04x}:{}", info.product_id(), serial_or_path);
+        if open_keys.contains(&device_key) || probe_backoff.contains_key(&device_key) {
+            continue;
         }
-    }
-    None
-}
-
-/// Enumerates all currently connected Sony HID controllers (DualSense / Edge / DualShock 4)
-/// deduplicated per physical controller, placing the active primary controller at Slot #1!
-fn enumerate_connected_sony_controllers(
-    api: &HidApi,
-    primary_key: &str,
-    primary_status: &ControllerStatus,
-) -> Vec<ConnectedControllerInfo> {
-    let mut list: Vec<ConnectedControllerInfo> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
-
-    if primary_status.connected {
-        seen.insert(primary_key.to_string());
-        list.push(ConnectedControllerInfo {
-            id: format!("sony-{}", primary_key),
-            slot: 1,
-            name: primary_status.name.clone(),
-            controller_type: primary_status.controller_type.clone(),
-            is_dualsense: primary_status.is_dualsense,
-            connection_type: primary_status.connection_type.clone(),
-            battery_percent: if primary_status.battery_state == "unknown" {
-                None
+        let kind_rank = if kind.is_dualsense() { 0 } else { 1 };
+        let priority =
+            if info.usage_page() == 0x01 && (info.usage() == 0x05 || info.usage() == 0x04) {
+                0
+            } else if info.interface_number() == 3 || info.interface_number() == -1 {
+                1
             } else {
-                Some(primary_status.battery_percent)
-            },
-            charging: primary_status.charging,
-            battery_state: primary_status.battery_state.clone(),
-            lightbar_color: primary_status.lightbar_color.clone(),
+                2
+            };
+        candidates.push((info, kind, is_bt, device_key, kind_rank, priority));
+    }
+    candidates.sort_by_key(|c| (c.4, c.5));
+
+    let mut newly_opened: Vec<ControllerSlot> = Vec::new();
+    let mut seen_this_pass: HashSet<String> = HashSet::new();
+
+    for (info, kind, is_bt, device_key, _, _) in candidates {
+        if open_keys.len() + newly_opened.len() >= MAX_SONY_SLOTS {
+            break;
+        }
+        if !seen_this_pass.insert(device_key.clone()) {
+            continue;
+        }
+        let Ok(dev) = info.open_device(api) else {
+            continue;
+        };
+        // CRITICAL FOR WINDOWS BLUETOOTH REALTIME LATENCY:
+        // Non-blocking mode keeps ONE overlapped ReadFile armed in the Windows HID kernel
+        // WITHOUT ever calling CancelIo() (unlike hid_read_timeout(0)), delivering <2ms realtime reads!
+        let _ = dev.set_blocking_mode(false);
+
+        let (verified_alive, bt_full_mode) = if is_bt {
+            let feat_ok = probe_sony_bt_feature(&dev, kind);
+            // If Bluetooth Feature Report 0x05/0x02 answered over the air, the controller is genuinely
+            // powered on AND now streaming full 0x31/0x11 battery reports! Otherwise keep invisible until
+            // a real input packet arrives (or drop after 1.2s so powered-off BT pads NEVER appear!).
+            (feat_ok, feat_ok)
+        } else {
+            (true, true)
+        };
+
+        let cal = calibrators.entry(device_key.clone()).or_default();
+        cal.reset_if_stale(now);
+        let carried_pct = cal.recent_percent(now);
+        let (init_pct, init_chg, init_state) = if let Some(prev_pct) = carried_pct {
+            (
+                prev_pct,
+                !is_bt,
+                if is_bt { "discharging" } else { "charging" }.to_string(),
+            )
+        } else {
+            (0, !is_bt, "unknown".to_string())
+        };
+
+        newly_opened.push(ControllerSlot {
+            dev,
+            kind,
+            is_bt,
+            device_key,
+            verified_alive,
+            opened_at: now,
+            last_packet_at: now,
+            last_probe_at: now,
+            bt_full_mode,
+            last_bt_wake: now,
+            last_output_write: now - Duration::from_secs(2),
+            last_user_input: now - Duration::from_secs(2),
+            pending_output: verified_alive,
+            urgent_haptic: false,
+            active_rumble: None,
+            prev_buttons: ButtonSnapshot::default(),
+            prev_l2_raw: 0,
+            prev_r2_raw: 0,
+            active_nav_dir: None,
+            prev_stick_dir: None,
+            next_nav_repeat: now,
+            ps_pressed_since: None,
+            ps_long_fired: false,
+            combo_held_since: None,
+            combo_long_fired: false,
+            combo_tick_stage: 0,
+            combo_osd_last_pct: 0,
+            prev_touch: None,
+            last_stick_emit: now,
+            last_touch_emit: now,
+            right_stick_was_active: false,
+            dm_want_left: false,
+            dm_want_right: false,
+            dm_stick_x: 0.0,
+            dm_stick_y: 0.0,
+            battery_percent: init_pct,
+            charging: init_chg,
+            battery_state: init_state,
+            last_raw_bat_byte: 0xFF,
         });
     }
 
-    let mut next_slot: u8 = (list.len() as u8) + 1;
-    for info in api.device_list() {
-        if info.vendor_id() != SONY_VID {
-            continue;
-        }
-        let Some(kind) = classify_sony_pid(info.product_id()) else {
-            continue;
-        };
-        if !(info.usage_page() == 0x01 && (info.usage() == 0x05 || info.usage() == 0x04))
-            && info.interface_number() != -1
-            && info.interface_number() != 3
-        {
-            continue;
-        }
-        let key = info
-            .serial_number()
-            .filter(|s| !s.trim().is_empty())
-            .map(|s| s.trim().to_lowercase())
-            .unwrap_or_else(|| info.path().to_string_lossy().to_lowercase());
-        if !seen.insert(key.clone()) {
-            continue;
-        }
-        let path_lower = info.path().to_string_lossy().to_lowercase();
-        let is_bt = info.interface_number() == -1
-            || path_lower.contains("bth")
-            || path_lower.contains("00001124");
+    newly_opened
+}
+
+fn publish_controller_status(
+    app: &AppHandle,
+    status_arc: &Arc<Mutex<ControllerStatus>>,
+    slots: &[ControllerSlot],
+    primary_mode: &str,
+    p1_rgb: (u8, u8, u8),
+    p2_rgb: (u8, u8, u8),
+) {
+    let mut list: Vec<ConnectedControllerInfo> = Vec::new();
+    let mut next_slot: u8 = 1;
+    for slot in slots.iter().filter(|s| s.verified_alive) {
+        let rgb = player_slot_lightbar_rgb(next_slot, p1_rgb, p2_rgb);
+        let lb_hex = format!("#{:02x}{:02x}{:02x}", rgb.0, rgb.1, rgb.2);
         list.push(ConnectedControllerInfo {
-            id: format!("sony-{}", key),
+            id: format!("sony-{}", slot.device_key),
             slot: next_slot,
-            name: kind.display_name().to_string(),
-            controller_type: kind.type_str().to_string(),
-            is_dualsense: kind.is_dualsense(),
-            connection_type: if is_bt { "bluetooth" } else { "usb" }.to_string(),
-            battery_percent: None,
-            charging: !is_bt,
-            battery_state: if is_bt { "discharging" } else { "charging" }.to_string(),
-            lightbar_color: "#0070d1".to_string(),
+            name: slot.kind.display_name().to_string(),
+            controller_type: slot.kind.type_str().to_string(),
+            is_dualsense: slot.kind.is_dualsense(),
+            connection_type: if slot.is_bt { "bluetooth" } else { "usb" }.to_string(),
+            battery_percent: if slot.battery_state == "unknown" {
+                None
+            } else {
+                Some(slot.battery_percent)
+            },
+            charging: slot.charging,
+            battery_state: slot.battery_state.clone(),
+            lightbar_color: lb_hex,
         });
         next_slot = next_slot.saturating_add(1);
     }
 
-    list
+    let next_status = if list.is_empty() {
+        ControllerStatus::default()
+    } else {
+        let primary_idx = if primary_mode == "p2" && list.len() >= 2 {
+            1
+        } else {
+            0
+        };
+        let p = &list[primary_idx];
+        ControllerStatus {
+            connected: true,
+            name: p.name.clone(),
+            controller_type: p.controller_type.clone(),
+            // Signals to frontend controllerBus that native Rust Sony HID owns Sony controllers!
+            is_dualsense: true,
+            connection_type: p.connection_type.clone(),
+            battery_percent: p.battery_percent.unwrap_or(0),
+            charging: p.charging,
+            battery_state: p.battery_state.clone(),
+            lightbar_color: p.lightbar_color.clone(),
+            connected_controllers: list,
+        }
+    };
+
+    if let Ok(mut st) = status_arc.lock() {
+        *st = next_status.clone();
+    }
+    let _ = app.emit("dualsense-status", next_status);
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1327,8 +1503,6 @@ fn run_controller_loop(
     let mut forced_mouse_mode = false;
     let mut dm_left_down = false;
     let mut dm_right_down = false;
-    let mut dm_stick_x: f32 = 0.0;
-    let mut dm_stick_y: f32 = 0.0;
     let mut dm_acc_x: f32 = 0.0;
     let mut dm_acc_y: f32 = 0.0;
     let mut dm_last_move = Instant::now();
@@ -1336,42 +1510,112 @@ fn run_controller_loop(
     let mut dm_last_uipi_warn = Instant::now() - Duration::from_secs(60);
     let mut dm_last_uipi_probe = Instant::now() - Duration::from_secs(60);
     // Default Mouse Mode toggle shortcut: D-Pad Down + Touchpad + R2 (Right Trigger) held for 3.0s
-    // so it NEVER accidentally conflicts with in-game Touchpad menus or maps!
     let mut mouse_combo: Vec<String> = vec![
         "dpad_down".to_string(),
         "touchpad".to_string(),
         "r2".to_string(),
     ];
     let mut mouse_hold_ms: u64 = 3000;
-    let mut touchpad_held_since: Option<Instant> = None;
-    let mut touchpad_long_fired = false;
-    let mut touchpad_tick_stage: u8 = 0;
-    let mut touchpad_osd_last_pct: u8 = 0;
-    let mut lightbar_rgb: (u8, u8, u8) = (0, 112, 209);
+    let mut lightbar_rgb: (u8, u8, u8) = (0, 112, 209); // P1 default Cobalt Blue
+    let mut p2_lightbar_rgb: (u8, u8, u8) = (225, 29, 72); // P2 default Crimson Red (#e11d48)
+    let mut primary_controller_mode = "both".to_string(); // "both" | "p1" | "p2"
     let mut adaptive_triggers = true;
-    let mut active_rumble: Option<((u8, u8), Instant)> = None;
 
     let mut api = match HidApi::new() {
         Ok(api) => api,
         Err(_) => return,
     };
 
-    // Persists across short BT <-> USB hot-plug reconnects (<= 25s) so plugging a BT DualSense
-    // into a PC USB cable keeps the true resting % (no fake 100% jump!) & fires Charger Connected alert!
-    let mut battery_calibrator = BatteryCalibrator::default();
-    let mut battery_alerts = BatteryAlertTracker::default();
+    // Up to 4 simultaneous Sony HID controllers (DualSense / DualSense Edge / DUALSHOCK 4)
+    let mut slots: Vec<ControllerSlot> = Vec::new();
+    // Per-controller battery calibration & alert trackers (persist across 25s BT <-> USB hot-plug!)
+    let mut calibrators: HashMap<String, BatteryCalibrator> = HashMap::new();
+    let mut alert_trackers: HashMap<String, BatteryAlertTracker> = HashMap::new();
+    // Cooldown map for paired-but-powered-off BT HID paths so they never burn CPU or show as ghosts!
+    let mut probe_backoff: HashMap<String, Instant> = HashMap::new();
+    let mut last_discovery = Instant::now() - Duration::from_secs(5);
+    let mut buf = [0u8; 128];
+    let mut drain_buf = [0u8; 128];
 
     loop {
+        let mut status_dirty = false;
+
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
-                DualSenseCommand::SetLightbar(r, g, b) => lightbar_rgb = (r, g, b),
-                DualSenseCommand::SetAdaptiveTriggers(v) => adaptive_triggers = v,
-                DualSenseCommand::SetEnabled(v) => enabled = v,
-                DualSenseCommand::SetInGameLowPower(v) => in_game_low_power = v,
-                DualSenseCommand::SetGameLocked(v) => game_locked = v,
-                DualSenseCommand::SetDesktopMouseMode(v) => {
-                    installer_mouse_mode = v;
-                    if !(installer_mouse_mode || forced_mouse_mode) {
+                DualSenseCommand::SetLightbar(r, g, b) => {
+                    if lightbar_rgb != (r, g, b) {
+                        lightbar_rgb = (r, g, b);
+                        if let Some(first) = slots.iter_mut().find(|s| s.verified_alive) {
+                            first.pending_output = true;
+                        }
+                        status_dirty = true;
+                    }
+                }
+                DualSenseCommand::SetP2Lightbar(r, g, b) => {
+                    if p2_lightbar_rgb != (r, g, b) {
+                        p2_lightbar_rgb = (r, g, b);
+                        if let Some(second) = slots.iter_mut().filter(|s| s.verified_alive).nth(1) {
+                            second.pending_output = true;
+                        }
+                        status_dirty = true;
+                    }
+                }
+                DualSenseCommand::SetPrimaryControllerMode(mode) => {
+                    let norm = match mode.to_lowercase().as_str() {
+                        "p1" => "p1".to_string(),
+                        "p2" => "p2".to_string(),
+                        _ => "both".to_string(),
+                    };
+                    if primary_controller_mode != norm {
+                        primary_controller_mode = norm;
+                        for s in &mut slots {
+                            if s.active_nav_dir.is_some() {
+                                s.active_nav_dir = None;
+                                let _ = app.emit("dualsense-nav-stop", true);
+                            }
+                            s.prev_stick_dir = None;
+                            s.dm_want_left = false;
+                            s.dm_want_right = false;
+                            s.dm_stick_x = 0.0;
+                            s.dm_stick_y = 0.0;
+                        }
+                        status_dirty = true;
+                    }
+                }
+                DualSenseCommand::TriggerHaptic {
+                    left,
+                    right,
+                    duration_ms,
+                } => {
+                    let until = Instant::now() + Duration::from_millis(duration_ms.min(600));
+                    let total_v = slots.iter().filter(|s| s.verified_alive).count();
+                    let mut v_idx: u8 = 0;
+                    for s in &mut slots {
+                        if !s.verified_alive {
+                            continue;
+                        }
+                        v_idx += 1;
+                        if slot_controls_ui(v_idx, &primary_controller_mode, total_v) {
+                            s.active_rumble = Some(((left, right), until));
+                            s.pending_output = true;
+                            s.urgent_haptic = true;
+                        }
+                    }
+                }
+                DualSenseCommand::SetAdaptiveTriggers(v) => {
+                    if adaptive_triggers != v {
+                        adaptive_triggers = v;
+                        for s in &mut slots {
+                            if s.verified_alive {
+                                s.pending_output = true;
+                            }
+                        }
+                    }
+                }
+                DualSenseCommand::SetEnabled(v) => {
+                    enabled = v;
+                    if !enabled && !slots.is_empty() {
+                        slots.clear();
                         if dm_left_down {
                             win32_desktop_mouse::set_left_button(false);
                             dm_left_down = false;
@@ -1379,460 +1623,318 @@ fn run_controller_loop(
                         if dm_right_down {
                             win32_desktop_mouse::set_right_button(false);
                             dm_right_down = false;
+                        }
+                        status_dirty = true;
+                    }
+                }
+                DualSenseCommand::SetInGameLowPower(v) => {
+                    if in_game_low_power != v {
+                        in_game_low_power = v;
+                        if v {
+                            for s in &mut slots {
+                                s.active_nav_dir = None;
+                                s.prev_stick_dir = None;
+                                if s.right_stick_was_active {
+                                    s.right_stick_was_active = false;
+                                    let _ = app.emit(
+                                        "dualsense-sticks",
+                                        DualSenseStickEvent {
+                                            lx: 0.0,
+                                            ly: 0.0,
+                                            rx: 0.0,
+                                            ry: 0.0,
+                                            l2: 0.0,
+                                            r2: 0.0,
+                                            sent_ms: now_epoch_ms(),
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                DualSenseCommand::SetGameLocked(v) => {
+                    if game_locked != v {
+                        game_locked = v;
+                        if v {
+                            for s in &mut slots {
+                                s.active_nav_dir = None;
+                                s.prev_stick_dir = None;
+                                if s.right_stick_was_active {
+                                    s.right_stick_was_active = false;
+                                    let _ = app.emit(
+                                        "dualsense-sticks",
+                                        DualSenseStickEvent {
+                                            lx: 0.0,
+                                            ly: 0.0,
+                                            rx: 0.0,
+                                            ry: 0.0,
+                                            l2: 0.0,
+                                            r2: 0.0,
+                                            sent_ms: now_epoch_ms(),
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                DualSenseCommand::SetDesktopMouseMode(v) => {
+                    if installer_mouse_mode != v {
+                        let prev_active = installer_mouse_mode || forced_mouse_mode;
+                        installer_mouse_mode = v;
+                        let active = installer_mouse_mode || forced_mouse_mode;
+                        DESKTOP_MOUSE_ACTIVE.store(active, Ordering::SeqCst);
+                        crate::logger::info(
+                            "dualsense",
+                            &format!(
+                                "Installer Controller-Mouse Mode -> {} (effective active={}, forced={})",
+                                v, active, forced_mouse_mode
+                            ),
+                        );
+                        let _ = app.emit(
+                            "desktop-mouse-mode-changed",
+                            DesktopMouseModePayload {
+                                active,
+                                forced: forced_mouse_mode,
+                            },
+                        );
+                        if active {
+                            for s in &mut slots {
+                                s.active_nav_dir = None;
+                                s.prev_stick_dir = None;
+                            }
+                            dm_acc_x = 0.0;
+                            dm_acc_y = 0.0;
+                            dm_last_move = Instant::now();
+                            win32_desktop_mouse::unpark_cursor_if_parked();
+                            crate::set_main_cursor_visible(&app, true);
+                            crate::overlay_hud::set_cursor_overlay(true);
+                            crate::launcher::set_primestation_topmost(&app, false, false);
+                            if !prev_active {
+                                show_native_mode_osd(&app, true, &mouse_combo, mouse_hold_ms);
+                            }
+                        } else {
+                            crate::overlay_hud::set_cursor_overlay(false);
+                            crate::set_main_cursor_visible(&app, false);
+                            win32_desktop_mouse::park_cursor_corner();
+                            for s in &mut slots {
+                                s.dm_want_left = false;
+                                s.dm_want_right = false;
+                                s.dm_stick_x = 0.0;
+                                s.dm_stick_y = 0.0;
+                            }
+                            if dm_left_down {
+                                win32_desktop_mouse::set_left_button(false);
+                                dm_left_down = false;
+                            }
+                            if dm_right_down {
+                                win32_desktop_mouse::set_right_button(false);
+                                dm_right_down = false;
+                            }
+                            let game_active = app
+                                .try_state::<crate::AppState>()
+                                .map(|st| st.launcher.get_running().is_some())
+                                .unwrap_or(false);
+                            if !game_locked && !game_active {
+                                crate::restore_main_window_from_taskbar(&app);
+                            }
+                            if prev_active {
+                                show_native_mode_osd(&app, false, &mouse_combo, mouse_hold_ms);
+                            }
                         }
                     }
                 }
                 DualSenseCommand::SetForcedMouseMode(v) => {
-                    forced_mouse_mode = v;
-                    if !(installer_mouse_mode || forced_mouse_mode) {
-                        if dm_left_down {
-                            win32_desktop_mouse::set_left_button(false);
-                            dm_left_down = false;
+                    if forced_mouse_mode != v {
+                        let prev_active = installer_mouse_mode || forced_mouse_mode;
+                        forced_mouse_mode = v;
+                        if !v {
+                            installer_mouse_mode = false;
                         }
-                        if dm_right_down {
-                            win32_desktop_mouse::set_right_button(false);
-                            dm_right_down = false;
+                        let active = installer_mouse_mode || forced_mouse_mode;
+                        DESKTOP_MOUSE_ACTIVE.store(active, Ordering::SeqCst);
+                        for s in &mut slots {
+                            if s.verified_alive {
+                                s.pending_output = true;
+                                s.urgent_haptic = true;
+                            }
+                        }
+                        let _ = app.emit(
+                            "desktop-mouse-mode-changed",
+                            DesktopMouseModePayload {
+                                active,
+                                forced: forced_mouse_mode,
+                            },
+                        );
+                        if active {
+                            for s in &mut slots {
+                                s.active_nav_dir = None;
+                                s.prev_stick_dir = None;
+                            }
+                            dm_acc_x = 0.0;
+                            dm_acc_y = 0.0;
+                            dm_last_move = Instant::now();
+                            win32_desktop_mouse::unpark_cursor_if_parked();
+                            crate::set_main_cursor_visible(&app, true);
+                            crate::overlay_hud::set_cursor_overlay(true);
+                            crate::launcher::set_primestation_topmost(&app, false, false);
+                            if !prev_active {
+                                show_native_mode_osd(&app, true, &mouse_combo, mouse_hold_ms);
+                            }
+                        } else {
+                            crate::overlay_hud::set_cursor_overlay(false);
+                            crate::set_main_cursor_visible(&app, false);
+                            win32_desktop_mouse::park_cursor_corner();
+                            for s in &mut slots {
+                                s.dm_want_left = false;
+                                s.dm_want_right = false;
+                                s.dm_stick_x = 0.0;
+                                s.dm_stick_y = 0.0;
+                            }
+                            if dm_left_down {
+                                win32_desktop_mouse::set_left_button(false);
+                                dm_left_down = false;
+                            }
+                            if dm_right_down {
+                                win32_desktop_mouse::set_right_button(false);
+                                dm_right_down = false;
+                            }
+                            let game_active = app
+                                .try_state::<crate::AppState>()
+                                .map(|st| st.launcher.get_running().is_some())
+                                .unwrap_or(false);
+                            if !game_locked && !game_active {
+                                crate::restore_main_window_from_taskbar(&app);
+                            }
+                            if prev_active {
+                                show_native_mode_osd(&app, false, &mouse_combo, mouse_hold_ms);
+                            }
                         }
                     }
                 }
                 DualSenseCommand::SetMouseModeShortcut { combo, hold_ms } => {
                     mouse_combo = combo;
                     mouse_hold_ms = hold_ms.clamp(500, 10_000);
-                    touchpad_held_since = None;
-                    touchpad_long_fired = false;
-                    touchpad_tick_stage = 0;
-                    touchpad_osd_last_pct = 0;
+                    for s in &mut slots {
+                        s.combo_held_since = None;
+                        s.combo_long_fired = false;
+                        s.combo_tick_stage = 0;
+                        s.combo_osd_last_pct = 0;
+                    }
                 }
-                DualSenseCommand::TriggerHaptic { .. } => {}
             }
         }
 
         if !enabled {
-            thread::sleep(Duration::from_millis(400));
+            if status_dirty {
+                publish_controller_status(
+                    &app,
+                    &status_arc,
+                    &slots,
+                    &primary_controller_mode,
+                    lightbar_rgb,
+                    p2_lightbar_rgb,
+                );
+            }
+            thread::sleep(Duration::from_millis(350));
             continue;
         }
 
-        let Some((dev, kind, mut is_bt, primary_key)) = open_sony_controller(&mut api) else {
-            thread::sleep(Duration::from_millis(800));
-            continue;
+        // Periodic multi-controller hot-plug discovery (discovers 2nd/3rd/4th DualSense & DUALSHOCK 4 live!)
+        let discovery_interval = if slots.is_empty() {
+            Duration::from_millis(750)
+        } else if in_game_low_power || game_locked {
+            Duration::from_millis(2000)
+        } else {
+            Duration::from_millis(1200)
         };
-
-        let connect_now = Instant::now();
-        battery_calibrator.reset_if_stale(connect_now);
-        let carried_pct = battery_calibrator.recent_percent(connect_now);
-
-        // Mark connected WITHOUT faking 100% battery before the first real HID battery byte arrives!
-        if let Ok(mut st) = status_arc.lock() {
-            st.connected = true;
-            st.name = kind.display_name().to_string();
-            st.controller_type = kind.type_str().to_string();
-            st.is_dualsense = true;
-            st.connection_type = if is_bt { "bluetooth" } else { "usb" }.to_string();
-            if let Some(prev_pct) = carried_pct {
-                st.battery_percent = prev_pct;
-                st.charging = !is_bt;
-                st.battery_state = if is_bt { "discharging" } else { "charging" }.to_string();
-            } else {
-                st.battery_percent = 0;
-                st.charging = !is_bt;
-                st.battery_state = "unknown".to_string();
-            }
-            st.lightbar_color = format!(
-                "#{:02x}{:02x}{:02x}",
-                lightbar_rgb.0, lightbar_rgb.1, lightbar_rgb.2
+        if slots.len() < MAX_SONY_SLOTS && last_discovery.elapsed() >= discovery_interval {
+            last_discovery = Instant::now();
+            let open_keys: HashSet<String> = slots.iter().map(|s| s.device_key.clone()).collect();
+            let newly_opened = discover_new_sony_controllers(
+                &mut api,
+                &open_keys,
+                &mut probe_backoff,
+                &mut calibrators,
             );
-            st.connected_controllers =
-                enumerate_connected_sony_controllers(&api, &primary_key, &st);
-            let _ = app.emit("dualsense-status", st.clone());
-        }
-
-        let mut bt_full_mode = !is_bt;
-        let mut last_bt_wake = Instant::now() - Duration::from_secs(5);
-        let mut last_output_write = Instant::now() - Duration::from_secs(2);
-        let mut last_user_input = Instant::now() - Duration::from_secs(2);
-        let mut pending_output = !is_bt;
-        let mut urgent_haptic = false;
-
-        let mut buf = [0u8; 128];
-        let mut drain_buf = [0u8; 128];
-        let mut prev_buttons = ButtonSnapshot::default();
-        let mut prev_l2_raw: u8 = 0;
-        let mut prev_r2_raw: u8 = 0;
-        let mut active_nav_dir: Option<&'static str> = None;
-        let mut prev_stick_dir: Option<&'static str> = None;
-        let mut next_nav_repeat = Instant::now();
-        let mut last_packet_at = Instant::now();
-        let mut ps_pressed_since: Option<Instant> = None;
-        let mut ps_long_fired = false;
-        let mut prev_touch: Option<(u16, u16)> = None;
-        let mut last_stick_emit = Instant::now();
-        let mut last_touch_emit = Instant::now();
-        let mut right_stick_was_active = false;
-        let mut last_battery: u8 = 255;
-        let mut last_state_str = String::new();
-        let mut last_raw_bat_byte: u8 = 0xFF;
-        let mut idle_ticks: u32 = 0;
-
-        loop {
-            while let Ok(cmd) = cmd_rx.try_recv() {
-                match cmd {
-                    DualSenseCommand::SetLightbar(r, g, b) => {
-                        if lightbar_rgb != (r, g, b) {
-                            lightbar_rgb = (r, g, b);
-                            pending_output = true;
-                            if let Ok(mut st) = status_arc.lock() {
-                                let lb_hex = format!("#{:02x}{:02x}{:02x}", r, g, b);
-                                st.lightbar_color = lb_hex.clone();
-                                if let Some(first) = st.connected_controllers.first_mut() {
-                                    first.lightbar_color = lb_hex;
-                                }
-                                let _ = app.emit("dualsense-status", st.clone());
-                            }
-                        }
-                    }
-                    DualSenseCommand::TriggerHaptic {
-                        left,
-                        right,
-                        duration_ms,
-                    } => {
-                        active_rumble = Some((
-                            (left, right),
-                            Instant::now() + Duration::from_millis(duration_ms.min(600)),
-                        ));
-                        pending_output = true;
-                        urgent_haptic = true;
-                    }
-                    DualSenseCommand::SetAdaptiveTriggers(v) => {
-                        if adaptive_triggers != v {
-                            adaptive_triggers = v;
-                            pending_output = true;
-                        }
-                    }
-                    DualSenseCommand::SetEnabled(v) => {
-                        enabled = v;
-                    }
-                    DualSenseCommand::SetInGameLowPower(v) => {
-                        if in_game_low_power != v {
-                            in_game_low_power = v;
-                            if v {
-                                active_nav_dir = None;
-                                prev_stick_dir = None;
-                                if right_stick_was_active {
-                                    right_stick_was_active = false;
-                                    let _ = app.emit(
-                                        "dualsense-sticks",
-                                        DualSenseStickEvent {
-                                            lx: 0.0,
-                                            ly: 0.0,
-                                            rx: 0.0,
-                                            ry: 0.0,
-                                            l2: 0.0,
-                                            r2: 0.0,
-                                            sent_ms: now_epoch_ms(),
-                                        },
-                                    );
-                                }
-                            }
-                        }
-                    }
-                    DualSenseCommand::SetGameLocked(v) => {
-                        if game_locked != v {
-                            game_locked = v;
-                            if v {
-                                active_nav_dir = None;
-                                prev_stick_dir = None;
-                                if right_stick_was_active {
-                                    right_stick_was_active = false;
-                                    let _ = app.emit(
-                                        "dualsense-sticks",
-                                        DualSenseStickEvent {
-                                            lx: 0.0,
-                                            ly: 0.0,
-                                            rx: 0.0,
-                                            ry: 0.0,
-                                            l2: 0.0,
-                                            r2: 0.0,
-                                            sent_ms: now_epoch_ms(),
-                                        },
-                                    );
-                                }
-                            }
-                        }
-                    }
-                    DualSenseCommand::SetDesktopMouseMode(v) => {
-                        if installer_mouse_mode != v {
-                            let prev_active = installer_mouse_mode || forced_mouse_mode;
-                            installer_mouse_mode = v;
-                            let active = installer_mouse_mode || forced_mouse_mode;
-                            DESKTOP_MOUSE_ACTIVE.store(active, Ordering::SeqCst);
-                            crate::logger::info(
-                                "dualsense",
-                                &format!(
-                                    "Installer Controller-Mouse Mode -> {} (effective active={}, forced={})",
-                                    v, active, forced_mouse_mode
-                                ),
-                            );
-                            let _ = app.emit(
-                                "desktop-mouse-mode-changed",
-                                DesktopMouseModePayload {
-                                    active,
-                                    forced: forced_mouse_mode,
-                                },
-                            );
-                            if active {
-                                active_nav_dir = None;
-                                prev_stick_dir = None;
-                                dm_acc_x = 0.0;
-                                dm_acc_y = 0.0;
-                                dm_last_move = Instant::now();
-                                win32_desktop_mouse::unpark_cursor_if_parked();
-                                crate::set_main_cursor_visible(&app, true);
-                                crate::overlay_hud::set_cursor_overlay(true);
-                                crate::launcher::set_primestation_topmost(&app, false, false);
-                                if !prev_active {
-                                    show_native_mode_osd(&app, true, &mouse_combo, mouse_hold_ms);
-                                }
-                            } else {
-                                crate::overlay_hud::set_cursor_overlay(false);
-                                crate::set_main_cursor_visible(&app, false);
-                                win32_desktop_mouse::park_cursor_corner();
-                                if dm_left_down {
-                                    win32_desktop_mouse::set_left_button(false);
-                                    dm_left_down = false;
-                                }
-                                if dm_right_down {
-                                    win32_desktop_mouse::set_right_button(false);
-                                    dm_right_down = false;
-                                }
-                                let game_active = app
-                                    .try_state::<crate::AppState>()
-                                    .map(|st| st.launcher.get_running().is_some())
-                                    .unwrap_or(false);
-                                if !game_locked && !game_active {
-                                    crate::restore_main_window_from_taskbar(&app);
-                                }
-                                if prev_active {
-                                    show_native_mode_osd(&app, false, &mouse_combo, mouse_hold_ms);
-                                }
-                            }
-                        }
-                    }
-                    DualSenseCommand::SetForcedMouseMode(v) => {
-                        if forced_mouse_mode != v {
-                            let prev_active = installer_mouse_mode || forced_mouse_mode;
-                            forced_mouse_mode = v;
-                            if !v {
-                                installer_mouse_mode = false;
-                            }
-                            let active = installer_mouse_mode || forced_mouse_mode;
-                            DESKTOP_MOUSE_ACTIVE.store(active, Ordering::SeqCst);
-                            pending_output = true;
-                            urgent_haptic = true;
-                            let _ = app.emit(
-                                "desktop-mouse-mode-changed",
-                                DesktopMouseModePayload {
-                                    active,
-                                    forced: forced_mouse_mode,
-                                },
-                            );
-                            if active {
-                                active_nav_dir = None;
-                                prev_stick_dir = None;
-                                dm_acc_x = 0.0;
-                                dm_acc_y = 0.0;
-                                dm_last_move = Instant::now();
-                                win32_desktop_mouse::unpark_cursor_if_parked();
-                                crate::set_main_cursor_visible(&app, true);
-                                crate::overlay_hud::set_cursor_overlay(true);
-                                crate::launcher::set_primestation_topmost(&app, false, false);
-                                if !prev_active {
-                                    show_native_mode_osd(&app, true, &mouse_combo, mouse_hold_ms);
-                                }
-                            } else {
-                                crate::overlay_hud::set_cursor_overlay(false);
-                                crate::set_main_cursor_visible(&app, false);
-                                win32_desktop_mouse::park_cursor_corner();
-                                if dm_left_down {
-                                    win32_desktop_mouse::set_left_button(false);
-                                    dm_left_down = false;
-                                }
-                                if dm_right_down {
-                                    win32_desktop_mouse::set_right_button(false);
-                                    dm_right_down = false;
-                                }
-                                let game_active = app
-                                    .try_state::<crate::AppState>()
-                                    .map(|st| st.launcher.get_running().is_some())
-                                    .unwrap_or(false);
-                                if !game_locked && !game_active {
-                                    crate::restore_main_window_from_taskbar(&app);
-                                }
-                                if prev_active {
-                                    show_native_mode_osd(&app, false, &mouse_combo, mouse_hold_ms);
-                                }
-                            }
-                        }
-                    }
-                    DualSenseCommand::SetMouseModeShortcut { combo, hold_ms } => {
-                        mouse_combo = combo;
-                        mouse_hold_ms = hold_ms.clamp(500, 10_000);
-                        touchpad_held_since = None;
-                        touchpad_long_fired = false;
-                        touchpad_tick_stage = 0;
-                        touchpad_osd_last_pct = 0;
-                    }
-                }
-            }
-
-            if !enabled {
-                break;
-            }
-
-            if let Some((_, until)) = active_rumble {
-                if Instant::now() >= until {
-                    active_rumble = None;
-                    pending_output = true;
-                    urgent_haptic = true;
-                }
-            }
-
-            // Long-press PS button detection (>= 500ms) — summons PrimeStation Bottom Overlay EVEN IN-GAME!
-            if prev_buttons.ps {
-                let started = ps_pressed_since.get_or_insert_with(Instant::now);
-                if !ps_long_fired && started.elapsed() >= Duration::from_millis(500) {
-                    ps_long_fired = true;
-                    let was_mouse_active = installer_mouse_mode || forced_mouse_mode;
-                    in_game_low_power = false;
-                    game_locked = false;
-                    installer_mouse_mode = false;
-                    forced_mouse_mode = false;
-                    DESKTOP_MOUSE_ACTIVE.store(false, Ordering::SeqCst);
-                    crate::overlay_hud::set_cursor_overlay(false);
-                    if dm_left_down {
-                        win32_desktop_mouse::set_left_button(false);
-                        dm_left_down = false;
-                    }
-                    if dm_right_down {
-                        win32_desktop_mouse::set_right_button(false);
-                        dm_right_down = false;
-                    }
-                    if was_mouse_active {
-                        show_native_mode_osd(&app, false, &mouse_combo, mouse_hold_ms);
-                        let _ = app.emit(
-                            "desktop-mouse-mode-changed",
-                            DesktopMouseModePayload {
-                                active: false,
-                                forced: false,
-                            },
-                        );
-                    }
-                    active_rumble = Some(((95, 95), Instant::now() + Duration::from_millis(95)));
-                    pending_output = true;
-                    if let Some(st) = app.try_state::<crate::AppState>() {
-                        if st.launcher.get_running().is_some() {
-                            st.launcher.set_overlay_active(true);
-                        }
-                    }
-                    crate::restore_main_window_from_taskbar(&app);
-                    let _ = app.emit("ps-long-overlay", true);
-                }
-            } else if ps_pressed_since.is_some() {
-                if !ps_long_fired && !game_locked {
-                    let minimized = app
-                        .get_webview_window("main")
-                        .and_then(|w| w.is_minimized().ok())
-                        .unwrap_or(false);
-                    if !minimized {
-                        emit_action(&app, "ps");
-                    }
-                }
-                ps_pressed_since = None;
-                ps_long_fired = false;
-            }
-
-            // CUSTOMIZABLE HOLD COMBO -> GLOBAL FORCED CONTROLLER-MOUSE TOGGLE!
-            // Default: D-Pad Down + Touchpad + R2 (Right Trigger) held for 3.0s so it NEVER collides
-            // with in-game Touchpad menus, while working ANYWHERE (desktop, installers, browser, games)!
-            let combo_currently_held =
-                is_mouse_combo_held(&mouse_combo, prev_buttons, prev_l2_raw, prev_r2_raw);
-            if combo_currently_held {
-                let started = touchpad_held_since.get_or_insert_with(Instant::now);
-                let held_ms = started.elapsed().as_millis() as u64;
-                let progress_delay_ms = (mouse_hold_ms / 6).clamp(180, 350);
-                let hold_secs = mouse_hold_ms as f32 / 1000.0;
-                // Show live native Always-on-Top OSD progress bar so the user SEES the combo hold!
-                if !touchpad_long_fired && held_ms >= progress_delay_ms && held_ms < mouse_hold_ms {
-                    let pct = ((held_ms * 100) / mouse_hold_ms.max(1)).clamp(10, 99) as u8;
-                    if pct.saturating_sub(touchpad_osd_last_pct) >= 8 || touchpad_osd_last_pct == 0 {
-                        touchpad_osd_last_pct = pct;
-                        let is_hu = is_app_hungarian(&app);
-                        let label = format_combo_label(&mouse_combo, is_hu);
-                        crate::overlay_hud::show_touchpad_hold_progress(
-                            !forced_mouse_mode,
-                            pct,
-                            &label,
-                            hold_secs,
-                            is_hu,
-                        );
-                    }
-                }
-                // Evenly spaced tactile haptic countdown ticks at ~33% and ~66% of configured hold time!
-                let tick1_ms = mouse_hold_ms / 3;
-                let tick2_ms = (mouse_hold_ms * 2) / 3;
-                if !touchpad_long_fired
-                    && mouse_hold_ms >= 1200
-                    && touchpad_tick_stage == 0
-                    && held_ms >= tick1_ms
-                {
-                    touchpad_tick_stage = 1;
-                    active_rumble = Some(((45, 45), Instant::now() + Duration::from_millis(35)));
-                    pending_output = true;
-                    urgent_haptic = true;
-                } else if !touchpad_long_fired
-                    && mouse_hold_ms >= 1800
-                    && touchpad_tick_stage == 1
-                    && held_ms >= tick2_ms
-                {
-                    touchpad_tick_stage = 2;
-                    active_rumble = Some(((80, 80), Instant::now() + Duration::from_millis(45)));
-                    pending_output = true;
-                    urgent_haptic = true;
-                }
-                if !touchpad_long_fired && held_ms >= mouse_hold_ms {
-                    touchpad_long_fired = true;
-                    touchpad_tick_stage = 3;
-                    touchpad_osd_last_pct = 0;
-                    forced_mouse_mode = !forced_mouse_mode;
-                    if !forced_mouse_mode {
-                        installer_mouse_mode = false;
-                    }
-                    let active = forced_mouse_mode || installer_mouse_mode;
-                    DESKTOP_MOUSE_ACTIVE.store(active, Ordering::SeqCst);
+            for slot in newly_opened {
+                if slot.verified_alive {
                     crate::logger::info(
                         "dualsense",
                         &format!(
-                            "Mouse-mode combo ({:?} for {}ms) toggled FORCED Controller-Mouse Mode -> {}",
-                            mouse_combo, mouse_hold_ms, forced_mouse_mode
+                            "Sony controller connected: {} ({}) [key={}]",
+                            slot.kind.display_name(),
+                            if slot.is_bt { "bluetooth" } else { "usb" },
+                            slot.device_key
                         ),
                     );
-                    if active {
-                        active_nav_dir = None;
-                        prev_stick_dir = None;
-                        dm_acc_x = 0.0;
-                        dm_acc_y = 0.0;
-                        dm_last_move = Instant::now();
-                        active_rumble =
-                            Some(((165, 165), Instant::now() + Duration::from_millis(200)));
-                        win32_desktop_mouse::unpark_cursor_if_parked();
-                        crate::set_main_cursor_visible(&app, true);
-                        crate::overlay_hud::set_cursor_overlay(true);
-                        // Drop Always-on-Top synchronously so PrimeStation never floats over desktop/installer windows and swallows clicks!
-                        crate::launcher::set_primestation_topmost(&app, false, false);
-                        show_native_mode_osd(&app, true, &mouse_combo, mouse_hold_ms);
-                    } else {
+                    status_dirty = true;
+                }
+                slots.push(slot);
+            }
+        }
+
+        if slots.is_empty() {
+            if dm_left_down {
+                win32_desktop_mouse::set_left_button(false);
+                dm_left_down = false;
+            }
+            if dm_right_down {
+                win32_desktop_mouse::set_right_button(false);
+                dm_right_down = false;
+            }
+            if status_dirty {
+                publish_controller_status(
+                    &app,
+                    &status_arc,
+                    &slots,
+                    &primary_controller_mode,
+                    lightbar_rgb,
+                    p2_lightbar_rgb,
+                );
+            }
+            thread::sleep(Duration::from_millis(200));
+            continue;
+        }
+
+        let total_verified = slots.iter().filter(|s| s.verified_alive).count();
+        let mut dead_indices: Vec<usize> = Vec::new();
+        let mut verified_counter: u8 = 0;
+
+        for idx in 0..slots.len() {
+            let slot_num = if slots[idx].verified_alive {
+                verified_counter += 1;
+                verified_counter
+            } else {
+                0
+            };
+            let controls_ui = slot_num > 0
+                && slot_controls_ui(slot_num, &primary_controller_mode, total_verified);
+
+            // 1. Expire per-slot rumble pulse
+            if let Some((_, until)) = slots[idx].active_rumble {
+                if Instant::now() >= until {
+                    slots[idx].active_rumble = None;
+                    slots[idx].pending_output = true;
+                    slots[idx].urgent_haptic = true;
+                }
+            }
+
+            // 2. Long-press PS button & customizable Mouse Mode hold combo (for UI-controlling verified slots)
+            if controls_ui {
+                if slots[idx].prev_buttons.ps {
+                    let started = *slots[idx].ps_pressed_since.get_or_insert_with(Instant::now);
+                    if !slots[idx].ps_long_fired && started.elapsed() >= Duration::from_millis(500)
+                    {
+                        slots[idx].ps_long_fired = true;
+                        let was_mouse_active = installer_mouse_mode || forced_mouse_mode;
+                        in_game_low_power = false;
+                        game_locked = false;
+                        installer_mouse_mode = false;
+                        forced_mouse_mode = false;
+                        DESKTOP_MOUSE_ACTIVE.store(false, Ordering::SeqCst);
                         crate::overlay_hud::set_cursor_overlay(false);
-                        crate::set_main_cursor_visible(&app, false);
-                        win32_desktop_mouse::park_cursor_corner();
                         if dm_left_down {
                             win32_desktop_mouse::set_left_button(false);
                             dm_left_down = false;
@@ -1841,81 +1943,218 @@ fn run_controller_loop(
                             win32_desktop_mouse::set_right_button(false);
                             dm_right_down = false;
                         }
-                        active_rumble =
-                            Some(((75, 75), Instant::now() + Duration::from_millis(90)));
-                        // Returning to Controller Mode automatically brings PrimeStation back up from taskbar
-                        // (unless a game is actively running)!
-                        let game_active = app
-                            .try_state::<crate::AppState>()
-                            .map(|st| st.launcher.get_running().is_some())
-                            .unwrap_or(false);
-                        if !game_locked && !game_active {
-                            crate::restore_main_window_from_taskbar(&app);
+                        if was_mouse_active {
+                            show_native_mode_osd(&app, false, &mouse_combo, mouse_hold_ms);
+                            let _ = app.emit(
+                                "desktop-mouse-mode-changed",
+                                DesktopMouseModePayload {
+                                    active: false,
+                                    forced: false,
+                                },
+                            );
                         }
-                        show_native_mode_osd(&app, false, &mouse_combo, mouse_hold_ms);
+                        slots[idx].active_rumble =
+                            Some(((95, 95), Instant::now() + Duration::from_millis(95)));
+                        slots[idx].pending_output = true;
+                        slots[idx].urgent_haptic = true;
+                        if let Some(st) = app.try_state::<crate::AppState>() {
+                            if st.launcher.get_running().is_some() {
+                                st.launcher.set_overlay_active(true);
+                            }
+                        }
+                        crate::restore_main_window_from_taskbar(&app);
+                        let _ = app.emit("ps-long-overlay", true);
                     }
-                    pending_output = true;
-                    urgent_haptic = true;
-                    let _ = app.emit(
-                        "desktop-mouse-mode-changed",
-                        DesktopMouseModePayload {
-                            active,
-                            forced: forced_mouse_mode,
-                        },
-                    );
+                } else if slots[idx].ps_pressed_since.is_some() {
+                    if !slots[idx].ps_long_fired && !game_locked {
+                        let minimized = app
+                            .get_webview_window("main")
+                            .and_then(|w| w.is_minimized().ok())
+                            .unwrap_or(false);
+                        if !minimized {
+                            emit_action(&app, "ps");
+                        }
+                    }
+                    slots[idx].ps_pressed_since = None;
+                    slots[idx].ps_long_fired = false;
                 }
-            } else {
-                if touchpad_osd_last_pct > 0 && !touchpad_long_fired {
-                    crate::overlay_hud::hide_osd();
+
+                // Customizable Hold Combo -> Global Forced Controller-Mouse Toggle
+                let combo_currently_held = is_mouse_combo_held(
+                    &mouse_combo,
+                    slots[idx].prev_buttons,
+                    slots[idx].prev_l2_raw,
+                    slots[idx].prev_r2_raw,
+                );
+                if combo_currently_held {
+                    let started = *slots[idx]
+                        .combo_held_since
+                        .get_or_insert_with(Instant::now);
+                    let held_ms = started.elapsed().as_millis() as u64;
+                    let progress_delay_ms = (mouse_hold_ms / 6).clamp(180, 350);
+                    let hold_secs = mouse_hold_ms as f32 / 1000.0;
+                    if !slots[idx].combo_long_fired
+                        && held_ms >= progress_delay_ms
+                        && held_ms < mouse_hold_ms
+                    {
+                        let pct = ((held_ms * 100) / mouse_hold_ms.max(1)).clamp(10, 99) as u8;
+                        if pct.saturating_sub(slots[idx].combo_osd_last_pct) >= 8
+                            || slots[idx].combo_osd_last_pct == 0
+                        {
+                            slots[idx].combo_osd_last_pct = pct;
+                            let is_hu = is_app_hungarian(&app);
+                            let label = format_combo_label(&mouse_combo, is_hu);
+                            crate::overlay_hud::show_touchpad_hold_progress(
+                                !forced_mouse_mode,
+                                pct,
+                                &label,
+                                hold_secs,
+                                is_hu,
+                            );
+                        }
+                    }
+                    let tick1_ms = mouse_hold_ms / 3;
+                    let tick2_ms = (mouse_hold_ms * 2) / 3;
+                    if !slots[idx].combo_long_fired
+                        && mouse_hold_ms >= 1200
+                        && slots[idx].combo_tick_stage == 0
+                        && held_ms >= tick1_ms
+                    {
+                        slots[idx].combo_tick_stage = 1;
+                        slots[idx].active_rumble =
+                            Some(((45, 45), Instant::now() + Duration::from_millis(35)));
+                        slots[idx].pending_output = true;
+                        slots[idx].urgent_haptic = true;
+                    } else if !slots[idx].combo_long_fired
+                        && mouse_hold_ms >= 1800
+                        && slots[idx].combo_tick_stage == 1
+                        && held_ms >= tick2_ms
+                    {
+                        slots[idx].combo_tick_stage = 2;
+                        slots[idx].active_rumble =
+                            Some(((80, 80), Instant::now() + Duration::from_millis(45)));
+                        slots[idx].pending_output = true;
+                        slots[idx].urgent_haptic = true;
+                    }
+                    if !slots[idx].combo_long_fired && held_ms >= mouse_hold_ms {
+                        slots[idx].combo_long_fired = true;
+                        slots[idx].combo_tick_stage = 3;
+                        slots[idx].combo_osd_last_pct = 0;
+                        forced_mouse_mode = !forced_mouse_mode;
+                        if !forced_mouse_mode {
+                            installer_mouse_mode = false;
+                        }
+                        let active = forced_mouse_mode || installer_mouse_mode;
+                        DESKTOP_MOUSE_ACTIVE.store(active, Ordering::SeqCst);
+                        crate::logger::info(
+                            "dualsense",
+                            &format!(
+                                "P{} mouse-mode combo ({:?} for {}ms) toggled FORCED Controller-Mouse Mode -> {}",
+                                slot_num, mouse_combo, mouse_hold_ms, forced_mouse_mode
+                            ),
+                        );
+                        if active {
+                            dm_acc_x = 0.0;
+                            dm_acc_y = 0.0;
+                            dm_last_move = Instant::now();
+                            slots[idx].active_rumble =
+                                Some(((165, 165), Instant::now() + Duration::from_millis(200)));
+                            win32_desktop_mouse::unpark_cursor_if_parked();
+                            crate::set_main_cursor_visible(&app, true);
+                            crate::overlay_hud::set_cursor_overlay(true);
+                            crate::launcher::set_primestation_topmost(&app, false, false);
+                            show_native_mode_osd(&app, true, &mouse_combo, mouse_hold_ms);
+                        } else {
+                            crate::overlay_hud::set_cursor_overlay(false);
+                            crate::set_main_cursor_visible(&app, false);
+                            win32_desktop_mouse::park_cursor_corner();
+                            if dm_left_down {
+                                win32_desktop_mouse::set_left_button(false);
+                                dm_left_down = false;
+                            }
+                            if dm_right_down {
+                                win32_desktop_mouse::set_right_button(false);
+                                dm_right_down = false;
+                            }
+                            slots[idx].active_rumble =
+                                Some(((75, 75), Instant::now() + Duration::from_millis(90)));
+                            let game_active = app
+                                .try_state::<crate::AppState>()
+                                .map(|st| st.launcher.get_running().is_some())
+                                .unwrap_or(false);
+                            if !game_locked && !game_active {
+                                crate::restore_main_window_from_taskbar(&app);
+                            }
+                            show_native_mode_osd(&app, false, &mouse_combo, mouse_hold_ms);
+                        }
+                        slots[idx].pending_output = true;
+                        slots[idx].urgent_haptic = true;
+                        let _ = app.emit(
+                            "desktop-mouse-mode-changed",
+                            DesktopMouseModePayload {
+                                active,
+                                forced: forced_mouse_mode,
+                            },
+                        );
+                    }
+                } else {
+                    if slots[idx].combo_osd_last_pct > 0 && !slots[idx].combo_long_fired {
+                        crate::overlay_hud::hide_osd();
+                    }
+                    slots[idx].combo_held_since = None;
+                    slots[idx].combo_long_fired = false;
+                    slots[idx].combo_tick_stage = 0;
+                    slots[idx].combo_osd_last_pct = 0;
                 }
-                touchpad_held_since = None;
-                touchpad_long_fired = false;
-                touchpad_tick_stage = 0;
-                touchpad_osd_last_pct = 0;
             }
 
             let desktop_mouse_mode = forced_mouse_mode || installer_mouse_mode;
 
-            // ZERO-STALL BLUETOOTH OUTPUT WRITES:
-            // On Bluetooth, Windows HID WriteFile can block for 100–500ms waiting for L2CAP ACK.
-            // NEVER write lightbar updates while the user is actively navigating! Wait 1200ms after input settles.
-            let output_ready = if urgent_haptic {
-                last_output_write.elapsed() >= Duration::from_millis(80)
-            } else if is_bt {
-                last_user_input.elapsed() >= Duration::from_millis(1200)
-                    && last_output_write.elapsed() >= Duration::from_millis(800)
-            } else {
-                last_output_write.elapsed() >= Duration::from_millis(120)
-            };
-            if pending_output && bt_full_mode && output_ready {
-                let rumble = active_rumble.map(|(m, _)| m).unwrap_or((0, 0));
-                // Glowing bright Cyan lightbar whenever Forced Controller-Mouse Mode is active!
-                let effective_rgb = if forced_mouse_mode {
-                    (0, 229, 255)
+            // 3. Zero-stall per-player LED & haptic output write (distinct P1 Blue / P2 Red LEDs!)
+            if slots[idx].verified_alive && slots[idx].pending_output && slots[idx].bt_full_mode {
+                let output_ready = if slots[idx].urgent_haptic {
+                    slots[idx].last_output_write.elapsed() >= Duration::from_millis(80)
+                } else if slots[idx].is_bt {
+                    slots[idx].last_user_input.elapsed() >= Duration::from_millis(900)
+                        && slots[idx].last_output_write.elapsed() >= Duration::from_millis(700)
                 } else {
-                    lightbar_rgb
+                    slots[idx].last_output_write.elapsed() >= Duration::from_millis(120)
                 };
-                send_output(&dev, kind, is_bt, effective_rgb, rumble, adaptive_triggers);
-                pending_output = false;
-                urgent_haptic = false;
-                last_output_write = Instant::now();
+                if output_ready {
+                    let rumble = slots[idx].active_rumble.map(|(m, _)| m).unwrap_or((0, 0));
+                    let slot_rgb = player_slot_lightbar_rgb(slot_num, lightbar_rgb, p2_lightbar_rgb);
+                    let effective_rgb = if forced_mouse_mode && controls_ui {
+                        (0, 229, 255)
+                    } else {
+                        slot_rgb
+                    };
+                    send_output(
+                        &slots[idx].dev,
+                        slots[idx].kind,
+                        slots[idx].is_bt,
+                        effective_rgb,
+                        rumble,
+                        adaptive_triggers,
+                        slot_num,
+                    );
+                    slots[idx].pending_output = false;
+                    slots[idx].urgent_haptic = false;
+                    slots[idx].last_output_write = Instant::now();
+                }
             }
 
-            // TRUE <2ms REALTIME NON-BLOCKING OVERLAPPED READ + COMPLETE RING-BUFFER DRAIN:
-            // Drains EVERY queued HID packet (up to 2048 packets / 6ms budget) so buffered reports can NEVER
-            // cause delayed or runaway scrolling after the user releases a button!
-            let suppressed = in_game_low_power || game_locked || desktop_mouse_mode;
+            // 4. Realtime non-blocking HID packet drain (<2ms overlapped I/O, zero queued drift!)
             let mut latest_n = 0usize;
             let mut read_err = false;
             let mut drained = 0usize;
             let drain_start = Instant::now();
             while drained < 2048 {
-                match dev.read(&mut drain_buf) {
+                match slots[idx].dev.read(&mut drain_buf) {
                     Ok(m) if m >= 10 => {
                         buf[..m].copy_from_slice(&drain_buf[..m]);
                         latest_n = m;
                         drained += 1;
-                        if drained >= 32 && drain_start.elapsed() >= Duration::from_millis(6) {
+                        if drained >= 32 && drain_start.elapsed() >= Duration::from_millis(4) {
                             break;
                         }
                     }
@@ -1928,41 +2167,176 @@ fn run_controller_loop(
             }
 
             if read_err {
-                break;
+                dead_indices.push(idx);
+                continue;
             }
 
-            if latest_n >= 10 {
-                idle_ticks = 0;
-                last_packet_at = Instant::now();
+            let suppressed = in_game_low_power || game_locked || desktop_mouse_mode;
 
-                if let Some(parsed) = parse_hid_report(kind, is_bt, &buf, latest_n) {
-                    if parsed.detected_bt && !is_bt {
-                        is_bt = true;
-                        if let Ok(mut st) = status_arc.lock() {
-                            st.connection_type = "bluetooth".to_string();
-                            let _ = app.emit("dualsense-status", st.clone());
+            if latest_n >= 10 {
+                slots[idx].last_packet_at = Instant::now();
+
+                // Real incoming packet proves a Bluetooth controller is genuinely powered ON!
+                if !slots[idx].verified_alive {
+                    slots[idx].verified_alive = true;
+                    slots[idx].pending_output = true;
+                    status_dirty = true;
+                    crate::logger::info(
+                        "dualsense",
+                        &format!(
+                            "Sony BT controller verified live by input packet: {} [key={}]",
+                            slots[idx].kind.display_name(),
+                            slots[idx].device_key
+                        ),
+                    );
+                }
+
+                if let Some(parsed) =
+                    parse_hid_report(slots[idx].kind, slots[idx].is_bt, &buf, latest_n)
+                {
+                    if parsed.detected_bt && !slots[idx].is_bt {
+                        slots[idx].is_bt = true;
+                        status_dirty = true;
+                    }
+                    if parsed.full_bt_report && !slots[idx].bt_full_mode {
+                        slots[idx].bt_full_mode = true;
+                        slots[idx].pending_output = true;
+                    } else if slots[idx].is_bt
+                        && !slots[idx].bt_full_mode
+                        && slots[idx].last_user_input.elapsed() >= Duration::from_millis(350)
+                        && slots[idx].last_bt_wake.elapsed() >= Duration::from_millis(1200)
+                    {
+                        slots[idx].last_bt_wake = Instant::now();
+                        if probe_sony_bt_feature(&slots[idx].dev, slots[idx].kind) {
+                            slots[idx].bt_full_mode = true;
+                            slots[idx].pending_output = true;
                         }
                     }
-                    if parsed.full_bt_report && !bt_full_mode {
-                        bt_full_mode = true;
-                        pending_output = true;
-                    } else if is_bt
-                        && !bt_full_mode
-                        && last_user_input.elapsed() >= Duration::from_millis(350)
-                        && last_bt_wake.elapsed() >= Duration::from_millis(1200)
+
+                    // Battery telemetry runs for EVERY verified controller (DualSense AND DUALSHOCK 4!)
+                    if let Some((raw_pct, raw_charging, raw_full, level_raw, raw_byte)) =
+                        parsed.battery
                     {
-                        // Aggressively wake Bluetooth DualSense / DS4 into full 0x31 / 0x11 report mode
-                        // so live hardware battery telemetry streams immediately without ever getting stuck!
-                        last_bt_wake = Instant::now();
-                        if kind.is_dualsense() {
-                            let mut feat = [0u8; 41];
-                            feat[0] = 0x05;
-                            let _ = dev.get_feature_report(&mut feat);
-                        } else {
-                            let mut feat = [0u8; 37];
-                            feat[0] = 0x02;
-                            let _ = dev.get_feature_report(&mut feat);
+                        if raw_byte != slots[idx].last_raw_bat_byte {
+                            slots[idx].last_raw_bat_byte = raw_byte;
+                            crate::logger::info(
+                                "dualsense",
+                                &format!(
+                                    "[{}] HID battery byte=0x{:02x} (level={}, raw_pct={}%, charging={}, full={})",
+                                    slots[idx].kind.display_name(),
+                                    raw_byte,
+                                    level_raw,
+                                    raw_pct,
+                                    raw_charging,
+                                    raw_full
+                                ),
+                            );
                         }
+
+                        let cal_entry = calibrators
+                            .entry(slots[idx].device_key.clone())
+                            .or_default();
+                        let cal = cal_entry.update(
+                            raw_pct,
+                            raw_charging,
+                            raw_full,
+                            level_raw,
+                            Instant::now(),
+                        );
+
+                        let changed = cal.percent != slots[idx].battery_percent
+                            || cal.state_str != slots[idx].battery_state
+                            || cal.charging != slots[idx].charging;
+                        if changed {
+                            slots[idx].battery_percent = cal.percent;
+                            slots[idx].charging = cal.charging;
+                            slots[idx].battery_state = cal.state_str.to_string();
+                            status_dirty = true;
+                        }
+
+                        let controller_name = slots[idx].kind.display_name().to_string();
+                        if cal.charger_just_connected {
+                            let is_hu = is_app_hungarian(&app);
+                            crate::logger::info(
+                                "dualsense",
+                                &format!(
+                                    "Controller charger connected: '{}' at {}%",
+                                    controller_name, cal.percent
+                                ),
+                            );
+                            crate::overlay_hud::show_charger_connected_osd(
+                                cal.percent,
+                                &controller_name,
+                                is_hu,
+                            );
+                            slots[idx].active_rumble =
+                                Some(((75, 55), Instant::now() + Duration::from_millis(90)));
+                            slots[idx].pending_output = true;
+                            slots[idx].urgent_haptic = true;
+                            let _ = app.emit(
+                                "dualsense-charger-connected",
+                                ChargerConnectedEvent {
+                                    percent: cal.percent,
+                                    controller_name: controller_name.clone(),
+                                },
+                            );
+                        }
+
+                        let alert_tracker = alert_trackers
+                            .entry(slots[idx].device_key.clone())
+                            .or_default();
+                        if let Some(alert) =
+                            alert_tracker.check(cal.percent, cal.charging, cal.state_str)
+                        {
+                            let is_critical = alert == BatteryAlertLevel::Critical10;
+                            let is_hu = is_app_hungarian(&app);
+                            crate::logger::warn(
+                                "dualsense",
+                                &format!(
+                                    "Controller battery alert: {:?} ({}% on '{}')",
+                                    alert, cal.percent, controller_name
+                                ),
+                            );
+                            crate::overlay_hud::show_battery_osd(
+                                is_critical,
+                                cal.percent,
+                                &controller_name,
+                                is_hu,
+                            );
+                            slots[idx].active_rumble = Some((
+                                if is_critical { (190, 190) } else { (110, 85) },
+                                Instant::now()
+                                    + Duration::from_millis(if is_critical { 260 } else { 130 }),
+                            ));
+                            slots[idx].pending_output = true;
+                            slots[idx].urgent_haptic = true;
+                            let _ = app.emit(
+                                "dualsense-battery-alert",
+                                BatteryAlertEvent {
+                                    level: if is_critical { "critical" } else { "low" }
+                                        .to_string(),
+                                    percent: cal.percent,
+                                    controller_name,
+                                },
+                            );
+                        }
+                    }
+
+                    slots[idx].prev_l2_raw = parsed.l2;
+                    slots[idx].prev_r2_raw = parsed.r2;
+
+                    if !controls_ui {
+                        slots[idx].prev_buttons = parsed.buttons;
+                        slots[idx].dm_want_left = false;
+                        slots[idx].dm_want_right = false;
+                        slots[idx].dm_stick_x = 0.0;
+                        slots[idx].dm_stick_y = 0.0;
+                        if slots[idx].active_nav_dir.is_some() {
+                            slots[idx].active_nav_dir = None;
+                            let _ = app.emit("dualsense-nav-stop", true);
+                        }
+                        slots[idx].prev_stick_dir = None;
+                        continue;
                     }
 
                     let norm_left = |v: u8| -> f32 {
@@ -1973,7 +2347,6 @@ fn run_controller_loop(
                             f.clamp(-1.0, 1.0)
                         }
                     };
-                    // Generous 0.34 radial deadzone on Right Stick so worn DualSense stick drift NEVER self-scrolls!
                     let raw_rx = ((parsed.rx as f32 - 127.5) / 127.5).clamp(-1.0, 1.0);
                     let raw_ry = ((parsed.ry as f32 - 127.5) / 127.5).clamp(-1.0, 1.0);
                     let r_mag = (raw_rx * raw_rx + raw_ry * raw_ry).sqrt();
@@ -1998,69 +2371,47 @@ fn run_controller_loop(
                         0.0
                     };
 
-                    prev_l2_raw = parsed.l2;
-                    prev_r2_raw = parsed.r2;
                     let combo_held_packet =
                         is_mouse_combo_held(&mouse_combo, parsed.buttons, parsed.l2, parsed.r2);
 
-                    // 0. NATIVE WINDOWS DESKTOP CONTROLLER-MOUSE MODE (for ISO setup.exe / Forced Mouse Mode!)
-                    // Drives the real OS mouse cursor, Left/Right click, Enter/Escape/Arrows/Wheel at ~125Hz!
-                    // Suppress clicks & arrow taps while the user holds the Mouse Mode exit combo so
-                    // exiting via e.g. D-Pad Down + Touchpad + R2 never triggers an accidental click!
+                    // A. Native Windows Desktop Controller-Mouse Mode
                     if desktop_mouse_mode {
                         if combo_held_packet {
-                            if dm_left_down {
-                                win32_desktop_mouse::set_left_button(false);
-                                dm_left_down = false;
-                            }
-                            if dm_right_down {
-                                win32_desktop_mouse::set_right_button(false);
-                                dm_right_down = false;
-                            }
+                            slots[idx].dm_want_left = false;
+                            slots[idx].dm_want_right = false;
                         } else {
-                            // Left click: Cross OR R2 (supports click & drag!)
-                            let want_left = parsed.buttons.cross || r2 > 0.55;
-                            if want_left != dm_left_down {
-                                dm_left_down = want_left;
-                                win32_desktop_mouse::set_left_button(want_left);
-                            }
-                            // Right click: Square OR L2
-                            let want_right = parsed.buttons.square || l2 > 0.55;
-                            if want_right != dm_right_down {
-                                dm_right_down = want_right;
-                                win32_desktop_mouse::set_right_button(want_right);
-                            }
-                            // Rising-edge keyboard & scroll-wheel shortcuts
-                            if !prev_buttons.triangle && parsed.buttons.triangle {
+                            slots[idx].dm_want_left = parsed.buttons.cross || r2 > 0.55;
+                            slots[idx].dm_want_right = parsed.buttons.square || l2 > 0.55;
+                            let prev_b = slots[idx].prev_buttons;
+                            if !prev_b.triangle && parsed.buttons.triangle {
                                 win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_RETURN);
                             }
-                            if !prev_buttons.circle && parsed.buttons.circle {
+                            if !prev_b.circle && parsed.buttons.circle {
                                 win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_ESCAPE);
                             }
-                            if !prev_buttons.options && parsed.buttons.options {
+                            if !prev_b.options && parsed.buttons.options {
                                 win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_TAB);
                             }
-                            if !prev_buttons.dpad_up && parsed.buttons.dpad_up {
+                            if !prev_b.dpad_up && parsed.buttons.dpad_up {
                                 win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_UP);
                             }
-                            if !prev_buttons.dpad_down && parsed.buttons.dpad_down {
+                            if !prev_b.dpad_down && parsed.buttons.dpad_down {
                                 win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_DOWN);
                             }
-                            if !prev_buttons.dpad_left && parsed.buttons.dpad_left {
+                            if !prev_b.dpad_left && parsed.buttons.dpad_left {
                                 win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_LEFT);
                             }
-                            if !prev_buttons.dpad_right && parsed.buttons.dpad_right {
+                            if !prev_b.dpad_right && parsed.buttons.dpad_right {
                                 win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_RIGHT);
                             }
-                            if !prev_buttons.l1 && parsed.buttons.l1 {
+                            if !prev_b.l1 && parsed.buttons.l1 {
                                 win32_desktop_mouse::scroll_wheel(120);
                             }
-                            if !prev_buttons.r1 && parsed.buttons.r1 {
+                            if !prev_b.r1 && parsed.buttons.r1 {
                                 win32_desktop_mouse::scroll_wheel(-120);
                             }
                         }
 
-                        // Smooth quadratic stick-to-mouse velocity (Left OR Right stick — whichever is deflected more!)
                         let raw_lx = ((parsed.lx as f32 - 127.5) / 127.5).clamp(-1.0, 1.0);
                         let raw_ly = ((parsed.ly as f32 - 127.5) / 127.5).clamp(-1.0, 1.0);
                         let l_mag = (raw_lx * raw_lx + raw_ly * raw_ly).sqrt();
@@ -2069,12 +2420,11 @@ fn run_controller_loop(
                         } else {
                             (raw_lx, raw_ly)
                         };
-                        dm_stick_x = sx;
-                        dm_stick_y = sy;
+                        slots[idx].dm_stick_x = sx;
+                        slots[idx].dm_stick_y = sy;
 
-                        // Touchpad swipe also moves real Windows mouse cursor!
                         if let Some((tx, ty)) = parsed.touch {
-                            if let Some((px, py)) = prev_touch {
+                            if let Some((px, py)) = slots[idx].prev_touch {
                                 let dx = ((tx as f32 - px as f32) * 0.85) as i32;
                                 let dy = ((ty as f32 - py as f32) * 0.85) as i32;
                                 if dx.abs() > 1 || dy.abs() > 1 {
@@ -2084,75 +2434,79 @@ fn run_controller_loop(
                                         && dm_last_uipi_warn.elapsed() >= Duration::from_secs(20)
                                     {
                                         dm_last_uipi_warn = Instant::now();
-                                        crate::logger::warn(
-                                            "dualsense",
-                                            "Touchpad SetCursorPos blocked by Windows UIPI (elevated foreground window)",
-                                        );
                                         let _ = app.emit("desktop-mouse-uipi-blocked", true);
                                     }
-                                    prev_touch = Some((tx, ty));
+                                    slots[idx].prev_touch = Some((tx, ty));
                                 }
                             } else {
-                                prev_touch = Some((tx, ty));
+                                slots[idx].prev_touch = Some((tx, ty));
                             }
                         } else {
-                            prev_touch = None;
+                            slots[idx].prev_touch = None;
                         }
+                    } else {
+                        slots[idx].dm_want_left = false;
+                        slots[idx].dm_want_right = false;
+                        slots[idx].dm_stick_x = 0.0;
+                        slots[idx].dm_stick_y = 0.0;
                     }
 
-                    // 1. Instant 0ms non-directional button presses (suppressed while holding Mouse Mode combo!)
+                    // B. Instant 0ms non-directional button presses
                     let nav_suppressed = suppressed || combo_held_packet;
-                    if parsed.buttons != prev_buttons {
-                        last_user_input = Instant::now();
+                    if parsed.buttons != slots[idx].prev_buttons {
+                        slots[idx].last_user_input = Instant::now();
                         if !nav_suppressed {
-                            emit_non_dir_presses(&app, prev_buttons, parsed.buttons);
+                            emit_non_dir_presses(&app, slots[idx].prev_buttons, parsed.buttons);
                         }
-                        prev_buttons = parsed.buttons;
+                        slots[idx].prev_buttons = parsed.buttons;
                     }
 
-                    // 2. Hardware-driven D-Pad + Left Stick navigation & repeat (100% in Rust!):
-                    // Stops the EXACT millisecond the physical button/stick is released & emits instant stop signal!
+                    // C. Hardware-driven D-Pad + Left Stick navigation
                     if !nav_suppressed {
-                        let (desired_dir, next_stick_dir) =
-                            compute_hardware_dir(parsed.buttons, lx, ly, prev_stick_dir);
-                        prev_stick_dir = next_stick_dir;
+                        let (desired_dir, next_stick_dir) = compute_hardware_dir(
+                            parsed.buttons,
+                            lx,
+                            ly,
+                            slots[idx].prev_stick_dir,
+                        );
+                        slots[idx].prev_stick_dir = next_stick_dir;
                         let now = Instant::now();
 
                         match desired_dir {
                             Some(dir) => {
-                                last_user_input = now;
-                                if active_nav_dir != Some(dir) {
-                                    active_nav_dir = Some(dir);
-                                    next_nav_repeat = now + Duration::from_millis(300);
+                                slots[idx].last_user_input = now;
+                                if slots[idx].active_nav_dir != Some(dir) {
+                                    slots[idx].active_nav_dir = Some(dir);
+                                    slots[idx].next_nav_repeat = now + Duration::from_millis(300);
                                     emit_action(&app, dir);
-                                } else if now >= next_nav_repeat {
-                                    next_nav_repeat = now + Duration::from_millis(110);
+                                } else if now >= slots[idx].next_nav_repeat {
+                                    slots[idx].next_nav_repeat = now + Duration::from_millis(110);
                                     emit_action(&app, dir);
                                 }
                             }
                             None => {
-                                if active_nav_dir.is_some() {
-                                    active_nav_dir = None;
+                                if slots[idx].active_nav_dir.is_some() {
+                                    slots[idx].active_nav_dir = None;
                                     let _ = app.emit("dualsense-nav-stop", true);
                                 }
                             }
                         }
                     } else {
-                        if active_nav_dir.is_some() {
-                            active_nav_dir = None;
+                        if slots[idx].active_nav_dir.is_some() {
+                            slots[idx].active_nav_dir = None;
                             let _ = app.emit("dualsense-nav-stop", true);
                         }
-                        prev_stick_dir = None;
+                        slots[idx].prev_stick_dir = None;
                     }
 
-                    // 3. Emit analog stick events ONLY for deliberate Right Stick / trigger input (20Hz cap + timestamp!)
-                    if !suppressed && last_stick_emit.elapsed() >= Duration::from_millis(50) {
+                    // D. Right Stick / trigger events (20Hz cap)
+                    if !suppressed && slots[idx].last_stick_emit.elapsed() >= Duration::from_millis(50) {
                         let rs_active = rx != 0.0 || ry != 0.0 || l2 > 0.0 || r2 > 0.0;
                         if rs_active {
-                            last_user_input = Instant::now();
+                            slots[idx].last_user_input = Instant::now();
                         }
-                        if rs_active || right_stick_was_active {
-                            right_stick_was_active = rs_active;
+                        if rs_active || slots[idx].right_stick_was_active {
+                            slots[idx].right_stick_was_active = rs_active;
                             let _ = app.emit(
                                 "dualsense-sticks",
                                 DualSenseStickEvent {
@@ -2165,19 +2519,20 @@ fn run_controller_loop(
                                     sent_ms: now_epoch_ms(),
                                 },
                             );
-                            last_stick_emit = Instant::now();
+                            slots[idx].last_stick_emit = Instant::now();
                         }
                     }
 
-                    // 4. Touchpad deltas (50Hz cap, only when actively touched)
+                    // E. Touchpad deltas (50Hz cap)
                     if !suppressed {
                         if let Some((x, y)) = parsed.touch {
-                            if let Some((px, py)) = prev_touch {
-                                if last_touch_emit.elapsed() >= Duration::from_millis(20) {
+                            if let Some((px, py)) = slots[idx].prev_touch {
+                                if slots[idx].last_touch_emit.elapsed() >= Duration::from_millis(20)
+                                {
                                     let dx = x as f32 - px as f32;
                                     let dy = y as f32 - py as f32;
                                     if dx.abs() > 1.5 || dy.abs() > 1.5 {
-                                        last_user_input = Instant::now();
+                                        slots[idx].last_user_input = Instant::now();
                                         let _ = app.emit(
                                             "dualsense-touch",
                                             DualSenseTouchEvent {
@@ -2187,270 +2542,228 @@ fn run_controller_loop(
                                                 clicked: parsed.buttons.touchpad,
                                             },
                                         );
-                                        last_touch_emit = Instant::now();
-                                        prev_touch = Some((x, y));
+                                        slots[idx].last_touch_emit = Instant::now();
+                                        slots[idx].prev_touch = Some((x, y));
                                     }
                                 }
                             } else {
-                                prev_touch = Some((x, y));
+                                slots[idx].prev_touch = Some((x, y));
                             }
                         } else {
-                            prev_touch = None;
-                        }
-                    }
-
-                    // 5. Aggressive & calibrated battery telemetry + Charger Connected + 20% Low / 10% Critical alerts!
-                    if let Some((raw_pct, raw_charging, raw_full, level_raw, raw_byte)) =
-                        parsed.battery
-                    {
-                        if raw_byte != last_raw_bat_byte {
-                            last_raw_bat_byte = raw_byte;
-                            crate::logger::info(
-                                "dualsense",
-                                &format!(
-                                    "HID battery byte=0x{:02x} (status=0x{:x}, level={}, raw_pct={}%, charging={}, full={})",
-                                    raw_byte,
-                                    (raw_byte >> 4) & 0x0F,
-                                    level_raw,
-                                    raw_pct,
-                                    raw_charging,
-                                    raw_full
-                                ),
-                            );
-                        }
-
-                        let cal = battery_calibrator.update(
-                            raw_pct,
-                            raw_charging,
-                            raw_full,
-                            level_raw,
-                            Instant::now(),
-                        );
-
-                        if cal.percent != last_battery || cal.state_str != last_state_str {
-                            last_battery = cal.percent;
-                            last_state_str = cal.state_str.to_string();
-                            let controller_name = if let Ok(mut st) = status_arc.lock() {
-                                st.battery_percent = cal.percent;
-                                st.charging = cal.charging;
-                                st.battery_state = cal.state_str.to_string();
-                                let conn_type = st.connection_type.clone();
-                                if let Some(first) = st.connected_controllers.first_mut() {
-                                    first.battery_percent = Some(cal.percent);
-                                    first.charging = cal.charging;
-                                    first.battery_state = cal.state_str.to_string();
-                                    first.connection_type = conn_type;
-                                }
-                                let _ = app.emit("dualsense-status", st.clone());
-                                st.name.clone()
-                            } else {
-                                kind.display_name().to_string()
-                            };
-
-                            if cal.charger_just_connected {
-                                let is_hu = is_app_hungarian(&app);
-                                crate::logger::info(
-                                    "dualsense",
-                                    &format!(
-                                        "Controller charger connected: '{}' at {}%",
-                                        controller_name, cal.percent
-                                    ),
-                                );
-                                crate::overlay_hud::show_charger_connected_osd(
-                                    cal.percent,
-                                    &controller_name,
-                                    is_hu,
-                                );
-                                active_rumble = Some((
-                                    (75, 55),
-                                    Instant::now() + Duration::from_millis(90),
-                                ));
-                                pending_output = true;
-                                urgent_haptic = true;
-                                let _ = app.emit(
-                                    "dualsense-charger-connected",
-                                    ChargerConnectedEvent {
-                                        percent: cal.percent,
-                                        controller_name: controller_name.clone(),
-                                    },
-                                );
-                            }
-
-                            if let Some(alert) =
-                                battery_alerts.check(cal.percent, cal.charging, cal.state_str)
-                            {
-                                let is_critical = alert == BatteryAlertLevel::Critical10;
-                                let is_hu = is_app_hungarian(&app);
-                                crate::logger::warn(
-                                    "dualsense",
-                                    &format!(
-                                        "Controller battery alert: {:?} ({}% on '{}')",
-                                        alert, cal.percent, controller_name
-                                    ),
-                                );
-                                crate::overlay_hud::show_battery_osd(
-                                    is_critical,
-                                    cal.percent,
-                                    &controller_name,
-                                    is_hu,
-                                );
-                                active_rumble = Some((
-                                    if is_critical { (190, 190) } else { (110, 85) },
-                                    Instant::now()
-                                        + Duration::from_millis(if is_critical { 260 } else { 130 }),
-                                ));
-                                pending_output = true;
-                                urgent_haptic = true;
-                                let _ = app.emit(
-                                    "dualsense-battery-alert",
-                                    BatteryAlertEvent {
-                                        level: if is_critical { "critical" } else { "low" }
-                                            .to_string(),
-                                        percent: cal.percent,
-                                        controller_name,
-                                    },
-                                );
-                            }
-                        } else if cal.charger_just_connected {
-                            // Even if % stayed identical (e.g. 75% discharging -> 75% charging),
-                            // still notify charger connected!
-                            let is_hu = is_app_hungarian(&app);
-                            let controller_name = status_arc
-                                .lock()
-                                .map(|st| st.name.clone())
-                                .unwrap_or_else(|_| kind.display_name().to_string());
-                            crate::overlay_hud::show_charger_connected_osd(
-                                cal.percent,
-                                &controller_name,
-                                is_hu,
-                            );
-                            let _ = app.emit(
-                                "dualsense-charger-connected",
-                                ChargerConnectedEvent {
-                                    percent: cal.percent,
-                                    controller_name,
-                                },
-                            );
+                            slots[idx].prev_touch = None;
                         }
                     }
                 }
             } else {
-                // NEVER repeat blindly when hardware packets have stopped!
-                // On simple BT 0x01 links that only report on change, allow brief <=90ms bridge ONLY if live,
-                // otherwise clear immediately and emit dualsense-nav-stop so runaway scrolling is impossible!
-                if let Some(dir) = active_nav_dir {
-                    if !suppressed && !bt_full_mode && last_packet_at.elapsed() <= Duration::from_millis(90) {
+                // No HID packet received this tick
+                if let Some(dir) = slots[idx].active_nav_dir {
+                    if !suppressed
+                        && controls_ui
+                        && !slots[idx].bt_full_mode
+                        && slots[idx].last_packet_at.elapsed() <= Duration::from_millis(90)
+                    {
                         let now = Instant::now();
-                        if now >= next_nav_repeat {
-                            next_nav_repeat = now + Duration::from_millis(110);
+                        if now >= slots[idx].next_nav_repeat {
+                            slots[idx].next_nav_repeat = now + Duration::from_millis(110);
                             emit_action(&app, dir);
                         }
-                    } else if last_packet_at.elapsed() > Duration::from_millis(90) {
-                        active_nav_dir = None;
-                        prev_stick_dir = None;
+                    } else if slots[idx].last_packet_at.elapsed() > Duration::from_millis(90) {
+                        slots[idx].active_nav_dir = None;
+                        slots[idx].prev_stick_dir = None;
                         let _ = app.emit("dualsense-nav-stop", true);
                     }
                 }
 
-                let low_power_sleep = (in_game_low_power || game_locked) && !desktop_mouse_mode;
-                idle_ticks += 1;
-                // Faster (~0.9s) disconnect/switchover detection so plugging BT DualSense into PC USB
-                // immediately switches to USB HID and reads live battery without a 2.5s freeze!
-                let disconnect_threshold = if low_power_sleep { 80 } else { 450 };
-                if idle_ticks >= disconnect_threshold {
+                // STRICT ZERO-GHOST LIVENESS CHECK:
+                // 1. Unverified BT controller that neither answered Feature Report nor sent a packet in 1.2s -> DROP silently!
+                if !slots[idx].verified_alive
+                    && slots[idx].opened_at.elapsed() >= Duration::from_millis(1200)
+                {
+                    dead_indices.push(idx);
+                    continue;
+                }
+
+                // 2. Active BT controller silent >= 2.5s -> send over-the-air Feature Report probe!
+                //    If probe fails OR controller stays silent >= 4.5s in full streaming mode -> POWERED OFF!
+                if slots[idx].verified_alive
+                    && slots[idx].is_bt
+                    && slots[idx].last_packet_at.elapsed() >= Duration::from_millis(2500)
+                    && slots[idx].last_probe_at.elapsed() >= Duration::from_millis(1500)
+                {
+                    slots[idx].last_probe_at = Instant::now();
+                    let radio_alive = probe_sony_bt_feature(&slots[idx].dev, slots[idx].kind);
+                    let silent_too_long = slots[idx].bt_full_mode
+                        && slots[idx].last_packet_at.elapsed() >= Duration::from_millis(4500);
+                    if !radio_alive || silent_too_long {
+                        dead_indices.push(idx);
+                        continue;
+                    }
+                }
+
+                // 3. Active USB controller silent >= 2.5s -> verify USB HID node still exists
+                if slots[idx].verified_alive
+                    && !slots[idx].is_bt
+                    && slots[idx].last_packet_at.elapsed() >= Duration::from_millis(2500)
+                    && slots[idx].last_probe_at.elapsed() >= Duration::from_millis(2000)
+                {
+                    slots[idx].last_probe_at = Instant::now();
                     let _ = api.refresh_devices();
+                    let key_check = slots[idx].device_key.clone();
                     let still_present = api.device_list().any(|d| {
-                        d.vendor_id() == SONY_VID && classify_sony_pid(d.product_id()).is_some()
+                        if d.vendor_id() != SONY_VID || classify_sony_pid(d.product_id()).is_none() {
+                            return false;
+                        }
+                        let sp = d
+                            .serial_number()
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|s| s.trim().to_lowercase())
+                            .unwrap_or_else(|| d.path().to_string_lossy().to_lowercase());
+                        format!("{:04x}:{}", d.product_id(), sp) == key_check
                     });
                     if !still_present {
-                        break;
-                    }
-                    // Also proactively wake BT simple mode if silent while plugged into wall charger
-                    if is_bt && !bt_full_mode && last_bt_wake.elapsed() >= Duration::from_millis(1200)
-                    {
-                        last_bt_wake = Instant::now();
-                        if kind.is_dualsense() {
-                            let mut feat = [0u8; 41];
-                            feat[0] = 0x05;
-                            let _ = dev.get_feature_report(&mut feat);
-                        } else {
-                            let mut feat = [0u8; 37];
-                            feat[0] = 0x02;
-                            let _ = dev.get_feature_report(&mut feat);
-                        }
-                    }
-                    idle_ticks = 0;
-                }
-            }
-
-            // Continuous 125 Hz stick-to-mouse integration (stays silky smooth even over Bluetooth simple reports!)
-            if desktop_mouse_mode {
-                let dt = dm_last_move.elapsed().as_secs_f32().min(0.05);
-                if dt >= 0.008 {
-                    dm_last_move = Instant::now();
-                    let curve = |v: f32| -> f32 {
-                        let a = v.abs();
-                        if a <= 0.18 {
-                            0.0
-                        } else {
-                            let n = (a - 0.18) / 0.82;
-                            v.signum() * n.powf(1.65) * 980.0
-                        }
-                    };
-                    dm_acc_x += curve(dm_stick_x) * dt;
-                    dm_acc_y += curve(dm_stick_y) * dt;
-                    let step_x = dm_acc_x.trunc() as i32;
-                    let step_y = dm_acc_y.trunc() as i32;
-                    if step_x != 0 || step_y != 0 {
-                        dm_acc_x -= step_x as f32;
-                        dm_acc_y -= step_y as f32;
-                        let moved = win32_desktop_mouse::move_by(step_x, step_y);
-                        if !self_elevated && dm_last_uipi_warn.elapsed() >= Duration::from_secs(20) {
-                            let uipi_blocked = if !moved {
-                                true
-                            } else if dm_last_uipi_probe.elapsed() >= Duration::from_millis(1500) {
-                                dm_last_uipi_probe = Instant::now();
-                                win32_desktop_mouse::is_foreground_window_elevated()
-                            } else {
-                                false
-                            };
-                            if uipi_blocked {
-                                dm_last_uipi_warn = Instant::now();
-                                crate::logger::warn(
-                                    "dualsense",
-                                    "Foreground window is running as Administrator while PrimeStation is unelevated (Windows UIPI blocks synthetic mouse/clicks!)",
-                                );
-                                let _ = app.emit("desktop-mouse-uipi-blocked", true);
-                            }
-                        }
+                        dead_indices.push(idx);
+                        continue;
                     }
                 }
-            } else {
-                dm_stick_x = 0.0;
-                dm_stick_y = 0.0;
+            }
+        }
+
+        // Remove dead/powered-off slots immediately & re-sync remaining players' LED colors!
+        if !dead_indices.is_empty() {
+            let now = Instant::now();
+            dead_indices.sort_unstable();
+            dead_indices.dedup();
+            for &idx in dead_indices.iter().rev() {
+                let removed = slots.remove(idx);
+                if removed.is_bt {
+                    probe_backoff
+                        .insert(removed.device_key.clone(), now + Duration::from_millis(2500));
+                }
+                if removed.verified_alive {
+                    crate::logger::info(
+                        "dualsense",
+                        &format!(
+                            "Sony controller powered off / disconnected: {} [key={}]",
+                            removed.kind.display_name(),
+                            removed.device_key
+                        ),
+                    );
+                    status_dirty = true;
+                }
+            }
+            if status_dirty {
+                for s in &mut slots {
+                    if s.verified_alive {
+                        s.pending_output = true;
+                    }
+                }
+            }
+        }
+
+        if status_dirty {
+            publish_controller_status(
+                &app,
+                &status_arc,
+                &slots,
+                &primary_controller_mode,
+                lightbar_rgb,
+                p2_lightbar_rgb,
+            );
+        }
+
+        // Aggregate Mouse Mode clicks & strongest stick deflection across all UI-controlling slots!
+        let desktop_mouse_mode = forced_mouse_mode || installer_mouse_mode;
+        if desktop_mouse_mode {
+            let total_v = slots.iter().filter(|s| s.verified_alive).count();
+            let mut want_left = false;
+            let mut want_right = false;
+            let mut best_sx: f32 = 0.0;
+            let mut best_sy: f32 = 0.0;
+            let mut best_mag_sq: f32 = 0.0;
+            let mut v_idx: u8 = 0;
+            for s in &slots {
+                if !s.verified_alive {
+                    continue;
+                }
+                v_idx += 1;
+                if !slot_controls_ui(v_idx, &primary_controller_mode, total_v) {
+                    continue;
+                }
+                if s.dm_want_left {
+                    want_left = true;
+                }
+                if s.dm_want_right {
+                    want_right = true;
+                }
+                let mag_sq = s.dm_stick_x * s.dm_stick_x + s.dm_stick_y * s.dm_stick_y;
+                if mag_sq > best_mag_sq {
+                    best_mag_sq = mag_sq;
+                    best_sx = s.dm_stick_x;
+                    best_sy = s.dm_stick_y;
+                }
+            }
+            if want_left != dm_left_down {
+                dm_left_down = want_left;
+                win32_desktop_mouse::set_left_button(want_left);
+            }
+            if want_right != dm_right_down {
+                dm_right_down = want_right;
+                win32_desktop_mouse::set_right_button(want_right);
             }
 
-            let low_power_sleep = (in_game_low_power || game_locked) && !desktop_mouse_mode;
-            thread::sleep(Duration::from_millis(if low_power_sleep { 18 } else { 2 }));
+            let dt = dm_last_move.elapsed().as_secs_f32().min(0.05);
+            if dt >= 0.008 {
+                dm_last_move = Instant::now();
+                let curve = |v: f32| -> f32 {
+                    let a = v.abs();
+                    if a <= 0.18 {
+                        0.0
+                    } else {
+                        let n = (a - 0.18) / 0.82;
+                        v.signum() * n.powf(1.65) * 980.0
+                    }
+                };
+                dm_acc_x += curve(best_sx) * dt;
+                dm_acc_y += curve(best_sy) * dt;
+                let step_x = dm_acc_x.trunc() as i32;
+                let step_y = dm_acc_y.trunc() as i32;
+                if step_x != 0 || step_y != 0 {
+                    dm_acc_x -= step_x as f32;
+                    dm_acc_y -= step_y as f32;
+                    let moved = win32_desktop_mouse::move_by(step_x, step_y);
+                    if !self_elevated && dm_last_uipi_warn.elapsed() >= Duration::from_secs(20) {
+                        let uipi_blocked = if !moved {
+                            true
+                        } else if dm_last_uipi_probe.elapsed() >= Duration::from_millis(1500) {
+                            dm_last_uipi_probe = Instant::now();
+                            win32_desktop_mouse::is_foreground_window_elevated()
+                        } else {
+                            false
+                        };
+                        if uipi_blocked {
+                            dm_last_uipi_warn = Instant::now();
+                            crate::logger::warn(
+                                "dualsense",
+                                "Foreground window is running as Administrator while PrimeStation is unelevated (Windows UIPI blocks synthetic mouse/clicks!)",
+                            );
+                            let _ = app.emit("desktop-mouse-uipi-blocked", true);
+                        }
+                    }
+                }
+            }
+        } else {
+            if dm_left_down {
+                win32_desktop_mouse::set_left_button(false);
+                dm_left_down = false;
+            }
+            if dm_right_down {
+                win32_desktop_mouse::set_right_button(false);
+                dm_right_down = false;
+            }
         }
 
-        // Clean disconnect reset (always release any held OS mouse buttons!)
-        if dm_left_down {
-            win32_desktop_mouse::set_left_button(false);
-            dm_left_down = false;
-        }
-        if dm_right_down {
-            win32_desktop_mouse::set_right_button(false);
-            dm_right_down = false;
-        }
-        dm_stick_x = 0.0;
-        dm_stick_y = 0.0;
-        let _ = prev_buttons;
-        if let Ok(mut st) = status_arc.lock() {
-            *st = ControllerStatus::default();
-            let _ = app.emit("dualsense-status", st.clone());
-        }
-        thread::sleep(Duration::from_millis(800));
+        let low_power_sleep = (in_game_low_power || game_locked) && !desktop_mouse_mode;
+        thread::sleep(Duration::from_millis(if low_power_sleep { 18 } else { 2 }));
     }
 }
 
@@ -2768,5 +3081,62 @@ mod tests {
             format_combo_label(&default_combo, false),
             "D-Pad Down + Touchpad + R2"
         );
+    }
+
+    #[test]
+    fn multi_controller_primary_mode_and_distinct_player_colors() {
+        // Both mode: P1 and P2 both control the UI
+        assert!(slot_controls_ui(1, "both", 2));
+        assert!(slot_controls_ui(2, "both", 2));
+
+        // P1-only mode: only slot 1 controls the UI
+        assert!(slot_controls_ui(1, "p1", 2));
+        assert!(!slot_controls_ui(2, "p1", 2));
+
+        // P2-only mode: slot 2 controls UI when 2+ controllers are connected;
+        // falls back safely to slot 1 if P2 disconnects so console never deadlocks!
+        assert!(!slot_controls_ui(1, "p2", 2));
+        assert!(slot_controls_ui(2, "p2", 2));
+        assert!(slot_controls_ui(1, "p2", 1));
+
+        // Distinct P1 (Blue) vs P2 (Crimson Red) vs P3 (Emerald) vs P4 (Violet) colors!
+        let p1 = (0, 112, 209);
+        let p2 = (225, 29, 72);
+        assert_eq!(player_slot_lightbar_rgb(1, p1, p2), p1);
+        assert_eq!(player_slot_lightbar_rgb(2, p1, p2), p2);
+        assert_ne!(
+            player_slot_lightbar_rgb(1, p1, p2),
+            player_slot_lightbar_rgb(2, p1, p2)
+        );
+        assert_eq!(player_slot_lightbar_rgb(3, p1, p2), (16, 185, 129));
+        assert_eq!(player_slot_lightbar_rgb(4, p1, p2), (168, 85, 247));
+    }
+
+    #[test]
+    fn parses_dualshock4_bt_0x11_battery_and_buttons() {
+        let mut ds4 = [0u8; 78];
+        ds4[0] = 0x11;
+        ds4[3] = 128; // lx
+        ds4[4] = 128; // ly
+        ds4[5] = 128; // rx
+        ds4[6] = 128; // ry
+        ds4[7] = 0x20 | 0x02; // Cross (0x20) + D-Pad Right (hat=2)
+        ds4[8] = 0x20; // Options
+        ds4[9] = 0x01; // PS button
+        ds4[32] = 0x06; // On battery (bit 4 = 0), level 6 -> 65%
+
+        let p = parse_hid_report(ControllerKind::DualShock4, true, &ds4, 78)
+            .expect("should parse DS4 BT 0x11");
+        assert!(p.buttons.cross);
+        assert!(p.buttons.dpad_right);
+        assert!(p.buttons.options);
+        assert!(p.buttons.ps);
+        assert!(p.full_bt_report);
+        assert_eq!(p.battery, Some((65, false, false, 6, 0x06)));
+
+        // Charging via USB cable (bit 4 = 1), level 8 -> 80% charging
+        ds4[32] = 0x18;
+        let p_chg = parse_hid_report(ControllerKind::DualShock4, true, &ds4, 78).unwrap();
+        assert_eq!(p_chg.battery, Some((80, true, false, 8, 0x18)));
     }
 }

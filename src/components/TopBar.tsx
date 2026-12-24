@@ -282,7 +282,23 @@ export const TopBar: React.FC<TopBarProps> = ({ topBarRef }) => {
           }`}
         >
           <DualSenseIcon className="w-5 h-4 shrink-0" />
-          {controller.connected && (
+          {controller.connected &&
+            controller.connectedControllers &&
+            controller.connectedControllers.length >= 2 && (
+              <span className="inline-flex items-center gap-1">
+                {controller.connectedControllers.map((c) => (
+                  <span
+                    key={c.id}
+                    className="w-2 h-2 rounded-full"
+                    style={{
+                      backgroundColor: c.lightbarColor || "#0070d1",
+                      boxShadow: `0 0 6px ${c.lightbarColor || "#0070d1"}`,
+                    }}
+                  />
+                ))}
+              </span>
+            )}
+          {controller.connected && controller.batteryState !== "unknown" && (
             <ControllerBatteryBadge
               percent={controller.batteryPercent}
               charging={controller.charging}
