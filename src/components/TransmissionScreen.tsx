@@ -112,6 +112,7 @@ export const TransmissionScreen: React.FC = () => {
   const openSettingsCategory = usePrimeStore((s) => s.openSettingsCategory);
   const openPowerMenu = usePrimeStore((s) => s.openPowerMenu);
   const systemInfo = usePrimeStore((s) => s.systemInfo);
+  const inputGlyphs = usePrimeStore((s) => s.inputGlyphs);
   const openVirtualKeyboard = usePrimeStore((s) => s.openVirtualKeyboard);
   const openFileBrowser = usePrimeStore((s) => s.openFileBrowser);
   const openAddGameModal = usePrimeStore((s) => s.openAddGameModal);
@@ -1326,14 +1327,16 @@ export const TransmissionScreen: React.FC = () => {
                         const comboStr = formatMouseModeCombo(
                           settings.dualsense.mouseModeCombo,
                           settings.language,
+                          inputGlyphs,
                         );
                         const holdStr = formatHoldSeconds(
                           settings.dualsense.mouseModeHoldSeconds,
                           settings.language,
                         );
+                        const isXb = inputGlyphs === "xbox";
                         return settings.language === "hu"
-                          ? `Kontroller-Egér: ${comboStr} (${holdStr}) nyomva tartásával bármikor kényszerített egér módba válthatsz (✕/R2 = klikk, △ = Enter).`
-                          : `Controller-Mouse: Hold ${comboStr} (${holdStr}) anytime to toggle Forced Mouse Mode (✕/R2 = Click, △ = Enter).`;
+                          ? `Kontroller-Egér: ${comboStr} (${holdStr}) nyomva tartásával bármikor kényszerített egér módba válthatsz (${isXb ? "A/RT = klikk, Y = Enter" : "✕/R2 = klikk, △ = Enter"}).`
+                          : `Controller-Mouse: Hold ${comboStr} (${holdStr}) anytime to toggle Forced Mouse Mode (${isXb ? "A/RT = Click, Y = Enter" : "✕/R2 = Click, △ = Enter"}).`;
                       })()}
                     </p>
                     {!systemInfo?.isElevated && systemInfo?.platform === "windows" && (

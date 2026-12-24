@@ -440,13 +440,17 @@ pub struct ConnectedControllerInfo {
     pub id: String,
     pub slot: u8,
     pub name: String,
-    pub controller_type: String, // "dualsense" | "dualsense_edge" | "dualshock4" | "gamepad"
+    pub controller_type: String, // "dualsense" | "dualsense_edge" | "dualshock4" | "xbox" | "gamepad"
     pub is_dualsense: bool,
-    pub connection_type: String, // "usb" | "bluetooth" | "gamepad"
+    pub connection_type: String, // "usb" | "bluetooth" | "wireless_adapter" | "gamepad"
     pub battery_percent: Option<u8>,
     pub charging: bool,
     pub battery_state: String, // "charging" | "full" | "discharging" | "unknown"
     pub lightbar_color: String,
+}
+
+fn default_input_glyphs() -> String {
+    "playstation".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -454,13 +458,16 @@ pub struct ConnectedControllerInfo {
 pub struct ControllerStatus {
     pub connected: bool,
     pub name: String,
-    pub controller_type: String, // "dualsense" | "dualsense_edge" | "dualshock4" | "gamepad" | "none"
+    pub controller_type: String, // "dualsense" | "dualsense_edge" | "dualshock4" | "xbox" | "gamepad" | "none"
     pub is_dualsense: bool,
-    pub connection_type: String, // "usb" | "bluetooth" | "gamepad" | "none"
+    pub connection_type: String, // "usb" | "bluetooth" | "wireless_adapter" | "gamepad" | "none"
     pub battery_percent: u8,
     pub charging: bool,
     pub battery_state: String, // "charging" | "full" | "discharging" | "unknown"
     pub lightbar_color: String,
+    /// Dynamic prompt glyph family reflecting the last controller that sent input: `"playstation"` | `"xbox"`.
+    #[serde(default = "default_input_glyphs")]
+    pub input_glyphs: String,
     #[serde(default)]
     pub connected_controllers: Vec<ConnectedControllerInfo>,
 }
@@ -477,6 +484,7 @@ impl Default for ControllerStatus {
             charging: false,
             battery_state: "unknown".to_string(),
             lightbar_color: "#0070d1".to_string(),
+            input_glyphs: "playstation".to_string(),
             connected_controllers: Vec::new(),
         }
     }

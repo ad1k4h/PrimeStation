@@ -47,7 +47,7 @@ import {
 import { api, isTauriRuntime, resolveAssetUrl } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import { BrandIcon } from "./BrandIcons";
-import { DualSenseIcon, PSButtonGlyph } from "./PS5Icons";
+import { DualSenseIcon, PSButtonGlyph, XboxControllerIcon } from "./PS5Icons";
 import { ControllerBatteryBadge, formatSpeed } from "./TopBar";
 
 type DockId =
@@ -100,6 +100,7 @@ export const ControlCenter: React.FC = () => {
   const games = usePrimeStore((s) => s.games);
   const bookmarks = usePrimeStore((s) => s.bookmarks);
   const controller = usePrimeStore((s) => s.controller);
+  const inputGlyphs = usePrimeStore((s) => s.inputGlyphs);
   const transmission = usePrimeStore((s) => s.transmission);
   const telemetry = usePrimeStore((s) => s.telemetry);
   const networkStatus = usePrimeStore((s) => s.networkStatus);
@@ -910,8 +911,18 @@ export const ControlCenter: React.FC = () => {
                 >
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-3">
-                      <div className="w-12 h-12 rounded-2xl bg-sky-500/20 border border-sky-400/35 flex items-center justify-center text-sky-300">
-                        <DualSenseIcon className="w-7 h-5" />
+                      <div
+                        className={`w-12 h-12 rounded-2xl border flex items-center justify-center ${
+                          inputGlyphs === "xbox"
+                            ? "bg-emerald-500/20 border-emerald-400/35 text-emerald-300"
+                            : "bg-sky-500/20 border-sky-400/35 text-sky-300"
+                        }`}
+                      >
+                        {inputGlyphs === "xbox" ? (
+                          <XboxControllerIcon className="w-7 h-5" />
+                        ) : (
+                          <DualSenseIcon className="w-7 h-5" />
+                        )}
                       </div>
                       <div>
                         <p className="text-base font-semibold text-white">
@@ -921,7 +932,11 @@ export const ControlCenter: React.FC = () => {
                         </p>
                         <p className="text-xs text-white/60">
                           {controller.connected
-                            ? `${controller.connectionType.toUpperCase()} • ${t.controlCenter.battery} ${controller.batteryPercent}%`
+                            ? `${
+                                controller.connectionType === "wireless_adapter"
+                                  ? "XBOX ADAPTER"
+                                  : controller.connectionType.toUpperCase()
+                              } • ${t.controlCenter.battery} ${controller.batteryPercent}%`
                             : t.controlCenter.gamepadFallbackHint}
                         </p>
                       </div>
@@ -970,13 +985,15 @@ export const ControlCenter: React.FC = () => {
                         <span className="text-[11px] text-white/60 font-medium">
                           {settings.language === "hu" ? "UI vezérlés:" : "UI Control:"}
                         </span>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           {(
                             [
-                              ["both", settings.language === "hu" ? "Mindkettő" : "Both"],
-                              ["p1", "P1"],
-                              ["p2", "P2"],
-                            ] as const
+                              ["both", settings.language === "hu" ? "Mind" : "All"],
+                              ...controller.connectedControllers.slice(0, 4).map((_, i) => [
+                                `p${i + 1}`,
+                                `P${i + 1}`,
+                              ]),
+                            ] as Array<["both" | "p1" | "p2" | "p3" | "p4", string]>
                           ).map(([mode, label]) => (
                             <button
                               key={mode}

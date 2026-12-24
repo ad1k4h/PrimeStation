@@ -36,7 +36,9 @@ import type {
   ControllerBatteryAlertPayload,
   ControllerChargerPayload,
   ControllerStatus,
+  ControllerTakeoverPayload,
   Game,
+  InputGlyphFamily,
   RunningGameInfo,
 } from "./types";
 
@@ -60,6 +62,7 @@ export function App() {
   const openInGameOverlay = usePrimeStore((s) => s.openInGameOverlay);
   const controlCenterOpen = usePrimeStore((s) => s.controlCenterOpen);
   const setControlCenterOpen = usePrimeStore((s) => s.setControlCenterOpen);
+  const inputGlyphs = usePrimeStore((s) => s.inputGlyphs);
   const settings = usePrimeStore((s) => s.settings);
   const t = getTranslations(settings.language);
 
@@ -210,6 +213,36 @@ export function App() {
       }
     }).then((u) => unlisteners.push(u));
 
+    void safeListen<InputGlyphFamily>("controller-glyph-family", (family) => {
+      if (family === "xbox" || family === "playstation") {
+        usePrimeStore.getState().setInputGlyphs(family);
+      }
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<ControllerTakeoverPayload>("controller-takeover", (ev) => {
+      const st = usePrimeStore.getState();
+      const isHu = st.settings.language === "hu";
+      ps5Audio.playSelect();
+      if (ev.glyphFamily === "xbox" || ev.glyphFamily === "playstation") {
+        st.setInputGlyphs(ev.glyphFamily);
+      }
+      if (ev.mode === "p1" || ev.mode === "p2" || ev.mode === "p3" || ev.mode === "p4") {
+        void st.updateSettings({
+          dualsense: {
+            ...st.settings.dualsense,
+            primaryControllerMode: ev.mode,
+          },
+        });
+      }
+      st.pushToast({
+        title: isHu
+          ? `Irányítás átvéve (P${ev.slot})`
+          : `UI Control Taken (P${ev.slot})`,
+        subtitle: ev.controllerName,
+        kind: "controller",
+      });
+    }).then((u) => unlisteners.push(u));
+
     void safeListen<ControllerBatteryAlertPayload>("dualsense-battery-alert", (alert) => {
       const st = usePrimeStore.getState();
       const t = getTranslations(st.settings.language);
@@ -350,11 +383,13 @@ export function App() {
         const comboStr = formatMouseModeCombo(
           st.settings.dualsense.mouseModeCombo,
           st.settings.language,
+          st.inputGlyphs,
         );
         const holdStr = formatHoldSeconds(
           st.settings.dualsense.mouseModeHoldSeconds,
           st.settings.language,
         );
+        const isXboxGlyph = st.inputGlyphs === "xbox";
         if (payload.active) {
           st.pushToast({
             title: isHu
@@ -365,8 +400,8 @@ export function App() {
                 ? "Mouse Mode Active (Forced)"
                 : "Mouse Mode Active",
             subtitle: isHu
-              ? `Karok/Touchpad = Egér • ✕/R2 = Klikk • ${comboStr} (${holdStr}) = Ki`
-              : `Sticks/Touchpad = Cursor • ✕/R2 = Click • ${comboStr} (${holdStr}) = Off`,
+              ? `Karok = Egér • ${isXboxGlyph ? "A/RT" : "✕/R2"} = Klikk • ${comboStr} (${holdStr}) = Ki`
+              : `Sticks = Cursor • ${isXboxGlyph ? "A/RT" : "✕/R2"} = Click • ${comboStr} (${holdStr}) = Off`,
             kind: "controller",
           });
         } else {
@@ -647,19 +682,21 @@ export function App() {
               const comboStr = formatMouseModeCombo(
                 settings.dualsense.mouseModeCombo,
                 settings.language,
+                inputGlyphs,
               );
               const holdStr = formatHoldSeconds(
                 settings.dualsense.mouseModeHoldSeconds,
                 settings.language,
               );
+              const isXb = inputGlyphs === "xbox";
               return desktopMouse.forced
                 ? settings.language === "hu"
-                  ? `FORCED Egér mód • Karok = Egér • ✕/R2 = Bal klikk • □/L2 = Jobb • △ = Enter • ${comboStr} (${holdStr}) = Ki`
-                  : `FORCED Mouse Mode • Sticks = Cursor • ✕/R2 = Left • □/L2 = Right • △ = Enter • ${comboStr} (${holdStr}) = Off`
+                  ? `FORCED Egér mód • Karok = Egér • ${isXb ? "A/RT" : "✕/R2"} = Bal klikk • ${isXb ? "X/LT" : "□/L2"} = Jobb • ${isXb ? "Y" : "△"} = Enter • ${comboStr} (${holdStr}) = Ki`
+                  : `FORCED Mouse Mode • Sticks = Cursor • ${isXb ? "A/RT" : "✕/R2"} = Left • ${isXb ? "X/LT" : "□/L2"} = Right • ${isXb ? "Y" : "△"} = Enter • ${comboStr} (${holdStr}) = Off`
                 : `${runningInstaller?.title || "Setup"} • ${
                     settings.language === "hu"
-                      ? `Kontroller Egér aktív • Karok = Egér • ✕/R2 = Klikk • ${comboStr} (${holdStr}) = Forced mód`
-                      : `Controller Mouse Active • Sticks = Cursor • ✕/R2 = Click • ${comboStr} (${holdStr}) = Forced`
+                      ? `Kontroller Egér aktív • Karok = Egér • ${isXb ? "A/RT" : "✕/R2"} = Klikk • ${comboStr} (${holdStr}) = Forced mód`
+                      : `Controller Mouse Active • Sticks = Cursor • ${isXb ? "A/RT" : "✕/R2"} = Click • ${comboStr} (${holdStr}) = Forced`
                   }`;
             })()}
           </span>

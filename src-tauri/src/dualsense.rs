@@ -29,6 +29,18 @@ struct ChargerConnectedEvent {
     controller_name: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ControllerTakeoverEvent {
+    slot: u8,
+    mode: String,
+    controller_name: String,
+    glyph_family: String,
+}
+
+const TAKEOVER_HOLD_MS: u64 = 3000;
+const XBOX_GREEN_HEX: &str = "#22c55e";
+
 /// Physically accurate DualSense / DualShock 4 battery calibrator that eliminates the famous
 /// Sony ADC voltage-spike bug where plugging a USB charger into a controller at ~75% makes the
 /// raw HID report instantly jump to 95-100% (or charge_status=0x02 Full), only to drop back to
@@ -710,6 +722,466 @@ mod win32_desktop_mouse {
     }
 }
 
+/// Native Windows XInput (`xinput1_4.dll` -> `xinput1_3.dll`) backend supporting:
+/// - **Microsoft Xbox Wireless Adapter for Windows** (2.4 GHz proprietary dongle, up to 4 pads + live battery)
+/// - **Xbox One S / Series X|S over Bluetooth** (+ live battery via XInput & `DEVPKEY_Bluetooth_Battery`)
+/// - **Xbox One / Series X|S / Xbox 360 over USB Cable** (wired detection + rumble)
+/// Zero external crates; dynamically loaded via `LoadLibraryW` + `GetProcAddress`.
+#[cfg(target_os = "windows")]
+mod win32_xinput {
+    use once_cell::sync::OnceCell;
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+    use std::time::Duration;
+
+    type HMODULE = *mut c_void;
+    type FARPROC = *const c_void;
+
+    #[repr(C)]
+    #[derive(Default, Copy, Clone, Debug)]
+    pub struct XinputGamepad {
+        pub w_buttons: u16,
+        pub b_left_trigger: u8,
+        pub b_right_trigger: u8,
+        pub s_thumb_lx: i16,
+        pub s_thumb_ly: i16,
+        pub s_thumb_rx: i16,
+        pub s_thumb_ry: i16,
+    }
+
+    #[repr(C)]
+    #[derive(Default, Copy, Clone, Debug)]
+    pub struct XinputState {
+        pub dw_packet_number: u32,
+        pub gamepad: XinputGamepad,
+    }
+
+    #[repr(C)]
+    #[derive(Default, Copy, Clone, Debug)]
+    pub struct XinputVibration {
+        pub w_left_motor_speed: u16,
+        pub w_right_motor_speed: u16,
+    }
+
+    #[repr(C)]
+    #[derive(Default, Copy, Clone, Debug)]
+    pub struct XinputBatteryInformation {
+        pub battery_type: u8,
+        pub battery_level: u8,
+    }
+
+    const _: () = assert!(std::mem::size_of::<XinputGamepad>() == 12);
+    const _: () = assert!(std::mem::size_of::<XinputState>() == 16);
+    const _: () = assert!(std::mem::size_of::<XinputVibration>() == 4);
+    const _: () = assert!(std::mem::size_of::<XinputBatteryInformation>() == 2);
+
+    type FnXInputGetState = unsafe extern "system" fn(u32, *mut XinputState) -> u32;
+    type FnXInputSetState = unsafe extern "system" fn(u32, *const XinputVibration) -> u32;
+    type FnXInputGetBatteryInformation =
+        unsafe extern "system" fn(u32, u8, *mut XinputBatteryInformation) -> u32;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LoadLibraryW(lpLibFileName: *const u16) -> HMODULE;
+        fn GetProcAddress(hModule: HMODULE, lpProcName: *const u8) -> FARPROC;
+    }
+
+    struct XInputApi {
+        get_state: FnXInputGetState,
+        set_state: Option<FnXInputSetState>,
+        get_battery: Option<FnXInputGetBatteryInformation>,
+    }
+
+    unsafe impl Send for XInputApi {}
+    unsafe impl Sync for XInputApi {}
+
+    static XINPUT_API: OnceCell<Option<XInputApi>> = OnceCell::new();
+
+    fn load_api() -> Option<&'static XInputApi> {
+        XINPUT_API
+            .get_or_init(|| unsafe {
+                for dll in ["xinput1_4.dll\0", "xinput1_3.dll\0"] {
+                    let wide: Vec<u16> = dll.encode_utf16().collect();
+                    let hmod = LoadLibraryW(wide.as_ptr());
+                    if hmod.is_null() {
+                        continue;
+                    }
+                    // Ordinal 100 (`XInputGetStateEx`) returns exact same XINPUT_STATE layout
+                    // WITH bit 0x0400 (Xbox Guide Button) unmasked! Fallback cleanly to XInputGetState.
+                    let p_get_ex = GetProcAddress(hmod, 100usize as *const u8);
+                    let p_get = if !p_get_ex.is_null() {
+                        p_get_ex
+                    } else {
+                        GetProcAddress(hmod, b"XInputGetState\0".as_ptr())
+                    };
+                    if p_get.is_null() {
+                        continue;
+                    }
+                    let p_set = GetProcAddress(hmod, b"XInputSetState\0".as_ptr());
+                    let p_bat = GetProcAddress(hmod, b"XInputGetBatteryInformation\0".as_ptr());
+                    return Some(XInputApi {
+                        get_state: std::mem::transmute(p_get),
+                        set_state: if p_set.is_null() {
+                            None
+                        } else {
+                            Some(std::mem::transmute(p_set))
+                        },
+                        get_battery: if p_bat.is_null() {
+                            None
+                        } else {
+                            Some(std::mem::transmute(p_bat))
+                        },
+                    });
+                }
+                None
+            })
+            .as_ref()
+    }
+
+    pub fn get_state(user_index: u32) -> Option<XinputState> {
+        let api = load_api()?;
+        let mut st = XinputState::default();
+        let rc = unsafe { (api.get_state)(user_index, &mut st) };
+        if rc == 0 {
+            Some(st)
+        } else {
+            None
+        }
+    }
+
+    pub fn set_vibration(user_index: u32, left: u8, right: u8) {
+        if let Some(api) = load_api() {
+            if let Some(f) = api.set_state {
+                let vib = XinputVibration {
+                    w_left_motor_speed: (left as u16) * 257,
+                    w_right_motor_speed: (right as u16) * 257,
+                };
+                unsafe {
+                    let _ = f(user_index, &vib);
+                }
+            }
+        }
+    }
+
+    pub fn get_battery(user_index: u32) -> Option<XinputBatteryInformation> {
+        let api = load_api()?;
+        let f = api.get_battery?;
+        let mut info = XinputBatteryInformation::default();
+        // 0 = BATTERY_DEVTYPE_GAMEPAD
+        let rc = unsafe { f(user_index, 0, &mut info) };
+        if rc == 0 {
+            Some(info)
+        } else {
+            None
+        }
+    }
+
+    #[derive(Debug, Clone, Default)]
+    pub struct XboxTransportInfo {
+        pub adapter_present: bool,
+        pub bt_xbox_present: bool,
+        pub bt_exact_battery: Option<u8>,
+    }
+
+    /// Lightweight non-blocking background detector that identifies Microsoft Xbox Wireless Adapter
+    /// vs Bluetooth Xbox controllers (and reads exact 1% `DEVPKEY_Bluetooth_Battery` when over BT)
+    /// without EVER blocking the 500Hz HID / XInput polling thread!
+    pub struct XboxTransportProbe {
+        info: Arc<Mutex<XboxTransportInfo>>,
+        want_poll: Arc<AtomicBool>,
+    }
+
+    impl XboxTransportProbe {
+        pub fn new() -> Self {
+            let info = Arc::new(Mutex::new(XboxTransportInfo::default()));
+            let want_poll = Arc::new(AtomicBool::new(false));
+            let info_c = Arc::clone(&info);
+            let want_c = Arc::clone(&want_poll);
+            let _ = thread::Builder::new()
+                .name("primestation-xbox-transport".into())
+                .spawn(move || loop {
+                    if !want_c.load(Ordering::Relaxed) {
+                        thread::sleep(Duration::from_millis(1200));
+                        continue;
+                    }
+                    if let Some(sample) = query_windows_xbox_transport() {
+                        if let Ok(mut lock) = info_c.lock() {
+                            *lock = sample;
+                        }
+                    }
+                    for _ in 0..12 {
+                        if !want_c.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(500));
+                    }
+                });
+            Self { info, want_poll }
+        }
+
+        pub fn set_active(&self, active: bool) {
+            self.want_poll.store(active, Ordering::Relaxed);
+        }
+
+        pub fn snapshot(&self) -> XboxTransportInfo {
+            self.info.lock().map(|g| g.clone()).unwrap_or_default()
+        }
+    }
+
+    fn query_windows_xbox_transport() -> Option<XboxTransportInfo> {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let ps = r#"
+$ErrorActionPreference = 'SilentlyContinue'
+$adapter = $false
+$btXbox = $false
+$btBat = $null
+$devs = Get-PnpDevice -Status OK
+foreach ($d in $devs) {
+  $fn = [string]$d.FriendlyName
+  $id = [string]$d.InstanceId
+  if ($fn -match 'Xbox Wireless Adapter|Xbox ACC|XBOXACC' -or $id -match 'VID_045E&PID_(02E6|02FE|02F0|0719)') {
+    $adapter = $true
+  }
+  if (($fn -match 'Xbox' -and ($id -match 'BTHLE|BTHENUM')) -or ($id -match 'BTHLE.*045E|BTHENUM.*045E')) {
+    $isConn = $false
+    try {
+      $cp = Get-PnpDeviceProperty -InstanceId $id -KeyName '{83DA6326-97A6-4088-9453-A1923F573B29} 15'
+      if ($cp -and $cp.Data -eq $true) { $isConn = $true }
+    } catch {}
+    if ($isConn) {
+      $btXbox = $true
+      if ($btBat -eq $null) {
+        try {
+          $bp = Get-PnpDeviceProperty -InstanceId $id -KeyName '{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2'
+          if ($bp -and $bp.Data -ne $null) { $btBat = [int]$bp.Data }
+        } catch {}
+      }
+    }
+  }
+}
+[PSCustomObject]@{ adapter = $adapter; bt = $btXbox; bat = $btBat } | ConvertTo-Json -Compress
+"#;
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps])
+            .creation_flags(CREATE_NO_WINDOW);
+        let raw = crate::cache::run_command_with_timeout(cmd, Duration::from_secs(5))?;
+        let v = serde_json::from_str::<serde_json::Value>(raw.trim()).ok()?;
+        Some(XboxTransportInfo {
+            adapter_present: v.get("adapter").and_then(|x| x.as_bool()).unwrap_or(false),
+            bt_xbox_present: v.get("bt").and_then(|x| x.as_bool()).unwrap_or(false),
+            bt_exact_battery: v
+                .get("bat")
+                .and_then(|x| x.as_u64())
+                .filter(|&b| b <= 100)
+                .map(|b| b as u8),
+        })
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+#[allow(dead_code)]
+mod win32_xinput {
+    #[derive(Default, Copy, Clone, Debug)]
+    pub struct XinputGamepad {
+        pub w_buttons: u16,
+        pub b_left_trigger: u8,
+        pub b_right_trigger: u8,
+        pub s_thumb_lx: i16,
+        pub s_thumb_ly: i16,
+        pub s_thumb_rx: i16,
+        pub s_thumb_ry: i16,
+    }
+
+    #[derive(Default, Copy, Clone, Debug)]
+    pub struct XinputState {
+        pub dw_packet_number: u32,
+        pub gamepad: XinputGamepad,
+    }
+
+    #[derive(Default, Copy, Clone, Debug)]
+    pub struct XinputBatteryInformation {
+        pub battery_type: u8,
+        pub battery_level: u8,
+    }
+
+    #[derive(Debug, Clone, Default)]
+    pub struct XboxTransportInfo {
+        pub adapter_present: bool,
+        pub bt_xbox_present: bool,
+        pub bt_exact_battery: Option<u8>,
+    }
+
+    pub struct XboxTransportProbe;
+    impl XboxTransportProbe {
+        pub fn new() -> Self {
+            Self
+        }
+        pub fn set_active(&self, _active: bool) {}
+        pub fn snapshot(&self) -> XboxTransportInfo {
+            XboxTransportInfo::default()
+        }
+    }
+
+    pub fn get_state(_user_index: u32) -> Option<XinputState> {
+        None
+    }
+    pub fn set_vibration(_user_index: u32, _left: u8, _right: u8) {}
+    pub fn get_battery(_user_index: u32) -> Option<XinputBatteryInformation> {
+        None
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ParsedXinputState {
+    buttons: ButtonSnapshot,
+    lx: f32,
+    ly: f32,
+    rx: f32,
+    ry: f32,
+    raw_lx: f32,
+    raw_ly: f32,
+    raw_rx: f32,
+    raw_ry: f32,
+    l2: f32,
+    r2: f32,
+    l2_raw: u8,
+    r2_raw: u8,
+    view_menu_held: bool,
+}
+
+/// Pure, unit-tested XInput gamepad state parser.
+/// Maps Xbox controls cleanly onto PrimeStation's canonical console actions AND inverts Y axes
+/// (XInput is +Y UP, whereas HID/UI navigation & desktop mouse are +Y DOWN!).
+fn parse_xinput_gamepad(gp: win32_xinput::XinputGamepad) -> ParsedXinputState {
+    let w = gp.w_buttons;
+    let buttons = ButtonSnapshot {
+        dpad_up: (w & 0x0001) != 0,
+        dpad_down: (w & 0x0002) != 0,
+        dpad_left: (w & 0x0004) != 0,
+        dpad_right: (w & 0x0008) != 0,
+        options: (w & 0x0010) != 0,  // Menu / Start
+        create: (w & 0x0020) != 0,   // View / Back
+        l3: (w & 0x0040) != 0,       // LS click
+        r3: (w & 0x0080) != 0,       // RS click
+        l1: (w & 0x0100) != 0,       // LB
+        r1: (w & 0x0200) != 0,       // RB
+        ps: (w & 0x0400) != 0,       // Xbox Guide button (via XInputGetStateEx ordinal 100)
+        cross: (w & 0x1000) != 0,    // A -> Confirm
+        circle: (w & 0x2000) != 0,   // B -> Back
+        square: (w & 0x4000) != 0,   // X -> Secondary
+        triangle: (w & 0x8000) != 0, // Y -> Magnet / Enter
+        l2: gp.b_left_trigger >= 130,
+        r2: gp.b_right_trigger >= 130,
+        touchpad: false,
+        mute: false,
+    };
+
+    let raw_lx = (gp.s_thumb_lx as f32 / 32767.0).clamp(-1.0, 1.0);
+    // CRITICAL: XInput +Y is UP; invert to +Y DOWN to match HID & screen coordinates!
+    let raw_ly = -(gp.s_thumb_ly as f32 / 32767.0).clamp(-1.0, 1.0);
+    let raw_rx = (gp.s_thumb_rx as f32 / 32767.0).clamp(-1.0, 1.0);
+    let raw_ry = -(gp.s_thumb_ry as f32 / 32767.0).clamp(-1.0, 1.0);
+
+    let lx = if raw_lx.abs() < 0.24 { 0.0 } else { raw_lx };
+    let ly = if raw_ly.abs() < 0.24 { 0.0 } else { raw_ly };
+    let r_mag = (raw_rx * raw_rx + raw_ry * raw_ry).sqrt();
+    let (rx, ry) = if r_mag < 0.34 {
+        (0.0, 0.0)
+    } else {
+        (
+            if raw_rx.abs() < 0.24 { 0.0 } else { raw_rx },
+            if raw_ry.abs() < 0.24 { 0.0 } else { raw_ry },
+        )
+    };
+    let l2 = if gp.b_left_trigger > 38 {
+        gp.b_left_trigger as f32 / 255.0
+    } else {
+        0.0
+    };
+    let r2 = if gp.b_right_trigger > 38 {
+        gp.b_right_trigger as f32 / 255.0
+    } else {
+        0.0
+    };
+
+    ParsedXinputState {
+        buttons,
+        lx,
+        ly,
+        rx,
+        ry,
+        raw_lx,
+        raw_ly,
+        raw_rx,
+        raw_ry,
+        l2,
+        r2,
+        l2_raw: gp.b_left_trigger,
+        r2_raw: gp.b_right_trigger,
+        view_menu_held: buttons.create && buttons.options,
+    }
+}
+
+/// Decodes XInput `XINPUT_BATTERY_INFORMATION` + transport detection into accurate PrimeStation
+/// connection type (`"usb"` | `"wireless_adapter"` | `"bluetooth"`), battery %, and charging state.
+fn decode_xinput_battery(
+    battery_type: u8,
+    battery_level: u8,
+    bt_exact_pct: Option<u8>,
+    adapter_present: bool,
+    bt_xbox_present: bool,
+) -> (&'static str, Option<u8>, bool, &'static str) {
+    // 0x01 = BATTERY_TYPE_WIRED (USB cable)
+    if battery_type == 0x01 {
+        return ("usb", Some(100), true, "full");
+    }
+
+    // Wireless controller (Microsoft Xbox Wireless Adapter OR Bluetooth)
+    let conn_type = if adapter_present && !bt_xbox_present {
+        "wireless_adapter"
+    } else if bt_xbox_present && !adapter_present {
+        "bluetooth"
+    } else if adapter_present {
+        "wireless_adapter"
+    } else {
+        // Default wireless transport label when connected via XInput wireless receiver
+        "wireless_adapter"
+    };
+
+    // If Bluetooth reports exact 1% DEVPKEY_Bluetooth_Battery, prefer that exact reading!
+    if conn_type == "bluetooth" {
+        if let Some(exact) = bt_exact_pct {
+            return (conn_type, Some(exact.min(100)), false, "discharging");
+        }
+    }
+
+    // Standard XInput 4-step hardware gauge (works natively on Microsoft Xbox Wireless Adapter & BT!)
+    // 0x02 = ALKALINE, 0x03 = NIMH rechargeable
+    if battery_type == 0x02 || battery_type == 0x03 {
+        let pct = match battery_level {
+            0 => 5,   // BATTERY_LEVEL_EMPTY -> triggers Critical 10% alert!
+            1 => 20,  // BATTERY_LEVEL_LOW   -> triggers Low 20% alert!
+            2 => 60,  // BATTERY_LEVEL_MEDIUM
+            _ => 100, // BATTERY_LEVEL_FULL
+        };
+        return (conn_type, Some(pct), false, "discharging");
+    }
+
+    // Unknown battery type (e.g. third-party XInput pad without battery telemetry)
+    (conn_type, None, false, "unknown")
+}
+
+/// Pure takeover keystroke check: **D-Pad Up + L2 + R2** (DualSense / DUALSHOCK 4) or
+/// **D-Pad Up + LT + RT** (Xbox) held together for 3 seconds lets ANY connected controller
+/// immediately take over primary UI control!
+fn is_takeover_combo_held(buttons: ButtonSnapshot, l2_raw: u8, r2_raw: u8) -> bool {
+    buttons.dpad_up && (buttons.l2 || l2_raw >= 130) && (buttons.r2 || r2_raw >= 130)
+}
+
 pub struct DualSenseManager {
     pub status: Arc<Mutex<ControllerStatus>>,
     cmd_tx: Sender<DualSenseCommand>,
@@ -868,9 +1340,9 @@ fn compute_hardware_dir(
 
 const MAX_SONY_SLOTS: usize = 4;
 
-/// Returns whether a verified controller in `slot_num` (1-indexed: P1=1, P2=2, ...) is allowed
-/// to drive the PrimeStation UI under `mode` (`"both"` | `"p1"` | `"p2"`).
-/// Safety fallback: if `"p2"` is selected while fewer than 2 controllers are connected, P1 retains
+/// Returns whether a verified controller in `slot_num` (1-indexed: P1=1, P2=2, P3=3, P4=4) is allowed
+/// to drive the PrimeStation UI under `mode` (`"both"` | `"p1"` | `"p2"` | `"p3"` | `"p4"`).
+/// Safety fallback: if a specific slot is selected while fewer controllers are connected, P1 retains
 /// UI control so the living-room console can never deadlock without a keyboard/mouse!
 pub fn slot_controls_ui(slot_num: u8, mode: &str, total_verified: usize) -> bool {
     match mode {
@@ -878,6 +1350,20 @@ pub fn slot_controls_ui(slot_num: u8, mode: &str, total_verified: usize) -> bool
         "p2" => {
             if total_verified >= 2 {
                 slot_num == 2
+            } else {
+                slot_num == 1
+            }
+        }
+        "p3" => {
+            if total_verified >= 3 {
+                slot_num == 3
+            } else {
+                slot_num == 1
+            }
+        }
+        "p4" => {
+            if total_verified >= 4 {
+                slot_num == 4
             } else {
                 slot_num == 1
             }
@@ -1072,6 +1558,10 @@ struct ControllerSlot {
     combo_long_fired: bool,
     combo_tick_stage: u8,
     combo_osd_last_pct: u8,
+    takeover_held_since: Option<Instant>,
+    takeover_fired: bool,
+    takeover_tick_stage: u8,
+    takeover_osd_last_pct: u8,
     prev_touch: Option<(u16, u16)>,
     last_stick_emit: Instant,
     last_touch_emit: Instant,
@@ -1205,6 +1695,10 @@ fn discover_new_sony_controllers(
             combo_long_fired: false,
             combo_tick_stage: 0,
             combo_osd_last_pct: 0,
+            takeover_held_since: None,
+            takeover_fired: false,
+            takeover_tick_stage: 0,
+            takeover_osd_last_pct: 0,
             prev_touch: None,
             last_stick_emit: now,
             last_touch_emit: now,
@@ -1223,11 +1717,98 @@ fn discover_new_sony_controllers(
     newly_opened
 }
 
+struct XInputSlot {
+    xinput_index: u32,
+    connection_type: String, // "usb" | "wireless_adapter" | "bluetooth"
+    battery_percent: Option<u8>,
+    charging: bool,
+    battery_state: String,
+    last_battery_poll: Instant,
+    prev_buttons: ButtonSnapshot,
+    prev_l2_raw: u8,
+    prev_r2_raw: u8,
+    active_nav_dir: Option<&'static str>,
+    prev_stick_dir: Option<&'static str>,
+    next_nav_repeat: Instant,
+    ps_pressed_since: Option<Instant>,
+    ps_long_fired: bool,
+    combo_held_since: Option<Instant>,
+    combo_long_fired: bool,
+    combo_tick_stage: u8,
+    combo_osd_last_pct: u8,
+    takeover_held_since: Option<Instant>,
+    takeover_fired: bool,
+    takeover_tick_stage: u8,
+    takeover_osd_last_pct: u8,
+    last_stick_emit: Instant,
+    right_stick_was_active: bool,
+    dm_want_left: bool,
+    dm_want_right: bool,
+    dm_stick_x: f32,
+    dm_stick_y: f32,
+    active_rumble: Option<((u8, u8), Instant)>,
+    rumble_applied: (u8, u8),
+}
+
+impl XInputSlot {
+    fn new(
+        xinput_index: u32,
+        conn_type: &str,
+        bat_pct: Option<u8>,
+        charging: bool,
+        bat_state: &str,
+    ) -> Self {
+        let now = Instant::now();
+        Self {
+            xinput_index,
+            connection_type: conn_type.to_string(),
+            battery_percent: bat_pct,
+            charging,
+            battery_state: bat_state.to_string(),
+            last_battery_poll: now,
+            prev_buttons: ButtonSnapshot::default(),
+            prev_l2_raw: 0,
+            prev_r2_raw: 0,
+            active_nav_dir: None,
+            prev_stick_dir: None,
+            next_nav_repeat: now,
+            ps_pressed_since: None,
+            ps_long_fired: false,
+            combo_held_since: None,
+            combo_long_fired: false,
+            combo_tick_stage: 0,
+            combo_osd_last_pct: 0,
+            takeover_held_since: None,
+            takeover_fired: false,
+            takeover_tick_stage: 0,
+            takeover_osd_last_pct: 0,
+            last_stick_emit: now,
+            right_stick_was_active: false,
+            dm_want_left: false,
+            dm_want_right: false,
+            dm_stick_x: 0.0,
+            dm_stick_y: 0.0,
+            active_rumble: None,
+            rumble_applied: (0, 0),
+        }
+    }
+
+    fn display_name(&self) -> String {
+        if self.connection_type == "usb" {
+            "Xbox Controller (USB)".to_string()
+        } else {
+            "Xbox Wireless Controller".to_string()
+        }
+    }
+}
+
 fn publish_controller_status(
     app: &AppHandle,
     status_arc: &Arc<Mutex<ControllerStatus>>,
     slots: &[ControllerSlot],
+    xinput_slots: &[Option<XInputSlot>; 4],
     primary_mode: &str,
+    active_input_family: &str,
     p1_rgb: (u8, u8, u8),
     p2_rgb: (u8, u8, u8),
 ) {
@@ -1255,26 +1836,44 @@ fn publish_controller_status(
         next_slot = next_slot.saturating_add(1);
     }
 
+    for xs in xinput_slots.iter().flatten() {
+        list.push(ConnectedControllerInfo {
+            id: format!("xbox-xinput-{}", xs.xinput_index),
+            slot: next_slot,
+            name: xs.display_name(),
+            controller_type: "xbox".to_string(),
+            is_dualsense: false,
+            connection_type: xs.connection_type.clone(),
+            battery_percent: xs.battery_percent,
+            charging: xs.charging,
+            battery_state: xs.battery_state.clone(),
+            lightbar_color: XBOX_GREEN_HEX.to_string(),
+        });
+        next_slot = next_slot.saturating_add(1);
+    }
+
     let next_status = if list.is_empty() {
         ControllerStatus::default()
     } else {
-        let primary_idx = if primary_mode == "p2" && list.len() >= 2 {
-            1
-        } else {
-            0
+        let primary_idx = match primary_mode {
+            "p2" if list.len() >= 2 => 1,
+            "p3" if list.len() >= 3 => 2,
+            "p4" if list.len() >= 4 => 3,
+            _ => 0,
         };
         let p = &list[primary_idx];
         ControllerStatus {
             connected: true,
             name: p.name.clone(),
             controller_type: p.controller_type.clone(),
-            // Signals to frontend controllerBus that native Rust Sony HID owns Sony controllers!
+            // Signals to frontend controllerBus that native Rust controller engine owns connected pads!
             is_dualsense: true,
             connection_type: p.connection_type.clone(),
             battery_percent: p.battery_percent.unwrap_or(0),
             charging: p.charging,
             battery_state: p.battery_state.clone(),
             lightbar_color: p.lightbar_color.clone(),
+            input_glyphs: active_input_family.to_string(),
             connected_controllers: list,
         }
     };
@@ -1509,7 +2108,7 @@ fn run_controller_loop(
     let self_elevated = crate::system::is_process_elevated();
     let mut dm_last_uipi_warn = Instant::now() - Duration::from_secs(60);
     let mut dm_last_uipi_probe = Instant::now() - Duration::from_secs(60);
-    // Default Mouse Mode toggle shortcut: D-Pad Down + Touchpad + R2 (Right Trigger) held for 3.0s
+    // Default Mouse Mode toggle shortcut: D-Pad Down + Touchpad (View on Xbox) + R2 (RT) held for 3.0s
     let mut mouse_combo: Vec<String> = vec![
         "dpad_down".to_string(),
         "touchpad".to_string(),
@@ -1518,7 +2117,8 @@ fn run_controller_loop(
     let mut mouse_hold_ms: u64 = 3000;
     let mut lightbar_rgb: (u8, u8, u8) = (0, 112, 209); // P1 default Cobalt Blue
     let mut p2_lightbar_rgb: (u8, u8, u8) = (225, 29, 72); // P2 default Crimson Red (#e11d48)
-    let mut primary_controller_mode = "both".to_string(); // "both" | "p1" | "p2"
+    let mut primary_controller_mode = "both".to_string(); // "both" | "p1" | "p2" | "p3" | "p4"
+    let mut active_input_family: &'static str = "playstation"; // "playstation" | "xbox"
     let mut adaptive_triggers = true;
 
     let mut api = match HidApi::new() {
@@ -1528,14 +2128,29 @@ fn run_controller_loop(
 
     // Up to 4 simultaneous Sony HID controllers (DualSense / DualSense Edge / DUALSHOCK 4)
     let mut slots: Vec<ControllerSlot> = Vec::new();
+    // Up to 4 simultaneous Windows XInput Xbox controllers (Wireless Adapter / Bluetooth / USB)
+    let mut xinput_slots: [Option<XInputSlot>; 4] = [None, None, None, None];
+    let xbox_probe = win32_xinput::XboxTransportProbe::new();
     // Per-controller battery calibration & alert trackers (persist across 25s BT <-> USB hot-plug!)
     let mut calibrators: HashMap<String, BatteryCalibrator> = HashMap::new();
     let mut alert_trackers: HashMap<String, BatteryAlertTracker> = HashMap::new();
     // Cooldown map for paired-but-powered-off BT HID paths so they never burn CPU or show as ghosts!
     let mut probe_backoff: HashMap<String, Instant> = HashMap::new();
     let mut last_discovery = Instant::now() - Duration::from_secs(5);
+    let mut last_xinput_scan = Instant::now() - Duration::from_secs(5);
     let mut buf = [0u8; 128];
     let mut drain_buf = [0u8; 128];
+
+    let switch_glyphs = |app: &AppHandle,
+                         active_family: &mut &'static str,
+                         next: &'static str,
+                         dirty: &mut bool| {
+        if *active_family != next {
+            *active_family = next;
+            let _ = app.emit("controller-glyph-family", next);
+            *dirty = true;
+        }
+    };
 
     loop {
         let mut status_dirty = false;
@@ -1564,6 +2179,8 @@ fn run_controller_loop(
                     let norm = match mode.to_lowercase().as_str() {
                         "p1" => "p1".to_string(),
                         "p2" => "p2".to_string(),
+                        "p3" => "p3".to_string(),
+                        "p4" => "p4".to_string(),
                         _ => "both".to_string(),
                     };
                     if primary_controller_mode != norm {
@@ -1579,6 +2196,17 @@ fn run_controller_loop(
                             s.dm_stick_x = 0.0;
                             s.dm_stick_y = 0.0;
                         }
+                        for xs in xinput_slots.iter_mut().flatten() {
+                            if xs.active_nav_dir.is_some() {
+                                xs.active_nav_dir = None;
+                                let _ = app.emit("dualsense-nav-stop", true);
+                            }
+                            xs.prev_stick_dir = None;
+                            xs.dm_want_left = false;
+                            xs.dm_want_right = false;
+                            xs.dm_stick_x = 0.0;
+                            xs.dm_stick_y = 0.0;
+                        }
                         status_dirty = true;
                     }
                 }
@@ -1588,7 +2216,9 @@ fn run_controller_loop(
                     duration_ms,
                 } => {
                     let until = Instant::now() + Duration::from_millis(duration_ms.min(600));
-                    let total_v = slots.iter().filter(|s| s.verified_alive).count();
+                    let sony_v = slots.iter().filter(|s| s.verified_alive).count();
+                    let xbox_v = xinput_slots.iter().filter(|s| s.is_some()).count();
+                    let total_v = sony_v + xbox_v;
                     let mut v_idx: u8 = 0;
                     for s in &mut slots {
                         if !s.verified_alive {
@@ -1599,6 +2229,12 @@ fn run_controller_loop(
                             s.active_rumble = Some(((left, right), until));
                             s.pending_output = true;
                             s.urgent_haptic = true;
+                        }
+                    }
+                    for xs in xinput_slots.iter_mut().flatten() {
+                        v_idx += 1;
+                        if slot_controls_ui(v_idx, &primary_controller_mode, total_v) {
+                            xs.active_rumble = Some(((left, right), until));
                         }
                     }
                 }
@@ -1614,8 +2250,15 @@ fn run_controller_loop(
                 }
                 DualSenseCommand::SetEnabled(v) => {
                     enabled = v;
-                    if !enabled && !slots.is_empty() {
+                    if !enabled {
+                        let had_any = !slots.is_empty() || xinput_slots.iter().any(|s| s.is_some());
                         slots.clear();
+                        for xs in xinput_slots.iter_mut() {
+                            if let Some(slot) = xs.take() {
+                                win32_xinput::set_vibration(slot.xinput_index, 0, 0);
+                            }
+                        }
+                        xbox_probe.set_active(false);
                         if dm_left_down {
                             win32_desktop_mouse::set_left_button(false);
                             dm_left_down = false;
@@ -1624,7 +2267,9 @@ fn run_controller_loop(
                             win32_desktop_mouse::set_right_button(false);
                             dm_right_down = false;
                         }
-                        status_dirty = true;
+                        if had_any {
+                            status_dirty = true;
+                        }
                     }
                 }
                 DualSenseCommand::SetInGameLowPower(v) => {
@@ -1636,6 +2281,25 @@ fn run_controller_loop(
                                 s.prev_stick_dir = None;
                                 if s.right_stick_was_active {
                                     s.right_stick_was_active = false;
+                                    let _ = app.emit(
+                                        "dualsense-sticks",
+                                        DualSenseStickEvent {
+                                            lx: 0.0,
+                                            ly: 0.0,
+                                            rx: 0.0,
+                                            ry: 0.0,
+                                            l2: 0.0,
+                                            r2: 0.0,
+                                            sent_ms: now_epoch_ms(),
+                                        },
+                                    );
+                                }
+                            }
+                            for xs in xinput_slots.iter_mut().flatten() {
+                                xs.active_nav_dir = None;
+                                xs.prev_stick_dir = None;
+                                if xs.right_stick_was_active {
+                                    xs.right_stick_was_active = false;
                                     let _ = app.emit(
                                         "dualsense-sticks",
                                         DualSenseStickEvent {
@@ -1676,14 +2340,30 @@ fn run_controller_loop(
                                     );
                                 }
                             }
+                            for xs in xinput_slots.iter_mut().flatten() {
+                                xs.active_nav_dir = None;
+                                xs.prev_stick_dir = None;
+                                if xs.right_stick_was_active {
+                                    xs.right_stick_was_active = false;
+                                    let _ = app.emit(
+                                        "dualsense-sticks",
+                                        DualSenseStickEvent {
+                                            lx: 0.0,
+                                            ly: 0.0,
+                                            rx: 0.0,
+                                            ry: 0.0,
+                                            l2: 0.0,
+                                            r2: 0.0,
+                                            sent_ms: now_epoch_ms(),
+                                        },
+                                    );
+                                }
+                            }
                         }
                     }
                 }
                 DualSenseCommand::SetDesktopMouseMode(v) => {
                     let prev_active = installer_mouse_mode || forced_mouse_mode;
-                    // When an installer / setup / utility exits (`v == false`), ALWAYS exit Mouse Mode
-                    // cleanly (clearing `forced_mouse_mode` as well!) so the console returns automatically
-                    // to Controller Mode instead of staying stuck in Mouse Mode!
                     let changed = if !v {
                         installer_mouse_mode || forced_mouse_mode
                     } else {
@@ -1715,10 +2395,15 @@ fn run_controller_loop(
                                 forced: forced_mouse_mode,
                             },
                         );
+                        let is_xbox_osd = active_input_family == "xbox";
                         if active {
                             for s in &mut slots {
                                 s.active_nav_dir = None;
                                 s.prev_stick_dir = None;
+                            }
+                            for xs in xinput_slots.iter_mut().flatten() {
+                                xs.active_nav_dir = None;
+                                xs.prev_stick_dir = None;
                             }
                             dm_acc_x = 0.0;
                             dm_acc_y = 0.0;
@@ -1728,7 +2413,13 @@ fn run_controller_loop(
                             crate::overlay_hud::set_cursor_overlay(true);
                             crate::launcher::set_primestation_topmost(&app, false, false);
                             if !prev_active {
-                                show_native_mode_osd(&app, true, &mouse_combo, mouse_hold_ms);
+                                show_native_mode_osd(
+                                    &app,
+                                    true,
+                                    &mouse_combo,
+                                    mouse_hold_ms,
+                                    is_xbox_osd,
+                                );
                             }
                         } else {
                             crate::overlay_hud::set_cursor_overlay(false);
@@ -1739,6 +2430,12 @@ fn run_controller_loop(
                                 s.dm_want_right = false;
                                 s.dm_stick_x = 0.0;
                                 s.dm_stick_y = 0.0;
+                            }
+                            for xs in xinput_slots.iter_mut().flatten() {
+                                xs.dm_want_left = false;
+                                xs.dm_want_right = false;
+                                xs.dm_stick_x = 0.0;
+                                xs.dm_stick_y = 0.0;
                             }
                             if dm_left_down {
                                 win32_desktop_mouse::set_left_button(false);
@@ -1756,7 +2453,13 @@ fn run_controller_loop(
                                 crate::restore_main_window_from_taskbar(&app);
                             }
                             if prev_active {
-                                show_native_mode_osd(&app, false, &mouse_combo, mouse_hold_ms);
+                                show_native_mode_osd(
+                                    &app,
+                                    false,
+                                    &mouse_combo,
+                                    mouse_hold_ms,
+                                    is_xbox_osd,
+                                );
                             }
                         }
                     }
@@ -1783,10 +2486,15 @@ fn run_controller_loop(
                                 forced: forced_mouse_mode,
                             },
                         );
+                        let is_xbox_osd = active_input_family == "xbox";
                         if active {
                             for s in &mut slots {
                                 s.active_nav_dir = None;
                                 s.prev_stick_dir = None;
+                            }
+                            for xs in xinput_slots.iter_mut().flatten() {
+                                xs.active_nav_dir = None;
+                                xs.prev_stick_dir = None;
                             }
                             dm_acc_x = 0.0;
                             dm_acc_y = 0.0;
@@ -1796,7 +2504,13 @@ fn run_controller_loop(
                             crate::overlay_hud::set_cursor_overlay(true);
                             crate::launcher::set_primestation_topmost(&app, false, false);
                             if !prev_active {
-                                show_native_mode_osd(&app, true, &mouse_combo, mouse_hold_ms);
+                                show_native_mode_osd(
+                                    &app,
+                                    true,
+                                    &mouse_combo,
+                                    mouse_hold_ms,
+                                    is_xbox_osd,
+                                );
                             }
                         } else {
                             crate::overlay_hud::set_cursor_overlay(false);
@@ -1807,6 +2521,12 @@ fn run_controller_loop(
                                 s.dm_want_right = false;
                                 s.dm_stick_x = 0.0;
                                 s.dm_stick_y = 0.0;
+                            }
+                            for xs in xinput_slots.iter_mut().flatten() {
+                                xs.dm_want_left = false;
+                                xs.dm_want_right = false;
+                                xs.dm_stick_x = 0.0;
+                                xs.dm_stick_y = 0.0;
                             }
                             if dm_left_down {
                                 win32_desktop_mouse::set_left_button(false);
@@ -1824,7 +2544,13 @@ fn run_controller_loop(
                                 crate::restore_main_window_from_taskbar(&app);
                             }
                             if prev_active {
-                                show_native_mode_osd(&app, false, &mouse_combo, mouse_hold_ms);
+                                show_native_mode_osd(
+                                    &app,
+                                    false,
+                                    &mouse_combo,
+                                    mouse_hold_ms,
+                                    is_xbox_osd,
+                                );
                             }
                         }
                     }
@@ -1838,6 +2564,12 @@ fn run_controller_loop(
                         s.combo_tick_stage = 0;
                         s.combo_osd_last_pct = 0;
                     }
+                    for xs in xinput_slots.iter_mut().flatten() {
+                        xs.combo_held_since = None;
+                        xs.combo_long_fired = false;
+                        xs.combo_tick_stage = 0;
+                        xs.combo_osd_last_pct = 0;
+                    }
                 }
             }
         }
@@ -1848,7 +2580,9 @@ fn run_controller_loop(
                     &app,
                     &status_arc,
                     &slots,
+                    &xinput_slots,
                     &primary_controller_mode,
+                    active_input_family,
                     lightbar_rgb,
                     p2_lightbar_rgb,
                 );
@@ -1857,8 +2591,9 @@ fn run_controller_loop(
             continue;
         }
 
-        // Periodic multi-controller hot-plug discovery (discovers 2nd/3rd/4th DualSense & DUALSHOCK 4 live!)
-        let discovery_interval = if slots.is_empty() {
+        // Periodic multi-controller Sony HID hot-plug discovery
+        let any_connected_now = !slots.is_empty() || xinput_slots.iter().any(|s| s.is_some());
+        let discovery_interval = if !any_connected_now {
             Duration::from_millis(750)
         } else if in_game_low_power || game_locked {
             Duration::from_millis(2000)
@@ -1891,7 +2626,63 @@ fn run_controller_loop(
             }
         }
 
-        if slots.is_empty() {
+        // Windows Native XInput Xbox Controller Discovery (Microsoft Wireless Adapter / Bluetooth / USB)
+        // Scan unconnected XInput slots every ~700ms (connected slots are polled EVERY 2ms below!).
+        let scan_unconnected_xinput = last_xinput_scan.elapsed() >= Duration::from_millis(700);
+        if scan_unconnected_xinput {
+            last_xinput_scan = Instant::now();
+            let x_transport = xbox_probe.snapshot();
+            for xi in 0..4usize {
+                if xinput_slots[xi].is_none() {
+                    if win32_xinput::get_state(xi as u32).is_some() {
+                        let (conn_type, bat_pct, chg, bat_state) =
+                            if let Some(bi) = win32_xinput::get_battery(xi as u32) {
+                                decode_xinput_battery(
+                                    bi.battery_type,
+                                    bi.battery_level,
+                                    x_transport.bt_exact_battery,
+                                    x_transport.adapter_present,
+                                    x_transport.bt_xbox_present,
+                                )
+                            } else {
+                                ("wireless_adapter", None, false, "unknown")
+                            };
+                        let slot = XInputSlot::new(xi as u32, conn_type, bat_pct, chg, bat_state);
+                        crate::logger::info(
+                            "xbox",
+                            &format!(
+                                "Xbox controller connected on XInput #{} ({}, battery={:?}%)",
+                                xi, conn_type, bat_pct
+                            ),
+                        );
+                        xinput_slots[xi] = Some(slot);
+                        status_dirty = true;
+                    }
+                }
+            }
+        }
+
+        let sony_verified_count = slots.iter().filter(|s| s.verified_alive).count();
+        let xbox_connected_count = xinput_slots.iter().filter(|s| s.is_some()).count();
+        let any_wireless_xbox = xinput_slots
+            .iter()
+            .flatten()
+            .any(|xs| xs.connection_type != "usb");
+        xbox_probe.set_active(any_wireless_xbox);
+
+        // Auto-align glyph family if ONLY one controller family is connected
+        if sony_verified_count == 0 && xbox_connected_count > 0 {
+            switch_glyphs(&app, &mut active_input_family, "xbox", &mut status_dirty);
+        } else if sony_verified_count > 0 && xbox_connected_count == 0 {
+            switch_glyphs(
+                &app,
+                &mut active_input_family,
+                "playstation",
+                &mut status_dirty,
+            );
+        }
+
+        if slots.is_empty() && xbox_connected_count == 0 {
             if dm_left_down {
                 win32_desktop_mouse::set_left_button(false);
                 dm_left_down = false;
@@ -1905,19 +2696,25 @@ fn run_controller_loop(
                     &app,
                     &status_arc,
                     &slots,
+                    &xinput_slots,
                     &primary_controller_mode,
+                    active_input_family,
                     lightbar_rgb,
                     p2_lightbar_rgb,
                 );
             }
-            thread::sleep(Duration::from_millis(200));
+            thread::sleep(Duration::from_millis(160));
             continue;
         }
 
-        let total_verified = slots.iter().filter(|s| s.verified_alive).count();
+        let total_verified = sony_verified_count + xbox_connected_count;
         let mut dead_indices: Vec<usize> = Vec::new();
         let mut verified_counter: u8 = 0;
+        let mut pending_takeover: Option<(u8, String, &'static str)> = None;
 
+        // =====================================================================
+        // PART A: SONY HID CONTROLLERS (DualSense / DualSense Edge / DUALSHOCK 4)
+        // =====================================================================
         for idx in 0..slots.len() {
             let slot_num = if slots[idx].verified_alive {
                 verified_counter += 1;
@@ -1937,6 +2734,79 @@ fn run_controller_loop(
                 }
             }
 
+            // 1b. UNIVERSAL 3-SECOND TAKEOVER KEYSTROKE (D-Pad Up + L2 + R2)
+            // Runs on EVERY verified Sony controller — EVEN when it does NOT currently control the UI!
+            if slot_num > 0 {
+                let takeover_held = is_takeover_combo_held(
+                    slots[idx].prev_buttons,
+                    slots[idx].prev_l2_raw,
+                    slots[idx].prev_r2_raw,
+                );
+                if takeover_held {
+                    let started = *slots[idx]
+                        .takeover_held_since
+                        .get_or_insert_with(Instant::now);
+                    let held_ms = started.elapsed().as_millis() as u64;
+                    if !slots[idx].takeover_fired && held_ms >= 300 && held_ms < TAKEOVER_HOLD_MS {
+                        let pct = ((held_ms * 100) / TAKEOVER_HOLD_MS).clamp(10, 99) as u8;
+                        if pct.saturating_sub(slots[idx].takeover_osd_last_pct) >= 8
+                            || slots[idx].takeover_osd_last_pct == 0
+                        {
+                            slots[idx].takeover_osd_last_pct = pct;
+                            let is_hu = is_app_hungarian(&app);
+                            crate::overlay_hud::show_takeover_hold_progress(
+                                slot_num,
+                                slots[idx].kind.display_name(),
+                                pct,
+                                false,
+                                is_hu,
+                            );
+                        }
+                    }
+                    if !slots[idx].takeover_fired
+                        && slots[idx].takeover_tick_stage == 0
+                        && held_ms >= 1000
+                    {
+                        slots[idx].takeover_tick_stage = 1;
+                        slots[idx].active_rumble =
+                            Some(((50, 50), Instant::now() + Duration::from_millis(35)));
+                        slots[idx].pending_output = true;
+                        slots[idx].urgent_haptic = true;
+                    } else if !slots[idx].takeover_fired
+                        && slots[idx].takeover_tick_stage == 1
+                        && held_ms >= 2000
+                    {
+                        slots[idx].takeover_tick_stage = 2;
+                        slots[idx].active_rumble =
+                            Some(((95, 95), Instant::now() + Duration::from_millis(45)));
+                        slots[idx].pending_output = true;
+                        slots[idx].urgent_haptic = true;
+                    }
+                    if !slots[idx].takeover_fired && held_ms >= TAKEOVER_HOLD_MS {
+                        slots[idx].takeover_fired = true;
+                        slots[idx].takeover_tick_stage = 3;
+                        slots[idx].takeover_osd_last_pct = 0;
+                        slots[idx].active_rumble =
+                            Some(((180, 180), Instant::now() + Duration::from_millis(220)));
+                        slots[idx].pending_output = true;
+                        slots[idx].urgent_haptic = true;
+                        pending_takeover = Some((
+                            slot_num,
+                            slots[idx].kind.display_name().to_string(),
+                            "playstation",
+                        ));
+                    }
+                } else {
+                    if slots[idx].takeover_osd_last_pct > 0 && !slots[idx].takeover_fired {
+                        crate::overlay_hud::hide_osd();
+                    }
+                    slots[idx].takeover_held_since = None;
+                    slots[idx].takeover_fired = false;
+                    slots[idx].takeover_tick_stage = 0;
+                    slots[idx].takeover_osd_last_pct = 0;
+                }
+            }
+
             // 2. Long-press PS button & customizable Mouse Mode hold combo (for UI-controlling verified slots)
             if controls_ui {
                 if slots[idx].prev_buttons.ps {
@@ -1944,6 +2814,12 @@ fn run_controller_loop(
                     if !slots[idx].ps_long_fired && started.elapsed() >= Duration::from_millis(500)
                     {
                         slots[idx].ps_long_fired = true;
+                        switch_glyphs(
+                            &app,
+                            &mut active_input_family,
+                            "playstation",
+                            &mut status_dirty,
+                        );
                         let was_mouse_active = installer_mouse_mode || forced_mouse_mode;
                         in_game_low_power = false;
                         game_locked = false;
@@ -1960,7 +2836,7 @@ fn run_controller_loop(
                             dm_right_down = false;
                         }
                         if was_mouse_active {
-                            show_native_mode_osd(&app, false, &mouse_combo, mouse_hold_ms);
+                            show_native_mode_osd(&app, false, &mouse_combo, mouse_hold_ms, false);
                             let _ = app.emit(
                                 "desktop-mouse-mode-changed",
                                 DesktopMouseModePayload {
@@ -1988,6 +2864,12 @@ fn run_controller_loop(
                             .and_then(|w| w.is_minimized().ok())
                             .unwrap_or(false);
                         if !minimized {
+                            switch_glyphs(
+                                &app,
+                                &mut active_input_family,
+                                "playstation",
+                                &mut status_dirty,
+                            );
                             emit_action(&app, "ps");
                         }
                     }
@@ -2001,6 +2883,7 @@ fn run_controller_loop(
                     slots[idx].prev_buttons,
                     slots[idx].prev_l2_raw,
                     slots[idx].prev_r2_raw,
+                    false,
                 );
                 if combo_currently_held {
                     let started = *slots[idx]
@@ -2019,7 +2902,7 @@ fn run_controller_loop(
                         {
                             slots[idx].combo_osd_last_pct = pct;
                             let is_hu = is_app_hungarian(&app);
-                            let label = format_combo_label(&mouse_combo, is_hu);
+                            let label = format_combo_label(&mouse_combo, false, is_hu);
                             crate::overlay_hud::show_touchpad_hold_progress(
                                 !forced_mouse_mode,
                                 pct,
@@ -2056,6 +2939,12 @@ fn run_controller_loop(
                         slots[idx].combo_long_fired = true;
                         slots[idx].combo_tick_stage = 3;
                         slots[idx].combo_osd_last_pct = 0;
+                        switch_glyphs(
+                            &app,
+                            &mut active_input_family,
+                            "playstation",
+                            &mut status_dirty,
+                        );
                         forced_mouse_mode = !forced_mouse_mode;
                         if !forced_mouse_mode {
                             installer_mouse_mode = false;
@@ -2079,7 +2968,7 @@ fn run_controller_loop(
                             crate::set_main_cursor_visible(&app, true);
                             crate::overlay_hud::set_cursor_overlay(true);
                             crate::launcher::set_primestation_topmost(&app, false, false);
-                            show_native_mode_osd(&app, true, &mouse_combo, mouse_hold_ms);
+                            show_native_mode_osd(&app, true, &mouse_combo, mouse_hold_ms, false);
                         } else {
                             crate::overlay_hud::set_cursor_overlay(false);
                             crate::set_main_cursor_visible(&app, false);
@@ -2101,7 +2990,7 @@ fn run_controller_loop(
                             if !game_locked && !game_active {
                                 crate::restore_main_window_from_taskbar(&app);
                             }
-                            show_native_mode_osd(&app, false, &mouse_combo, mouse_hold_ms);
+                            show_native_mode_osd(&app, false, &mouse_combo, mouse_hold_ms, false);
                         }
                         slots[idx].pending_output = true;
                         slots[idx].urgent_haptic = true;
@@ -2192,7 +3081,6 @@ fn run_controller_loop(
             if latest_n >= 10 {
                 slots[idx].last_packet_at = Instant::now();
 
-                // Real incoming packet proves a Bluetooth controller is genuinely powered ON!
                 if !slots[idx].verified_alive {
                     slots[idx].verified_alive = true;
                     slots[idx].pending_output = true;
@@ -2229,7 +3117,7 @@ fn run_controller_loop(
                         }
                     }
 
-                    // Battery telemetry runs for EVERY verified controller (DualSense AND DUALSHOCK 4!)
+                    // Battery telemetry runs for EVERY verified Sony controller (DualSense AND DUALSHOCK 4!)
                     if let Some((raw_pct, raw_charging, raw_full, level_raw, raw_byte)) =
                         parsed.battery
                     {
@@ -2273,13 +3161,6 @@ fn run_controller_loop(
                         let controller_name = slots[idx].kind.display_name().to_string();
                         if cal.charger_just_connected {
                             let is_hu = is_app_hungarian(&app);
-                            crate::logger::info(
-                                "dualsense",
-                                &format!(
-                                    "Controller charger connected: '{}' at {}%",
-                                    controller_name, cal.percent
-                                ),
-                            );
                             crate::overlay_hud::show_charger_connected_osd(
                                 cal.percent,
                                 &controller_name,
@@ -2306,13 +3187,6 @@ fn run_controller_loop(
                         {
                             let is_critical = alert == BatteryAlertLevel::Critical10;
                             let is_hu = is_app_hungarian(&app);
-                            crate::logger::warn(
-                                "dualsense",
-                                &format!(
-                                    "Controller battery alert: {:?} ({}% on '{}')",
-                                    alert, cal.percent, controller_name
-                                ),
-                            );
                             crate::overlay_hud::show_battery_osd(
                                 is_critical,
                                 cal.percent,
@@ -2387,8 +3261,13 @@ fn run_controller_loop(
                         0.0
                     };
 
-                    let combo_held_packet =
-                        is_mouse_combo_held(&mouse_combo, parsed.buttons, parsed.l2, parsed.r2);
+                    let combo_held_packet = is_mouse_combo_held(
+                        &mouse_combo,
+                        parsed.buttons,
+                        parsed.l2,
+                        parsed.r2,
+                        false,
+                    ) || is_takeover_combo_held(parsed.buttons, parsed.l2, parsed.r2);
 
                     // A. Native Windows Desktop Controller-Mouse Mode
                     if desktop_mouse_mode {
@@ -2471,6 +3350,12 @@ fn run_controller_loop(
                     let nav_suppressed = suppressed || combo_held_packet;
                     if parsed.buttons != slots[idx].prev_buttons {
                         slots[idx].last_user_input = Instant::now();
+                        switch_glyphs(
+                            &app,
+                            &mut active_input_family,
+                            "playstation",
+                            &mut status_dirty,
+                        );
                         if !nav_suppressed {
                             emit_non_dir_presses(&app, slots[idx].prev_buttons, parsed.buttons);
                         }
@@ -2491,6 +3376,12 @@ fn run_controller_loop(
                         match desired_dir {
                             Some(dir) => {
                                 slots[idx].last_user_input = now;
+                                switch_glyphs(
+                                    &app,
+                                    &mut active_input_family,
+                                    "playstation",
+                                    &mut status_dirty,
+                                );
                                 if slots[idx].active_nav_dir != Some(dir) {
                                     slots[idx].active_nav_dir = Some(dir);
                                     slots[idx].next_nav_repeat = now + Duration::from_millis(300);
@@ -2516,10 +3407,17 @@ fn run_controller_loop(
                     }
 
                     // D. Right Stick / trigger events (20Hz cap)
-                    if !suppressed && slots[idx].last_stick_emit.elapsed() >= Duration::from_millis(50) {
+                    if !suppressed && slots[idx].last_stick_emit.elapsed() >= Duration::from_millis(50)
+                    {
                         let rs_active = rx != 0.0 || ry != 0.0 || l2 > 0.0 || r2 > 0.0;
                         if rs_active {
                             slots[idx].last_user_input = Instant::now();
+                            switch_glyphs(
+                                &app,
+                                &mut active_input_family,
+                                "playstation",
+                                &mut status_dirty,
+                            );
                         }
                         if rs_active || slots[idx].right_stick_was_active {
                             slots[idx].right_stick_was_active = rs_active;
@@ -2590,8 +3488,7 @@ fn run_controller_loop(
                     }
                 }
 
-                // STRICT ZERO-GHOST LIVENESS CHECK:
-                // 1. Unverified BT controller that neither answered Feature Report nor sent a packet in 1.2s -> DROP silently!
+                // STRICT ZERO-GHOST LIVENESS CHECK
                 if !slots[idx].verified_alive
                     && slots[idx].opened_at.elapsed() >= Duration::from_millis(1200)
                 {
@@ -2599,8 +3496,6 @@ fn run_controller_loop(
                     continue;
                 }
 
-                // 2. Active BT controller silent >= 2.5s -> send over-the-air Feature Report probe!
-                //    If probe fails OR controller stays silent >= 4.5s in full streaming mode -> POWERED OFF!
                 if slots[idx].verified_alive
                     && slots[idx].is_bt
                     && slots[idx].last_packet_at.elapsed() >= Duration::from_millis(2500)
@@ -2616,7 +3511,6 @@ fn run_controller_loop(
                     }
                 }
 
-                // 3. Active USB controller silent >= 2.5s -> verify USB HID node still exists
                 if slots[idx].verified_alive
                     && !slots[idx].is_bt
                     && slots[idx].last_packet_at.elapsed() >= Duration::from_millis(2500)
@@ -2626,7 +3520,8 @@ fn run_controller_loop(
                     let _ = api.refresh_devices();
                     let key_check = slots[idx].device_key.clone();
                     let still_present = api.device_list().any(|d| {
-                        if d.vendor_id() != SONY_VID || classify_sony_pid(d.product_id()).is_none() {
+                        if d.vendor_id() != SONY_VID || classify_sony_pid(d.product_id()).is_none()
+                        {
                             return false;
                         }
                         let sp = d
@@ -2644,7 +3539,547 @@ fn run_controller_loop(
             }
         }
 
-        // Remove dead/powered-off slots immediately & re-sync remaining players' LED colors!
+        // =====================================================================
+        // PART B: WINDOWS NATIVE XINPUT XBOX CONTROLLERS
+        // (Microsoft Xbox Wireless Adapter / Bluetooth / USB Cable)
+        // =====================================================================
+        let x_transport = xbox_probe.snapshot();
+        for xi in 0..4usize {
+            let Some(ref mut xs) = xinput_slots[xi] else {
+                continue;
+            };
+            verified_counter += 1;
+            let slot_num = verified_counter;
+            let controls_ui = slot_controls_ui(slot_num, &primary_controller_mode, total_verified);
+
+            // Poll live XInput state (returns None immediately the instant controller powers off -> ZERO ghosts!)
+            let Some(raw_state) = win32_xinput::get_state(xi as u32) else {
+                crate::logger::info("xbox", &format!("Xbox controller on XInput #{} disconnected", xi));
+                win32_xinput::set_vibration(xi as u32, 0, 0);
+                if xs.active_nav_dir.is_some() {
+                    let _ = app.emit("dualsense-nav-stop", true);
+                }
+                xinput_slots[xi] = None;
+                status_dirty = true;
+                continue;
+            };
+
+            // Sync Xbox rumble motor state
+            let desired_rumble = if let Some((m, until)) = xs.active_rumble {
+                if Instant::now() >= until {
+                    xs.active_rumble = None;
+                    (0, 0)
+                } else {
+                    m
+                }
+            } else {
+                (0, 0)
+            };
+            if desired_rumble != xs.rumble_applied {
+                win32_xinput::set_vibration(xi as u32, desired_rumble.0, desired_rumble.1);
+                xs.rumble_applied = desired_rumble;
+            }
+
+            // Refresh real-time Xbox battery telemetry every 1.5s (microsecond XInput call!)
+            if xs.last_battery_poll.elapsed() >= Duration::from_millis(1500) {
+                xs.last_battery_poll = Instant::now();
+                if let Some(bi) = win32_xinput::get_battery(xi as u32) {
+                    let (conn_type, bat_pct, chg, bat_state) = decode_xinput_battery(
+                        bi.battery_type,
+                        bi.battery_level,
+                        x_transport.bt_exact_battery,
+                        x_transport.adapter_present,
+                        x_transport.bt_xbox_present,
+                    );
+                    let was_charging = xs.charging;
+                    if xs.connection_type != conn_type
+                        || xs.battery_percent != bat_pct
+                        || xs.charging != chg
+                        || xs.battery_state != bat_state
+                    {
+                        xs.connection_type = conn_type.to_string();
+                        xs.battery_percent = bat_pct;
+                        xs.charging = chg;
+                        xs.battery_state = bat_state.to_string();
+                        status_dirty = true;
+                    }
+                    let ctrl_name = xs.display_name();
+                    if !was_charging && chg {
+                        let pct = bat_pct.unwrap_or(100);
+                        let is_hu = is_app_hungarian(&app);
+                        crate::overlay_hud::show_charger_connected_osd(pct, &ctrl_name, is_hu);
+                        xs.active_rumble =
+                            Some(((75, 55), Instant::now() + Duration::from_millis(90)));
+                        let _ = app.emit(
+                            "dualsense-charger-connected",
+                            ChargerConnectedEvent {
+                                percent: pct,
+                                controller_name: ctrl_name.clone(),
+                            },
+                        );
+                    }
+                    if let Some(pct) = bat_pct {
+                        let tracker = alert_trackers
+                            .entry(format!("xbox-xinput-{}", xi))
+                            .or_default();
+                        if let Some(alert) = tracker.check(pct, chg, bat_state) {
+                            let is_critical = alert == BatteryAlertLevel::Critical10;
+                            let is_hu = is_app_hungarian(&app);
+                            crate::overlay_hud::show_battery_osd(
+                                is_critical,
+                                pct,
+                                &ctrl_name,
+                                is_hu,
+                            );
+                            xs.active_rumble = Some((
+                                if is_critical { (190, 190) } else { (110, 85) },
+                                Instant::now()
+                                    + Duration::from_millis(if is_critical { 260 } else { 130 }),
+                            ));
+                            let _ = app.emit(
+                                "dualsense-battery-alert",
+                                BatteryAlertEvent {
+                                    level: if is_critical { "critical" } else { "low" }
+                                        .to_string(),
+                                    percent: pct,
+                                    controller_name: ctrl_name,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+
+            let parsed = parse_xinput_gamepad(raw_state.gamepad);
+            xs.prev_l2_raw = parsed.l2_raw;
+            xs.prev_r2_raw = parsed.r2_raw;
+
+            // 1. UNIVERSAL 3-SECOND TAKEOVER KEYSTROKE (D-Pad Up + LT + RT) — works even when !controls_ui!
+            let takeover_held =
+                is_takeover_combo_held(parsed.buttons, parsed.l2_raw, parsed.r2_raw);
+            if takeover_held {
+                let started = *xs.takeover_held_since.get_or_insert_with(Instant::now);
+                let held_ms = started.elapsed().as_millis() as u64;
+                if !xs.takeover_fired && held_ms >= 300 && held_ms < TAKEOVER_HOLD_MS {
+                    let pct = ((held_ms * 100) / TAKEOVER_HOLD_MS).clamp(10, 99) as u8;
+                    if pct.saturating_sub(xs.takeover_osd_last_pct) >= 8
+                        || xs.takeover_osd_last_pct == 0
+                    {
+                        xs.takeover_osd_last_pct = pct;
+                        let is_hu = is_app_hungarian(&app);
+                        crate::overlay_hud::show_takeover_hold_progress(
+                            slot_num,
+                            &xs.display_name(),
+                            pct,
+                            true,
+                            is_hu,
+                        );
+                    }
+                }
+                if !xs.takeover_fired && xs.takeover_tick_stage == 0 && held_ms >= 1000 {
+                    xs.takeover_tick_stage = 1;
+                    xs.active_rumble = Some(((50, 50), Instant::now() + Duration::from_millis(35)));
+                } else if !xs.takeover_fired && xs.takeover_tick_stage == 1 && held_ms >= 2000 {
+                    xs.takeover_tick_stage = 2;
+                    xs.active_rumble = Some(((95, 95), Instant::now() + Duration::from_millis(45)));
+                }
+                if !xs.takeover_fired && held_ms >= TAKEOVER_HOLD_MS {
+                    xs.takeover_fired = true;
+                    xs.takeover_tick_stage = 3;
+                    xs.takeover_osd_last_pct = 0;
+                    xs.active_rumble =
+                        Some(((180, 180), Instant::now() + Duration::from_millis(220)));
+                    pending_takeover = Some((slot_num, xs.display_name(), "xbox"));
+                }
+            } else {
+                if xs.takeover_osd_last_pct > 0 && !xs.takeover_fired {
+                    crate::overlay_hud::hide_osd();
+                }
+                xs.takeover_held_since = None;
+                xs.takeover_fired = false;
+                xs.takeover_tick_stage = 0;
+                xs.takeover_osd_last_pct = 0;
+            }
+
+            if !controls_ui {
+                xs.prev_buttons = parsed.buttons;
+                xs.dm_want_left = false;
+                xs.dm_want_right = false;
+                xs.dm_stick_x = 0.0;
+                xs.dm_stick_y = 0.0;
+                if xs.active_nav_dir.is_some() {
+                    xs.active_nav_dir = None;
+                    let _ = app.emit("dualsense-nav-stop", true);
+                }
+                xs.prev_stick_dir = None;
+                continue;
+            }
+
+            // 2. Xbox Guide button OR View + Menu held >= 500ms -> Control Center / In-Game Overlay!
+            let guide_held = parsed.buttons.ps || parsed.view_menu_held;
+            if guide_held {
+                let started = *xs.ps_pressed_since.get_or_insert_with(Instant::now);
+                if !xs.ps_long_fired && started.elapsed() >= Duration::from_millis(500) {
+                    xs.ps_long_fired = true;
+                    switch_glyphs(&app, &mut active_input_family, "xbox", &mut status_dirty);
+                    let was_mouse_active = installer_mouse_mode || forced_mouse_mode;
+                    in_game_low_power = false;
+                    game_locked = false;
+                    installer_mouse_mode = false;
+                    forced_mouse_mode = false;
+                    DESKTOP_MOUSE_ACTIVE.store(false, Ordering::SeqCst);
+                    crate::overlay_hud::set_cursor_overlay(false);
+                    if dm_left_down {
+                        win32_desktop_mouse::set_left_button(false);
+                        dm_left_down = false;
+                    }
+                    if dm_right_down {
+                        win32_desktop_mouse::set_right_button(false);
+                        dm_right_down = false;
+                    }
+                    if was_mouse_active {
+                        show_native_mode_osd(&app, false, &mouse_combo, mouse_hold_ms, true);
+                        let _ = app.emit(
+                            "desktop-mouse-mode-changed",
+                            DesktopMouseModePayload {
+                                active: false,
+                                forced: false,
+                            },
+                        );
+                    }
+                    xs.active_rumble = Some(((95, 95), Instant::now() + Duration::from_millis(95)));
+                    if let Some(st) = app.try_state::<crate::AppState>() {
+                        if st.launcher.get_running().is_some() {
+                            st.launcher.set_overlay_active(true);
+                        }
+                    }
+                    crate::restore_main_window_from_taskbar(&app);
+                    let _ = app.emit("ps-long-overlay", true);
+                }
+            } else if xs.ps_pressed_since.is_some() {
+                if !xs.ps_long_fired && !game_locked {
+                    let minimized = app
+                        .get_webview_window("main")
+                        .and_then(|w| w.is_minimized().ok())
+                        .unwrap_or(false);
+                    if !minimized {
+                        switch_glyphs(&app, &mut active_input_family, "xbox", &mut status_dirty);
+                        emit_action(&app, "ps");
+                    }
+                }
+                xs.ps_pressed_since = None;
+                xs.ps_long_fired = false;
+            }
+
+            // 3. Customizable Mouse Mode Combo on Xbox (Touchpad maps automatically to View!)
+            let combo_held = is_mouse_combo_held(
+                &mouse_combo,
+                parsed.buttons,
+                parsed.l2_raw,
+                parsed.r2_raw,
+                true,
+            );
+            if combo_held {
+                let started = *xs.combo_held_since.get_or_insert_with(Instant::now);
+                let held_ms = started.elapsed().as_millis() as u64;
+                let progress_delay_ms = (mouse_hold_ms / 6).clamp(180, 350);
+                let hold_secs = mouse_hold_ms as f32 / 1000.0;
+                if !xs.combo_long_fired && held_ms >= progress_delay_ms && held_ms < mouse_hold_ms {
+                    let pct = ((held_ms * 100) / mouse_hold_ms.max(1)).clamp(10, 99) as u8;
+                    if pct.saturating_sub(xs.combo_osd_last_pct) >= 8 || xs.combo_osd_last_pct == 0 {
+                        xs.combo_osd_last_pct = pct;
+                        let is_hu = is_app_hungarian(&app);
+                        let label = format_combo_label(&mouse_combo, true, is_hu);
+                        crate::overlay_hud::show_touchpad_hold_progress(
+                            !forced_mouse_mode,
+                            pct,
+                            &label,
+                            hold_secs,
+                            is_hu,
+                        );
+                    }
+                }
+                let tick1_ms = mouse_hold_ms / 3;
+                let tick2_ms = (mouse_hold_ms * 2) / 3;
+                if !xs.combo_long_fired
+                    && mouse_hold_ms >= 1200
+                    && xs.combo_tick_stage == 0
+                    && held_ms >= tick1_ms
+                {
+                    xs.combo_tick_stage = 1;
+                    xs.active_rumble = Some(((45, 45), Instant::now() + Duration::from_millis(35)));
+                } else if !xs.combo_long_fired
+                    && mouse_hold_ms >= 1800
+                    && xs.combo_tick_stage == 1
+                    && held_ms >= tick2_ms
+                {
+                    xs.combo_tick_stage = 2;
+                    xs.active_rumble = Some(((80, 80), Instant::now() + Duration::from_millis(45)));
+                }
+                if !xs.combo_long_fired && held_ms >= mouse_hold_ms {
+                    xs.combo_long_fired = true;
+                    xs.combo_tick_stage = 3;
+                    xs.combo_osd_last_pct = 0;
+                    switch_glyphs(&app, &mut active_input_family, "xbox", &mut status_dirty);
+                    forced_mouse_mode = !forced_mouse_mode;
+                    if !forced_mouse_mode {
+                        installer_mouse_mode = false;
+                    }
+                    let active = forced_mouse_mode || installer_mouse_mode;
+                    DESKTOP_MOUSE_ACTIVE.store(active, Ordering::SeqCst);
+                    if active {
+                        dm_acc_x = 0.0;
+                        dm_acc_y = 0.0;
+                        dm_last_move = Instant::now();
+                        xs.active_rumble =
+                            Some(((165, 165), Instant::now() + Duration::from_millis(200)));
+                        win32_desktop_mouse::unpark_cursor_if_parked();
+                        crate::set_main_cursor_visible(&app, true);
+                        crate::overlay_hud::set_cursor_overlay(true);
+                        crate::launcher::set_primestation_topmost(&app, false, false);
+                        show_native_mode_osd(&app, true, &mouse_combo, mouse_hold_ms, true);
+                    } else {
+                        crate::overlay_hud::set_cursor_overlay(false);
+                        crate::set_main_cursor_visible(&app, false);
+                        win32_desktop_mouse::park_cursor_corner();
+                        if dm_left_down {
+                            win32_desktop_mouse::set_left_button(false);
+                            dm_left_down = false;
+                        }
+                        if dm_right_down {
+                            win32_desktop_mouse::set_right_button(false);
+                            dm_right_down = false;
+                        }
+                        xs.active_rumble =
+                            Some(((75, 75), Instant::now() + Duration::from_millis(90)));
+                        let game_active = app
+                            .try_state::<crate::AppState>()
+                            .map(|st| st.launcher.get_running().is_some())
+                            .unwrap_or(false);
+                        if !game_locked && !game_active {
+                            crate::restore_main_window_from_taskbar(&app);
+                        }
+                        show_native_mode_osd(&app, false, &mouse_combo, mouse_hold_ms, true);
+                    }
+                    let _ = app.emit(
+                        "desktop-mouse-mode-changed",
+                        DesktopMouseModePayload {
+                            active,
+                            forced: forced_mouse_mode,
+                        },
+                    );
+                }
+            } else {
+                if xs.combo_osd_last_pct > 0 && !xs.combo_long_fired {
+                    crate::overlay_hud::hide_osd();
+                }
+                xs.combo_held_since = None;
+                xs.combo_long_fired = false;
+                xs.combo_tick_stage = 0;
+                xs.combo_osd_last_pct = 0;
+            }
+
+            let desktop_mouse_mode = forced_mouse_mode || installer_mouse_mode;
+            let suppressed = in_game_low_power || game_locked || desktop_mouse_mode;
+            let combo_or_takeover = combo_held || takeover_held;
+
+            // 4. Desktop Mouse Mode on Xbox
+            if desktop_mouse_mode {
+                if combo_or_takeover {
+                    xs.dm_want_left = false;
+                    xs.dm_want_right = false;
+                } else {
+                    xs.dm_want_left = parsed.buttons.cross || parsed.r2 > 0.55;
+                    xs.dm_want_right = parsed.buttons.square || parsed.l2 > 0.55;
+                    let prev_b = xs.prev_buttons;
+                    if !prev_b.triangle && parsed.buttons.triangle {
+                        win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_RETURN);
+                    }
+                    if !prev_b.circle && parsed.buttons.circle {
+                        win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_ESCAPE);
+                    }
+                    if !prev_b.options && parsed.buttons.options {
+                        win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_TAB);
+                    }
+                    if !prev_b.dpad_up && parsed.buttons.dpad_up {
+                        win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_UP);
+                    }
+                    if !prev_b.dpad_down && parsed.buttons.dpad_down {
+                        win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_DOWN);
+                    }
+                    if !prev_b.dpad_left && parsed.buttons.dpad_left {
+                        win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_LEFT);
+                    }
+                    if !prev_b.dpad_right && parsed.buttons.dpad_right {
+                        win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_RIGHT);
+                    }
+                    if !prev_b.l1 && parsed.buttons.l1 {
+                        win32_desktop_mouse::scroll_wheel(120);
+                    }
+                    if !prev_b.r1 && parsed.buttons.r1 {
+                        win32_desktop_mouse::scroll_wheel(-120);
+                    }
+                }
+                let l_mag = (parsed.raw_lx * parsed.raw_lx + parsed.raw_ly * parsed.raw_ly).sqrt();
+                let r_mag = (parsed.raw_rx * parsed.raw_rx + parsed.raw_ry * parsed.raw_ry).sqrt();
+                let (sx, sy) = if r_mag >= l_mag {
+                    (parsed.raw_rx, parsed.raw_ry)
+                } else {
+                    (parsed.raw_lx, parsed.raw_ly)
+                };
+                xs.dm_stick_x = sx;
+                xs.dm_stick_y = sy;
+            } else {
+                xs.dm_want_left = false;
+                xs.dm_want_right = false;
+                xs.dm_stick_x = 0.0;
+                xs.dm_stick_y = 0.0;
+            }
+
+            // 5. Instant 0ms rising-edge buttons + dynamic switch to Xbox glyphs!
+            let nav_suppressed = suppressed || combo_or_takeover || parsed.view_menu_held;
+            if parsed.buttons != xs.prev_buttons {
+                switch_glyphs(&app, &mut active_input_family, "xbox", &mut status_dirty);
+                if !nav_suppressed {
+                    emit_non_dir_presses(&app, xs.prev_buttons, parsed.buttons);
+                }
+                xs.prev_buttons = parsed.buttons;
+            }
+
+            // 6. Hardware D-Pad + Left Stick navigation
+            if !nav_suppressed {
+                let (desired_dir, next_stick_dir) =
+                    compute_hardware_dir(parsed.buttons, parsed.lx, parsed.ly, xs.prev_stick_dir);
+                xs.prev_stick_dir = next_stick_dir;
+                let now = Instant::now();
+                match desired_dir {
+                    Some(dir) => {
+                        switch_glyphs(&app, &mut active_input_family, "xbox", &mut status_dirty);
+                        if xs.active_nav_dir != Some(dir) {
+                            xs.active_nav_dir = Some(dir);
+                            xs.next_nav_repeat = now + Duration::from_millis(300);
+                            emit_action(&app, dir);
+                        } else if now >= xs.next_nav_repeat {
+                            xs.next_nav_repeat = now + Duration::from_millis(110);
+                            emit_action(&app, dir);
+                        }
+                    }
+                    None => {
+                        if xs.active_nav_dir.is_some() {
+                            xs.active_nav_dir = None;
+                            let _ = app.emit("dualsense-nav-stop", true);
+                        }
+                    }
+                }
+            } else {
+                if xs.active_nav_dir.is_some() {
+                    xs.active_nav_dir = None;
+                    let _ = app.emit("dualsense-nav-stop", true);
+                }
+                xs.prev_stick_dir = None;
+            }
+
+            // 7. Right Stick / trigger events (20Hz cap)
+            if !suppressed && xs.last_stick_emit.elapsed() >= Duration::from_millis(50) {
+                let rs_active =
+                    parsed.rx != 0.0 || parsed.ry != 0.0 || parsed.l2 > 0.0 || parsed.r2 > 0.0;
+                if rs_active {
+                    switch_glyphs(&app, &mut active_input_family, "xbox", &mut status_dirty);
+                }
+                if rs_active || xs.right_stick_was_active {
+                    xs.right_stick_was_active = rs_active;
+                    let _ = app.emit(
+                        "dualsense-sticks",
+                        DualSenseStickEvent {
+                            lx: 0.0,
+                            ly: 0.0,
+                            rx: parsed.rx,
+                            ry: parsed.ry,
+                            l2: parsed.l2,
+                            r2: parsed.r2,
+                            sent_ms: now_epoch_ms(),
+                        },
+                    );
+                    xs.last_stick_emit = Instant::now();
+                }
+            }
+        }
+
+        // Apply 3-second Controller Takeover immediately if triggered by ANY Sony or Xbox controller!
+        if let Some((slot_num, ctrl_name, family)) = pending_takeover {
+            let new_mode = format!("p{}", slot_num);
+            primary_controller_mode = new_mode.clone();
+            switch_glyphs(&app, &mut active_input_family, family, &mut status_dirty);
+            // Clear nav/mouse state across all controllers so the new controller takes over cleanly
+            for s in &mut slots {
+                s.active_nav_dir = None;
+                s.prev_stick_dir = None;
+                s.dm_want_left = false;
+                s.dm_want_right = false;
+                s.dm_stick_x = 0.0;
+                s.dm_stick_y = 0.0;
+            }
+            for xs in xinput_slots.iter_mut().flatten() {
+                xs.active_nav_dir = None;
+                xs.prev_stick_dir = None;
+                xs.dm_want_left = false;
+                xs.dm_want_right = false;
+                xs.dm_stick_x = 0.0;
+                xs.dm_stick_y = 0.0;
+            }
+            let _ = app.emit("dualsense-nav-stop", true);
+
+            // Exit Mouse Mode if active so the taking-over controller immediately drives console UI
+            if forced_mouse_mode || installer_mouse_mode {
+                forced_mouse_mode = false;
+                installer_mouse_mode = false;
+                DESKTOP_MOUSE_ACTIVE.store(false, Ordering::SeqCst);
+                crate::overlay_hud::set_cursor_overlay(false);
+                crate::set_main_cursor_visible(&app, false);
+                win32_desktop_mouse::park_cursor_corner();
+                if dm_left_down {
+                    win32_desktop_mouse::set_left_button(false);
+                    dm_left_down = false;
+                }
+                if dm_right_down {
+                    win32_desktop_mouse::set_right_button(false);
+                    dm_right_down = false;
+                }
+                let _ = app.emit(
+                    "desktop-mouse-mode-changed",
+                    DesktopMouseModePayload {
+                        active: false,
+                        forced: false,
+                    },
+                );
+            }
+            let is_hu = is_app_hungarian(&app);
+            crate::overlay_hud::show_takeover_complete_osd(
+                slot_num,
+                &ctrl_name,
+                family == "xbox",
+                is_hu,
+            );
+            crate::logger::info(
+                "dualsense",
+                &format!(
+                    "Controller Takeover (D-Pad Up + L2/R2 3s): P{} '{}' now primary ({})",
+                    slot_num, ctrl_name, family
+                ),
+            );
+            let _ = app.emit(
+                "controller-takeover",
+                ControllerTakeoverEvent {
+                    slot: slot_num,
+                    mode: new_mode,
+                    controller_name: ctrl_name,
+                    glyph_family: family.to_string(),
+                },
+            );
+            status_dirty = true;
+        }
+
+        // Remove dead/powered-off Sony slots immediately & re-sync remaining players' LED colors!
         if !dead_indices.is_empty() {
             let now = Instant::now();
             dead_indices.sort_unstable();
@@ -2681,16 +4116,19 @@ fn run_controller_loop(
                 &app,
                 &status_arc,
                 &slots,
+                &xinput_slots,
                 &primary_controller_mode,
+                active_input_family,
                 lightbar_rgb,
                 p2_lightbar_rgb,
             );
         }
 
-        // Aggregate Mouse Mode clicks & strongest stick deflection across all UI-controlling slots!
+        // Aggregate Mouse Mode clicks & strongest stick deflection across ALL UI-controlling Sony & Xbox slots!
         let desktop_mouse_mode = forced_mouse_mode || installer_mouse_mode;
         if desktop_mouse_mode {
-            let total_v = slots.iter().filter(|s| s.verified_alive).count();
+            let total_v = slots.iter().filter(|s| s.verified_alive).count()
+                + xinput_slots.iter().filter(|s| s.is_some()).count();
             let mut want_left = false;
             let mut want_right = false;
             let mut best_sx: f32 = 0.0;
@@ -2716,6 +4154,24 @@ fn run_controller_loop(
                     best_mag_sq = mag_sq;
                     best_sx = s.dm_stick_x;
                     best_sy = s.dm_stick_y;
+                }
+            }
+            for xs in xinput_slots.iter().flatten() {
+                v_idx += 1;
+                if !slot_controls_ui(v_idx, &primary_controller_mode, total_v) {
+                    continue;
+                }
+                if xs.dm_want_left {
+                    want_left = true;
+                }
+                if xs.dm_want_right {
+                    want_right = true;
+                }
+                let mag_sq = xs.dm_stick_x * xs.dm_stick_x + xs.dm_stick_y * xs.dm_stick_y;
+                if mag_sq > best_mag_sq {
+                    best_mag_sq = mag_sq;
+                    best_sx = xs.dm_stick_x;
+                    best_sy = xs.dm_stick_y;
                 }
             }
             if want_left != dm_left_down {
@@ -2791,7 +4247,14 @@ fn is_app_hungarian(app: &AppHandle) -> bool {
 
 /// Evaluates whether EVERY button in the user's configured Mouse Mode shortcut combo is
 /// currently held simultaneously. Accepts both digital trigger bits and analog trigger pull >= 130.
-fn is_mouse_combo_held(combo: &[String], buttons: ButtonSnapshot, l2_raw: u8, r2_raw: u8) -> bool {
+/// On Xbox controllers (`is_xbox == true`), `"touchpad"` automatically maps to the `View` (`create`) button!
+fn is_mouse_combo_held(
+    combo: &[String],
+    buttons: ButtonSnapshot,
+    l2_raw: u8,
+    r2_raw: u8,
+    is_xbox: bool,
+) -> bool {
     if combo.is_empty() {
         return false;
     }
@@ -2800,7 +4263,7 @@ fn is_mouse_combo_held(combo: &[String], buttons: ButtonSnapshot, l2_raw: u8, r2
         "dpad_up" => buttons.dpad_up,
         "dpad_left" => buttons.dpad_left,
         "dpad_right" => buttons.dpad_right,
-        "touchpad" => buttons.touchpad,
+        "touchpad" => buttons.touchpad || (is_xbox && buttons.create),
         "r2" => buttons.r2 || r2_raw >= 130,
         "l2" => buttons.l2 || l2_raw >= 130,
         "l1" => buttons.l1,
@@ -2817,7 +4280,7 @@ fn is_mouse_combo_held(combo: &[String], buttons: ButtonSnapshot, l2_raw: u8, r2
     })
 }
 
-fn format_combo_label(combo: &[String], is_hu: bool) -> String {
+fn format_combo_label(combo: &[String], is_xbox: bool, is_hu: bool) -> String {
     if combo.is_empty() {
         return if is_hu {
             "Kikapcsolva".to_string()
@@ -2827,29 +4290,42 @@ fn format_combo_label(combo: &[String], is_hu: bool) -> String {
     }
     combo
         .iter()
-        .map(|tok| match (tok.as_str(), is_hu) {
-            ("dpad_down", true) => "D-Pad Le",
-            ("dpad_down", false) => "D-Pad Down",
-            ("dpad_up", true) => "D-Pad Fel",
-            ("dpad_up", false) => "D-Pad Up",
-            ("dpad_left", true) => "D-Pad Bal",
-            ("dpad_left", false) => "D-Pad Left",
-            ("dpad_right", true) => "D-Pad Jobb",
-            ("dpad_right", false) => "D-Pad Right",
-            ("touchpad", _) => "Touchpad",
-            ("r2", _) => "R2",
-            ("l2", _) => "L2",
-            ("l1", _) => "L1",
-            ("r1", _) => "R1",
-            ("l3", _) => "L3",
-            ("r3", _) => "R3",
-            ("options", _) => "Options",
-            ("create", _) => "Create",
-            ("cross", _) => "✕",
-            ("circle", _) => "○",
-            ("square", _) => "□",
-            ("triangle", _) => "△",
-            (other, _) => other,
+        .map(|tok| match (tok.as_str(), is_xbox, is_hu) {
+            ("dpad_down", _, true) => "D-Pad Le",
+            ("dpad_down", _, false) => "D-Pad Down",
+            ("dpad_up", _, true) => "D-Pad Fel",
+            ("dpad_up", _, false) => "D-Pad Up",
+            ("dpad_left", _, true) => "D-Pad Bal",
+            ("dpad_left", _, false) => "D-Pad Left",
+            ("dpad_right", _, true) => "D-Pad Jobb",
+            ("dpad_right", _, false) => "D-Pad Right",
+            ("touchpad", true, _) => "View",
+            ("touchpad", false, _) => "Touchpad",
+            ("r2", true, _) => "RT",
+            ("r2", false, _) => "R2",
+            ("l2", true, _) => "LT",
+            ("l2", false, _) => "L2",
+            ("l1", true, _) => "LB",
+            ("l1", false, _) => "L1",
+            ("r1", true, _) => "RB",
+            ("r1", false, _) => "R1",
+            ("l3", true, _) => "LS",
+            ("l3", false, _) => "L3",
+            ("r3", true, _) => "RS",
+            ("r3", false, _) => "R3",
+            ("options", true, _) => "Menu",
+            ("options", false, _) => "Options",
+            ("create", true, _) => "View",
+            ("create", false, _) => "Create",
+            ("cross", true, _) => "A",
+            ("cross", false, _) => "✕",
+            ("circle", true, _) => "B",
+            ("circle", false, _) => "○",
+            ("square", true, _) => "X",
+            ("square", false, _) => "□",
+            ("triangle", true, _) => "Y",
+            ("triangle", false, _) => "△",
+            (other, _, _) => other,
         })
         .collect::<Vec<_>>()
         .join(" + ")
@@ -2857,10 +4333,16 @@ fn format_combo_label(combo: &[String], is_hu: bool) -> String {
 
 /// Displays the native Win32 Always-on-Top Click-Through OSD Notification Pill in <5ms
 /// (guaranteed visible over PrimeStation, Desktop, installers, and when minimized to taskbar!).
-fn show_native_mode_osd(app: &AppHandle, mouse_mode: bool, combo: &[String], hold_ms: u64) {
+fn show_native_mode_osd(
+    app: &AppHandle,
+    mouse_mode: bool,
+    combo: &[String],
+    hold_ms: u64,
+    is_xbox: bool,
+) {
     let is_hu = is_app_hungarian(app);
-    let label = format_combo_label(combo, is_hu);
-    crate::overlay_hud::show_mode_osd(mouse_mode, &label, hold_ms as f32 / 1000.0, is_hu);
+    let label = format_combo_label(combo, is_xbox, is_hu);
+    crate::overlay_hud::show_mode_osd(mouse_mode, &label, hold_ms as f32 / 1000.0, is_xbox, is_hu);
 }
 
 /// Converts a virtual-desktop screen pixel `(nx, ny)` into the exact Win32 `SendInput`
@@ -3073,29 +4555,105 @@ mod tests {
         // Touchpad alone must NOT trigger default combo (prevents in-game map/menu collisions!)
         let mut b = ButtonSnapshot::default();
         b.touchpad = true;
-        assert!(!is_mouse_combo_held(&default_combo, b, 0, 0));
+        assert!(!is_mouse_combo_held(&default_combo, b, 0, 0, false));
 
         // D-Pad Down + Touchpad without R2 must NOT trigger
         b.dpad_down = true;
-        assert!(!is_mouse_combo_held(&default_combo, b, 0, 40));
+        assert!(!is_mouse_combo_held(&default_combo, b, 0, 40, false));
 
         // Pulling R2 analog trigger (>= 130) alongside D-Pad Down + Touchpad triggers cleanly!
-        assert!(is_mouse_combo_held(&default_combo, b, 0, 180));
+        assert!(is_mouse_combo_held(&default_combo, b, 0, 180, false));
 
         // Digital R2 bit also triggers
         b.r2 = true;
-        assert!(is_mouse_combo_held(&default_combo, b, 0, 0));
+        assert!(is_mouse_combo_held(&default_combo, b, 0, 0, false));
+
+        // On Xbox, View (create) automatically satisfies "touchpad" in the Mouse Mode combo!
+        let mut xb = ButtonSnapshot::default();
+        xb.dpad_down = true;
+        xb.create = true;
+        assert!(is_mouse_combo_held(&default_combo, xb, 0, 200, true));
+        assert!(!is_mouse_combo_held(&default_combo, xb, 0, 200, false));
 
         // Empty combo disables the shortcut safely
-        assert!(!is_mouse_combo_held(&[], b, 255, 255));
+        assert!(!is_mouse_combo_held(&[], b, 255, 255, false));
 
         assert_eq!(
-            format_combo_label(&default_combo, true),
+            format_combo_label(&default_combo, false, true),
             "D-Pad Le + Touchpad + R2"
         );
         assert_eq!(
-            format_combo_label(&default_combo, false),
+            format_combo_label(&default_combo, false, false),
             "D-Pad Down + Touchpad + R2"
+        );
+        assert_eq!(
+            format_combo_label(&default_combo, true, true),
+            "D-Pad Le + View + RT"
+        );
+        assert_eq!(
+            format_combo_label(&default_combo, true, false),
+            "D-Pad Down + View + RT"
+        );
+    }
+
+    #[test]
+    fn xinput_xbox_parsing_battery_and_takeover_keystroke() {
+        // Verify Xbox buttons + Guide (0x0400) + Y-axis inversion (+32767 UP -> -1.0 -> "up")!
+        let gp = win32_xinput::XinputGamepad {
+            w_buttons: 0x1000 | 0x0100 | 0x0400 | 0x0001, // A + LB + Guide + D-Pad Up
+            b_left_trigger: 210,
+            b_right_trigger: 220,
+            s_thumb_lx: 0,
+            s_thumb_ly: 32767, // Full UP on XInput!
+            s_thumb_rx: 0,
+            s_thumb_ry: -32768, // Full DOWN on XInput!
+        };
+        let parsed = parse_xinput_gamepad(gp);
+        assert!(parsed.buttons.cross); // A -> cross
+        assert!(parsed.buttons.l1);    // LB -> l1
+        assert!(parsed.buttons.ps);    // Guide -> ps
+        assert!(parsed.buttons.dpad_up);
+        assert!(parsed.buttons.l2);
+        assert!(parsed.buttons.r2);
+        assert!(parsed.ly < -0.95, "XInput +Y UP must invert to negative UI Y");
+        assert!(parsed.ry > 0.95, "XInput -Y DOWN must invert to positive UI Y");
+
+        let (dir_up, _) = compute_hardware_dir(ButtonSnapshot::default(), 0.0, parsed.ly, None);
+        assert_eq!(dir_up, Some("up"));
+
+        // Takeover keystroke: D-Pad Up + LT + RT -> true!
+        assert!(is_takeover_combo_held(parsed.buttons, parsed.l2_raw, parsed.r2_raw));
+        // Without D-Pad Up -> false!
+        let mut no_up = parsed.buttons;
+        no_up.dpad_up = false;
+        assert!(!is_takeover_combo_held(no_up, parsed.l2_raw, parsed.r2_raw));
+
+        // Xbox Wireless Adapter battery levels (ALKALINE / NIMH)
+        assert_eq!(
+            decode_xinput_battery(0x02, 3, None, true, false),
+            ("wireless_adapter", Some(100), false, "discharging")
+        );
+        assert_eq!(
+            decode_xinput_battery(0x03, 2, None, true, false),
+            ("wireless_adapter", Some(60), false, "discharging")
+        );
+        assert_eq!(
+            decode_xinput_battery(0x02, 1, None, true, false),
+            ("wireless_adapter", Some(20), false, "discharging")
+        );
+        assert_eq!(
+            decode_xinput_battery(0x02, 0, None, true, false),
+            ("wireless_adapter", Some(5), false, "discharging")
+        );
+        // USB Wired Xbox controller
+        assert_eq!(
+            decode_xinput_battery(0x01, 3, None, true, false),
+            ("usb", Some(100), true, "full")
+        );
+        // Bluetooth Xbox controller with exact DEVPKEY_Bluetooth_Battery reading (73%)
+        assert_eq!(
+            decode_xinput_battery(0x02, 2, Some(73), false, true),
+            ("bluetooth", Some(73), false, "discharging")
         );
     }
 

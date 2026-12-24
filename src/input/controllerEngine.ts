@@ -111,12 +111,31 @@ export const MOUSE_MODE_PRESETS: Array<{
   },
 ];
 
-export function formatMouseModeCombo(combo: string[] | undefined, lang: "en" | "hu" | string): string {
+export function formatMouseModeCombo(
+  combo: string[] | undefined,
+  lang: "en" | "hu" | string,
+  glyphFamily: "playstation" | "xbox" = "playstation",
+): string {
   const list = combo ?? DEFAULT_MOUSE_MODE_COMBO;
   const isHu = lang === "hu";
+  const isXbox = glyphFamily === "xbox";
   if (list.length === 0) return isHu ? "Kikapcsolva" : "Disabled";
   return list
     .map((tok) => {
+      if (isXbox) {
+        if (tok === "touchpad" || tok === "create") return "View";
+        if (tok === "options") return "Menu";
+        if (tok === "r2") return "RT";
+        if (tok === "l2") return "LT";
+        if (tok === "l1") return "LB";
+        if (tok === "r1") return "RB";
+        if (tok === "l3") return "LS";
+        if (tok === "r3") return "RS";
+        if (tok === "cross") return "A";
+        if (tok === "circle") return "B";
+        if (tok === "square") return "X";
+        if (tok === "triangle") return "Y";
+      }
       const opt = MOUSE_MODE_BUTTON_OPTIONS.find((o) => o.id === tok);
       if (!opt) return tok;
       if (tok === "r2") return "R2";

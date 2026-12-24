@@ -32,7 +32,7 @@ import { getSmartGreeting } from "../lib/greetings";
 import { api, isTauriRuntime, resolveAssetUrl } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import type { ConnectedControllerInfo, TelemetryHistoryPoint } from "../types";
-import { DualSenseIcon } from "./PS5Icons";
+import { DualSenseIcon, XboxControllerIcon } from "./PS5Icons";
 import { ControllerBatteryBadge, formatSpeed } from "./TopBar";
 
 function buildMiniSparkline(
@@ -133,6 +133,7 @@ export const DashboardHub: React.FC<{
   const systemInfo = usePrimeStore((s) => s.systemInfo);
   const networkStatus = usePrimeStore((s) => s.networkStatus);
   const controller = usePrimeStore((s) => s.controller);
+  const inputGlyphs = usePrimeStore((s) => s.inputGlyphs);
   const transmission = usePrimeStore((s) => s.transmission);
   const games = usePrimeStore((s) => s.games);
   const news = usePrimeStore((s) => s.news);
@@ -232,13 +233,16 @@ export const DashboardHub: React.FC<{
   // Merge Rust Sony HID connected controllers + any extra non-Sony Web Gamepad API controllers
   const [extraGamepads, setExtraGamepads] = useState<ConnectedControllerInfo[]>([]);
   useEffect(() => {
-    const isSonyWebId = (id: string) => {
+    const isNativeManagedWebId = (id: string) => {
       const l = id.toLowerCase();
       return (
         l.includes("054c") ||
+        l.includes("045e") ||
         l.includes("dualsense") ||
         l.includes("dualshock") ||
-        l.includes("wireless controller")
+        l.includes("wireless controller") ||
+        l.includes("xbox") ||
+        l.includes("xinput")
       );
     };
     const scanGamepads = () => {
@@ -248,18 +252,21 @@ export const DashboardHub: React.FC<{
       );
       const list: ConnectedControllerInfo[] = [];
       for (const gp of pads) {
-        // In native Tauri mode, our Rust HID engine handles ALL Sony DualSense / DUALSHOCK 4
-        // controllers with strict Bluetooth radio liveness probes — NEVER show stale Web Gamepad
-        // ghost entries for powered-off Sony controllers!
-        if (isTauriRuntime() && isSonyWebId(gp.id)) continue;
+        // In native Tauri mode, our Rust HID + XInput engine handles ALL Sony & Xbox controllers
+        // with live battery telemetry & strict liveness — NEVER show stale/duplicate Web Gamepads!
+        if (isTauriRuntime() && isNativeManagedWebId(gp.id)) continue;
         list.push({
           id: `webgp-${gp.index}-${gp.id}`,
           slot: list.length + 1,
           name:
             gp.id.replace(/\s*\(STANDARD GAMEPAD.*?\)/i, "").trim() ||
             `Controller #${gp.index + 1}`,
-          controllerType: isSonyWebId(gp.id) ? "dualsense" : "gamepad",
-          isDualsense: isSonyWebId(gp.id),
+          controllerType: gp.id.toLowerCase().includes("xbox")
+            ? "xbox"
+            : isNativeManagedWebId(gp.id)
+              ? "dualsense"
+              : "gamepad",
+          isDualsense: gp.id.toLowerCase().includes("dualsense") || gp.id.toLowerCase().includes("054c"),
           connectionType: "gamepad",
           batteryPercent: null,
           charging: false,
@@ -929,7 +936,11 @@ export const DashboardHub: React.FC<{
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                <DualSenseIcon className="w-6 h-5 text-sky-300 shrink-0" />
+                {inputGlyphs === "xbox" ? (
+                  <XboxControllerIcon className="w-6 h-5 text-emerald-400 shrink-0" />
+                ) : (
+                  <DualSenseIcon className="w-6 h-5 text-sky-300 shrink-0" />
+                )}
                 <h3 className="text-base font-semibold text-white truncate">
                   {t.dashboard.controllerTile}
                 </h3>
@@ -950,7 +961,16 @@ export const DashboardHub: React.FC<{
                       primaryMode === "both" ||
                       (primaryMode === "p1" && slotNum === 1) ||
                       (primaryMode === "p2" &&
-                        (connectedControllers.length >= 2 ? slotNum === 2 : slotNum === 1));
+                        (connectedControllers.length >= 2 ? slotNum === 2 : slotNum === 1)) ||
+                      (primaryMode === "p3" &&
+                        (connectedControllers.length >= 3 ? slotNum === 3 : slotNum === 1)) ||
+                      (primaryMode === "p4" &&
+                        (connectedControllers.length >= 4 ? slotNum === 4 : slotNum === 1));
+                    const connLabel =
+                      ctrl.connectionType === "wireless_adapter"
+                        ? "XBOX ADAPTER"
+                        : ctrl.connectionType.toUpperCase();
+                    const isXboxCtrl = ctrl.controllerType === "xbox";
                     const isLow =
                       !ctrl.charging &&
                       ctrl.batteryPercent != null &&
@@ -998,8 +1018,14 @@ export const DashboardHub: React.FC<{
                                 UI
                               </span>
                             )}
-                            <span className="px-2 py-0.5 rounded-full bg-white/10 text-[9px] font-bold uppercase tracking-wider text-sky-200">
-                              {ctrl.connectionType}
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider ${
+                                isXboxCtrl
+                                  ? "bg-emerald-500/20 text-emerald-200 border border-emerald-400/35"
+                                  : "bg-white/10 text-sky-200"
+                              }`}
+                            >
+                              {connLabel}
                             </span>
                           </div>
                         </div>
@@ -1013,12 +1039,14 @@ export const DashboardHub: React.FC<{
                             />
                           ) : (
                             <span className="text-[11px] text-white/50">
-                              {ctrl.controllerType === "dualshock4"
-                                ? "DUALSHOCK 4"
-                                : ctrl.controllerType === "dualsense" ||
-                                    ctrl.controllerType === "dualsense_edge"
-                                  ? "DualSense"
-                                  : "Gamepad"}
+                              {isXboxCtrl
+                                ? "Xbox Wireless"
+                                : ctrl.controllerType === "dualshock4"
+                                  ? "DUALSHOCK 4"
+                                  : ctrl.controllerType === "dualsense" ||
+                                      ctrl.controllerType === "dualsense_edge"
+                                    ? "DualSense"
+                                    : "Gamepad"}
                             </span>
                           )}
                           <span className="text-[11px] font-medium flex items-center gap-1 shrink-0">
@@ -1027,7 +1055,9 @@ export const DashboardHub: React.FC<{
                                 <Zap className="w-3 h-3 text-emerald-400" />
                                 <span className="text-emerald-300">
                                   {ctrl.batteryState === "full"
-                                    ? t.dashboard.batteryFull
+                                    ? ctrl.connectionType === "usb"
+                                      ? "USB"
+                                      : t.dashboard.batteryFull
                                     : t.controlCenter.charging}
                                 </span>
                               </>
@@ -1049,44 +1079,54 @@ export const DashboardHub: React.FC<{
                   })}
                 </div>
 
-                {/* Quick Primary UI Controller Switcher (P1 / P2 / Both) right on the Dashboard! */}
+                {/* Quick Primary UI Controller Switcher (Both / P1..PN) + Takeover Keystroke Hint */}
                 {connectedControllers.length >= 2 && (
-                  <div className="flex items-center justify-between gap-1.5 pt-0.5">
-                    <span className="text-[10px] font-semibold text-white/55 uppercase tracking-wider">
-                      {settings.language === "hu" ? "Vezérlés:" : "Control:"}
-                    </span>
-                    <div className="flex items-center gap-1">
-                      {(
-                        [
-                          ["both", settings.language === "hu" ? "Mindkettő" : "Both"],
-                          ["p1", "P1"],
-                          ["p2", "P2"],
-                        ] as const
-                      ).map(([mode, label]) => {
-                        const active = (settings.dualsense.primaryControllerMode ?? "both") === mode;
-                        return (
-                          <button
-                            key={mode}
-                            onClick={() => {
-                              ps5Audio.playSelect();
-                              void updateSettings({
-                                dualsense: {
-                                  ...settings.dualsense,
-                                  primaryControllerMode: mode,
-                                },
-                              });
-                            }}
-                            className={`px-2.5 py-1 rounded-full text-[10px] font-bold transition cursor-pointer ${
-                              active
-                                ? "bg-white text-slate-950"
-                                : "bg-white/10 text-white/70 hover:bg-white/20"
-                            }`}
-                          >
-                            {label}
-                          </button>
-                        );
-                      })}
+                  <div className="space-y-1.5 pt-0.5">
+                    <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                      <span className="text-[10px] font-semibold text-white/55 uppercase tracking-wider">
+                        {settings.language === "hu" ? "Vezérlés:" : "Control:"}
+                      </span>
+                      <div className="flex items-center gap-1 flex-wrap">
+                        {(
+                          [
+                            ["both", settings.language === "hu" ? "Mind" : "All"],
+                            ...connectedControllers.slice(0, 4).map((_, i) => [
+                              `p${i + 1}`,
+                              `P${i + 1}`,
+                            ]),
+                          ] as Array<["both" | "p1" | "p2" | "p3" | "p4", string]>
+                        ).map(([mode, label]) => {
+                          const active =
+                            (settings.dualsense.primaryControllerMode ?? "both") === mode;
+                          return (
+                            <button
+                              key={mode}
+                              onClick={() => {
+                                ps5Audio.playSelect();
+                                void updateSettings({
+                                  dualsense: {
+                                    ...settings.dualsense,
+                                    primaryControllerMode: mode,
+                                  },
+                                });
+                              }}
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold transition cursor-pointer ${
+                                active
+                                  ? "bg-white text-slate-950"
+                                  : "bg-white/10 text-white/70 hover:bg-white/20"
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
+                    <p className="text-[10px] text-white/45 leading-snug">
+                      {settings.language === "hu"
+                        ? `Átvétel: D-Pad Fel + ${inputGlyphs === "xbox" ? "LT + RT" : "L2 + R2"} (3 mp)`
+                        : `Takeover: D-Pad Up + ${inputGlyphs === "xbox" ? "LT + RT" : "L2 + R2"} (3s)`}
+                    </p>
                   </div>
                 )}
 

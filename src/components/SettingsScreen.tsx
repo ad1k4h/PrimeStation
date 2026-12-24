@@ -157,6 +157,7 @@ export const SettingsScreen: React.FC = () => {
   const pushToast = usePrimeStore((s) => s.pushToast);
   const isScanning = usePrimeStore((s) => s.isScanning);
   const controller = usePrimeStore((s) => s.controller);
+  const inputGlyphs = usePrimeStore((s) => s.inputGlyphs);
   const systemInfo = usePrimeStore((s) => s.systemInfo);
   const telemetry = usePrimeStore((s) => s.telemetry);
   const networkStatus = usePrimeStore((s) => s.networkStatus);
@@ -2474,8 +2475,8 @@ export const SettingsScreen: React.FC = () => {
                       className="px-4 py-2.5 rounded-full bg-cyan-500/20 hover:bg-cyan-400 border border-cyan-400/45 text-cyan-100 hover:text-slate-950 text-xs font-semibold cursor-pointer transition shrink-0"
                     >
                       {settings.language === "hu"
-                        ? `Egér mód (${formatMouseModeCombo(settings.dualsense.mouseModeCombo, settings.language)} • ${formatHoldSeconds(settings.dualsense.mouseModeHoldSeconds, settings.language)})`
-                        : `Mouse Mode (${formatMouseModeCombo(settings.dualsense.mouseModeCombo, settings.language)} • ${formatHoldSeconds(settings.dualsense.mouseModeHoldSeconds, settings.language)})`}
+                        ? `Egér mód (${formatMouseModeCombo(settings.dualsense.mouseModeCombo, settings.language, inputGlyphs)} • ${formatHoldSeconds(settings.dualsense.mouseModeHoldSeconds, settings.language)})`
+                        : `Mouse Mode (${formatMouseModeCombo(settings.dualsense.mouseModeCombo, settings.language, inputGlyphs)} • ${formatHoldSeconds(settings.dualsense.mouseModeHoldSeconds, settings.language)})`}
                     </button>
                     <button
                       onClick={() => {
@@ -2531,8 +2532,16 @@ export const SettingsScreen: React.FC = () => {
                           </span>
                         </div>
                         <div className="flex items-center gap-3 text-xs text-white/80 shrink-0">
-                          <span className="uppercase font-mono px-2 py-0.5 rounded bg-white/10 text-[10px]">
-                            {ctrl.connectionType}
+                          <span
+                            className={`uppercase font-mono px-2 py-0.5 rounded text-[10px] ${
+                              ctrl.controllerType === "xbox"
+                                ? "bg-emerald-500/20 text-emerald-200 border border-emerald-400/35"
+                                : "bg-white/10"
+                            }`}
+                          >
+                            {ctrl.connectionType === "wireless_adapter"
+                              ? "XBOX ADAPTER"
+                              : ctrl.connectionType}
                           </span>
                           {ctrl.batteryPercent != null && (
                             <ControllerBatteryBadge
@@ -2548,7 +2557,7 @@ export const SettingsScreen: React.FC = () => {
                 )}
               </div>
 
-              {/* PRIMARY UI CONTROLLER SELECTOR (P1 / P2 / BOTH) */}
+              {/* PRIMARY UI CONTROLLER SELECTOR (ALL / P1 / P2 / P3 / P4) + INSTANT TAKEOVER SHORTCUT */}
               <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
                 <div>
                   <p className="text-base font-medium text-white">
@@ -2558,8 +2567,8 @@ export const SettingsScreen: React.FC = () => {
                   </p>
                   <p className="text-xs text-white/55 mt-0.5 leading-relaxed">
                     {settings.language === "hu"
-                      ? "Válaszd ki, hogy melyik kontroller irányíthassa a PrimeStation felületét, amikor több kontroller (pl. DualSense + DUALSHOCK 4) is csatlakozik."
-                      : "Choose which controller(s) can navigate PrimeStation when multiple controllers (e.g. DualSense + DUALSHOCK 4) are connected."}
+                      ? "Válaszd ki, hogy melyik kontroller irányíthassa a PrimeStation felületét (DualSense, DUALSHOCK 4 és Xbox Wireless Adapter / Bluetooth / USB együtt is támogatott — az ikonok automatikusan váltanak!)."
+                      : "Choose which controller(s) navigate PrimeStation (DualSense, DUALSHOCK 4, and Xbox Wireless Adapter / Bluetooth / USB are all supported simultaneously — button glyphs switch live!)."}
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -2567,11 +2576,29 @@ export const SettingsScreen: React.FC = () => {
                     [
                       [
                         "both",
-                        settings.language === "hu" ? "Mindkettő (P1 + P2)" : "Both (P1 + P2)",
+                        settings.language === "hu"
+                          ? "Mindegyik (P1 + P2 + ...)"
+                          : "All Connected",
                       ],
                       ["p1", settings.language === "hu" ? "Csak P1 (1. kontroller)" : "P1 Only"],
                       ["p2", settings.language === "hu" ? "Csak P2 (2. kontroller)" : "P2 Only"],
-                    ] as const
+                      ...((controller.connectedControllers?.length ?? 0) >= 3
+                        ? ([
+                            [
+                              "p3",
+                              settings.language === "hu" ? "Csak P3 (3. kontroller)" : "P3 Only",
+                            ],
+                          ] as const)
+                        : []),
+                      ...((controller.connectedControllers?.length ?? 0) >= 4
+                        ? ([
+                            [
+                              "p4",
+                              settings.language === "hu" ? "Csak P4 (4. kontroller)" : "P4 Only",
+                            ],
+                          ] as const)
+                        : []),
+                    ] as Array<["both" | "p1" | "p2" | "p3" | "p4", string]>
                   ).map(([mode, label]) => (
                     <button
                       key={mode}
@@ -2593,6 +2620,29 @@ export const SettingsScreen: React.FC = () => {
                       {label}
                     </button>
                   ))}
+                </div>
+
+                {/* Instant 3-Second Control Takeover Keystroke Banner */}
+                <div className="p-3.5 rounded-xl bg-sky-500/12 border border-sky-400/30 flex items-center justify-between gap-3 flex-wrap">
+                  <div className="text-xs text-sky-100/90 leading-relaxed">
+                    <span className="font-bold text-white">
+                      {settings.language === "hu"
+                        ? "Gyors irányítás-átvétel (Keystroke): "
+                        : "Quick Control Takeover Shortcut: "}
+                    </span>
+                    {settings.language === "hu"
+                      ? "Tartsd lenyomva bármelyik csatlakoztatott kontrolleren a D-Pad Fel + L2 + R2 (Xbox: D-Pad Fel + LT + RT) gombokat 3 másodpercig, hogy az adott kontroller azonnal átvegye a vezérlést!"
+                      : "Hold D-Pad Up + L2 + R2 (Xbox: D-Pad Up + LT + RT) for 3 seconds on ANY connected controller to instantly take over UI control!"}
+                  </div>
+                  <span className="px-3 py-1 rounded-full bg-white/15 border border-white/20 text-[11px] font-bold text-white shrink-0">
+                    {inputGlyphs === "xbox"
+                      ? settings.language === "hu"
+                        ? "D-Pad Fel + LT + RT (3 mp)"
+                        : "D-Pad Up + LT + RT (3s)"
+                      : settings.language === "hu"
+                        ? "D-Pad Fel + L2 + R2 (3 mp)"
+                        : "D-Pad Up + L2 + R2 (3s)"}
+                  </span>
                 </div>
               </div>
 
@@ -2937,7 +2987,7 @@ export const SettingsScreen: React.FC = () => {
                       </span>
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="px-3 py-1 rounded-full bg-cyan-500/20 border border-cyan-400/40 text-cyan-100 text-xs font-bold">
-                          {formatMouseModeCombo(activeCombo, settings.language)}
+                          {formatMouseModeCombo(activeCombo, settings.language, inputGlyphs)}
                         </span>
                         {activeCombo.length > 0 && (
                           <span className="px-3 py-1 rounded-full bg-white/12 border border-white/15 text-white text-xs font-bold tabular-nums">
@@ -3039,7 +3089,11 @@ export const SettingsScreen: React.FC = () => {
                               }`}
                             >
                               {active ? "✓ " : "+ "}
-                              {isHu ? btn.labelHu : btn.labelEn}
+                              {inputGlyphs === "xbox"
+                                ? formatMouseModeCombo([btn.id], settings.language, "xbox")
+                                : isHu
+                                  ? btn.labelHu
+                                  : btn.labelEn}
                             </button>
                           );
                         })}

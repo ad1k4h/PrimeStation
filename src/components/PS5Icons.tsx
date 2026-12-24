@@ -1,5 +1,6 @@
 import React from "react";
-import type { GameSource } from "../types";
+import { usePrimeStore } from "../store/usePrimeStore";
+import type { GameSource, InputGlyphFamily } from "../types";
 
 export const PrimeLogo: React.FC<{ className?: string }> = ({ className = "w-7 h-7" }) => (
   <svg viewBox="0 0 80 80" fill="none" className={className}>
@@ -48,6 +49,30 @@ export const DualSenseIcon: React.FC<{ className?: string }> = ({ className = "w
   </svg>
 );
 
+export const XboxControllerIcon: React.FC<{ className?: string }> = ({
+  className = "w-5 h-5",
+}) => (
+  <svg viewBox="0 0 28 20" fill="none" className={className}>
+    <path
+      d="M8.4 3.4C5.1 3.4 3.2 6.2 2.4 10.6C1.8 14.1 2.5 17.4 4.7 17.7C6.4 17.9 7.8 15.9 9.1 14C9.8 13 10.7 12.6 11.9 12.6H16.1C17.3 12.6 18.2 13 18.9 14C20.2 15.9 21.6 17.9 23.3 17.7C25.5 17.4 26.2 14.1 25.6 10.6C24.8 6.2 22.9 3.4 19.6 3.4H8.4Z"
+      stroke="currentColor"
+      strokeWidth="1.65"
+      strokeLinejoin="round"
+    />
+    {/* Iconic top-center Xbox Guide sphere */}
+    <circle cx="14" cy="6.6" r="1.75" stroke="currentColor" strokeWidth="1.2" />
+    <path d="M13 5.7L15 7.5M15 5.7L13 7.5" stroke="currentColor" strokeWidth="0.95" strokeLinecap="round" />
+    {/* Offset left thumbstick + lower-left D-pad */}
+    <circle cx="7.4" cy="7.5" r="1.45" stroke="currentColor" strokeWidth="1.2" />
+    <path d="M10.4 9.5V11.9M9.2 10.7H11.6" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" />
+    {/* ABXY diamond */}
+    <circle cx="20.4" cy="6.8" r="0.85" fill="currentColor" />
+    <circle cx="22.1" cy="8.4" r="0.85" fill="currentColor" />
+    <circle cx="18.7" cy="8.4" r="0.85" fill="currentColor" />
+    <circle cx="20.4" cy="10.0" r="0.85" fill="currentColor" />
+  </svg>
+);
+
 export type PSButtonType =
   | "cross"
   | "circle"
@@ -61,14 +86,89 @@ export type PSButtonType =
   | "options"
   | "dpad";
 
-export const PSButtonGlyph: React.FC<{ button: PSButtonType; size?: "sm" | "md" }> = ({
-  button,
-  size = "sm",
-}) => {
+/**
+ * Dynamic Console Button Prompt Glyph:
+ * Automatically renders authentic **PlayStation** (`✕ ○ □ △ L1 R1 L2 R2 PS`) OR **Xbox**
+ * (`A B X Y LB RB LT RT Xbox`) button prompts in realtime based on which controller last sent input!
+ */
+export const PSButtonGlyph: React.FC<{
+  button: PSButtonType;
+  size?: "sm" | "md";
+  family?: InputGlyphFamily;
+}> = ({ button, size = "sm", family }) => {
+  const storeFamily = usePrimeStore((s) => s.inputGlyphs);
+  const activeFamily = family ?? storeFamily;
   const circleCls =
     size === "sm"
       ? "w-5 h-5 text-[10px]"
       : "w-6 h-6 text-[11px]";
+
+  if (activeFamily === "xbox") {
+    if (button === "cross") {
+      return (
+        <span
+          className={`inline-flex items-center justify-center rounded-full bg-emerald-500/20 border border-emerald-400/70 text-emerald-300 font-extrabold leading-none ${circleCls}`}
+        >
+          A
+        </span>
+      );
+    }
+    if (button === "circle") {
+      return (
+        <span
+          className={`inline-flex items-center justify-center rounded-full bg-rose-500/20 border border-rose-400/70 text-rose-300 font-extrabold leading-none ${circleCls}`}
+        >
+          B
+        </span>
+      );
+    }
+    if (button === "square") {
+      return (
+        <span
+          className={`inline-flex items-center justify-center rounded-full bg-sky-500/20 border border-sky-400/70 text-sky-300 font-extrabold leading-none ${circleCls}`}
+        >
+          X
+        </span>
+      );
+    }
+    if (button === "triangle") {
+      return (
+        <span
+          className={`inline-flex items-center justify-center rounded-full bg-amber-500/20 border border-amber-400/70 text-amber-300 font-extrabold leading-none ${circleCls}`}
+        >
+          Y
+        </span>
+      );
+    }
+    if (button === "ps") {
+      return (
+        <span
+          className={`inline-flex items-center justify-center rounded-full bg-emerald-500/25 border border-emerald-400/75 text-emerald-300 ${circleCls}`}
+          title="Xbox Button"
+        >
+          <svg viewBox="0 0 16 16" className="w-3 h-3" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round">
+            <circle cx="8" cy="8" r="6" strokeOpacity="0.65" />
+            <path d="M4.8 4.8C6.6 6.1 9.4 9.5 11.2 11.4M11.2 4.8C9.4 6.1 6.6 9.5 4.8 11.4" />
+          </svg>
+        </span>
+      );
+    }
+
+    const xboxPillMap: Record<string, string> = {
+      l1: "LB",
+      r1: "RB",
+      l2: "LT",
+      r2: "RT",
+      options: "≡",
+      dpad: "✛",
+    };
+
+    return (
+      <span className="inline-flex items-center justify-center px-1.5 h-5 min-w-[24px] rounded-md bg-emerald-500/14 border border-emerald-400/35 text-[10px] font-bold tracking-wider text-emerald-100">
+        {xboxPillMap[button] ?? button.toUpperCase()}
+      </span>
+    );
+  }
 
   if (button === "cross") {
     return (

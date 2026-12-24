@@ -918,12 +918,19 @@ pub fn init() {
     win32_hud::init();
 }
 
-pub fn show_mode_osd(mouse_mode: bool, combo_label: &str, hold_secs: f32, is_hu: bool) {
+pub fn show_mode_osd(
+    mouse_mode: bool,
+    combo_label: &str,
+    hold_secs: f32,
+    is_xbox: bool,
+    is_hu: bool,
+) {
     let secs_str = if (hold_secs.fract()).abs() < 0.05 {
         format!("{}", hold_secs.round() as u32)
     } else {
         format!("{:.1}", hold_secs)
     };
+    let click_btn = if is_xbox { "A / RT" } else { "✕ / R2" };
     if mouse_mode {
         let title = if is_hu {
             "EGÉR MÓD AKTÍV"
@@ -931,9 +938,15 @@ pub fn show_mode_osd(mouse_mode: bool, combo_label: &str, hold_secs: f32, is_hu:
             "MOUSE MODE ACTIVE"
         };
         let sub = if is_hu {
-            format!("Karok = Egér  •  ✕ / R2 = Klikk  •  {} ({} mp) = Ki", combo_label, secs_str)
+            format!(
+                "Karok = Egér  •  {} = Klikk  •  {} ({} mp) = Ki",
+                click_btn, combo_label, secs_str
+            )
         } else {
-            format!("Sticks = Cursor  •  ✕ / R2 = Click  •  {} ({}s) = Off", combo_label, secs_str)
+            format!(
+                "Sticks = Cursor  •  {} = Click  •  {} ({}s) = Off",
+                click_btn, combo_label, secs_str
+            )
         };
         win32_hud::show_osd(title, &sub, (0, 229, 255), None, 4400);
     } else {
@@ -943,12 +956,62 @@ pub fn show_mode_osd(mouse_mode: bool, combo_label: &str, hold_secs: f32, is_hu:
             "CONTROLLER MODE ACTIVE"
         };
         let sub = if is_hu {
-            format!("Konzol irányítás visszaállítva  •  {} ({} mp) = Egér", combo_label, secs_str)
+            format!(
+                "Konzol irányítás visszaállítva  •  {} ({} mp) = Egér",
+                combo_label, secs_str
+            )
         } else {
-            format!("Console control restored  •  {} ({}s) = Mouse", combo_label, secs_str)
+            format!(
+                "Console control restored  •  {} ({}s) = Mouse",
+                combo_label, secs_str
+            )
         };
-        win32_hud::show_osd(title, &sub, (0, 112, 209), None, 3400);
+        let accent = if is_xbox { (34, 197, 94) } else { (0, 112, 209) };
+        win32_hud::show_osd(title, &sub, accent, None, 3400);
     }
+}
+
+pub fn show_takeover_hold_progress(
+    slot: u8,
+    controller_name: &str,
+    pct: u8,
+    is_xbox: bool,
+    is_hu: bool,
+) {
+    let combo = if is_xbox {
+        if is_hu {
+            "D-Pad Fel + LT + RT (3 mp)"
+        } else {
+            "D-Pad Up + LT + RT (3s)"
+        }
+    } else if is_hu {
+        "D-Pad Fel + L2 + R2 (3 mp)"
+    } else {
+        "D-Pad Up + L2 + R2 (3s)"
+    };
+    let title = if is_hu {
+        format!("Irányítás átvétele (P{})...", slot)
+    } else {
+        format!("Taking UI Control (P{})...", slot)
+    };
+    let sub = format!("{} • {}", controller_name, combo);
+    let accent = if is_xbox { (34, 197, 94) } else { (56, 189, 248) };
+    win32_hud::show_osd(&title, &sub, accent, Some(pct), 1200);
+}
+
+pub fn show_takeover_complete_osd(slot: u8, controller_name: &str, is_xbox: bool, is_hu: bool) {
+    let title = if is_hu {
+        format!("IRÁNYÍTÁS ÁTVÉVE — P{}", slot)
+    } else {
+        format!("UI CONTROL ACTIVE — P{}", slot)
+    };
+    let sub = if is_hu {
+        format!("{} mostantól az elsődleges vezérlő", controller_name)
+    } else {
+        format!("{} is now the active UI controller", controller_name)
+    };
+    let accent = if is_xbox { (34, 197, 94) } else { (0, 112, 209) };
+    win32_hud::show_osd(&title, &sub, accent, None, 3800);
 }
 
 pub fn show_touchpad_hold_progress(

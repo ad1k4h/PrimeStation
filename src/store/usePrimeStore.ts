@@ -13,6 +13,7 @@ import type {
   Game,
   HardwareTelemetry,
   HomeTab,
+  InputGlyphFamily,
   MetadataCandidate,
   MetadataPickerRequest,
   NetworkStatus,
@@ -170,6 +171,7 @@ interface PrimeStore {
   news: NewsArticle[];
   newsLoading: boolean;
   controller: ControllerStatus;
+  inputGlyphs: InputGlyphFamily;
   transmission: TransmissionState;
   systemInfo: SystemInfo | null;
   telemetry: HardwareTelemetry | null;
@@ -251,6 +253,7 @@ interface PrimeStore {
 
   setGames: (games: Game[]) => void;
   setController: (status: ControllerStatus) => void;
+  setInputGlyphs: (family: InputGlyphFamily) => void;
   setRunningGame: (info: RunningGameInfo | null) => void;
   setUpdateProgress: (pct: number | null) => void;
   setUpdateModalOpen: (open: boolean) => void;
@@ -310,6 +313,7 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   news: [],
   newsLoading: false,
   controller: DEFAULT_CONTROLLER,
+  inputGlyphs: "playstation",
   transmission: DEFAULT_TRANSMISSION,
   systemInfo: null,
   telemetry: null,
@@ -433,6 +437,7 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
         bookmarks,
         newsPortals,
         controller,
+        inputGlyphs: controller.inputGlyphs === "xbox" ? "xbox" : "playstation",
         systemInfo,
         runningGame,
         telemetry,
@@ -712,7 +717,16 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   clearNotifications: () => set({ notifications: [] }),
 
   setGames: (games) => set({ games }),
-  setController: (controller) => set({ controller }),
+  setController: (controller) =>
+    set((s) => ({
+      controller,
+      inputGlyphs:
+        controller.inputGlyphs === "xbox" || controller.inputGlyphs === "playstation"
+          ? controller.inputGlyphs
+          : s.inputGlyphs,
+    })),
+  setInputGlyphs: (inputGlyphs) =>
+    set((s) => (s.inputGlyphs === inputGlyphs ? s : { inputGlyphs })),
   setRunningGame: (runningGame) => {
     const perf = get().settings.performance;
     const muteForGame = Boolean(runningGame) && (!perf.gameModeEnabled || perf.suspendAudioInGame);

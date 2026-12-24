@@ -80,7 +80,7 @@ export interface DualSenseSettings {
   lightbarMode: "game_sync" | "ps5_blue" | "custom" | "off";
   lightbarColor: string;
   p2LightbarColor?: string;
-  primaryControllerMode?: "both" | "p1" | "p2";
+  primaryControllerMode?: "both" | "p1" | "p2" | "p3" | "p4";
   hapticsEnabled: boolean;
   adaptiveTriggersEnabled: boolean;
   touchpadMouseEnabled: boolean;
@@ -225,13 +225,22 @@ export interface ConnectedControllerInfo {
   id: string;
   slot: number;
   name: string;
-  controllerType: "dualsense" | "dualsense_edge" | "dualshock4" | "gamepad" | string;
+  controllerType: "dualsense" | "dualsense_edge" | "dualshock4" | "xbox" | "gamepad" | string;
   isDualsense: boolean;
   connectionType: string;
   batteryPercent: number | null;
   charging: boolean;
   batteryState: "charging" | "full" | "discharging" | "unknown" | string;
   lightbarColor: string;
+}
+
+export type InputGlyphFamily = "playstation" | "xbox";
+
+export interface ControllerTakeoverPayload {
+  slot: number;
+  mode: "p1" | "p2" | "p3" | "p4" | string;
+  controllerName: string;
+  glyphFamily: InputGlyphFamily;
 }
 
 export interface ControllerBatteryAlertPayload {
@@ -248,13 +257,14 @@ export interface ControllerChargerPayload {
 export interface ControllerStatus {
   connected: boolean;
   name: string;
-  controllerType: "dualsense" | "dualsense_edge" | "dualshock4" | "gamepad" | "none" | string;
+  controllerType: "dualsense" | "dualsense_edge" | "dualshock4" | "xbox" | "gamepad" | "none" | string;
   isDualsense: boolean;
   connectionType: string;
   batteryPercent: number;
   charging: boolean;
   batteryState: "charging" | "full" | "discharging" | "unknown" | string;
   lightbarColor: string;
+  inputGlyphs?: InputGlyphFamily;
   connectedControllers?: ConnectedControllerInfo[];
 }
 

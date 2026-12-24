@@ -17,7 +17,7 @@ import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
 import { api, isTauriRuntime } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
-import { DualSenseIcon, PSButtonGlyph } from "./PS5Icons";
+import { DualSenseIcon, PSButtonGlyph, XboxControllerIcon } from "./PS5Icons";
 
 interface TopBarProps {
   topBarRef?: React.RefObject<HTMLDivElement | null>;
@@ -81,6 +81,7 @@ export const TopBar: React.FC<TopBarProps> = ({ topBarRef }) => {
   const openPowerMenu = usePrimeStore((s) => s.openPowerMenu);
   const setSelectedRibbonIndex = usePrimeStore((s) => s.setSelectedRibbonIndex);
   const controller = usePrimeStore((s) => s.controller);
+  const inputGlyphs = usePrimeStore((s) => s.inputGlyphs);
   const transmission = usePrimeStore((s) => s.transmission);
   const telemetry = usePrimeStore((s) => s.telemetry);
   const networkStatus = usePrimeStore((s) => s.networkStatus);
@@ -288,7 +289,7 @@ export const TopBar: React.FC<TopBarProps> = ({ topBarRef }) => {
 
         <div className="h-5 w-px bg-white/15 mx-0.5" />
 
-        {/* DualSense & DualShock 4 Battery & Bluetooth Button (Controller-Reachable!) */}
+        {/* DualSense / DUALSHOCK 4 / Xbox Battery & Controller Button (Controller-Reachable!) */}
         <button
           onClick={() => {
             ps5Audio.playSelect();
@@ -296,16 +297,26 @@ export const TopBar: React.FC<TopBarProps> = ({ topBarRef }) => {
           }}
           title={
             controller.connected
-              ? `${controller.name} (${controller.connectionType.toUpperCase()}) • ${controller.batteryPercent}%${controller.charging ? ` (${t.controlCenter.charging})` : ""}`
+              ? `${controller.name} (${
+                  controller.connectionType === "wireless_adapter"
+                    ? "XBOX ADAPTER"
+                    : controller.connectionType.toUpperCase()
+                }) • ${controller.batteryPercent}%${controller.charging ? ` (${t.controlCenter.charging})` : ""}`
               : t.controlCenter.controllerDisconnected
           }
           className={`flex items-center gap-2 px-3 py-1.5 rounded-full text-xs cursor-pointer transition ${
             controller.connected
-              ? "bg-white/10 border border-white/14 text-white hover:bg-white/22"
+              ? inputGlyphs === "xbox"
+                ? "bg-emerald-500/14 border border-emerald-400/35 text-white hover:bg-emerald-500/24"
+                : "bg-white/10 border border-white/14 text-white hover:bg-white/22"
               : "bg-white/6 border border-white/10 text-white/55 hover:text-white hover:bg-white/16"
           }`}
         >
-          <DualSenseIcon className="w-5 h-4 shrink-0" />
+          {inputGlyphs === "xbox" ? (
+            <XboxControllerIcon className="w-5 h-4 shrink-0 text-emerald-400" />
+          ) : (
+            <DualSenseIcon className="w-5 h-4 shrink-0" />
+          )}
           {controller.connected &&
             controller.connectedControllers &&
             controller.connectedControllers.length >= 2 && (
