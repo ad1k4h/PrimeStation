@@ -237,11 +237,77 @@ pub fn is_game_excluded(candidate: &Game, excluded: &[ExcludedGame]) -> bool {
     })
 }
 
+/// Returns true if the volume/drive root of `path` is currently mounted & reachable.
+/// Protects games installed on an temporarily unplugged external USB SSD while STILL removing
+/// uninstalled games on every mounted drive (`C:\`, `D:\`, `E:\`, `F:\`, `/`, etc.)!
+fn path_volume_is_mounted(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    let bytes = s.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        let root = format!("{}:\\", (bytes[0] as char).to_ascii_uppercase());
+        return Path::new(&root).exists();
+    }
+    if s.starts_with('/') {
+        return Path::new("/").exists();
+    }
+    true
+}
+
+/// Checks whether a game entry's local executable / install folder still exists on disk.
+pub fn game_still_installed_on_disk(game: &Game) -> bool {
+    if let Some(ref exe) = game.executable_path {
+        let trimmed = exe.trim();
+        if !trimmed.is_empty() {
+            let p = Path::new(trimmed);
+            if path_volume_is_mounted(p) {
+                return p.exists();
+            }
+            return true;
+        }
+    }
+    if let Some(ref dir) = game.install_dir {
+        let trimmed = dir.trim();
+        if !trimmed.is_empty() {
+            let p = Path::new(trimmed);
+            if path_volume_is_mounted(p) {
+                return p.exists();
+            }
+            return true;
+        }
+    }
+    // Protocol-only store entries (no local path) are kept unless removed by store scan
+    true
+}
+
+/// Removes any games from `games` whose `.exe` (or install directory) was deleted/uninstalled from disk.
+/// Returns the number of pruned ghost entries.
+pub fn prune_missing_games(games: &mut Vec<Game>) -> usize {
+    let before = games.len();
+    games.retain(|g| {
+        let keep = game_still_installed_on_disk(g);
+        if !keep {
+            crate::logger::info(
+                "scanner",
+                &format!(
+                    "Auto-removed uninstalled/deleted game '{}' (missing: {:?})",
+                    g.title,
+                    g.executable_path.as_deref().or(g.install_dir.as_deref())
+                ),
+            );
+        }
+        keep
+    });
+    before.saturating_sub(games.len())
+}
+
 pub fn scan_all_games(
     existing: &mut Vec<Game>,
     custom_folders: &[String],
     excluded: &[ExcludedGame],
 ) -> ScanSummary {
+    // 0. Immediately prune any previously saved games whose .exe / folder was deleted from disk!
+    prune_missing_games(existing);
+
     let mut discovered: Vec<Game> = Vec::new();
 
     // 1. Steam
@@ -274,10 +340,14 @@ pub fn scan_all_games(
         }
     }
 
-    // Merge into existing library cleanly without duplicates, excluded games, or losing user edits/playtime
+    // Merge into existing library cleanly without duplicates, deleted/ghost entries, excluded games, or losing user edits/playtime
     let mut newly_added = 0usize;
     for candidate in discovered {
         if is_game_excluded(&candidate, excluded) {
+            continue;
+        }
+        // Never re-import a leftover Steam .acf / registry ghost whose executable or folder no longer exists!
+        if !game_still_installed_on_disk(&candidate) {
             continue;
         }
         let already_exists = existing.iter().any(|g| {
@@ -949,5 +1019,40 @@ mod tests {
             install_dir: Some("C:\\Games\\Wallpaper".into()),
         }];
         assert!(is_game_excluded(&game, &excluded));
+    }
+
+    #[test]
+    fn prunes_deleted_games_whose_exe_no_longer_exists() {
+        let tmp_dir = std::env::temp_dir().join(format!("primestation_prune_test_{}", std::process::id()));
+        let _ = fs::create_dir_all(&tmp_dir);
+        let live_exe = tmp_dir.join("ExistingGame.exe");
+        let dead_exe = tmp_dir.join("DeletedGame.exe");
+        fs::write(&live_exe, b"MZ").unwrap();
+        let _ = fs::remove_file(&dead_exe);
+
+        let mut games = vec![
+            make_game_entry(
+                "Existing Game".into(),
+                GameSource::Standalone,
+                None,
+                Some(live_exe.to_string_lossy().to_string()),
+                Some(tmp_dir.to_string_lossy().to_string()),
+                None,
+            ),
+            make_game_entry(
+                "Deleted Game".into(),
+                GameSource::Standalone,
+                None,
+                Some(dead_exe.to_string_lossy().to_string()),
+                Some(tmp_dir.to_string_lossy().to_string()),
+                None,
+            ),
+        ];
+
+        let removed = prune_missing_games(&mut games);
+        assert_eq!(removed, 1);
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].title, "Existing Game");
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

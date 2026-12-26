@@ -31,6 +31,10 @@ const VIGEMBUS_DOWNLOAD_URL: &str =
 /// Live atomic translation mode indicator (`0 = none`, `1 = ps_to_xbox`, `2 = xbox_to_ps`).
 static ACTIVE_TRANSLATION_MODE: AtomicU8 = AtomicU8::new(0);
 
+pub fn current_active_mode() -> TranslationMode {
+    TranslationMode::from_code(ACTIVE_TRANSLATION_MODE.load(Ordering::Relaxed))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TranslationMode {
     None,

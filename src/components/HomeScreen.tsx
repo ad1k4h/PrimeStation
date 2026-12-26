@@ -651,13 +651,14 @@ export const HomeScreen: React.FC = () => {
 
   const isDashboardActive = homeTab === "games" && activeRibbonItem.kind === "dashboard";
   const tileSize = settings.appearance?.tileSize || "standard";
-  // Fixed rem layout boxes so scaling is 100% GPU `transform` (ZERO layout shift/bounce on rapid scroll!)
+  // Render focused tile at TRUE 1:1 native size (`scale(1)`) and scale unfocused tiles DOWN (`scale(0.84)`)
+  // so 4K TV artwork is NEVER upscaled or softened by Chromium GPU rasterization!
   const tileBoxClass =
     tileSize === "compact"
-      ? "w-[5.25rem] h-[5.25rem]"
+      ? "w-[5.9rem] h-[5.9rem]"
       : tileSize === "large"
-        ? "w-[6.75rem] h-[6.75rem]"
-        : "w-[5.95rem] h-[5.95rem]";
+        ? "w-[7.5rem] h-[7.5rem]"
+        : "w-[6.75rem] h-[6.75rem]";
 
   return (
     <div className="relative z-10 flex flex-col h-full w-full overflow-hidden">
@@ -670,18 +671,18 @@ export const HomeScreen: React.FC = () => {
           className={activeGame ? "h-[180vh] w-full flex flex-col" : "h-full w-full flex flex-col"}
         >
           {/* ============================================================== */}
-          {/* ABOVE THE FOLD: SILKY GPU RIBBON + DASHBOARD OR CLEAN HERO STAGE */}
+          {/* ABOVE THE FOLD: UNCLIPPED 4K HALO RIBBON + LUXURY CONSOLE STAGE */}
           {/* ============================================================== */}
           <div
             className={`${
               activeGame ? "h-[88vh]" : "h-full"
-            } flex flex-col ${isDashboardActive ? "justify-start" : "justify-between"} px-6 xl:px-10 pb-10 overflow-hidden`}
+            } flex flex-col ${isDashboardActive ? "justify-start" : "justify-between"} px-6 xl:px-10 pb-8 overflow-visible`}
           >
-            {/* Horizontal GPU-Composited PS5 Squircle Tile Ribbon */}
-            <div className="pt-1 shrink-0">
+            {/* Horizontal GPU-Composited PS5 Squircle Tile Ribbon — generous 38px unclipped bloom padding! */}
+            <div className="shrink-0 relative z-20">
               <div
                 ref={ribbonScrollRef}
-                className="flex items-center gap-5 overflow-x-auto no-scrollbar py-5 px-6 -mx-3"
+                className="flex items-center gap-2.5 overflow-x-auto no-scrollbar py-9 -my-6 px-10 -mx-8"
               >
                 {homeTab === "games"
                   ? ribbonItems.map((item, idx) => {
@@ -707,23 +708,25 @@ export const HomeScreen: React.FC = () => {
                             }
                             style={{
                               transform: isSelected
-                                ? "translate3d(0, -2px, 0) scale(1.18)"
-                                : "translate3d(0, 0, 0) scale(1)",
+                                ? "translate3d(0, -3px, 0) scale(1)"
+                                : "translate3d(0, 0, 0) scale(0.84)",
                               boxShadow: isRing
-                                ? "0 0 0 2.5px rgba(255,255,255,0.98), 0 16px 38px -6px rgba(0,112,209,0.75), 0 0 24px rgba(56,189,248,0.45)"
-                                : undefined,
+                                ? "0 0 0 2.5px rgba(255,255,255,0.98), 0 0 28px rgba(56,189,248,0.58), 0 18px 42px -6px rgba(0,112,209,0.78)"
+                                : isSelected
+                                  ? "0 0 0 1.5px rgba(255,255,255,0.55), 0 14px 32px -8px rgba(0,112,209,0.55)"
+                                  : "0 10px 22px -10px rgba(0,0,0,0.72)",
                             }}
-                            className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.25rem] flex flex-col items-center justify-center gap-1.5 overflow-hidden cursor-pointer ${
+                            className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.35rem] flex flex-col items-center justify-center gap-1.5 overflow-hidden cursor-pointer ${
                               isSelected ? "z-20 opacity-100" : "z-10 opacity-78 hover:opacity-100"
                             } ${
                               isRing
-                                ? "bg-gradient-to-br from-[#0078e7] via-sky-600/90 to-indigo-950"
+                                ? "bg-gradient-to-br from-[#0ea5e9] via-[#0070d1] to-indigo-950"
                                 : "bg-gradient-to-br from-slate-800/85 to-slate-950/90 border border-white/16 backdrop-blur-md"
                             }`}
                           >
-                            <span className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-inset ring-white/22 bg-gradient-to-b from-white/18 via-transparent to-black/35" />
-                            <LayoutDashboard className="relative z-10 w-8 h-8 text-white drop-shadow" />
-                            <span className="relative z-10 text-[0.68rem] font-semibold text-white/95 tracking-wide">
+                            <span className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-inset ring-white/24 bg-gradient-to-b from-white/22 via-transparent to-black/35" />
+                            <LayoutDashboard className="relative z-10 w-8 h-8 text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.45)]" />
+                            <span className="relative z-10 text-[0.72rem] font-semibold text-white tracking-wide">
                               {t.dashboard.tileTitle}
                             </span>
                           </button>
@@ -750,23 +753,25 @@ export const HomeScreen: React.FC = () => {
                             }
                             style={{
                               transform: isSelected
-                                ? "translate3d(0, -2px, 0) scale(1.18)"
-                                : "translate3d(0, 0, 0) scale(1)",
+                                ? "translate3d(0, -3px, 0) scale(1)"
+                                : "translate3d(0, 0, 0) scale(0.84)",
                               boxShadow: isRing
-                                ? "0 0 0 2.5px rgba(255,255,255,0.98), 0 16px 38px -6px rgba(56,189,248,0.68), 0 0 24px rgba(99,102,241,0.45)"
-                                : undefined,
+                                ? "0 0 0 2.5px rgba(255,255,255,0.98), 0 0 28px rgba(99,102,241,0.55), 0 18px 42px -6px rgba(56,189,248,0.72)"
+                                : isSelected
+                                  ? "0 0 0 1.5px rgba(255,255,255,0.55), 0 14px 32px -8px rgba(56,189,248,0.5)"
+                                  : "0 10px 22px -10px rgba(0,0,0,0.72)",
                             }}
-                            className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.25rem] flex flex-col items-center justify-center gap-1.5 overflow-hidden cursor-pointer ${
+                            className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.35rem] flex flex-col items-center justify-center gap-1.5 overflow-hidden cursor-pointer ${
                               isSelected ? "z-20 opacity-100" : "z-10 opacity-78 hover:opacity-100"
                             } ${
                               isRing
-                                ? "bg-gradient-to-br from-sky-500/80 via-indigo-700/85 to-slate-950"
+                                ? "bg-gradient-to-br from-sky-500/85 via-indigo-700/90 to-slate-950"
                                 : "bg-gradient-to-br from-slate-800/85 to-slate-950/90 border border-white/16 backdrop-blur-md"
                             }`}
                           >
-                            <span className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-inset ring-white/22 bg-gradient-to-b from-white/18 via-transparent to-black/35" />
+                            <span className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-inset ring-white/24 bg-gradient-to-b from-white/22 via-transparent to-black/35" />
                             <Grid2x2 className="relative z-10 w-8 h-8 text-white drop-shadow" />
-                            <span className="relative z-10 px-2 py-0.5 rounded-full bg-black/35 border border-white/15 text-[0.65rem] font-bold text-white/95 tabular-nums">
+                            <span className="relative z-10 px-2.5 py-0.5 rounded-full bg-black/40 border border-white/15 text-[0.68rem] font-bold text-white tabular-nums">
                               {visibleGames.length}
                             </span>
                           </button>
@@ -798,21 +803,21 @@ export const HomeScreen: React.FC = () => {
                               }
                             })
                           }
-                          className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.25rem] overflow-hidden cursor-pointer ${
+                          className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.35rem] overflow-hidden cursor-pointer ${
                             isSelected
                               ? "z-20 opacity-100"
-                              : "z-10 opacity-82 hover:opacity-100 border border-white/16"
+                              : "z-10 opacity-84 hover:opacity-100 border border-white/16"
                           }`}
                           style={{
                             background: `linear-gradient(145deg, ${glowAccent}99, #090e1c)`,
                             transform: isSelected
-                              ? "translate3d(0, -2px, 0) scale(1.19)"
-                              : "translate3d(0, 0, 0) scale(1)",
+                              ? "translate3d(0, -3px, 0) scale(1)"
+                              : "translate3d(0, 0, 0) scale(0.84)",
                             boxShadow: isRing
-                              ? `0 0 0 2.5px rgba(255,255,255,0.98), 0 18px 40px -8px ${glowAccent}cc, 0 0 26px ${glowAccent}55`
+                              ? `0 0 0 2.5px rgba(255,255,255,0.98), 0 0 28px ${glowAccent}75, 0 18px 42px -6px ${glowAccent}cc`
                               : isSelected
                                 ? `0 0 0 1.5px rgba(255,255,255,0.65), 0 14px 32px -8px ${glowAccent}99`
-                                : "0 8px 20px -8px rgba(0,0,0,0.7)",
+                                : "0 10px 22px -10px rgba(0,0,0,0.72)",
                           }}
                         >
                           {coverUrl ? (
@@ -822,7 +827,7 @@ export const HomeScreen: React.FC = () => {
                               loading="eager"
                               decoding="async"
                               className={`w-full h-full object-cover transition-[filter] duration-200 ${
-                                isSelected ? "brightness-105 contrast-[1.03]" : "brightness-90"
+                                isSelected ? "brightness-105 contrast-[1.04]" : "brightness-90"
                               }`}
                               draggable={false}
                             />
@@ -835,7 +840,7 @@ export const HomeScreen: React.FC = () => {
                             </div>
                           )}
                           {/* 4K Specular Top Glass Bevel & Subtle Vignette */}
-                          <span className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-inset ring-white/22 bg-gradient-to-b from-white/18 via-transparent to-black/40" />
+                          <span className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-inset ring-white/24 bg-gradient-to-b from-white/18 via-transparent to-black/38" />
                           {g.favorite && (
                             <span className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-black/60 backdrop-blur border border-white/15 flex items-center justify-center shadow">
                               <Star className="w-3 h-3 text-amber-300 fill-amber-300" />
@@ -868,17 +873,17 @@ export const HomeScreen: React.FC = () => {
                             }
                             style={{
                               transform: isSelected
-                                ? "translate3d(0, -2px, 0) scale(1.18)"
-                                : "translate3d(0, 0, 0) scale(1)",
+                                ? "translate3d(0, -3px, 0) scale(1)"
+                                : "translate3d(0, 0, 0) scale(0.84)",
                               boxShadow: isRing
-                                ? "0 0 0 2.5px rgba(255,255,255,0.98), 0 16px 36px -6px rgba(56,189,248,0.6)"
-                                : undefined,
+                                ? "0 0 0 2.5px rgba(255,255,255,0.98), 0 0 26px rgba(56,189,248,0.58), 0 18px 40px -6px rgba(56,189,248,0.68)"
+                                : "0 10px 22px -10px rgba(0,0,0,0.7)",
                             }}
-                            className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.25rem] flex flex-col items-center justify-center gap-1.5 px-2 overflow-hidden cursor-pointer ${
+                            className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.35rem] flex flex-col items-center justify-center gap-1.5 px-2 overflow-hidden cursor-pointer ${
                               isSelected ? "z-20 opacity-100" : "z-10 opacity-78 hover:opacity-100"
                             } ${
                               isRing
-                                ? "bg-gradient-to-br from-sky-500/55 to-indigo-900/90"
+                                ? "bg-gradient-to-br from-sky-500/60 to-indigo-900/90"
                                 : "bg-white/10 border border-dashed border-white/25 backdrop-blur-md"
                             }`}
                           >
@@ -914,17 +919,17 @@ export const HomeScreen: React.FC = () => {
                               }
                             })
                           }
-                          className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.25rem] flex flex-col items-center justify-center gap-2 px-2 overflow-hidden cursor-pointer ${
-                            isSelected ? "z-20 opacity-100" : "z-10 opacity-82 hover:opacity-100 border border-white/16"
+                          className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.35rem] flex flex-col items-center justify-center gap-2 px-2 overflow-hidden cursor-pointer ${
+                            isSelected ? "z-20 opacity-100" : "z-10 opacity-84 hover:opacity-100 border border-white/16"
                           }`}
                           style={{
                             background: `linear-gradient(150deg, ${tile.accent}dd 0%, #091020 100%)`,
                             transform: isSelected
-                              ? "translate3d(0, -2px, 0) scale(1.19)"
-                              : "translate3d(0, 0, 0) scale(1)",
+                              ? "translate3d(0, -3px, 0) scale(1)"
+                              : "translate3d(0, 0, 0) scale(0.84)",
                             boxShadow: isRing
-                              ? `0 0 0 2.5px rgba(255,255,255,0.98), 0 18px 40px -8px ${tile.accent}cc, 0 0 24px ${tile.accent}55`
-                              : "0 8px 20px -8px rgba(0,0,0,0.7)",
+                              ? `0 0 0 2.5px rgba(255,255,255,0.98), 0 0 28px ${tile.accent}70, 0 18px 42px -6px ${tile.accent}cc`
+                              : "0 10px 22px -10px rgba(0,0,0,0.72)",
                           }}
                         >
                           <span className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-inset ring-white/24 bg-gradient-to-b from-white/22 via-transparent to-black/35" />
@@ -934,7 +939,7 @@ export const HomeScreen: React.FC = () => {
                               className="w-7 h-7 drop-shadow-md"
                             />
                           </span>
-                          <span className="relative z-10 text-[0.68rem] font-semibold text-white/95 leading-tight text-center max-w-full truncate">
+                          <span className="relative z-10 text-[0.7rem] font-semibold text-white/95 leading-tight text-center max-w-full truncate">
                             {tile.title}
                           </span>
                           {tile.kind === "transmission" && txActiveCount > 0 && (
@@ -948,7 +953,7 @@ export const HomeScreen: React.FC = () => {
               </div>
 
               {/* Active Tile Label directly under ribbon */}
-              <div className="h-5 pl-2 flex items-center gap-3">
+              <div className="h-5 pl-2 pt-0.5 flex items-center gap-3">
                 <span className="text-sm font-semibold text-white/95 tracking-wide drop-shadow">
                   {homeTab === "media"
                     ? activeMediaTile?.title

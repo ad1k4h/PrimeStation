@@ -125,6 +125,7 @@ export interface DualSenseSettings {
   translatePsToXbox?: boolean;
   translateXboxToPs?: boolean;
   translationRumblePassthrough?: boolean;
+  vigemActivationMode?: "on_demand" | "always" | "disabled" | string;
 }
 
 export interface TransmissionSettings {
@@ -187,6 +188,7 @@ export interface AppearanceSettings {
   enableFocusPulse: boolean;
   allowNsfwWallpapers: boolean;
   wallhavenApiKey: string;
+  matchMonitorResolution?: boolean;
 }
 
 export interface DiagnosticOverlaySettings {
@@ -243,6 +245,7 @@ export interface OnlineWallpaper {
   resolution: string;
   accent: string;
   category: string;
+  source?: string;
 }
 
 export interface NewsPortalInfo {
@@ -333,6 +336,8 @@ export interface ControllerStatus {
   lightbarColor: string;
   inputGlyphs?: InputGlyphFamily;
   connectedControllers?: ConnectedControllerInfo[];
+  translationActive?: boolean;
+  translationMode?: "none" | "ps_to_xbox" | "xbox_to_ps" | string;
 }
 
 export interface TorrentFile {
@@ -562,6 +567,8 @@ export interface SystemInfo {
   buildSha?: string;
   platform: string;
   isElevated?: boolean;
+  displayWidth?: number;
+  displayHeight?: number;
 }
 
 export interface DiagnosticLogsInfo {

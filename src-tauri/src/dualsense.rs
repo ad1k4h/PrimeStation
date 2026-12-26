@@ -1906,8 +1906,13 @@ fn publish_controller_status(
         next_slot = next_slot.saturating_add(1);
     }
 
+    let active_tx_mode = crate::translator::current_active_mode();
     let next_status = if list.is_empty() {
-        ControllerStatus::default()
+        ControllerStatus {
+            translation_active: active_tx_mode != crate::translator::TranslationMode::None,
+            translation_mode: active_tx_mode.as_str().to_string(),
+            ..ControllerStatus::default()
+        }
     } else {
         let primary_idx = match primary_mode {
             "p2" if list.len() >= 2 => 1,
@@ -1929,6 +1934,8 @@ fn publish_controller_status(
             lightbar_color: p.lightbar_color.clone(),
             input_glyphs: active_input_family.to_string(),
             connected_controllers: list,
+            translation_active: active_tx_mode != crate::translator::TranslationMode::None,
+            translation_mode: active_tx_mode.as_str().to_string(),
         }
     };
 

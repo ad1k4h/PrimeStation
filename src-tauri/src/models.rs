@@ -168,6 +168,11 @@ pub struct DualSenseSettings {
     pub translate_xbox_to_ps: bool,
     /// Forward virtual controller rumble feedback back to the physical controller.
     pub translation_rumble_passthrough: bool,
+    /// When ViGEmBus virtual controller emulation activates:
+    /// `"on_demand"` (default — native ALWAYS preferred; activates ONLY for the duration of a game that requires it!)
+    /// `"always"` (keep virtual Xbox 360 active whenever a Sony controller is connected)
+    /// `"disabled"` (strictly native only; never attach ViGEmBus)
+    pub vigem_activation_mode: String,
 }
 
 impl Default for DualSenseSettings {
@@ -191,6 +196,7 @@ impl Default for DualSenseSettings {
             translate_ps_to_xbox: true,
             translate_xbox_to_ps: true,
             translation_rumble_passthrough: true,
+            vigem_activation_mode: "on_demand".to_string(),
         }
     }
 }
@@ -306,6 +312,8 @@ pub struct AppearanceSettings {
     pub allow_nsfw_wallpapers: bool,
     /// Optional free Wallhaven.cc API key for full 18+ purity=111 access when allow_nsfw_wallpapers is enabled
     pub wallhaven_api_key: String,
+    /// Filter online wallpapers to best match active monitor native resolution (e.g. 3840x2160) — ON by default!
+    pub match_monitor_resolution: bool,
 }
 
 impl Default for AppearanceSettings {
@@ -325,6 +333,7 @@ impl Default for AppearanceSettings {
             enable_focus_pulse: false,
             allow_nsfw_wallpapers: false,
             wallhaven_api_key: String::new(),
+            match_monitor_resolution: true,
         }
     }
 }
@@ -459,6 +468,8 @@ pub struct OnlineWallpaper {
     pub resolution: String,
     pub accent: String,
     pub category: String,
+    #[serde(default)]
+    pub source: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -591,6 +602,12 @@ pub struct ControllerStatus {
     pub input_glyphs: String,
     #[serde(default)]
     pub connected_controllers: Vec<ConnectedControllerInfo>,
+    /// True ONLY when ViGEmBus virtual pad is currently attached & actively translating right now.
+    #[serde(default)]
+    pub translation_active: bool,
+    /// `"none"` | `"ps_to_xbox"` | `"xbox_to_ps"`
+    #[serde(default)]
+    pub translation_mode: String,
 }
 
 impl Default for ControllerStatus {
@@ -607,6 +624,8 @@ impl Default for ControllerStatus {
             lightbar_color: "#0070d1".to_string(),
             input_glyphs: "playstation".to_string(),
             connected_controllers: Vec::new(),
+            translation_active: false,
+            translation_mode: "none".to_string(),
         }
     }
 }
@@ -964,6 +983,11 @@ pub struct SystemInfo {
     pub platform: String,
     #[serde(default)]
     pub is_elevated: bool,
+    /// Primary monitor native physical resolution (e.g. 3840x2160 even under 150%/200% Windows DPI scaling)
+    #[serde(default)]
+    pub display_width: u32,
+    #[serde(default)]
+    pub display_height: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

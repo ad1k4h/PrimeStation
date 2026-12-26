@@ -17,6 +17,15 @@ export interface WallpaperPresetDef {
   nameEn: string;
   nameHu: string;
   tag?: string;
+  liveScene?:
+    | "silk"
+    | "cyber_rain"
+    | "aurora"
+    | "sakura_flow"
+    | "esports_rgb"
+    | "cosmic_warp"
+    | "ocean_glow"
+    | "ember_forge";
   accentDefault?: string;
   gradient: string;
   ribbonColors: [string, string, string];
@@ -24,6 +33,121 @@ export interface WallpaperPresetDef {
   particleCool: string;
   preview: string;
 }
+
+export const LIVE_WALLPAPER_PRESETS: WallpaperPresetDef[] = [
+  {
+    id: "live_ps5_silk",
+    nameEn: "Liquid Silk 4K (Live)",
+    nameHu: "Folyékony Selyem 4K (Mozgó)",
+    tag: "Live",
+    liveScene: "silk",
+    accentDefault: "#38bdf8",
+    gradient:
+      "radial-gradient(ellipse 92% 72% at 72% 24%, rgba(14,165,233,0.45) 0%, transparent 62%), radial-gradient(ellipse 80% 64% at 18% 82%, rgba(37,99,235,0.48) 0%, transparent 60%), linear-gradient(155deg, #040814 0%, #0a1834 50%, #02050c 100%)",
+    ribbonColors: ["rgba(56,189,248,0.16)", "rgba(129,140,248,0.12)", "rgba(224,242,254,0.09)"],
+    particleWarm: "224, 242, 254",
+    particleCool: "56, 189, 248",
+    preview: "linear-gradient(135deg, #0ea5e9 0%, #1d4ed8 50%, #020617 100%)",
+  },
+  {
+    id: "live_cyber_rain",
+    nameEn: "Cyberpunk Neon Rain (Live)",
+    nameHu: "Cyberpunk Neon Eső (Mozgó)",
+    tag: "Live",
+    liveScene: "cyber_rain",
+    accentDefault: "#ec4899",
+    gradient:
+      "radial-gradient(ellipse 88% 65% at 76% 20%, rgba(236,72,153,0.42) 0%, transparent 60%), radial-gradient(ellipse 82% 62% at 22% 82%, rgba(6,182,212,0.40) 0%, transparent 60%), linear-gradient(155deg, #090416 0%, #14082c 50%, #03050e 100%)",
+    ribbonColors: ["rgba(236,72,153,0.15)", "rgba(34,211,238,0.13)", "rgba(168,85,247,0.11)"],
+    particleWarm: "244, 114, 182",
+    particleCool: "34, 211, 238",
+    preview: "linear-gradient(135deg, #ec4899 0%, #31105f 50%, #06b6d4 100%)",
+  },
+  {
+    id: "live_aurora_4k",
+    nameEn: "Northern Aurora 4K (Live)",
+    nameHu: "Északi Fény 4K (Mozgó)",
+    tag: "Live",
+    liveScene: "aurora",
+    accentDefault: "#10b981",
+    gradient:
+      "radial-gradient(ellipse 90% 68% at 68% 18%, rgba(16,185,129,0.42) 0%, transparent 62%), radial-gradient(ellipse 80% 60% at 24% 80%, rgba(56,189,248,0.34) 0%, transparent 62%), linear-gradient(155deg, #020e0e 0%, #071e26 50%, #02060c 100%)",
+    ribbonColors: ["rgba(16,185,129,0.18)", "rgba(56,189,248,0.13)", "rgba(167,139,250,0.11)"],
+    particleWarm: "110, 231, 183",
+    particleCool: "125, 211, 252",
+    preview: "linear-gradient(135deg, #10b981 0%, #0e7490 50%, #1e1b4b 100%)",
+  },
+  {
+    id: "live_sakura_pink",
+    nameEn: "Sakura Pink Flow (Live)",
+    nameHu: "Sakura Pink Szirom (Mozgó)",
+    tag: "Live",
+    liveScene: "sakura_flow",
+    accentDefault: "#f472b6",
+    gradient:
+      "radial-gradient(ellipse 90% 68% at 76% 20%, rgba(244,114,182,0.48) 0%, transparent 60%), radial-gradient(ellipse 82% 65% at 18% 82%, rgba(192,132,252,0.42) 0%, transparent 60%), linear-gradient(155deg, #190818 0%, #2c1030 50%, #0d0512 100%)",
+    ribbonColors: ["rgba(244,114,182,0.17)", "rgba(251,207,232,0.12)", "rgba(192,132,252,0.12)"],
+    particleWarm: "251, 207, 232",
+    particleCool: "244, 114, 182",
+    preview: "linear-gradient(135deg, #f472b6 0%, #a21caf 50%, #1e0a24 100%)",
+  },
+  {
+    id: "live_esports_rgb",
+    nameEn: "Esports RGB Matrix (Live)",
+    nameHu: "Esport RGB Mátrix (Mozgó)",
+    tag: "Live",
+    liveScene: "esports_rgb",
+    accentDefault: "#22d3ee",
+    gradient:
+      "radial-gradient(ellipse 86% 64% at 78% 18%, rgba(34,211,238,0.38) 0%, transparent 60%), radial-gradient(ellipse 78% 60% at 18% 82%, rgba(168,85,247,0.40) 0%, transparent 60%), linear-gradient(155deg, #060814 0%, #10142a 50%, #04050c 100%)",
+    ribbonColors: ["rgba(34,211,238,0.15)", "rgba(168,85,247,0.14)", "rgba(132,204,22,0.11)"],
+    particleWarm: "163, 230, 53",
+    particleCool: "34, 211, 238",
+    preview: "linear-gradient(135deg, #22d3ee 0%, #7c3aed 50%, #84cc16 100%)",
+  },
+  {
+    id: "live_cosmic_warp",
+    nameEn: "Cosmic Warp 4K (Live)",
+    nameHu: "Kozmikus Warp 4K (Mozgó)",
+    tag: "Live",
+    liveScene: "cosmic_warp",
+    accentDefault: "#a855f7",
+    gradient:
+      "radial-gradient(ellipse 88% 70% at 50% 45%, rgba(124,58,237,0.36) 0%, transparent 64%), radial-gradient(ellipse 76% 60% at 22% 78%, rgba(59,130,246,0.32) 0%, transparent 62%), linear-gradient(155deg, #05030e 0%, #110a28 50%, #020308 100%)",
+    ribbonColors: ["rgba(167,139,250,0.14)", "rgba(96,165,250,0.12)", "rgba(232,121,249,0.10)"],
+    particleWarm: "233, 213, 255",
+    particleCool: "147, 197, 253",
+    preview: "linear-gradient(135deg, #7c3aed 0%, #1e1b4b 52%, #020617 100%)",
+  },
+  {
+    id: "live_ocean_glow",
+    nameEn: "Bioluminescent Ocean (Live)",
+    nameHu: "Mélytengeri Fény (Mozgó)",
+    tag: "Live",
+    liveScene: "ocean_glow",
+    accentDefault: "#06b6d4",
+    gradient:
+      "radial-gradient(ellipse 90% 68% at 72% 18%, rgba(6,182,212,0.44) 0%, transparent 62%), radial-gradient(ellipse 80% 62% at 20% 84%, rgba(29,78,216,0.46) 0%, transparent 60%), linear-gradient(155deg, #020a14 0%, #061c2e 50%, #01050c 100%)",
+    ribbonColors: ["rgba(34,211,238,0.16)", "rgba(56,189,248,0.12)", "rgba(59,130,246,0.10)"],
+    particleWarm: "165, 243, 252",
+    particleCool: "56, 189, 248",
+    preview: "linear-gradient(135deg, #06b6d4 0%, #0c4a6e 54%, #020617 100%)",
+  },
+  {
+    id: "live_ember_forge",
+    nameEn: "Ember Forge 4K (Live)",
+    nameHu: "Parázs Kohó 4K (Mozgó)",
+    tag: "Live",
+    liveScene: "ember_forge",
+    accentDefault: "#f97316",
+    gradient:
+      "radial-gradient(ellipse 86% 65% at 74% 80%, rgba(249,115,22,0.46) 0%, transparent 58%), radial-gradient(ellipse 75% 60% at 22% 88%, rgba(220,38,38,0.40) 0%, transparent 60%), linear-gradient(155deg, #100503 0%, #220b05 50%, #070303 100%)",
+    ribbonColors: ["rgba(251,146,60,0.16)", "rgba(239,68,68,0.12)", "rgba(250,204,21,0.09)"],
+    particleWarm: "253, 186, 116",
+    particleCool: "251, 113, 133",
+    preview: "linear-gradient(135deg, #f97316 0%, #991b1b 54%, #090303 100%)",
+  },
+];
 
 export const WALLPAPER_PRESETS: WallpaperPresetDef[] = [
   {
@@ -318,7 +442,10 @@ export const AmbientBackdrop: React.FC<AmbientBackdropProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const preset =
-    WALLPAPER_PRESETS.find((p) => p.id === appearance?.wallpaperPreset) ?? WALLPAPER_PRESETS[0];
+    LIVE_WALLPAPER_PRESETS.find((p) => p.id === appearance?.wallpaperPreset) ??
+    WALLPAPER_PRESETS.find((p) => p.id === appearance?.wallpaperPreset) ??
+    WALLPAPER_PRESETS[0];
+  const liveScene = preset.liveScene;
   const customWallpaperUrl =
     appearance?.wallpaperPreset === "custom" && appearance.customWallpaperPath
       ? resolveAssetUrl(appearance.customWallpaperPath)
@@ -357,7 +484,7 @@ export const AmbientBackdrop: React.FC<AmbientBackdropProps> = ({
   // - heroUrl is read via ref so switching games NEVER destroys/recreates the canvas!
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas || paused || ultraLight || animStyle === "none") {
+    if (!canvas || paused || ultraLight || (!liveScene && animStyle === "none")) {
       if (canvas) {
         const ctx = canvas.getContext("2d");
         ctx?.clearRect(0, 0, canvas.width, canvas.height);
@@ -439,18 +566,87 @@ export const AmbientBackdrop: React.FC<AmbientBackdropProps> = ({
       ctx.clearRect(0, 0, width, height);
 
       if (!heroUrlRef.current) {
-        if (animStyle === "silk_waves") {
+        if (liveScene === "cyber_rain") {
+          // Animated diagonal neon cyberpunk rain streaks + atmospheric glow bands
+          for (let b = 0; b < 3; b++) {
+            const bx = width * (0.2 + b * 0.3) + Math.sin(t * 0.0004 + b * 2) * 80;
+            ctx.fillStyle = preset.ribbonColors[b];
+            ctx.beginPath();
+            ctx.ellipse(bx, height * 0.45, 160, height * 0.55, 0.25, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.lineWidth = 1.25;
+          for (let i = 0; i < 42; i++) {
+            const seed = (i * 197.3) % 1000;
+            const speed = 0.26 + (i % 5) * 0.08;
+            const y = ((t * speed + seed * 3) % (height + 120)) - 60;
+            const x = ((seed * 1.9 + y * 0.22) % (width + 80)) - 40;
+            const len = 24 + (i % 4) * 14;
+            ctx.strokeStyle =
+              i % 2 === 0 ? "rgba(34,211,238,0.34)" : "rgba(244,114,182,0.30)";
+            ctx.beginPath();
+            ctx.moveTo(x, y);
+            ctx.lineTo(x + len * 0.22, y + len);
+            ctx.stroke();
+          }
+        } else if (liveScene === "cosmic_warp") {
+          // 3D Starfield Warp Speed radiating smoothly from horizon center
+          const cx = width * 0.5;
+          const cy = height * 0.46;
+          for (let b = 0; b < 3; b++) {
+            const ang = t * 0.00025 + b * 2.1;
+            ctx.fillStyle = preset.ribbonColors[b];
+            ctx.beginPath();
+            ctx.ellipse(
+              cx + Math.cos(ang) * 90,
+              cy + Math.sin(ang) * 55,
+              180 + b * 35,
+              110 + b * 20,
+              ang,
+              0,
+              Math.PI * 2,
+            );
+            ctx.fill();
+          }
+          for (let i = 0; i < 72; i++) {
+            const angle = (i * 2.39996) % (Math.PI * 2);
+            const z = 1 - (((t * 0.00022 + i / 72) % 1));
+            const dist = (1 - z) * Math.max(width, height) * 0.65;
+            const x1 = cx + Math.cos(angle) * dist;
+            const y1 = cy + Math.sin(angle) * dist;
+            const x2 = cx + Math.cos(angle) * Math.max(0, dist - (1 - z) * 24);
+            const y2 = cy + Math.sin(angle) * Math.max(0, dist - (1 - z) * 24);
+            ctx.strokeStyle =
+              i % 3 === 0
+                ? `rgba(216,180,254,${(1 - z) * 0.65})`
+                : `rgba(186,230,253,${(1 - z) * 0.65})`;
+            ctx.lineWidth = 0.8 + (1 - z) * 1.4;
+            ctx.beginPath();
+            ctx.moveTo(x2, y2);
+            ctx.lineTo(x1, y1);
+            ctx.stroke();
+          }
+        } else if (liveScene === "ocean_glow") {
+          // Flowing bioluminescent underwater caustic rays
+          for (let r = 0; r < 5; r++) {
+            const xTop = width * (0.12 + r * 0.2) + Math.sin(t * 0.00045 + r * 1.5) * 45;
+            ctx.fillStyle = preset.ribbonColors[r % 3];
+            ctx.beginPath();
+            ctx.moveTo(xTop - 25, 0);
+            ctx.lineTo(xTop + 25, 0);
+            ctx.lineTo(xTop + 145, height);
+            ctx.lineTo(xTop - 75, height);
+            ctx.closePath();
+            ctx.fill();
+          }
+        } else if (liveScene === "ember_forge") {
+          // Warm volcanic magma wave glow at base + rising glowing embers
           for (let r = 0; r < 3; r++) {
             ctx.beginPath();
-            const baseY = height * (0.36 + r * 0.16);
-            const amp = 20 + r * 9;
-            const speed = 0.00034 + r * 0.00012;
+            const baseY = height * (0.64 + r * 0.1);
             ctx.moveTo(0, baseY);
             for (let x = 0; x <= width; x += 48) {
-              const y =
-                baseY +
-                Math.sin(x * 0.0045 + t * speed + r * 1.9) * amp +
-                Math.cos(x * 0.0022 - t * speed * 0.7) * (amp * 0.45);
+              const y = baseY + Math.sin(x * 0.005 + t * (0.0005 + r * 0.0002) + r * 2) * 24;
               ctx.lineTo(x, y);
             }
             ctx.lineTo(width, height);
@@ -459,28 +655,14 @@ export const AmbientBackdrop: React.FC<AmbientBackdropProps> = ({
             ctx.fillStyle = preset.ribbonColors[r];
             ctx.fill();
           }
-        } else if (animStyle === "aurora") {
-          for (let b = 0; b < 4; b++) {
-            const centerX = width * (0.18 + b * 0.24) + Math.sin(t * 0.00028 + b * 1.4) * 75;
-            const w = 115 + b * 30;
-            ctx.fillStyle = preset.ribbonColors[b % 3];
-            ctx.beginPath();
-            ctx.ellipse(
-              centerX,
-              height * 0.42 + Math.cos(t * 0.00035 + b) * 24,
-              w,
-              height * 0.46,
-              Math.sin(t * 0.0002 + b) * 0.35,
-              0,
-              Math.PI * 2,
-            );
-            ctx.fill();
-          }
-        } else if (animStyle === "grid_pulse") {
+        } else if (liveScene === "esports_rgb" || animStyle === "grid_pulse") {
           const horizonY = height * 0.54;
-          const scroll = ((t * 0.035) % 60) / 60;
-          ctx.strokeStyle = `rgba(${preset.particleCool}, 0.12)`;
-          ctx.lineWidth = 1;
+          const scroll = ((t * 0.042) % 60) / 60;
+          const hue = Math.floor((t * 0.02) % 360);
+          ctx.strokeStyle = liveScene === "esports_rgb"
+            ? `hsla(${hue}, 90%, 62%, 0.24)`
+            : `rgba(${preset.particleCool}, 0.12)`;
+          ctx.lineWidth = liveScene === "esports_rgb" ? 1.25 : 1;
           for (let i = 0; i < 12; i++) {
             const p = (i + scroll) / 12;
             const y = horizonY + Math.pow(p, 2.2) * (height - horizonY);
@@ -495,6 +677,43 @@ export const AmbientBackdrop: React.FC<AmbientBackdropProps> = ({
             ctx.moveTo(cx + i * 18, horizonY);
             ctx.lineTo(cx + i * 110, height);
             ctx.stroke();
+          }
+        } else if (liveScene === "aurora" || animStyle === "aurora") {
+          for (let b = 0; b < 4; b++) {
+            const centerX = width * (0.18 + b * 0.24) + Math.sin(t * 0.00032 + b * 1.4) * 85;
+            const w = 125 + b * 32;
+            ctx.fillStyle = preset.ribbonColors[b % 3];
+            ctx.beginPath();
+            ctx.ellipse(
+              centerX,
+              height * 0.42 + Math.cos(t * 0.00038 + b) * 26,
+              w,
+              height * 0.48,
+              Math.sin(t * 0.00024 + b) * 0.38,
+              0,
+              Math.PI * 2,
+            );
+            ctx.fill();
+          }
+        } else if (liveScene === "silk" || liveScene === "sakura_flow" || animStyle === "silk_waves") {
+          for (let r = 0; r < 3; r++) {
+            ctx.beginPath();
+            const baseY = height * (0.36 + r * 0.16);
+            const amp = 22 + r * 10;
+            const speed = 0.00038 + r * 0.00014;
+            ctx.moveTo(0, baseY);
+            for (let x = 0; x <= width; x += 48) {
+              const y =
+                baseY +
+                Math.sin(x * 0.0045 + t * speed + r * 1.9) * amp +
+                Math.cos(x * 0.0022 - t * speed * 0.7) * (amp * 0.45);
+              ctx.lineTo(x, y);
+            }
+            ctx.lineTo(width, height);
+            ctx.lineTo(0, height);
+            ctx.closePath();
+            ctx.fillStyle = preset.ribbonColors[r];
+            ctx.fill();
           }
         }
       }
@@ -558,7 +777,7 @@ export const AmbientBackdrop: React.FC<AmbientBackdropProps> = ({
       cancelAnimationFrame(rafId);
       window.removeEventListener("resize", onResize);
     };
-  }, [paused, ultraLight, animStyle, speedMult, particleCount, preset]);
+  }, [paused, ultraLight, animStyle, liveScene, speedMult, particleCount, preset]);
 
   const effectiveAccent = heroUrl ? accentColor : appearance?.accentColor || accentColor;
 

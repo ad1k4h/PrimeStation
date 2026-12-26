@@ -2000,6 +2000,8 @@ pub fn get_system_info() -> SystemInfo {
         });
     }
 
+    let (display_width, display_height) = detect_primary_display_resolution();
+
     SystemInfo {
         os_name: System::name().unwrap_or_else(|| std::env::consts::OS.to_string()),
         os_version: System::os_version().unwrap_or_default(),
@@ -2013,6 +2015,76 @@ pub fn get_system_info() -> SystemInfo {
         build_sha: env!("PRIMESTATION_BUILD_SHA").to_string(),
         platform: std::env::consts::OS.to_string(),
         is_elevated: is_process_elevated(),
+        display_width,
+        display_height,
+    }
+}
+
+/// Detects the primary display's TRUE native physical pixel resolution (e.g. `3840x2160` on a 4K TV,
+/// ignoring Windows 150%/200% DPI scaling!).
+pub fn detect_primary_display_resolution() -> (u32, u32) {
+    #[cfg(target_os = "windows")]
+    {
+        const ENUM_CURRENT_SETTINGS: u32 = u32::MAX;
+        #[repr(C)]
+        struct DEVMODEW {
+            dm_device_name: [u16; 32],
+            dm_spec_version: u16,
+            dm_driver_version: u16,
+            dm_size: u16,
+            dm_driver_extra: u16,
+            dm_fields: u32,
+            _union1: [u8; 16],
+            dm_color: i16,
+            dm_duplex: i16,
+            dm_y_resolution: i16,
+            dm_tt_option: i16,
+            dm_collate: i16,
+            dm_form_name: [u16; 32],
+            dm_log_pixels: u16,
+            dm_bits_per_pel: u32,
+            dm_pels_width: u32,
+            dm_pels_height: u32,
+            dm_display_flags: u32,
+            dm_display_frequency: u32,
+            dm_icm_method: u32,
+            dm_icm_intent: u32,
+            dm_media_type: u32,
+            dm_dither_type: u32,
+            dm_reserved1: u32,
+            dm_reserved2: u32,
+            dm_panning_width: u32,
+            dm_panning_height: u32,
+        }
+        const _: () = assert!(std::mem::size_of::<DEVMODEW>() == 220);
+
+        #[link(name = "user32")]
+        extern "system" {
+            fn EnumDisplaySettingsW(
+                lpszDeviceName: *const u16,
+                iModeNum: u32,
+                lpDevMode: *mut DEVMODEW,
+            ) -> i32;
+            fn GetSystemMetrics(nIndex: i32) -> i32;
+        }
+
+        unsafe {
+            let mut dm: DEVMODEW = std::mem::zeroed();
+            dm.dm_size = std::mem::size_of::<DEVMODEW>() as u16;
+            if EnumDisplaySettingsW(std::ptr::null(), ENUM_CURRENT_SETTINGS, &mut dm) != 0
+                && dm.dm_pels_width >= 640
+                && dm.dm_pels_height >= 480
+            {
+                return (dm.dm_pels_width, dm.dm_pels_height);
+            }
+            let w = GetSystemMetrics(0).max(1920) as u32;
+            let h = GetSystemMetrics(1).max(1080) as u32;
+            return (w, h);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        (2560, 1440)
     }
 }
 

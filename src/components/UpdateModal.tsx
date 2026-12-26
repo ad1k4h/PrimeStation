@@ -1,10 +1,11 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { CheckCircle2, Download, RefreshCw, Sparkles, X } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
 import { useConsoleInput } from "../input/controllerEngine";
 import { usePrimeStore } from "../store/usePrimeStore";
+import { ChangelogView } from "./ChangelogView";
 import { PrimeLogo, PSButtonGlyph } from "./PS5Icons";
 
 function formatBytesMb(bytes: number): string {
@@ -24,12 +25,17 @@ export const UpdateModal: React.FC = () => {
 
   const t = getTranslations(settings.language);
   const [btnIdx, setBtnIdx] = useState(0); // 0 = Install & Restart, 1 = Later
+  const [notesFocused, setNotesFocused] = useState(false);
+  const notesScrollRef = useRef<HTMLDivElement | null>(null);
 
   const visible = Boolean(open && bootComplete && !runningGame && updateInfo?.updateAvailable);
   const isInstalling = updateProgress !== null;
 
   useEffect(() => {
-    if (visible) setBtnIdx(0);
+    if (visible) {
+      setBtnIdx(0);
+      setNotesFocused(false);
+    }
   }, [visible]);
 
   useConsoleInput(
@@ -40,10 +46,50 @@ export const UpdateModal: React.FC = () => {
         if (isInstalling) return true;
         if (action === "circle") {
           ps5Audio.playBack();
-          setOpen(false);
+          if (notesFocused) {
+            setNotesFocused(false);
+          } else {
+            setOpen(false);
+          }
           return true;
         }
-        if (action === "left" || action === "up") {
+        // L1 / R1 always scrolls the Changelog smoothly from anywhere in UpdateModal!
+        if (action === "l1" || action === "l2") {
+          notesScrollRef.current?.scrollBy({ top: -140, behavior: "smooth" });
+          return true;
+        }
+        if (action === "r1" || action === "r2") {
+          notesScrollRef.current?.scrollBy({ top: 140, behavior: "smooth" });
+          return true;
+        }
+        if (notesFocused) {
+          const el = notesScrollRef.current;
+          if (action === "up") {
+            el?.scrollBy({ top: -85, behavior: "smooth" });
+            return true;
+          }
+          if (action === "down") {
+            if (el && el.scrollTop + el.clientHeight >= el.scrollHeight - 8) {
+              ps5Audio.playMove();
+              setNotesFocused(false);
+            } else {
+              el?.scrollBy({ top: 85, behavior: "smooth" });
+            }
+            return true;
+          }
+          if (action === "cross") {
+            ps5Audio.playMove();
+            setNotesFocused(false);
+            return true;
+          }
+          return true;
+        }
+        if (action === "up" && updateInfo?.releaseNotes) {
+          ps5Audio.playMove();
+          setNotesFocused(true);
+          return true;
+        }
+        if (action === "left") {
           ps5Audio.playMove();
           setBtnIdx(0);
           return true;
@@ -65,7 +111,7 @@ export const UpdateModal: React.FC = () => {
         }
         return true;
       },
-      [isInstalling, btnIdx, installUpdateNow, setOpen],
+      [isInstalling, notesFocused, btnIdx, updateInfo?.releaseNotes, installUpdateNow, setOpen],
     ),
   );
 
@@ -146,16 +192,27 @@ export const UpdateModal: React.FC = () => {
               </div>
             </div>
 
-            {/* Release Notes */}
+            {/* Rich Controller-Scrollable Release Notes (Up / L1 / R1 to scroll!) */}
             {updateInfo.releaseNotes && (
-              <div className="p-4 rounded-2xl bg-white/[0.04] border border-white/10 max-h-40 overflow-y-auto no-scrollbar">
-                <p className="text-xs font-semibold text-white/60 mb-1.5">
-                  {updateInfo.releaseName}
-                  {updateInfo.assetSize > 0 ? ` • ${formatBytesMb(updateInfo.assetSize)}` : ""}
-                </p>
-                <p className="text-xs text-white/80 whitespace-pre-line leading-relaxed">
-                  {updateInfo.releaseNotes}
-                </p>
+              <div
+                ref={notesScrollRef}
+                onClick={() => setNotesFocused(true)}
+                className={`p-4 rounded-2xl bg-black/40 border max-h-56 overflow-y-auto no-scrollbar transition ${
+                  notesFocused
+                    ? "border-sky-400/80 shadow-[0_0_24px_rgba(56,189,248,0.3)]"
+                    : "border-white/12"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 mb-2.5">
+                  <p className="text-xs font-semibold text-sky-200">
+                    {updateInfo.releaseName}
+                    {updateInfo.assetSize > 0 ? ` • ${formatBytesMb(updateInfo.assetSize)}` : ""}
+                  </p>
+                  <span className="text-[10px] text-white/50">
+                    {settings.language === "hu" ? "L1 / R1 • Görgetés" : "L1 / R1 • Scroll"}
+                  </span>
+                </div>
+                <ChangelogView notes={updateInfo.releaseNotes} language={settings.language} compact />
               </div>
             )}
 

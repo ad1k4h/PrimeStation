@@ -86,15 +86,23 @@
   pointer-events: none;
 }
 
-/* Silky GPU-only Top Ribbon Tile — ZERO width/height reflows, ZERO fast-scroll bounce! */
+/* Silky GPU-only Top Ribbon Tile — Native 1:1 4K sharpness on focus (unfocused scales DOWN, ZERO upscale pixelation!) */
 .ps5-ribbon-tile {
   transform-origin: center center;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
   will-change: transform, opacity;
   transition:
-    transform 230ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
     opacity 200ms cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 230ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 260ms cubic-bezier(0.22, 1, 0.36, 1),
     border-color 200ms ease;
+}
+
+.ps5-ribbon-tile img {
+  image-rendering: auto;
+  transform: translateZ(0);
+  backface-visibility: hidden;
 }
 
 /* Universal Spatial Controller Focus Indicator (tight halo so rounded corners NEVER clip!) */
@@ -175,16 +183,17 @@ input[type="range"].ps5-ctrl-focus {
 .ps5-glass {
   background: linear-gradient(
     152deg,
-    rgba(26, 36, 58, 0.82) 0%,
-    rgba(12, 18, 32, 0.88) 58%,
-    rgba(8, 12, 22, 0.92) 100%
+    rgba(24, 35, 58, 0.78) 0%,
+    rgba(11, 17, 31, 0.86) 54%,
+    rgba(7, 11, 20, 0.91) 100%
   );
-  backdrop-filter: blur(var(--ps-glass-blur, 18px)) saturate(165%);
-  -webkit-backdrop-filter: blur(var(--ps-glass-blur, 18px)) saturate(165%);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(var(--ps-glass-blur, 18px)) saturate(175%);
+  -webkit-backdrop-filter: blur(var(--ps-glass-blur, 18px)) saturate(175%);
+  border: 1px solid rgba(255, 255, 255, 0.13);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.11),
-    0 18px 44px -18px rgba(0, 0, 0, 0.72);
+    inset 0 1px 0 rgba(255, 255, 255, 0.13),
+    inset 0 0 28px rgba(56, 189, 248, 0.03),
+    0 20px 46px -18px rgba(0, 0, 0, 0.78);
 }
 
 .ps5-glass-light {

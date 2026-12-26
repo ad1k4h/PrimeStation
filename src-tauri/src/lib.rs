@@ -86,6 +86,24 @@ async fn save_settings(
     state
         .dualsense
         .send(DualSenseCommand::SetP2Lightbar(p2r, p2g, p2b));
+    // Enforce ViGEmBus On-Demand vs Always vs Disabled policy live (native is ALWAYS preferred when idle!)
+    if state.launcher.get_running().is_none() {
+        let vmode = settings.dualsense.vigem_activation_mode.as_str();
+        let enable_always = vmode == "always" && settings.dualsense.input_translation_enabled;
+        if enable_always {
+            state.dualsense.send(DualSenseCommand::SetGameTranslation {
+                mode: "ps_to_xbox".to_string(),
+                rumble_passthrough: settings.dualsense.translation_rumble_passthrough,
+                game_title: "PrimeStation (Always Active)".to_string(),
+            });
+        } else {
+            state.dualsense.send(DualSenseCommand::SetGameTranslation {
+                mode: "none".to_string(),
+                rumble_passthrough: false,
+                game_title: String::new(),
+            });
+        }
+    }
     if settings.dualsense.lightbar_mode == "off" {
         state.dualsense.send(DualSenseCommand::SetLightbar(0, 0, 0));
     } else if settings.dualsense.lightbar_mode == "ps5_blue" {
@@ -504,8 +522,19 @@ fn exit_app(app: AppHandle, state: State<AppState>) {
 }
 
 #[tauri::command]
-fn get_games(state: State<AppState>) -> Vec<Game> {
-    state.games.lock().map(|g| g.clone()).unwrap_or_default()
+fn get_games(app: AppHandle, state: State<AppState>) -> Vec<Game> {
+    let mut games = match state.games.lock() {
+        Ok(g) => g,
+        Err(_) => return Vec::new(),
+    };
+    let pruned = scanner::prune_missing_games(&mut games);
+    let snapshot = games.clone();
+    drop(games);
+    if pruned > 0 {
+        let _ = state.storage.save_games(&snapshot);
+        let _ = app.emit("games-updated", snapshot.clone());
+    }
+    snapshot
 }
 
 #[tauri::command]
@@ -866,14 +895,22 @@ fn launch_game_cmd(
         .iter()
         .any(|c| c.controller_type == "xbox");
 
-    let desired_translation = translator::resolve_translation_mode(
-        &game.controller_support,
-        ds_settings.input_translation_enabled,
-        ds_settings.translate_ps_to_xbox,
-        ds_settings.translate_xbox_to_ps,
-        has_sony,
-        has_xbox,
-    );
+    let vigem_mode = ds_settings.vigem_activation_mode.as_str();
+    let effective_translation_enabled =
+        ds_settings.input_translation_enabled && vigem_mode != "disabled";
+    let desired_translation = if vigem_mode == "always" && effective_translation_enabled && has_sony
+    {
+        translator::TranslationMode::PlayStationToXbox
+    } else {
+        translator::resolve_translation_mode(
+            &game.controller_support,
+            effective_translation_enabled,
+            ds_settings.translate_ps_to_xbox,
+            ds_settings.translate_xbox_to_ps,
+            has_sony,
+            has_xbox,
+        )
+    };
 
     if desired_translation != translator::TranslationMode::None {
         if cfg!(target_os = "windows") && !translator::is_vigembus_installed() {
@@ -1463,17 +1500,25 @@ async fn fetch_dynamic_wallpapers_cmd(
     category: String,
     page: u32,
     force: Option<bool>,
+    min_width: Option<u32>,
+    min_height: Option<u32>,
+    match_resolution: Option<bool>,
 ) -> Result<Vec<OnlineWallpaper>, String> {
-    let (allow_nsfw, api_key) = state
+    let (allow_nsfw, api_key, default_match_res) = state
         .settings
         .lock()
         .map(|s| {
             (
                 s.appearance.allow_nsfw_wallpapers,
                 s.appearance.wallhaven_api_key.clone(),
+                s.appearance.match_monitor_resolution,
             )
         })
-        .unwrap_or((false, String::new()));
+        .unwrap_or((false, String::new(), true));
+    let (native_w, native_h) = system::detect_primary_display_resolution();
+    let req_w = min_width.filter(|&w| w >= 1280).unwrap_or(native_w);
+    let req_h = min_height.filter(|&h| h >= 720).unwrap_or(native_h);
+    let use_match = match_resolution.unwrap_or(default_match_res);
     let artwork_dir = state.storage.artwork_dir.clone();
     wallpapers::fetch_dynamic_wallpapers(
         &artwork_dir,
@@ -1482,6 +1527,9 @@ async fn fetch_dynamic_wallpapers_cmd(
         allow_nsfw,
         &api_key,
         force.unwrap_or(false),
+        req_w,
+        req_h,
+        use_match,
     )
     .await
 }
@@ -1794,7 +1842,7 @@ pub fn run() {
             let mut games = storage.load_games();
             let bookmarks = storage.load_bookmarks();
 
-            // Automatically clean out legacy demo/showcase entries if previously seeded
+            // Automatically clean out legacy demo/showcase entries AND any uninstalled/deleted games on startup!
             if settings.demo_mode {
                 games.retain(|g| {
                     g.executable_path
@@ -1805,6 +1853,9 @@ pub fn run() {
                 settings.demo_mode = false;
                 let _ = storage.save_games(&games);
                 let _ = storage.save_settings(&settings);
+            }
+            if scanner::prune_missing_games(&mut games) > 0 {
+                let _ = storage.save_games(&games);
             }
 
             let dualsense = DualSenseManager::start(app.handle().clone());

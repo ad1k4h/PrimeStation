@@ -238,6 +238,8 @@ mod tests {
         s.appearance.clock_24h = false;
         s.appearance.enable_card_sheen = false;
         s.appearance.enable_focus_pulse = false;
+        s.appearance.match_monitor_resolution = false;
+        s.dualsense.vigem_activation_mode = "disabled".into();
         s.performance.game_mode_enabled = true;
         s.performance.pause_animations_in_game = true;
         s.performance.disable_blur_in_game = true;
@@ -278,6 +280,8 @@ mod tests {
         assert_eq!(loaded_stats.total_playtime_minutes, 678);
         assert!(!loaded.appearance.enable_card_sheen);
         assert!(!loaded.appearance.enable_focus_pulse);
+        assert!(!loaded.appearance.match_monitor_resolution);
+        assert_eq!(loaded.dualsense.vigem_activation_mode, "disabled");
         assert!(loaded.performance.game_mode_enabled);
         assert!(loaded.performance.pause_torrents_in_game);
         assert!(loaded.performance.eco_mode_always);

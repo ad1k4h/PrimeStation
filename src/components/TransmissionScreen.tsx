@@ -22,6 +22,7 @@ import {
   Power,
   RefreshCw,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   Trash2,
   X,
@@ -130,6 +131,9 @@ export const TransmissionScreen: React.FC = () => {
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [actionMenuTorrent, setActionMenuTorrent] = useState<TorrentItem | null>(null);
   const [actionIdx, setActionIdx] = useState(0);
+  // Legal & Ethical Notice Modal displayed whenever PrimeTorrent is opened
+  const [legalNoticeOpen, setLegalNoticeOpen] = useState(true);
+  const [legalBtnIdx, setLegalBtnIdx] = useState(0); // 0 = Acknowledge & Continue, 1 = Back to Home
   const headerRef = useRef<HTMLDivElement | null>(null);
   const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
   const lastMouse = useRef({ x: -1, y: -1 });
@@ -487,6 +491,35 @@ export const TransmissionScreen: React.FC = () => {
     isActive,
     useCallback(
       (action) => {
+        if (legalNoticeOpen) {
+          if (action === "circle") {
+            ps5Audio.playBack();
+            setActiveScreen("home");
+            return true;
+          }
+          if (action === "left" || action === "up") {
+            ps5Audio.playMove();
+            setLegalBtnIdx(0);
+            return true;
+          }
+          if (action === "right" || action === "down") {
+            ps5Audio.playMove();
+            setLegalBtnIdx(1);
+            return true;
+          }
+          if (action === "cross") {
+            if (legalBtnIdx === 0) {
+              ps5Audio.playSelect();
+              setLegalNoticeOpen(false);
+            } else {
+              ps5Audio.playBack();
+              setActiveScreen("home");
+            }
+            return true;
+          }
+          return true;
+        }
+
         if (isoModalOpen) {
           if (action === "circle") {
             ps5Audio.playBack();
@@ -682,6 +715,8 @@ export const TransmissionScreen: React.FC = () => {
         return true;
       },
       [
+        legalNoticeOpen,
+        legalBtnIdx,
         focusZone,
         clampedIdx,
         clampedRowActionIdx,
@@ -708,12 +743,12 @@ export const TransmissionScreen: React.FC = () => {
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: 10 }}
       transition={{ duration: 0.22 }}
-      className="relative z-20 flex flex-col h-full w-full overflow-hidden px-5 xl:px-8 pt-3.5 pb-12"
+      className="relative z-20 flex flex-col h-full w-full overflow-hidden px-4 xl:px-7 pt-2.5 pb-11"
     >
       {/* Compact Single-Screen Header Bar (100% Controller Navigable via Up / Create!) */}
       <div
         ref={headerRef}
-        className={`flex items-center justify-between gap-2.5 flex-wrap mb-2.5 px-2.5 py-2 rounded-2xl transition shrink-0 ${
+        className={`flex items-center justify-between gap-2 flex-wrap mb-2 px-2.5 py-1.5 rounded-2xl transition shrink-0 ${
           focusZone === "header"
             ? "bg-white/[0.06] border border-sky-400/55 shadow-[0_0_22px_rgba(56,189,248,0.18)]"
             : "border border-transparent"
@@ -1401,6 +1436,110 @@ export const TransmissionScreen: React.FC = () => {
                   </div>
                 </div>
               ) : null}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Legal & Ethical Notice Modal (shown every time PrimeTorrent is launched!) */}
+      <AnimatePresence>
+        {legalNoticeOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[150] bg-black/82 backdrop-blur-2xl flex items-center justify-center p-6"
+          >
+            <motion.div
+              initial={{ scale: 0.93, y: 20, opacity: 0 }}
+              animate={{ scale: 1, y: 0, opacity: 1 }}
+              exit={{ scale: 0.94, y: 14, opacity: 0 }}
+              transition={{ type: "spring", stiffness: 320, damping: 28 }}
+              className="w-full max-w-2xl ps5-glass rounded-[30px] p-7 border border-amber-400/35 shadow-[0_32px_90px_rgba(0,0,0,0.88)] space-y-5"
+            >
+              {(() => {
+                const isHu = settings.language === "hu";
+                return (
+                  <>
+                    <div className="flex items-start gap-4">
+                      <div className="w-13 h-13 rounded-2xl bg-amber-500/20 border border-amber-400/45 flex items-center justify-center shrink-0">
+                        <ShieldAlert className="w-7 h-7 text-amber-300" />
+                      </div>
+                      <div className="space-y-1">
+                        <span className="inline-flex px-2.5 py-0.5 rounded-full bg-amber-500/18 border border-amber-400/35 text-amber-200 text-[10px] font-bold uppercase tracking-wider">
+                          PrimeTorrent • {isHu ? "Jogi tájékoztató" : "Legal Notice"}
+                        </span>
+                        <h2 className="text-xl xl:text-2xl font-semibold text-white">
+                          {isHu
+                            ? "Jogi figyelmeztetés és felhasználási felelősség"
+                            : "Legal Compliance & Ethical Responsibility Notice"}
+                        </h2>
+                      </div>
+                    </div>
+
+                    <div className="space-y-3 text-sm leading-relaxed">
+                      <div className="p-4 rounded-2xl bg-black/40 border border-white/10 text-white/85">
+                        {isHu
+                          ? "Felhívjuk figyelmét, hogy a BitTorrent technológia használatát, valamint a szerzői jogi védelem alatt álló tartalmak engedély nélküli letöltését vagy megosztását számos országban a hatályos jogszabályok szigorúan korlátozzák és büntetik. A PrimeTorrent kizárólag jogszerű, szabadon terjeszthető állományok (például nyílt forráskódú szoftverek, demók, frissítések és saját biztonsági mentések) kezelésére szolgál; a használattal kapcsolatos minden jogi felelősség kizárólag a felhasználót terheli."
+                          : "Please be advised that the unauthorized downloading or distribution of copyrighted material via the BitTorrent protocol is strictly regulated and punishable by law in many jurisdictions. PrimeTorrent is provided exclusively for lawful, freely distributable content (such as open-source distributions, demos, patches, and personal backups). All legal responsibility for network activity rests solely with the user."}
+                      </div>
+
+                      <div className="p-4 rounded-2xl bg-gradient-to-br from-sky-500/14 via-indigo-500/10 to-black/40 border border-sky-400/30 text-sky-100/95">
+                        <p className="text-xs font-bold uppercase tracking-wider text-sky-300 mb-1.5">
+                          {isHu ? "A fejlesztő nyilatkozata" : "Developer's Statement"}
+                        </p>
+                        <p>
+                          {isHu
+                            ? "A PrimeStation fejlesztője mélységesen elítéli a szoftverkalózkodást és a szellemi tulajdon eltulajdonítását. Meggyőződésünk, hogy minden fejlesztő és alkotó megérdemli a méltányos ellentételezést a munkájáért — különösen akkor, ha alkotása akár csak néhány percnyi kikapcsolódást vagy örömet is szerzett Önnek. Kérjük, támogassa a fejlesztőket legális vásárlással."
+                            : "The developer of PrimeStation strongly condemns software piracy and intellectual property theft. We firmly believe that every developer deserves fair compensation for their hard work — even if their creation brought you just a few minutes of enjoyment. Please support creators by purchasing legitimate copies."}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3 pt-1">
+                      <button
+                        onMouseEnter={() => setLegalBtnIdx(0)}
+                        onClick={() => {
+                          ps5Audio.playSelect();
+                          setLegalNoticeOpen(false);
+                        }}
+                        className={`py-3.5 px-5 rounded-2xl text-sm font-semibold transition cursor-pointer ${
+                          legalBtnIdx === 0
+                            ? "bg-white text-slate-950 ps5-focus-ring"
+                            : "bg-sky-500 hover:bg-sky-400 text-white"
+                        }`}
+                      >
+                        {isHu ? "Megértettem és folytatom" : "I Understand & Continue"}
+                      </button>
+                      <button
+                        onMouseEnter={() => setLegalBtnIdx(1)}
+                        onClick={() => {
+                          ps5Audio.playBack();
+                          setActiveScreen("home");
+                        }}
+                        className={`py-3.5 px-5 rounded-2xl text-sm font-semibold transition cursor-pointer ${
+                          legalBtnIdx === 1
+                            ? "bg-white text-slate-950 ps5-focus-ring"
+                            : "bg-white/10 hover:bg-white/20 text-white border border-white/15"
+                        }`}
+                      >
+                        {isHu ? "Vissza a kezdőképernyőre" : "Return to Home"}
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-center gap-5 text-[11px] text-white/50">
+                      <span className="flex items-center gap-1.5">
+                        <PSButtonGlyph button="cross" />
+                        <span>{t.hints.select}</span>
+                      </span>
+                      <span className="flex items-center gap-1.5">
+                        <PSButtonGlyph button="circle" />
+                        <span>{t.hints.back}</span>
+                      </span>
+                    </div>
+                  </>
+                );
+              })()}
             </motion.div>
           </motion.div>
         )}

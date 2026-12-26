@@ -67,6 +67,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     translatePsToXbox: true,
     translateXboxToPs: true,
     translationRumblePassthrough: true,
+    vigemActivationMode: "on_demand",
   },
   transmission: {
     engineMode: "builtin",
@@ -117,6 +118,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     enableFocusPulse: false,
     allowNsfwWallpapers: false,
     wallhavenApiKey: "",
+    matchMonitorResolution: true,
   },
   performance: {
     gameModeEnabled: true,

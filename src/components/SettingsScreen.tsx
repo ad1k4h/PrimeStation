@@ -21,6 +21,7 @@ import {
   Image,
   Keyboard,
   Lock,
+  Maximize2,
   Monitor,
   Network,
   Newspaper,
@@ -38,6 +39,7 @@ import {
   VolumeX,
   Wifi,
   WifiOff,
+  X,
   Zap,
 } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
@@ -56,6 +58,7 @@ import {
   activateSpatialFocus,
   clearSpatialFocus,
   focusFirstIn,
+  getCurrentSpatialFocus,
   moveSpatialFocus,
   resetSpatialMemory,
   setSpatialFocus,
@@ -71,10 +74,11 @@ import type {
   VirtualControllerDriverStatus,
   WifiNetwork,
 } from "../types";
-import { WALLPAPER_PRESETS } from "./AmbientBackdrop";
+import { LIVE_WALLPAPER_PRESETS, WALLPAPER_PRESETS } from "./AmbientBackdrop";
 import { BottomHintBar } from "./BottomHintBar";
 import { BrandIcon } from "./BrandIcons";
-import { PrimeLogo } from "./PS5Icons";
+import { ChangelogView } from "./ChangelogView";
+import { PrimeLogo, PSButtonGlyph } from "./PS5Icons";
 import { ControllerBatteryBadge } from "./TopBar";
 
 type CatKey =
@@ -393,12 +397,36 @@ export const SettingsScreen: React.FC = () => {
   }, []);
   const wpCacheRef = useRef<Map<string, OnlineWallpaper[]>>(new Map());
   const detailRef = useRef<HTMLDivElement | null>(null);
+  const inlineLogRef = useRef<HTMLDivElement | null>(null);
+  const logZoomScrollRef = useRef<HTMLDivElement | null>(null);
+  const changelogScrollRef = useRef<HTMLDivElement | null>(null);
+  const [logZoomOpen, setLogZoomOpen] = useState(false);
+  const [logLevelFilter, setLogLevelFilter] = useState<"all" | "info" | "warn" | "error">("all");
+  const [changelogModalOpen, setChangelogModalOpen] = useState(false);
+
+  // Native physical monitor resolution (prefers Rust EnumDisplaySettingsW true 3840x2160 over DPI-scaled CSS!)
+  const detectedDisplayW =
+    (systemInfo?.displayWidth && systemInfo.displayWidth >= 1280
+      ? systemInfo.displayWidth
+      : Math.round((typeof window !== "undefined" ? window.screen.width * (window.devicePixelRatio || 1) : 3840))) || 3840;
+  const detectedDisplayH =
+    (systemInfo?.displayHeight && systemInfo.displayHeight >= 720
+      ? systemInfo.displayHeight
+      : Math.round((typeof window !== "undefined" ? window.screen.height * (window.devicePixelRatio || 1) : 2160))) || 2160;
+  const matchMonitorRes = settings.appearance.matchMonitorResolution ?? true;
 
   const loadOnlineWallpapers = useCallback(
-    async (category: string, page: number, allowNsfwOverride?: boolean, force = false) => {
+    async (
+      category: string,
+      page: number,
+      allowNsfwOverride?: boolean,
+      force = false,
+      matchResOverride?: boolean,
+    ) => {
       if (!isTauriRuntime()) return;
       const nsfwFlag = allowNsfwOverride ?? Boolean(settings.appearance.allowNsfwWallpapers);
-      const cacheKey = `${category}:${nsfwFlag ? "1" : "0"}:p${page}`;
+      const useMatchRes = matchResOverride ?? Boolean(settings.appearance.matchMonitorResolution ?? true);
+      const cacheKey = `${category}:${nsfwFlag ? "1" : "0"}:${useMatchRes ? `${detectedDisplayW}x${detectedDisplayH}` : "any"}:p${page}`;
       if (!force) {
         const memCached = wpCacheRef.current.get(cacheKey);
         if (memCached && memCached.length > 0) {
@@ -411,9 +439,16 @@ export const SettingsScreen: React.FC = () => {
       setWpLoading(true);
       setWpError(null);
       setWpCooldown(true);
-      window.setTimeout(() => setWpCooldown(false), force ? 1200 : 2000);
+      window.setTimeout(() => setWpCooldown(false), force ? 1100 : 1800);
       try {
-        const list = await api.fetchDynamicWallpapers(category, page, force);
+        const list = await api.fetchDynamicWallpapers(
+          category,
+          page,
+          force,
+          detectedDisplayW,
+          detectedDisplayH,
+          useMatchRes,
+        );
         wpCacheRef.current.set(cacheKey, list);
         setOnlineWallpapers(list);
       } catch (e) {
@@ -422,7 +457,12 @@ export const SettingsScreen: React.FC = () => {
         setWpLoading(false);
       }
     },
-    [settings.appearance.allowNsfwWallpapers],
+    [
+      settings.appearance.allowNsfwWallpapers,
+      settings.appearance.matchMonitorResolution,
+      detectedDisplayW,
+      detectedDisplayH,
+    ],
   );
 
   useEffect(() => {
@@ -450,8 +490,11 @@ export const SettingsScreen: React.FC = () => {
     } else if (activeCat === "system") {
       void loadDiagnosticLogs();
       void loadSavedLogins();
+      if (!updateInfo) {
+        void checkForUpdates(true);
+      }
     }
-  }, [activeCat, pollNetwork, pollBluetooth, pollSystemAudio, loadOnlineWallpapers, wpCategory, loadDiagnosticLogs, loadSavedLogins]);
+  }, [activeCat, pollNetwork, pollBluetooth, pollSystemAudio, loadOnlineWallpapers, wpCategory, loadDiagnosticLogs, loadSavedLogins, updateInfo, checkForUpdates]);
 
   // Reset detail scroll/focus memory ONLY when switching categories
   useEffect(() => {
@@ -483,11 +526,17 @@ export const SettingsScreen: React.FC = () => {
       ) {
         return;
       }
-      if (Math.abs(st.ry) > 0.36 && Math.abs(st.ry) > Math.abs(st.rx) * 1.15 && detailRef.current) {
-        detailRef.current.scrollTop += st.ry * 18;
+      if (Math.abs(st.ry) > 0.36 && Math.abs(st.ry) > Math.abs(st.rx) * 1.15) {
+        if (logZoomOpen && logZoomScrollRef.current) {
+          logZoomScrollRef.current.scrollTop += st.ry * 22;
+        } else if (changelogModalOpen && changelogScrollRef.current) {
+          changelogScrollRef.current.scrollTop += st.ry * 20;
+        } else if (detailRef.current) {
+          detailRef.current.scrollTop += st.ry * 18;
+        }
       }
     });
-  }, [activeScreen, controlCenterOpen, donateModalOpen, telemetryHistoryOpen, addGameModalOpen, virtualKeyboard, fileBrowser]);
+  }, [activeScreen, controlCenterOpen, donateModalOpen, telemetryHistoryOpen, addGameModalOpen, virtualKeyboard, fileBrowser, logZoomOpen, changelogModalOpen]);
 
   const handleScanWifi = useCallback(async () => {
     if (!isTauriRuntime()) return;
@@ -537,6 +586,83 @@ export const SettingsScreen: React.FC = () => {
       !fileBrowser,
     useCallback(
       (action) => {
+        // Fullscreen Diagnostic Log Zoom Modal — 100% Controller Scrollable!
+        if (logZoomOpen) {
+          const levels: Array<"all" | "info" | "warn" | "error"> = ["all", "info", "warn", "error"];
+          if (action === "circle") {
+            ps5Audio.playBack();
+            setLogZoomOpen(false);
+            return true;
+          }
+          if (action === "up") {
+            logZoomScrollRef.current?.scrollBy({ top: -110, behavior: "smooth" });
+            return true;
+          }
+          if (action === "down") {
+            logZoomScrollRef.current?.scrollBy({ top: 110, behavior: "smooth" });
+            return true;
+          }
+          if (action === "l1" || action === "left") {
+            ps5Audio.playTab();
+            setLogLevelFilter((cur) => levels[(levels.indexOf(cur) - 1 + levels.length) % levels.length]);
+            return true;
+          }
+          if (action === "r1" || action === "right") {
+            ps5Audio.playTab();
+            setLogLevelFilter((cur) => levels[(levels.indexOf(cur) + 1) % levels.length]);
+            return true;
+          }
+          if (action === "l2") {
+            if (logZoomScrollRef.current) logZoomScrollRef.current.scrollTop = 0;
+            return true;
+          }
+          if (action === "r2") {
+            if (logZoomScrollRef.current) {
+              logZoomScrollRef.current.scrollTop = logZoomScrollRef.current.scrollHeight;
+            }
+            return true;
+          }
+          if (action === "triangle") {
+            ps5Audio.playSelect();
+            void loadDiagnosticLogs();
+            return true;
+          }
+          if (action === "square") {
+            ps5Audio.playSelect();
+            if (isTauriRuntime()) {
+              void api.clearDiagnosticLogs().then(() => loadDiagnosticLogs());
+            }
+            return true;
+          }
+          return true;
+        }
+
+        // Fullscreen Rich Changelog Modal — 100% Controller Scrollable!
+        if (changelogModalOpen) {
+          if (action === "circle") {
+            ps5Audio.playBack();
+            setChangelogModalOpen(false);
+            return true;
+          }
+          if (action === "up") {
+            changelogScrollRef.current?.scrollBy({ top: -110, behavior: "smooth" });
+            return true;
+          }
+          if (action === "down") {
+            changelogScrollRef.current?.scrollBy({ top: 110, behavior: "smooth" });
+            return true;
+          }
+          if (action === "l1" || action === "l2") {
+            changelogScrollRef.current?.scrollBy({ top: -280, behavior: "smooth" });
+            return true;
+          }
+          if (action === "r1" || action === "r2") {
+            changelogScrollRef.current?.scrollBy({ top: 280, behavior: "smooth" });
+            return true;
+          }
+          return true;
+        }
+
         if (action === "l1") {
           ps5Audio.playTab();
           setPaneFocus("categories");
@@ -555,6 +681,24 @@ export const SettingsScreen: React.FC = () => {
             ps5Audio.playBack();
             setPaneFocus("categories");
             return true;
+          }
+          const focusedEl = getCurrentSpatialFocus(detailRef.current);
+          // Smooth in-place scrolling inside the inline Diagnostic Log box when focused!
+          if (focusedEl?.getAttribute("data-log-box") === "true" && inlineLogRef.current) {
+            const box = inlineLogRef.current;
+            if (action === "down" && box.scrollTop + box.clientHeight < box.scrollHeight - 6) {
+              box.scrollBy({ top: 80, behavior: "smooth" });
+              return true;
+            }
+            if (action === "up" && box.scrollTop > 6) {
+              box.scrollBy({ top: -80, behavior: "smooth" });
+              return true;
+            }
+            if (action === "cross") {
+              ps5Audio.playSelect();
+              setLogZoomOpen(true);
+              return true;
+            }
           }
           if (action === "up" || action === "down" || action === "left" || action === "right") {
             const res = moveSpatialFocus(detailRef.current, action);
@@ -591,7 +735,7 @@ export const SettingsScreen: React.FC = () => {
         }
         return true;
       },
-      [paneFocus, setActiveScreen],
+      [paneFocus, setActiveScreen, logZoomOpen, changelogModalOpen, loadDiagnosticLogs],
     ),
   );
 
@@ -926,19 +1070,91 @@ export const SettingsScreen: React.FC = () => {
                 </div>
               </div>
 
-              {/* Live 4K Dynamic Online Wallpapers Gallery (Wallhaven SFW 4K) */}
+              {/* LIVE DYNAMIC ANIMATED 4K WALLPAPERS (GPU 60 FPS — Auto-Pauses to 0% GPU in-game!) */}
+              <div className="p-5 rounded-2xl bg-gradient-to-br from-sky-500/12 via-fuchsia-500/8 to-black/40 border border-sky-400/25 space-y-3.5">
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <div>
+                    <p className="text-base font-semibold text-white flex items-center gap-2">
+                      <Sparkles className="w-4 h-4 text-sky-400" />
+                      <span>
+                        {settings.language === "hu"
+                          ? "Dinamikus / Mozgó Háttérképek (GPU Live)"
+                          : "Dynamic Animated Live Wallpapers (GPU)"}
+                      </span>
+                    </p>
+                    <p className="text-xs text-white/60 mt-0.5">
+                      {settings.language === "hu"
+                        ? "Valós idejű GPU-animált 4K jelenetek (Cyberpunk eső, Sakura szirmok, Északi Fény, Kozmikus Warp, RGB Mátrix) — játék közben automatikusan 0% GPU-ra szünetelnek!"
+                        : "Real-time GPU-rendered live scenes (Cyberpunk Rain, Sakura Flow, Aurora, Cosmic Warp, RGB Matrix) — automatically pause to 0% GPU while gaming!"}
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-full bg-emerald-500/18 border border-emerald-400/35 text-emerald-200 text-[10px] font-bold uppercase tracking-wider shrink-0">
+                    LIVE 4K
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  {LIVE_WALLPAPER_PRESETS.map((lp) => {
+                    const active = settings.appearance.wallpaperPreset === lp.id;
+                    return (
+                      <button
+                        key={lp.id}
+                        onClick={() => {
+                          ps5Audio.playSelect();
+                          void updateSettings({
+                            appearance: {
+                              ...settings.appearance,
+                              wallpaperPreset: lp.id,
+                              customWallpaperPath: null,
+                              accentColor: lp.accentDefault || settings.appearance.accentColor,
+                            },
+                          });
+                        }}
+                        className={`group relative rounded-2xl overflow-hidden border transition text-left cursor-pointer ${
+                          active
+                            ? "border-white ring-2 ring-sky-400/80 shadow-[0_0_24px_rgba(56,189,248,0.4)]"
+                            : "border-white/15 hover:border-white/55"
+                        }`}
+                      >
+                        <div className="h-20 w-full relative" style={{ background: lp.preview }}>
+                          <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-black/65 backdrop-blur border border-white/15 text-[9px] font-bold text-sky-200 uppercase">
+                            LIVE
+                          </span>
+                          {active && (
+                            <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-emerald-400 text-slate-950 text-[9px] font-extrabold">
+                              ✓
+                            </span>
+                          )}
+                        </div>
+                        <div className="p-2 bg-black/65">
+                          <p className="text-[11px] font-semibold text-white truncate">
+                            {settings.language === "hu" ? lp.nameHu : lp.nameEn}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Multi-Provider Live 4K Dynamic Online Wallpapers Gallery (Wallhaven + Reddit 4K + Unsplash 4K!) */}
               <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-4">
                 <div className="flex items-start justify-between gap-3 flex-wrap">
                   <div className="max-w-xl">
-                    <p className="text-base font-semibold text-white flex items-center gap-2">
+                    <p className="text-base font-semibold text-white flex items-center gap-2 flex-wrap">
                       <Globe className="w-4 h-4 text-pink-400" />
                       <span>{t.settings.dynamicWallpapersTitle}</span>
+                      <span className="px-2 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/35 text-sky-200 text-[10px] font-mono font-bold">
+                        {detectedDisplayW}×{detectedDisplayH}
+                      </span>
                     </p>
                     <p className="text-xs text-white/60 mt-1 leading-relaxed">
-                      {t.settings.dynamicWallpapersDesc}
+                      {settings.language === "hu"
+                        ? "Több szolgáltatóból (Wallhaven 4K, Reddit UHD, Unsplash 4K) — minden kategória garantáltan külön gyűjtemény, a monitorod natív felbontására szűrve."
+                        : "Multi-provider 4K galleries (Wallhaven, Reddit UHD, Unsplash 4K) — strictly distinct per category and matched to your monitor's native resolution."}
                     </p>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
                     <button
                       disabled={wpLoading}
                       onClick={() => {
@@ -964,6 +1180,32 @@ export const SettingsScreen: React.FC = () => {
                     </button>
                   </div>
                 </div>
+
+                {/* Native Monitor Resolution Filter Toggle (Default ON! e.g. 3840x2160) */}
+                <ToggleRow
+                  title={
+                    settings.language === "hu"
+                      ? `Felbontáshoz legjobban illő képek megjelenítése (${detectedDisplayW}×${detectedDisplayH})`
+                      : `Show wallpapers best matching monitor resolution (${detectedDisplayW}×${detectedDisplayH})`
+                  }
+                  desc={
+                    settings.language === "hu"
+                      ? `Automatikusan a kijelződ valódi felbontására (${detectedDisplayW}×${detectedDisplayH}) és képarányára szűri a háttérképeket, hogy 4K TV-n is tűélesek legyenek.`
+                      : `Automatically filters and prioritizes wallpapers matching your monitor's native ${detectedDisplayW}×${detectedDisplayH} resolution for razor-sharp 4K clarity.`
+                  }
+                  checked={matchMonitorRes}
+                  onToggle={async () => {
+                    const next = !matchMonitorRes;
+                    await updateSettings({
+                      appearance: {
+                        ...settings.appearance,
+                        matchMonitorResolution: next,
+                      },
+                    });
+                    setWpPage(1);
+                    void loadOnlineWallpapers(wpCategory, 1, undefined, true, next);
+                  }}
+                />
 
                 {/* Curated Online Wallpaper Categories (12 SFW + 3 Opt-In 18+ when enabled!) */}
                 <div className="flex flex-wrap gap-2">
@@ -1119,7 +1361,14 @@ export const SettingsScreen: React.FC = () => {
                           />
                           <div className="absolute inset-x-0 bottom-0 px-2.5 py-1.5 bg-gradient-to-t from-black/85 to-transparent flex items-center justify-between text-[10px] font-semibold text-white">
                             <span>{wp.resolution}</span>
-                            {applying && <RefreshCw className="w-3 h-3 animate-spin text-sky-300" />}
+                            <span className="flex items-center gap-1.5">
+                              {wp.source && (
+                                <span className="px-1.5 py-0.5 rounded bg-black/60 border border-white/15 text-[9px] text-sky-200">
+                                  {wp.source}
+                                </span>
+                              )}
+                              {applying && <RefreshCw className="w-3 h-3 animate-spin text-sky-300" />}
+                            </span>
                           </div>
                         </button>
                       );
@@ -3787,6 +4036,85 @@ export const SettingsScreen: React.FC = () => {
                         );
                       })()}
 
+                    {/* ViGEmBus Activation Policy (On-Demand Per Game vs Always vs Strictly Native) */}
+                    {(() => {
+                      const vigemMode = settings.dualsense.vigemActivationMode || "on_demand";
+                      return (
+                        <div className="p-4 rounded-xl bg-black/35 border border-white/10 space-y-2.5">
+                          <div>
+                            <p className="text-xs font-semibold text-white">
+                              {isHu
+                                ? "ViGEmBus aktiválási mód (Natív elsőbbség)"
+                                : "ViGEmBus Activation Policy (Native Priority)"}
+                            </p>
+                            <p className="text-[11px] text-white/55 mt-0.5 leading-relaxed">
+                              {isHu
+                                ? "A natív kontroller-támogatás mindig jobb (kevesebb késleltetés, teljes haptika és adaptív ravasz). Ajánlott csak akkor aktiválni a ViGEmBus-t, ha az elindított játék profilja kifejezetten kéri!"
+                                : "Native controller input is always preferred (lower latency, full haptics & adaptive triggers). Recommended: activate ViGEmBus ONLY while a game that requires translation is running."}
+                            </p>
+                          </div>
+                          <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                            {(
+                              [
+                                {
+                                  id: "on_demand",
+                                  title: isHu ? "Csak ha a játék kéri (Ajánlott)" : "On-Demand In-Game (Recommended)",
+                                  sub: isHu
+                                    ? "Alapból natív; csak Xbox/PS-only játéknál aktív"
+                                    : "Native by default; attaches only for matching games",
+                                },
+                                {
+                                  id: "always",
+                                  title: isHu ? "Mindig aktív (Xbox 360)" : "Always Active (Xbox 360)",
+                                  sub: isHu
+                                    ? "Folyamatos virtuális Xbox kontroller"
+                                    : "Keep virtual Xbox pad connected continuously",
+                                },
+                                {
+                                  id: "disabled",
+                                  title: isHu ? "Kikapcsolva (Csak natív)" : "Disabled (Native Only)",
+                                  sub: isHu
+                                    ? "Soha nem indítja el a ViGEmBus-t"
+                                    : "Never attach ViGEmBus virtual controllers",
+                                },
+                              ] as const
+                            ).map((opt) => {
+                              const active = vigemMode === opt.id;
+                              return (
+                                <button
+                                  key={opt.id}
+                                  onClick={() => {
+                                    ps5Audio.playSelect();
+                                    void updateSettings({
+                                      dualsense: {
+                                        ...settings.dualsense,
+                                        vigemActivationMode: opt.id,
+                                        inputTranslationEnabled: opt.id !== "disabled",
+                                      },
+                                    });
+                                  }}
+                                  className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                                    active
+                                      ? "bg-white text-slate-950 border-white font-semibold"
+                                      : "bg-white/[0.06] text-white/85 border-white/12 hover:bg-white/12"
+                                  }`}
+                                >
+                                  <p className="text-xs font-bold leading-snug">{opt.title}</p>
+                                  <p
+                                    className={`text-[10px] mt-0.5 leading-snug ${
+                                      active ? "text-slate-700" : "text-white/55"
+                                    }`}
+                                  >
+                                    {opt.sub}
+                                  </p>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })()}
+
                     {/* Master Toggle */}
                     <ToggleRow
                       title={
@@ -5002,16 +5330,37 @@ export const SettingsScreen: React.FC = () => {
                   <div className="p-4 rounded-xl bg-black/35 border border-white/10 space-y-3">
                     {updateInfo.updateAvailable ? (
                       <>
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
                           <span className="text-sm font-semibold text-emerald-300">
                             {t.settings.updateAvailable}: v{updateInfo.latestVersion}
+                            {updateInfo.latestBuildNumber ? ` (Build #${updateInfo.latestBuildNumber})` : ""}
                           </span>
                           <span className="text-xs text-white/55">{updateInfo.releaseName}</span>
                         </div>
                         {updateInfo.releaseNotes && (
-                          <p className="text-xs text-white/75 whitespace-pre-line line-clamp-4">
-                            {updateInfo.releaseNotes}
-                          </p>
+                          <div className="space-y-2">
+                            <div className="max-h-48 overflow-y-auto no-scrollbar rounded-xl bg-black/30 border border-white/10 p-3">
+                              <ChangelogView
+                                notes={updateInfo.releaseNotes}
+                                language={settings.language}
+                                compact
+                              />
+                            </div>
+                            <button
+                              onClick={() => {
+                                ps5Audio.playSelect();
+                                setChangelogModalOpen(true);
+                              }}
+                              className="px-4 py-2 rounded-full bg-white/10 hover:bg-white hover:text-slate-950 border border-white/15 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition"
+                            >
+                              <Maximize2 className="w-3.5 h-3.5" />
+                              <span>
+                                {settings.language === "hu"
+                                  ? "Teljes Changelog megnyitása (Görgethető)"
+                                  : "Open Full Changelog (Scrollable)"}
+                              </span>
+                            </button>
+                          </div>
                         )}
                         {updateProgress !== null ? (
                           <div className="space-y-1.5">
@@ -5038,7 +5387,36 @@ export const SettingsScreen: React.FC = () => {
                         )}
                       </>
                     ) : (
-                      <p className="text-xs text-white/75">{t.settings.upToDate}</p>
+                      <div className="space-y-3">
+                        <div className="flex items-center justify-between gap-3 flex-wrap">
+                          <p className="text-xs text-emerald-300 font-semibold">{t.settings.upToDate}</p>
+                          {updateInfo.releaseNotes && (
+                            <button
+                              onClick={() => {
+                                ps5Audio.playSelect();
+                                setChangelogModalOpen(true);
+                              }}
+                              className="px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white hover:text-slate-950 border border-white/15 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition"
+                            >
+                              <Maximize2 className="w-3.5 h-3.5" />
+                              <span>
+                                {settings.language === "hu"
+                                  ? "Kiadási Changelog megtekintése"
+                                  : "View Release Changelog"}
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                        {updateInfo.releaseNotes && (
+                          <div className="max-h-40 overflow-y-auto no-scrollbar rounded-xl bg-black/30 border border-white/10 p-3">
+                            <ChangelogView
+                              notes={updateInfo.releaseNotes}
+                              language={settings.language}
+                              compact
+                            />
+                          </div>
+                        )}
+                      </div>
                     )}
                   </div>
                 )}
@@ -5500,17 +5878,22 @@ export const SettingsScreen: React.FC = () => {
                 )}
               </div>
 
-              {/* Local Diagnostic Logs Panel (primestation.log) */}
+              {/* Local Diagnostic Logs Panel (primestation.log — Auto 24h Retention + Controller Scroll & Fullscreen Zoom!) */}
               <div className="p-6 rounded-2xl bg-white/[0.06] border border-white/10 space-y-4">
                 <div className="flex items-center justify-between gap-3 flex-wrap">
                   <div className="flex items-center gap-2.5 min-w-0">
                     <FileText className="w-5 h-5 text-sky-400 shrink-0" />
                     <div className="min-w-0">
-                      <p className="text-base font-semibold text-white">
-                        {settings.language === "hu"
-                          ? "Helyi hibakeresési napló (Log)"
-                          : "Local Diagnostic Log"}
-                      </p>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <p className="text-base font-semibold text-white">
+                          {settings.language === "hu"
+                            ? "Helyi hibakeresési napló (Log)"
+                            : "Local Diagnostic Log"}
+                        </p>
+                        <span className="px-2 py-0.5 rounded-full bg-sky-500/18 border border-sky-400/35 text-sky-200 text-[10px] font-bold">
+                          {settings.language === "hu" ? "24 órás tárolás" : "24h Retention"}
+                        </span>
+                      </div>
                       <p className="text-[11px] font-mono text-white/55 truncate mt-0.5">
                         {diagLogs?.logPath || "%APPDATA%\\PrimeStation\\logs\\primestation.log"}
                         {diagLogs && diagLogs.sizeBytes > 0
@@ -5520,6 +5903,19 @@ export const SettingsScreen: React.FC = () => {
                     </div>
                   </div>
                   <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        void loadDiagnosticLogs();
+                        setLogZoomOpen(true);
+                      }}
+                      className="px-3.5 py-2 rounded-full bg-white text-slate-950 hover:bg-sky-100 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition"
+                    >
+                      <Maximize2 className="w-3.5 h-3.5" />
+                      <span>
+                        {settings.language === "hu" ? "Kinagyítás (Teljes nézet)" : "Zoom Fullscreen"}
+                      </span>
+                    </button>
                     <button
                       onClick={() => {
                         ps5Audio.playSelect();
@@ -5538,7 +5934,7 @@ export const SettingsScreen: React.FC = () => {
                       className="px-3.5 py-2 rounded-full bg-sky-500/25 hover:bg-sky-500/40 border border-sky-400/40 text-sky-100 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition"
                     >
                       <FolderOpen className="w-3.5 h-3.5" />
-                      <span>{settings.language === "hu" ? "Mappa megnyitása" : "Open Folder"}</span>
+                      <span>{settings.language === "hu" ? "Mappa" : "Folder"}</span>
                     </button>
                     <button
                       onClick={async () => {
@@ -5556,7 +5952,19 @@ export const SettingsScreen: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="rounded-xl bg-black/55 border border-white/10 p-3.5 max-h-[260px] overflow-y-auto font-mono text-[11px] leading-relaxed text-sky-100/85 space-y-0.5">
+                {/* Controller-focusable & scrollable inline Log Box (Up/Down scrolls, Cross zooms fullscreen!) */}
+                <div
+                  ref={inlineLogRef}
+                  tabIndex={0}
+                  role="button"
+                  data-focusable="true"
+                  data-log-box="true"
+                  onClick={() => {
+                    ps5Audio.playSelect();
+                    setLogZoomOpen(true);
+                  }}
+                  className="rounded-xl bg-black/55 border border-white/12 hover:border-sky-400/50 p-3.5 max-h-[260px] overflow-y-auto font-mono text-[11px] leading-relaxed text-sky-100/85 space-y-0.5 cursor-pointer transition"
+                >
                   {diagLogs && diagLogs.lines.length > 0 ? (
                     diagLogs.lines.map((line, i) => (
                       <div
@@ -5580,11 +5988,212 @@ export const SettingsScreen: React.FC = () => {
                     </p>
                   )}
                 </div>
+                <p className="text-[11px] text-white/50">
+                  {settings.language === "hu"
+                    ? "Kontroller tipp: lépj le a napló dobozra a D-Paddel a görgetéshez, vagy nyomj X / Kinagyítás gombot a teljes képernyős, szűrhető naplónézethez. A 24 óránál régebbi sorok automatikusan törlődnek."
+                    : "Controller tip: move down onto the log box to scroll with D-Pad, or press Cross / Zoom Fullscreen for the full-screen filterable log viewer. Lines older than 24 hours are pruned automatically."}
+                </p>
               </div>
             </>
           )}
         </div>
       </div>
+
+      {/* FULLSCREEN CONTROLLER-NAVIGABLE DIAGNOSTIC LOG ZOOM MODAL */}
+      {logZoomOpen && (
+        <div
+          onClick={() => setLogZoomOpen(false)}
+          className="fixed inset-0 z-[190] bg-black/88 backdrop-blur-2xl flex items-center justify-center p-6 xl:p-10"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full h-full max-w-6xl ps5-glass rounded-[28px] border border-sky-400/35 p-6 flex flex-col gap-4 shadow-[0_32px_90px_rgba(0,0,0,0.9)]"
+          >
+            <div className="flex items-center justify-between gap-4 flex-wrap shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
+                <FileText className="w-6 h-6 text-sky-400 shrink-0" />
+                <div className="min-w-0">
+                  <h2 className="text-xl font-semibold text-white">
+                    {settings.language === "hu"
+                      ? "Hibakeresési napló — Teljes képernyős nézet"
+                      : "Diagnostic Log — Fullscreen Viewer"}
+                  </h2>
+                  <p className="text-xs font-mono text-white/55 truncate">
+                    {diagLogs?.logPath} •{" "}
+                    {settings.language === "hu"
+                      ? "Automatikus 24 órás megőrzés"
+                      : "Automatic 24h retention"}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                <PSButtonGlyph button="l1" />
+                {(["all", "info", "warn", "error"] as const).map((lvl) => (
+                  <button
+                    key={lvl}
+                    onClick={() => {
+                      ps5Audio.playTab();
+                      setLogLevelFilter(lvl);
+                    }}
+                    className={`px-3 py-1 rounded-full text-xs font-bold uppercase cursor-pointer transition ${
+                      logLevelFilter === lvl
+                        ? "bg-white text-slate-950"
+                        : "bg-white/10 text-white/75 hover:bg-white/20"
+                    }`}
+                  >
+                    {lvl === "all" ? (settings.language === "hu" ? "Összes" : "All") : lvl}
+                  </button>
+                ))}
+                <PSButtonGlyph button="r1" />
+                <button
+                  onClick={() => setLogZoomOpen(false)}
+                  className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/25 flex items-center justify-center text-white cursor-pointer ml-2"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div
+              ref={logZoomScrollRef}
+              className="flex-1 min-h-0 overflow-y-auto rounded-2xl bg-black/70 border border-white/12 p-5 font-mono text-xs leading-relaxed space-y-1"
+            >
+              {(() => {
+                const allLines = diagLogs?.lines ?? [];
+                const filtered = allLines.filter((l) => {
+                  if (logLevelFilter === "error") return l.includes("[ERROR]");
+                  if (logLevelFilter === "warn") return l.includes("[WARN");
+                  if (logLevelFilter === "info") return l.includes("[INFO");
+                  return true;
+                });
+                if (filtered.length === 0) {
+                  return (
+                    <p className="text-white/50 text-center py-8">
+                      {settings.language === "hu"
+                        ? "Nincs a szűrőnek megfelelő naplóbejegyzés az elmúlt 24 órából."
+                        : "No matching log entries in the past 24 hours."}
+                    </p>
+                  );
+                }
+                return filtered.map((line, i) => (
+                  <div
+                    key={i}
+                    className={
+                      line.includes("[ERROR]")
+                        ? "text-rose-300 bg-rose-500/10 px-2 py-0.5 rounded break-all"
+                        : line.includes("[WARN")
+                          ? "text-amber-300 bg-amber-500/8 px-2 py-0.5 rounded break-all"
+                          : "text-sky-100/85 px-2 py-0.5 break-all"
+                    }
+                  >
+                    {line}
+                  </div>
+                ));
+              })()}
+            </div>
+
+            <div className="flex items-center justify-between gap-4 flex-wrap text-xs text-white/60 shrink-0">
+              <div className="flex items-center gap-4 flex-wrap">
+                <span className="flex items-center gap-1.5">
+                  <PSButtonGlyph button="dpad" />
+                  <span>{settings.language === "hu" ? "Görgetés" : "Scroll"}</span>
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <PSButtonGlyph button="l1" />/<PSButtonGlyph button="r1" />
+                  <span>{settings.language === "hu" ? "Szint szűrő" : "Level Filter"}</span>
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <PSButtonGlyph button="l2" />/<PSButtonGlyph button="r2" />
+                  <span>{settings.language === "hu" ? "Elejére / Aljára" : "Top / Bottom"}</span>
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <PSButtonGlyph button="triangle" />
+                  <span>{settings.language === "hu" ? "Frissítés" : "Refresh"}</span>
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <PSButtonGlyph button="circle" />
+                  <span>{t.hints.back}</span>
+                </span>
+              </div>
+              <span className="font-mono text-white/45">
+                {diagLogs?.lines.length ?? 0} {settings.language === "hu" ? "sor" : "lines"}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* FULLSCREEN CONTROLLER-SCROLLABLE RICH CHANGELOG MODAL */}
+      {changelogModalOpen && updateInfo && (
+        <div
+          onClick={() => setChangelogModalOpen(false)}
+          className="fixed inset-0 z-[190] bg-black/88 backdrop-blur-2xl flex items-center justify-center p-6 xl:p-10"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-3xl max-h-[85vh] ps5-glass rounded-[28px] border border-sky-400/35 p-6 flex flex-col gap-4 shadow-[0_32px_90px_rgba(0,0,0,0.9)]"
+          >
+            <div className="flex items-center justify-between gap-4 shrink-0">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-sky-500/20 border border-sky-400/40 flex items-center justify-center">
+                  <PrimeLogo className="w-7 h-7" />
+                </div>
+                <div>
+                  <h2 className="text-xl font-semibold text-white">
+                    {updateInfo.releaseName || `PrimeStation v${updateInfo.latestVersion}`}
+                  </h2>
+                  <p className="text-xs text-sky-300 font-mono">
+                    v{updateInfo.latestVersion}
+                    {updateInfo.latestBuildNumber ? ` • Build #${updateInfo.latestBuildNumber}` : ""}
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setChangelogModalOpen(false)}
+                className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/25 flex items-center justify-center text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div
+              ref={changelogScrollRef}
+              className="flex-1 min-h-0 overflow-y-auto no-scrollbar pr-1"
+            >
+              <ChangelogView notes={updateInfo.releaseNotes} language={settings.language} />
+            </div>
+
+            <div className="flex items-center justify-between gap-4 text-xs text-white/60 shrink-0 pt-2 border-t border-white/10">
+              <div className="flex items-center gap-4">
+                <span className="flex items-center gap-1.5">
+                  <PSButtonGlyph button="dpad" />
+                  <span>{settings.language === "hu" ? "Görgetés" : "Scroll"}</span>
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <PSButtonGlyph button="l1" />/<PSButtonGlyph button="r1" />
+                  <span>{settings.language === "hu" ? "Oldal ugrás" : "Page Scroll"}</span>
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <PSButtonGlyph button="circle" />
+                  <span>{t.hints.back}</span>
+                </span>
+              </div>
+              {updateInfo.updateAvailable && updateInfo.downloadUrl && (
+                <button
+                  onClick={() => {
+                    setChangelogModalOpen(false);
+                    void installUpdateNow();
+                  }}
+                  className="px-4 py-2 rounded-full bg-sky-500 hover:bg-sky-400 text-white text-xs font-semibold cursor-pointer"
+                >
+                  {t.settings.downloadInstall}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       <BottomHintBar
         hints={[

@@ -174,8 +174,22 @@ export const api = {
   saveBookmarks: (bookmarks: BrowserBookmark[]) =>
     invoke<BrowserBookmark[]>("save_bookmarks", { bookmarks }),
 
-  fetchDynamicWallpapers: (category: string, page = 1, force = false) =>
-    invoke<OnlineWallpaper[]>("fetch_dynamic_wallpapers_cmd", { category, page, force }),
+  fetchDynamicWallpapers: (
+    category: string,
+    page = 1,
+    force = false,
+    minWidth?: number,
+    minHeight?: number,
+    matchResolution?: boolean,
+  ) =>
+    invoke<OnlineWallpaper[]>("fetch_dynamic_wallpapers_cmd", {
+      category,
+      page,
+      force,
+      minWidth: minWidth ?? null,
+      minHeight: minHeight ?? null,
+      matchResolution: matchResolution ?? null,
+    }),
   applyDynamicWallpaper: (wallpaperId: string, fullUrl: string) =>
     invoke<string>("apply_dynamic_wallpaper_cmd", { wallpaperId, fullUrl }),
   getCachedFavicon: (url: string) => invoke<string | null>("get_cached_favicon_cmd", { url }),

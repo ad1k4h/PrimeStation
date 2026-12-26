@@ -353,7 +353,7 @@ export const DashboardHub: React.FC<{
   }, [isSuspendedForGame, w.showNews, news.length, newsLoading, fetchNews]);
 
   const visibleGames = games.filter((g) => !g.hidden);
-  const recentGames = visibleGames.slice(0, 6);
+  const recentGames = visibleGames.slice(0, 8);
   const totalGamesPlaytimeMins = React.useMemo(
     () => games.reduce((acc, g) => acc + (g.playtimeMinutes || 0), 0),
     [games],
@@ -448,31 +448,33 @@ export const DashboardHub: React.FC<{
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -10 }}
       transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-      className="flex-1 overflow-y-auto no-scrollbar pb-20 pt-2 px-1 xl:px-2 space-y-4"
+      className="flex-1 overflow-y-auto no-scrollbar pb-16 pt-1 px-1 xl:px-2 space-y-3"
     >
-      {/* Dashboard Header Bar — Compact, Informative & Zero Wasted Space */}
-      <div className="flex items-center justify-between gap-4 flex-wrap">
-        <div className="space-y-1">
+      {/* Dashboard Header Bar — Ultra-Clean Single Row, Zero Wasted Space */}
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <div className="space-y-0.5">
           <div className="flex items-center gap-2.5 flex-wrap">
-            <h2 className="text-2xl xl:text-3xl font-semibold tracking-tight text-white">
+            <h2 className="text-xl xl:text-2xl font-semibold tracking-tight text-white">
               {smartGreeting.headline},{" "}
               <span className="text-sky-300">{settings.userName}</span>
             </h2>
             <span
-              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-xs font-semibold ${smartGreeting.badgeStyle}`}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-semibold ${smartGreeting.badgeStyle}`}
             >
               <span>{smartGreeting.badgeEmoji}</span>
               <span>{smartGreeting.badgeLabel}</span>
             </span>
+            <span className="hidden 2xl:inline text-xs text-white/65 font-medium">
+              • {smartGreeting.quip}
+            </span>
           </div>
-          <p className="text-xs xl:text-sm text-white/75 font-medium">{smartGreeting.quip}</p>
-          <div className="flex items-center gap-2 flex-wrap pt-0.5 text-[11px] tabular-nums">
+          <div className="flex items-center gap-1.5 flex-wrap pt-0.5 text-[11px] tabular-nums">
             <span className="px-2.5 py-0.5 rounded-full bg-white/[0.07] border border-white/10 text-white/75 font-medium">
               PrimeStation v1.0.0
             </span>
             {telemetry && (
               <span className="px-2.5 py-0.5 rounded-full bg-white/[0.07] border border-white/10 text-white/75">
-                {t.widgets.uptime}:{" "}
+                {settings.language === "hu" ? "PC üzemidő" : "PC Uptime"}:{" "}
                 <strong className="text-white">
                   {formatDurationSeconds(telemetry.uptimeSeconds, settings.language)}
                 </strong>
@@ -508,14 +510,14 @@ export const DashboardHub: React.FC<{
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5 flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap">
           {/* Quick Live Network Pill */}
           <button
             onClick={() => {
               ps5Audio.playSelect();
               openSettingsCategory("network");
             }}
-            className="h-10 px-4 rounded-full bg-white/[0.08] hover:bg-white/[0.16] border border-white/12 text-xs font-semibold text-white/90 flex items-center gap-2 transition cursor-pointer"
+            className="h-9 px-3.5 rounded-full bg-white/[0.08] hover:bg-white/[0.16] border border-white/12 text-xs font-semibold text-white/90 flex items-center gap-2 transition cursor-pointer"
           >
             {networkStatus?.connectionType === "ethernet" ? (
               <Network className="w-3.5 h-3.5 text-emerald-300" />
@@ -541,7 +543,7 @@ export const DashboardHub: React.FC<{
               ps5Audio.playSelect();
               setDonateModalOpen(true);
             }}
-            className="h-10 px-4 rounded-full bg-white/[0.08] hover:bg-white/[0.16] border border-white/12 text-xs font-semibold text-white/90 flex items-center gap-2 transition cursor-pointer"
+            className="h-9 px-3.5 rounded-full bg-white/[0.08] hover:bg-white/[0.16] border border-white/12 text-xs font-semibold text-white/90 flex items-center gap-2 transition cursor-pointer"
           >
             <Heart className="w-3.5 h-3.5 text-rose-400 fill-rose-400" />
             <span>{t.donate.buttonShort}</span>
@@ -552,7 +554,7 @@ export const DashboardHub: React.FC<{
               ps5Audio.playSelect();
               setEditing((e) => !e);
             }}
-            className={`h-10 px-5 rounded-full text-xs font-semibold flex items-center gap-2 transition cursor-pointer ${
+            className={`h-9 px-4 rounded-full text-xs font-semibold flex items-center gap-2 transition cursor-pointer ${
               editing
                 ? "bg-white text-slate-950 ps5-focus-ring"
                 : "bg-white/[0.1] hover:bg-white/[0.18] border border-white/15 text-white"
@@ -633,47 +635,42 @@ export const DashboardHub: React.FC<{
         </motion.div>
       )}
 
-      {/* PS5 Welcome Hub Rich Bento Grid */}
-      <div className="grid grid-cols-12 gap-4">
-        {/* 1. DETAILED HARDWARE THERMALS & GPU (NVIDIA / AMD RADEON / APPLE METAL) TILE */}
+      {/* Next-Gen Console Bento Grid — Balanced Single-Screen Architecture (Zero Dead Voids, Full Unclipped Quick Launch!) */}
+      <div className="grid grid-cols-12 gap-3.5">
+        {/* 1. COMPACT LUXURY HARDWARE THERMALS & GPU TILE (5 COLS) */}
         {w.showPerformance && (
           <motion.div
-            initial={{ opacity: 0, y: 12 }}
+            initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.28, delay: 0.03 }}
-            className="col-span-12 lg:col-span-6 ps5-glass ps5-card-sheen rounded-[24px] p-5 space-y-3.5"
+            transition={{ duration: 0.25, delay: 0.02 }}
+            className="col-span-12 lg:col-span-5 ps5-glass ps5-card-sheen rounded-[22px] p-4 flex flex-col justify-between gap-2.5"
           >
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <Activity className="w-5 h-5 text-sky-400 shrink-0" />
-                <h3 className="text-base font-semibold text-white">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Activity className="w-4 h-4 text-sky-400 shrink-0" />
+                <h3 className="text-sm font-semibold text-white truncate">
                   {t.dashboard.performanceTile}
                 </h3>
               </div>
-              <div className="flex items-center gap-2">
-                <span className="text-[11px] text-white/45 truncate max-w-[170px] hidden xl:inline">
-                  {systemInfo?.cpuBrand || "System Telemetry"}
-                </span>
-                <button
-                  onClick={() => {
-                    ps5Audio.playSelect();
-                    setTelemetryHistoryOpen(true);
-                  }}
-                  className="px-3 py-1 rounded-full bg-sky-500/20 hover:bg-sky-500 border border-sky-400/35 text-sky-100 hover:text-white text-[11px] font-semibold flex items-center gap-1.5 transition cursor-pointer shrink-0"
-                >
-                  <TrendingUp className="w-3.5 h-3.5" />
-                  <span>{t.dashboard.historyGraphBtn}</span>
-                </button>
-              </div>
+              <button
+                onClick={() => {
+                  ps5Audio.playSelect();
+                  setTelemetryHistoryOpen(true);
+                }}
+                className="px-2.5 py-1 rounded-full bg-sky-500/20 hover:bg-sky-500 border border-sky-400/35 text-sky-100 hover:text-white text-[10px] font-semibold flex items-center gap-1 transition cursor-pointer shrink-0"
+              >
+                <TrendingUp className="w-3 h-3" />
+                <span>{t.dashboard.historyGraphBtn}</span>
+              </button>
             </div>
 
             {/* CPU & RAM side-by-side */}
-            <div className="grid grid-cols-2 gap-3.5">
+            <div className="grid grid-cols-2 gap-2.5">
               {/* CPU */}
-              <div className="rounded-2xl bg-white/[0.05] border border-white/8 p-4 space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-white/60 flex items-center gap-1.5 font-medium">
-                    <Cpu className="w-3.5 h-3.5 text-sky-400" />
+              <div className="rounded-xl bg-white/[0.045] border border-white/8 p-3 space-y-1.5">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-white/60 flex items-center gap-1 font-medium">
+                    <Cpu className="w-3 h-3 text-sky-400" />
                     CPU
                   </span>
                   <span
@@ -684,12 +681,12 @@ export const DashboardHub: React.FC<{
                     {telemetry?.cpuTempC != null ? `${Math.round(telemetry.cpuTempC)}°C` : "—"}
                   </span>
                 </div>
-                <div className="flex items-baseline justify-between gap-2">
-                  <p className="text-2xl font-semibold text-white tabular-nums">
+                <div className="flex items-baseline justify-between gap-1.5">
+                  <p className="text-xl font-semibold text-white tabular-nums">
                     {telemetry ? `${Math.round(telemetry.cpuUsagePercent)}%` : "—"}
                   </p>
                   {(telemetry?.cpuBoostClockMhz || telemetry?.cpuClockMhz) && (
-                    <span className="text-xs font-bold text-cyan-300 tabular-nums flex items-center gap-1">
+                    <span className="text-[11px] font-bold text-cyan-300 tabular-nums flex items-center gap-0.5">
                       <Gauge className="w-3 h-3 text-cyan-400" />
                       {((telemetry.cpuBoostClockMhz ?? telemetry.cpuClockMhz ?? 0) / 1000).toFixed(2)}{" "}
                       GHz
@@ -702,89 +699,69 @@ export const DashboardHub: React.FC<{
                     style={{ width: `${Math.min(100, telemetry?.cpuUsagePercent ?? 0)}%` }}
                   />
                 </div>
-                {/* Compact Live Per-Core Clock Spectrum + Avg / Boost MHz */}
-                {(telemetry?.cpuClockMhz || (telemetry?.cpuCoreClocksMhz && telemetry.cpuCoreClocksMhz.length > 0)) && (
-                  <div className="pt-0.5 space-y-1.5">
-                    <div className="flex items-center justify-between text-[10px] text-white/55 tabular-nums">
-                      <span>
-                        {t.dashboard.cpuClockAvg}:{" "}
-                        <strong className="text-white/85">
-                          {telemetry.cpuClockMhz != null
-                            ? `${(telemetry.cpuClockMhz / 1000).toFixed(2)} GHz`
-                            : "—"}
-                        </strong>
-                      </span>
-                      {telemetry.cpuBaseClockMhz != null && (
-                        <span>
-                          {t.dashboard.cpuClockBase}: {(telemetry.cpuBaseClockMhz / 1000).toFixed(2)} GHz
-                        </span>
-                      )}
-                    </div>
-                    {telemetry.cpuCoreClocksMhz && telemetry.cpuCoreClocksMhz.length > 0 && (
-                      <div
-                        className="flex items-end gap-[2px] h-3.5"
-                        title={telemetry.cpuCoreClocksMhz
-                          .map((m, i) => `Core ${i}: ${(m / 1000).toFixed(2)} GHz`)
-                          .join(" • ")}
-                      >
-                        {(() => {
-                          const peakRef = Math.max(
-                            telemetry.cpuBoostClockMhz ?? 0,
-                            telemetry.cpuBaseClockMhz ? telemetry.cpuBaseClockMhz * 1.25 : 4500,
-                            3000,
-                          );
-                          return telemetry.cpuCoreClocksMhz.slice(0, 24).map((mhz, idx) => {
-                            const hPct = Math.max(18, Math.min(100, (mhz / peakRef) * 100));
-                            const isBoosting =
-                              telemetry.cpuBaseClockMhz != null && mhz > telemetry.cpuBaseClockMhz + 150;
-                            return (
-                              <span
-                                key={idx}
-                                className={`flex-1 rounded-t-sm transition-all duration-300 ${
-                                  isBoosting ? "bg-cyan-300/90" : "bg-sky-400/55"
-                                }`}
-                                style={{ height: `${hPct}%` }}
-                              />
-                            );
-                          });
-                        })()}
-                      </div>
-                    )}
+                {telemetry?.cpuCoreClocksMhz && telemetry.cpuCoreClocksMhz.length > 0 && (
+                  <div
+                    className="flex items-end gap-[2px] h-3 pt-0.5"
+                    title={telemetry.cpuCoreClocksMhz
+                      .map((m, i) => `Core ${i}: ${(m / 1000).toFixed(2)} GHz`)
+                      .join(" • ")}
+                  >
+                    {(() => {
+                      const peakRef = Math.max(
+                        telemetry.cpuBoostClockMhz ?? 0,
+                        telemetry.cpuBaseClockMhz ? telemetry.cpuBaseClockMhz * 1.25 : 4500,
+                        3000,
+                      );
+                      return telemetry.cpuCoreClocksMhz.slice(0, 20).map((mhz, idx) => {
+                        const hPct = Math.max(20, Math.min(100, (mhz / peakRef) * 100));
+                        const isBoosting =
+                          telemetry.cpuBaseClockMhz != null && mhz > telemetry.cpuBaseClockMhz + 150;
+                        return (
+                          <span
+                            key={idx}
+                            className={`flex-1 rounded-t-sm transition-all duration-300 ${
+                              isBoosting ? "bg-cyan-300/90" : "bg-sky-400/55"
+                            }`}
+                            style={{ height: `${hPct}%` }}
+                          />
+                        );
+                      });
+                    })()}
                   </div>
                 )}
                 {telemetry?.cpuTempC == null && telemetry?.cpuSensorHint && (
                   <button
                     onClick={() => void handleActivateCpuSensor()}
                     disabled={installingSensor}
-                    className="w-full mt-1 px-2.5 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500 border border-sky-400/40 text-sky-100 hover:text-white text-[11px] font-semibold transition cursor-pointer disabled:opacity-50 truncate"
+                    className="w-full px-2 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500 border border-sky-400/40 text-sky-100 hover:text-white text-[10px] font-semibold transition cursor-pointer disabled:opacity-50 truncate"
                   >
                     {installingSensor
                       ? settings.language === "hu"
-                        ? "Szenzor telepítése..."
-                        : "Installing sensor..."
+                        ? "Telepítés..."
+                        : "Installing..."
                       : telemetry.cpuSensorHint === "need_admin"
                         ? settings.language === "hu"
-                          ? "Admin mód (CPU °C aktiválás)"
-                          : "Admin Mode (Enable CPU °C)"
+                          ? "Admin mód (CPU °C)"
+                          : "Admin Mode (CPU °C)"
                         : settings.language === "hu"
-                          ? "CPU szenzor telepítése (Ryzen)"
-                          : "Install CPU Sensor (Ryzen)"}
+                          ? "Ryzen szenzor telepítés"
+                          : "Install CPU Sensor"}
                   </button>
                 )}
               </div>
 
               {/* RAM */}
-              <div className="rounded-2xl bg-white/[0.05] border border-white/8 p-4 space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-white/60 flex items-center gap-1.5 font-medium">
-                    <MemoryStick className="w-3.5 h-3.5 text-emerald-400" />
+              <div className="rounded-xl bg-white/[0.045] border border-white/8 p-3 flex flex-col justify-between gap-1.5">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-white/60 flex items-center gap-1 font-medium">
+                    <MemoryStick className="w-3 h-3 text-emerald-400" />
                     RAM
                   </span>
                   <span className="text-emerald-300 font-bold tabular-nums">
                     {telemetry ? `${Math.round(telemetry.ramPercent)}%` : "—"}
                   </span>
                 </div>
-                <p className="text-xl font-semibold text-white tabular-nums">
+                <p className="text-lg font-semibold text-white tabular-nums">
                   {telemetry ? `${telemetry.ramUsedGb} / ${telemetry.ramTotalGb} GB` : "—"}
                 </p>
                 <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
@@ -793,16 +770,19 @@ export const DashboardHub: React.FC<{
                     style={{ width: `${Math.min(100, telemetry?.ramPercent ?? 0)}%` }}
                   />
                 </div>
+                <p className="text-[10px] text-white/45 truncate">
+                  {systemInfo?.cpuBrand || "System Memory"}
+                </p>
               </div>
             </div>
 
             {/* Dedicated Rich GPU Card (NVIDIA / AMD Radeon / Intel / Apple Metal) */}
-            <div className="rounded-2xl bg-white/[0.055] border border-white/10 p-4 space-y-3">
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2 min-w-0">
-                  <Flame className={`w-4 h-4 shrink-0 ${gpuStyle.iconColor}`} />
+            <div className="rounded-xl bg-white/[0.05] border border-white/10 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Flame className={`w-3.5 h-3.5 shrink-0 ${gpuStyle.iconColor}`} />
                   <span
-                    className={`px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase tracking-wider shrink-0 ${gpuStyle.badgeBg}`}
+                    className={`px-1.5 py-0.5 rounded border text-[9px] font-bold uppercase tracking-wider shrink-0 ${gpuStyle.badgeBg}`}
                   >
                     {gpuStyle.label}
                   </span>
@@ -810,8 +790,7 @@ export const DashboardHub: React.FC<{
                     {telemetry?.gpuName || "Graphics Adapter"}
                   </span>
                 </div>
-
-                <div className="flex items-center gap-3 shrink-0 tabular-nums text-xs">
+                <div className="flex items-center gap-2 shrink-0 tabular-nums text-xs">
                   {telemetry?.gpuUsagePercent != null && (
                     <span className="font-bold text-white">
                       {Math.round(telemetry.gpuUsagePercent)}%
@@ -820,13 +799,12 @@ export const DashboardHub: React.FC<{
                   <span
                     className={`font-bold flex items-center gap-0.5 ${tempColor(telemetry?.gpuTempC ?? null)}`}
                   >
-                    <Thermometer className="w-3.5 h-3.5" />
+                    <Thermometer className="w-3 h-3" />
                     {telemetry?.gpuTempC != null ? `${Math.round(telemetry.gpuTempC)}°C` : "—"}
                   </span>
                 </div>
               </div>
 
-              {/* GPU Load or VRAM Progress Bar */}
               {(telemetry?.gpuUsagePercent != null || vramPct != null) && (
                 <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
                   <div
@@ -838,166 +816,73 @@ export const DashboardHub: React.FC<{
                 </div>
               )}
 
-              {/* GPU Metrics Chips: VRAM, Clock MHz, Power W, Fan %, Driver / Metal */}
-              <div className="flex flex-wrap items-center gap-2 text-[11px] tabular-nums">
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px] tabular-nums">
                 {telemetry?.gpuVramTotalMb ? (
-                  <span className="px-2.5 py-1 rounded-lg bg-black/35 border border-white/10 text-white/85">
+                  <span className="px-2 py-0.5 rounded-md bg-black/35 border border-white/10 text-white/85">
                     VRAM{" "}
                     {telemetry.gpuVramUsedMb != null
-                      ? `${(telemetry.gpuVramUsedMb / 1024).toFixed(1)} / `
+                      ? `${(telemetry.gpuVramUsedMb / 1024).toFixed(1)}/`
                       : ""}
                     {(telemetry.gpuVramTotalMb / 1024).toFixed(0)} GB
                   </span>
                 ) : null}
                 {telemetry?.gpuClockMhz != null && (
-                  <span className="px-2.5 py-1 rounded-lg bg-black/35 border border-white/10 text-sky-200 flex items-center gap-1">
-                    <Gauge className="w-3 h-3" />
+                  <span className="px-2 py-0.5 rounded-md bg-black/35 border border-white/10 text-sky-200 flex items-center gap-1">
+                    <Gauge className="w-2.5 h-2.5" />
                     {telemetry.gpuClockMhz} MHz
                   </span>
                 )}
                 {telemetry?.gpuPowerW != null && (
-                  <span className="px-2.5 py-1 rounded-lg bg-black/35 border border-white/10 text-amber-200 flex items-center gap-1">
-                    <Zap className="w-3 h-3" />
+                  <span className="px-2 py-0.5 rounded-md bg-black/35 border border-white/10 text-amber-200 flex items-center gap-1">
+                    <Zap className="w-2.5 h-2.5" />
                     {telemetry.gpuPowerW.toFixed(0)} W
                   </span>
                 )}
                 {(telemetry?.gpuFanRpm != null || telemetry?.gpuFanPercent != null) && (
-                  <span className="px-2.5 py-1 rounded-lg bg-black/35 border border-white/10 text-cyan-200 flex items-center gap-1">
-                    <Fan className="w-3 h-3" />
+                  <span className="px-2 py-0.5 rounded-md bg-black/35 border border-white/10 text-cyan-200 flex items-center gap-1">
+                    <Fan className="w-2.5 h-2.5" />
                     {telemetry.gpuFanRpm != null && telemetry.gpuFanRpm > 0
                       ? `${telemetry.gpuFanRpm} RPM`
                       : telemetry.gpuFanPercent != null
                         ? `${telemetry.gpuFanPercent}%`
                         : "0 RPM"}
-                    {telemetry.gpuFanRpm != null &&
-                      telemetry.gpuFanRpm > 0 &&
-                      telemetry.gpuFanPercent != null && (
-                        <span className="text-white/50">({telemetry.gpuFanPercent}%)</span>
-                      )}
                   </span>
                 )}
                 {telemetry?.gpuDriver && (
-                  <span className="px-2.5 py-1 rounded-lg bg-black/35 border border-white/10 text-white/60">
-                    {telemetry.gpuDriver}
+                  <span className="px-2 py-0.5 rounded-md bg-black/35 border border-white/10 text-white/60">
+                    Driver {telemetry.gpuDriver}
                   </span>
                 )}
               </div>
             </div>
 
-            {/* Live Fan Speeds (RPM) Strip */}
-            {telemetry?.fans && telemetry.fans.length > 0 && (
-              <div className="flex flex-wrap gap-2">
-                {telemetry.fans.slice(0, 6).map((f) => (
-                  <span
-                    key={f.label}
-                    className="px-2.5 py-1 rounded-lg bg-cyan-500/10 border border-cyan-400/20 text-[11px] flex items-center gap-1.5 tabular-nums"
-                  >
-                    <Fan className="w-3 h-3 text-cyan-300 shrink-0" />
-                    <span className="text-white/65 truncate max-w-[110px]">{f.label}</span>
-                    <span className="font-semibold text-cyan-200">
-                      {f.rpm > 0 ? `${f.rpm} RPM` : f.percent != null ? `${f.percent}%` : "0 RPM"}
-                    </span>
-                  </span>
-                ))}
-              </div>
-            )}
-
-            {/* Live Top CPU & GPU / VRAM Process Activity Strip (click to inspect & close processes!) */}
-            {(telemetry?.topCpuProcess || telemetry?.topGpuProcess) && (
-              <button
-                onClick={() => {
-                  ps5Audio.playSelect();
-                  setTelemetryHistoryOpen(true);
-                }}
-                className="w-full rounded-2xl bg-white/[0.045] hover:bg-white/[0.09] border border-white/10 hover:border-sky-400/35 px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap text-left transition cursor-pointer"
-              >
-                <div className="flex items-center gap-2.5 flex-wrap text-[11px] tabular-nums min-w-0">
-                  {telemetry.topCpuProcess && (
-                    <span
-                      className={`px-2.5 py-1 rounded-lg border flex items-center gap-1.5 ${
-                        telemetry.topCpuProcess.cpuPercent >= 50
-                          ? "bg-rose-500/18 border-rose-400/40 text-rose-200"
-                          : "bg-sky-500/12 border-sky-400/25 text-sky-200"
-                      }`}
-                    >
-                      <Cpu className="w-3 h-3 shrink-0" />
-                      <span className="font-semibold truncate max-w-[135px]">
-                        {telemetry.topCpuProcess.name}
-                      </span>
-                      <span className="font-bold">
-                        {telemetry.topCpuProcess.cpuPercent.toFixed(0)}%
-                      </span>
-                    </span>
-                  )}
-                  {telemetry.topGpuProcess && (
-                    <span className="px-2.5 py-1 rounded-lg bg-emerald-500/12 border border-emerald-400/25 text-emerald-200 flex items-center gap-1.5">
-                      <Flame className="w-3 h-3 shrink-0" />
-                      <span className="font-semibold truncate max-w-[135px]">
-                        {telemetry.topGpuProcess.name}
-                      </span>
-                      {telemetry.topGpuProcess.gpuPercent != null && (
-                        <span className="font-bold">
-                          {telemetry.topGpuProcess.gpuPercent.toFixed(0)}%
-                        </span>
-                      )}
-                      {telemetry.topGpuProcess.vramMb != null && telemetry.topGpuProcess.vramMb > 0 && (
-                        <span className="text-white/75">
-                          {telemetry.topGpuProcess.vramMb >= 1024
-                            ? `${(telemetry.topGpuProcess.vramMb / 1024).toFixed(1)} GB`
-                            : `${telemetry.topGpuProcess.vramMb} MB`}
-                        </span>
-                      )}
-                    </span>
-                  )}
-                </div>
-                <span className="text-[11px] font-semibold text-sky-300 shrink-0">
-                  {settings.language === "hu" ? "Folyamatok →" : "Processes →"}
-                </span>
-              </button>
-            )}
-
-            {/* Individual Live Thermal Sensors Strip */}
-            {telemetry && telemetry.sensors.length > 0 && (
-              <div className="flex flex-wrap gap-2">
-                {telemetry.sensors.slice(0, 5).map((s) => (
-                  <span
-                    key={s.label}
-                    className="px-2.5 py-1 rounded-lg bg-black/35 border border-white/8 text-[11px] flex items-center gap-1.5"
-                  >
-                    <span className="text-white/55 truncate max-w-[115px]">{s.label}</span>
-                    <span className={`font-semibold tabular-nums ${tempColor(s.tempC)}`}>
-                      {Math.round(s.tempC)}°C
-                    </span>
-                  </span>
-                ))}
-              </div>
-            )}
-
-            {/* Live 1-Hour Thermal Trend Sparkline Preview (click / press X to open full interactive graph!) */}
+            {/* Unified Compact Thermal Sensors + Top Process + 1-Hour Sparkline Button */}
             <button
               onClick={() => {
                 ps5Audio.playSelect();
                 setTelemetryHistoryOpen(true);
               }}
-              className="w-full rounded-2xl bg-black/30 hover:bg-white/[0.08] border border-white/10 hover:border-sky-400/40 px-4 py-2.5 flex items-center justify-between gap-4 transition cursor-pointer text-left"
+              className="w-full rounded-xl bg-black/35 hover:bg-white/[0.08] border border-white/10 hover:border-sky-400/40 px-3 py-2 flex items-center justify-between gap-3 transition cursor-pointer text-left"
             >
-              <div className="space-y-0.5 shrink-0">
-                <p className="text-[11px] font-semibold text-white/90 flex items-center gap-1.5">
-                  <TrendingUp className="w-3.5 h-3.5 text-sky-400" />
-                  <span>{t.dashboard.historyTitle}</span>
-                </p>
-                <p className="text-[10px] text-white/50 flex items-center gap-2.5">
-                  <span className="flex items-center gap-1 text-sky-300">
-                    <span className="w-2 h-0.5 rounded-full bg-sky-400" />
-                    CPU °C
+              <div className="min-w-0 flex items-center gap-2 flex-wrap text-[10px] tabular-nums">
+                {telemetry?.sensors &&
+                  telemetry.sensors.slice(0, 2).map((s) => (
+                    <span
+                      key={s.label}
+                      className="px-2 py-0.5 rounded bg-white/[0.06] border border-white/8 text-white/75"
+                    >
+                      {s.label.replace(/\s*\(.*?\)/g, "")}:{" "}
+                      <strong className={tempColor(s.tempC)}>{Math.round(s.tempC)}°C</strong>
+                    </span>
+                  ))}
+                {telemetry?.topGpuProcess && (
+                  <span className="px-2 py-0.5 rounded bg-emerald-500/12 border border-emerald-400/25 text-emerald-200 truncate max-w-[140px]">
+                    {telemetry.topGpuProcess.name}{" "}
+                    {telemetry.topGpuProcess.vramMb ? `${telemetry.topGpuProcess.vramMb}MB` : ""}
                   </span>
-                  <span className="flex items-center gap-1 text-orange-300">
-                    <span className="w-2 h-0.5 rounded-full bg-orange-400" />
-                    GPU °C
-                  </span>
-                </p>
+                )}
               </div>
-              <svg viewBox="0 0 220 32" className="w-44 h-8 shrink-0 overflow-visible">
+              <svg viewBox="0 0 220 32" className="w-28 h-6 shrink-0 overflow-visible">
                 <line
                   x1="0"
                   x2="220"
@@ -1031,20 +916,20 @@ export const DashboardHub: React.FC<{
           </motion.div>
         )}
 
-        {/* 2. STORAGE & DRIVES TILE (TOP-ALIGNED IMMEDIATELY BELOW HEADER + SMOOTH FADE PAGINATION!) */}
+        {/* 2. STORAGE & DRIVES TILE (4 COLS — TOP-ALIGNED, COMPACT, FADE PAGINATION!) */}
         {w.showStorage && (
           <motion.div
-            initial={{ opacity: 0, y: 12 }}
+            initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.28, delay: 0.06 }}
+            transition={{ duration: 0.25, delay: 0.05 }}
             onMouseEnter={() => setStorageHover(true)}
             onMouseLeave={() => setStorageHover(false)}
-            className="col-span-12 md:col-span-6 lg:col-span-3 ps5-glass ps5-card-sheen rounded-[24px] p-5 flex flex-col justify-start gap-3"
+            className="col-span-12 md:col-span-6 lg:col-span-4 ps5-glass ps5-card-sheen rounded-[22px] p-4 flex flex-col justify-start gap-2.5"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                <HardDrive className="w-5 h-5 text-amber-300 shrink-0" />
-                <h3 className="text-base font-semibold text-white truncate">
+                <HardDrive className="w-4 h-4 text-amber-300 shrink-0" />
+                <h3 className="text-sm font-semibold text-white truncate">
                   {t.dashboard.storageTile}
                 </h3>
               </div>
@@ -1057,11 +942,11 @@ export const DashboardHub: React.FC<{
                         setStoragePage((p) => (p - 1 + totalStoragePages) % totalStoragePages);
                       }}
                       aria-label="Previous storage page"
-                      className="w-6 h-6 rounded-full bg-white/10 hover:bg-white hover:text-slate-950 flex items-center justify-center transition cursor-pointer"
+                      className="w-5 h-5 rounded-full bg-white/10 hover:bg-white hover:text-slate-950 flex items-center justify-center transition cursor-pointer"
                     >
-                      <ChevronLeft className="w-3.5 h-3.5" />
+                      <ChevronLeft className="w-3 h-3" />
                     </button>
-                    <span className="text-[10px] font-bold text-amber-200 tabular-nums px-1">
+                    <span className="text-[10px] font-bold text-amber-200 tabular-nums px-0.5">
                       {safeStoragePage + 1}/{totalStoragePages}
                     </span>
                     <button
@@ -1070,9 +955,9 @@ export const DashboardHub: React.FC<{
                         setStoragePage((p) => (p + 1) % totalStoragePages);
                       }}
                       aria-label="Next storage page"
-                      className="w-6 h-6 rounded-full bg-white/10 hover:bg-white hover:text-slate-950 flex items-center justify-center transition cursor-pointer"
+                      className="w-5 h-5 rounded-full bg-white/10 hover:bg-white hover:text-slate-950 flex items-center justify-center transition cursor-pointer"
                     >
-                      <ChevronRight className="w-3.5 h-3.5" />
+                      <ChevronRight className="w-3 h-3" />
                     </button>
                   </>
                 )}
@@ -1082,7 +967,6 @@ export const DashboardHub: React.FC<{
               </div>
             </div>
 
-            {/* First drive begins IMMEDIATELY below the header; smooth opacity fade when paged */}
             <div className="flex-1 flex flex-col justify-start">
               <AnimatePresence mode="wait">
                 <motion.div
@@ -1090,8 +974,8 @@ export const DashboardHub: React.FC<{
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
-                  transition={{ duration: 0.24, ease: "easeOut" }}
-                  className="space-y-2.5"
+                  transition={{ duration: 0.22, ease: "easeOut" }}
+                  className="space-y-2"
                 >
                   {pagedDrives.map((drv) => {
                     const used = Math.max(0, drv.totalGb - drv.availableGb);
@@ -1099,9 +983,9 @@ export const DashboardHub: React.FC<{
                     return (
                       <div
                         key={drv.mountPoint}
-                        className="rounded-xl bg-white/[0.045] border border-white/8 px-3 py-2 space-y-1.5"
+                        className="rounded-xl bg-white/[0.045] border border-white/8 px-3 py-1.5 space-y-1"
                       >
-                        <div className="flex items-center justify-between text-xs gap-2">
+                        <div className="flex items-center justify-between text-[11px] gap-2">
                           <span className="font-semibold text-white/95 truncate">
                             {drv.name}
                           </span>
@@ -1130,9 +1014,8 @@ export const DashboardHub: React.FC<{
               </AnimatePresence>
             </div>
 
-            {/* Aggregate Total Storage Summary cleanly anchored at bottom */}
             {allDrives.length > 0 && (
-              <div className="mt-auto pt-2.5 border-t border-white/10 flex items-center justify-between gap-2 text-[11px] tabular-nums">
+              <div className="mt-auto pt-2 border-t border-white/10 flex items-center justify-between gap-2 text-[11px] tabular-nums">
                 <span className="text-white/55">
                   {settings.language === "hu" ? "Összes szabad" : "Total Free"}
                 </span>
@@ -1152,498 +1035,361 @@ export const DashboardHub: React.FC<{
           </motion.div>
         )}
 
-        {/* 3. DUALSENSE / DUALSHOCK / XBOX CONTROLLER BATTERY TILE (TOP-TO-BOTTOM + ZERO EMPTY VOID!) */}
-        {w.showController && (
-          <motion.div
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.28, delay: 0.09 }}
-            className="col-span-12 md:col-span-6 lg:col-span-3 ps5-glass ps5-card-sheen rounded-[24px] p-5 flex flex-col justify-start gap-3"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                {inputGlyphs === "xbox" ? (
-                  <XboxControllerIcon className="w-6 h-5 text-emerald-400 shrink-0" />
-                ) : (
-                  <DualSenseIcon className="w-6 h-5 text-sky-300 shrink-0" />
-                )}
-                <h3 className="text-base font-semibold text-white truncate">
-                  {t.dashboard.controllerTile}
-                </h3>
-              </div>
-              <span className="px-2 py-0.5 rounded-full bg-white/10 text-[10px] font-semibold text-sky-200 tabular-nums shrink-0">
-                {connectedControllers.length}
-              </span>
-            </div>
+        {/* 3. RIGHT STACK (3 COLS): COMPACT CONTROLLER + ULTRA-COMPACT PRIMETORRENT MINI-CARD! */}
+        {(w.showController || w.showTorrents) && (
+          <div className="col-span-12 md:col-span-6 lg:col-span-3 flex flex-col gap-3">
+            {w.showController && (
+              <motion.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.25, delay: 0.08 }}
+                className="ps5-glass ps5-card-sheen rounded-[22px] p-3.5 flex flex-col justify-start gap-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    {inputGlyphs === "xbox" ? (
+                      <XboxControllerIcon className="w-5 h-4 text-emerald-400 shrink-0" />
+                    ) : (
+                      <DualSenseIcon className="w-5 h-4 text-sky-300 shrink-0" />
+                    )}
+                    <h3 className="text-sm font-semibold text-white truncate">
+                      {t.dashboard.controllerTile}
+                    </h3>
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full bg-white/10 text-[10px] font-semibold text-sky-200 tabular-nums shrink-0">
+                    {connectedControllers.length}
+                  </span>
+                </div>
 
-            {connectedControllers.length > 0 ? (
-              <>
-                {/* Connected controllers stacked cleanly TOP-TO-BOTTOM right beneath the header */}
-                <div className="flex-1 flex flex-col gap-2.5 justify-start">
-                  {connectedControllers.map((ctrl, idx) => {
-                    const slotNum = idx + 1;
-                    const primaryMode = settings.dualsense.primaryControllerMode ?? "both";
-                    const controlsUi =
-                      primaryMode === "both" ||
-                      (primaryMode === "p1" && slotNum === 1) ||
-                      (primaryMode === "p2" &&
-                        (connectedControllers.length >= 2 ? slotNum === 2 : slotNum === 1)) ||
-                      (primaryMode === "p3" &&
-                        (connectedControllers.length >= 3 ? slotNum === 3 : slotNum === 1)) ||
-                      (primaryMode === "p4" &&
-                        (connectedControllers.length >= 4 ? slotNum === 4 : slotNum === 1));
-                    const connLabel =
-                      ctrl.connectionType === "wireless_adapter"
-                        ? "XBOX ADAPTER"
-                        : ctrl.connectionType.toUpperCase();
-                    const isXboxCtrl = ctrl.controllerType === "xbox";
-                    const isLow =
-                      !ctrl.charging &&
-                      ctrl.batteryPercent != null &&
-                      ctrl.batteryPercent <= 20 &&
-                      ctrl.batteryPercent > 10;
-                    const isCrit =
-                      !ctrl.charging &&
-                      ctrl.batteryPercent != null &&
-                      ctrl.batteryPercent <= 10;
-                    return (
-                      <div
-                        key={ctrl.id}
-                        className={`p-3 rounded-2xl border space-y-2 transition ${
-                          isCrit
-                            ? "bg-rose-500/14 border-rose-400/50"
-                            : isLow
-                              ? "bg-amber-500/12 border-amber-400/40"
-                              : controlsUi
-                                ? "bg-white/[0.065] border-white/15"
-                                : "bg-white/[0.03] border-white/8 opacity-75"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span
-                              className="w-2.5 h-2.5 rounded-full shrink-0 shadow"
-                              style={{
-                                backgroundColor: ctrl.lightbarColor || "#0070d1",
-                                boxShadow: `0 0 8px ${ctrl.lightbarColor || "#0070d1"}`,
-                              }}
-                            />
-                            <span
-                              className="text-[10px] font-bold shrink-0 px-1.5 py-0.5 rounded bg-white/10 text-white/90"
-                              style={{ borderLeft: `2px solid ${ctrl.lightbarColor || "#0070d1"}` }}
-                            >
-                              P{slotNum}
-                            </span>
-                            <p className="text-xs font-semibold text-white/95 truncate">
-                              {ctrl.name}
-                            </p>
-                          </div>
-                          <div className="flex items-center gap-1 shrink-0">
-                            {connectedControllers.length >= 2 && controlsUi && (
-                              <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-[9px] font-bold text-emerald-300">
-                                UI
-                              </span>
-                            )}
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider ${
-                                isXboxCtrl
-                                  ? "bg-emerald-500/20 text-emerald-200 border border-emerald-400/35"
-                                  : "bg-white/10 text-sky-200"
-                              }`}
-                            >
-                              {connLabel}
-                            </span>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center justify-between gap-2">
-                          {ctrl.batteryPercent != null ? (
-                            <ControllerBatteryBadge
-                              percent={ctrl.batteryPercent}
-                              charging={ctrl.charging}
-                              batteryState={ctrl.batteryState}
-                            />
-                          ) : (
-                            <span className="text-[11px] text-white/50">
-                              {isXboxCtrl
-                                ? "Xbox Wireless"
-                                : ctrl.controllerType === "dualshock4"
-                                  ? "DUALSHOCK 4"
-                                  : ctrl.controllerType === "dualsense" ||
-                                      ctrl.controllerType === "dualsense_edge"
-                                    ? "DualSense"
-                                    : "Gamepad"}
-                            </span>
-                          )}
-                          <span className="text-[11px] font-medium flex items-center gap-1 shrink-0">
-                            {ctrl.charging ? (
-                              <>
-                                <Zap className="w-3 h-3 text-emerald-400" />
-                                <span className="text-emerald-300">
-                                  {ctrl.batteryState === "full"
-                                    ? ctrl.connectionType === "usb"
-                                      ? "USB"
-                                      : t.dashboard.batteryFull
-                                    : t.controlCenter.charging}
+                {connectedControllers.length > 0 ? (
+                  <>
+                    <div className="flex flex-col gap-2">
+                      {connectedControllers.slice(0, 2).map((ctrl, idx) => {
+                        const slotNum = idx + 1;
+                        const primaryMode = settings.dualsense.primaryControllerMode ?? "both";
+                        const controlsUi =
+                          primaryMode === "both" ||
+                          (primaryMode === "p1" && slotNum === 1) ||
+                          (primaryMode === "p2" &&
+                            (connectedControllers.length >= 2 ? slotNum === 2 : slotNum === 1));
+                        const connLabel =
+                          ctrl.connectionType === "wireless_adapter"
+                            ? "ADAPTER"
+                            : ctrl.connectionType.toUpperCase();
+                        const isXboxCtrl = ctrl.controllerType === "xbox";
+                        const isLow =
+                          !ctrl.charging &&
+                          ctrl.batteryPercent != null &&
+                          ctrl.batteryPercent <= 20 &&
+                          ctrl.batteryPercent > 10;
+                        const isCrit =
+                          !ctrl.charging &&
+                          ctrl.batteryPercent != null &&
+                          ctrl.batteryPercent <= 10;
+                        return (
+                          <div
+                            key={ctrl.id}
+                            className={`px-2.5 py-2 rounded-xl border space-y-1.5 transition ${
+                              isCrit
+                                ? "bg-rose-500/14 border-rose-400/50"
+                                : isLow
+                                  ? "bg-amber-500/12 border-amber-400/40"
+                                  : controlsUi
+                                    ? "bg-white/[0.06] border-white/14"
+                                    : "bg-white/[0.03] border-white/8 opacity-75"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1.5">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span
+                                  className="w-2 h-2 rounded-full shrink-0"
+                                  style={{
+                                    backgroundColor: ctrl.lightbarColor || "#0070d1",
+                                    boxShadow: `0 0 8px ${ctrl.lightbarColor || "#0070d1"}`,
+                                  }}
+                                />
+                                <span className="text-[9px] font-bold px-1 py-0.5 rounded bg-white/10 text-white/90 shrink-0">
+                                  P{slotNum}
                                 </span>
-                              </>
-                            ) : isCrit ? (
-                              <span className="text-rose-300 font-bold animate-pulse">
-                                {t.dashboard.batteryCriticalBadge}
+                                <p className="text-[11px] font-semibold text-white/95 truncate">
+                                  {ctrl.name}
+                                </p>
+                              </div>
+                              <span
+                                className={`px-1.5 py-0.5 rounded-full text-[8px] font-bold uppercase shrink-0 ${
+                                  isXboxCtrl
+                                    ? "bg-emerald-500/20 text-emerald-200 border border-emerald-400/35"
+                                    : "bg-white/10 text-sky-200"
+                                }`}
+                              >
+                                {connLabel}
                               </span>
-                            ) : isLow ? (
-                              <span className="text-amber-300 font-semibold">
-                                {t.dashboard.batteryLowBadge}
+                            </div>
+
+                            <div className="flex items-center justify-between gap-2">
+                              {ctrl.batteryPercent != null ? (
+                                <ControllerBatteryBadge
+                                  percent={ctrl.batteryPercent}
+                                  charging={ctrl.charging}
+                                  batteryState={ctrl.batteryState}
+                                />
+                              ) : (
+                                <span className="text-[10px] text-white/50">Gamepad</span>
+                              )}
+                              <span className="text-[10px] font-medium flex items-center gap-1 shrink-0">
+                                {ctrl.charging ? (
+                                  <>
+                                    <Zap className="w-2.5 h-2.5 text-emerald-400" />
+                                    <span className="text-emerald-300">
+                                      {ctrl.batteryState === "full"
+                                        ? ctrl.connectionType === "usb"
+                                          ? "USB"
+                                          : t.dashboard.batteryFull
+                                        : t.controlCenter.charging}
+                                    </span>
+                                  </>
+                                ) : isCrit ? (
+                                  <span className="text-rose-300 font-bold animate-pulse">
+                                    {t.dashboard.batteryCriticalBadge}
+                                  </span>
+                                ) : isLow ? (
+                                  <span className="text-amber-300 font-semibold">
+                                    {t.dashboard.batteryLowBadge}
+                                  </span>
+                                ) : (
+                                  <span className="text-white/60">{t.dashboard.onBattery}</span>
+                                )}
                               </span>
-                            ) : (
-                              <span className="text-white/65">{t.dashboard.onBattery}</span>
-                            )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* True Live Native vs ViGEmBus Status Pill */}
+                    {(() => {
+                      const isHu = settings.language === "hu";
+                      const vMode = settings.dualsense.vigemActivationMode || "on_demand";
+                      const activeTx = Boolean(controller.translationActive);
+                      const statusText = activeTx
+                        ? isHu
+                          ? "Aktív (ViGEmBus)"
+                          : "Active (ViGEmBus)"
+                        : vMode === "disabled" || !settings.dualsense.inputTranslationEnabled
+                          ? isHu
+                            ? "Kizárólag natív"
+                            : "Native Only"
+                          : isHu
+                            ? "Natív (Játékhoz készen)"
+                            : "Native (On-Demand)";
+                      return (
+                        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white/[0.04] border border-white/8 text-[10px]">
+                          <span className="text-white/50">
+                            {isHu ? "Bevitel mód" : "Input Mode"}
+                          </span>
+                          <span
+                            className={`font-semibold ${
+                              activeTx
+                                ? "text-amber-300"
+                                : "text-emerald-300"
+                            }`}
+                          >
+                            {statusText}
                           </span>
                         </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                      );
+                    })()}
 
-                {/* Quick Primary UI Controller Switcher (Both / P1..PN) + Takeover Keystroke Hint */}
-                {connectedControllers.length >= 2 && (
-                  <div className="space-y-1.5 pt-0.5">
-                    <div className="flex items-center justify-between gap-1.5 flex-wrap">
-                      <span className="text-[10px] font-semibold text-white/55 uppercase tracking-wider">
-                        {settings.language === "hu" ? "Vezérlés:" : "Control:"}
-                      </span>
-                      <div className="flex items-center gap-1 flex-wrap">
-                        {(
-                          [
-                            ["both", settings.language === "hu" ? "Mind" : "All"],
-                            ...connectedControllers.slice(0, 4).map((_, i) => [
-                              `p${i + 1}`,
-                              `P${i + 1}`,
-                            ]),
-                          ] as Array<["both" | "p1" | "p2" | "p3" | "p4", string]>
-                        ).map(([mode, label]) => {
-                          const active =
-                            (settings.dualsense.primaryControllerMode ?? "both") === mode;
-                          return (
-                            <button
-                              key={mode}
-                              onClick={() => {
-                                ps5Audio.playSelect();
-                                void updateSettings({
-                                  dualsense: {
-                                    ...settings.dualsense,
-                                    primaryControllerMode: mode,
-                                  },
-                                });
-                              }}
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold transition cursor-pointer ${
-                                active
-                                  ? "bg-white text-slate-950"
-                                  : "bg-white/10 text-white/70 hover:bg-white/20"
-                              }`}
-                            >
-                              {label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                    <p className="text-[10px] text-white/45 leading-snug">
-                      {settings.language === "hu"
-                        ? `Átvétel: D-Pad Fel + ${inputGlyphs === "xbox" ? "LT + RT" : "L2 + R2"} (3 mp)`
-                        : `Takeover: D-Pad Up + ${inputGlyphs === "xbox" ? "LT + RT" : "L2 + R2"} (3s)`}
-                    </p>
-                  </div>
-                )}
-
-                {/* Informative Input Status Card when 1 controller is connected (eliminates empty middle void!) */}
-                {connectedControllers.length === 1 && (
-                  <div className="rounded-2xl bg-white/[0.04] border border-white/8 p-3 space-y-2 text-[11px]">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-white/50">
-                        {settings.language === "hu" ? "Gombkiosztás" : "Button Prompts"}
-                      </span>
-                      <span className="font-semibold text-white">
-                        {inputGlyphs === "xbox" ? "Xbox (A/B/X/Y)" : "PlayStation (✕/○/□/△)"}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-white/50">
-                        {settings.language === "hu" ? "Bemenet-átfordítás" : "Input Translation"}
-                      </span>
-                      <span
-                        className={`font-semibold ${
-                          settings.dualsense.inputTranslationEnabled
-                            ? "text-emerald-300"
-                            : "text-white/45"
-                        }`}
+                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                      <button
+                        onClick={() => {
+                          ps5Audio.playSelect();
+                          openSettingsCategory("bluetooth");
+                        }}
+                        className="px-2.5 py-1 rounded-full bg-white/10 hover:bg-white/20 text-[10px] font-semibold text-sky-200 transition cursor-pointer"
                       >
-                        {settings.dualsense.inputTranslationEnabled
-                          ? settings.language === "hu"
-                            ? "Aktív (ViGEmBus)"
-                            : "Active (ViGEmBus)"
-                          : settings.language === "hu"
-                            ? "Kikapcsolva"
-                            : "Off"}
-                      </span>
+                        Bluetooth
+                      </button>
+                      <button
+                        onClick={() => {
+                          ps5Audio.playLaunch();
+                          if (isTauriRuntime()) void api.triggerDualSenseHaptic(140, 120, 200);
+                        }}
+                        className="px-2.5 py-1 rounded-full bg-white/12 hover:bg-white hover:text-slate-950 text-[10px] font-semibold transition cursor-pointer"
+                      >
+                        {t.dashboard.testHaptics}
+                      </button>
                     </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-white/50">
-                        {settings.language === "hu" ? "Haptika & R2/L2" : "Haptics & Triggers"}
-                      </span>
-                      <span className="font-semibold text-sky-200">
-                        {settings.dualsense.hapticsEnabled
-                          ? settings.language === "hu"
-                            ? "Bekapcsolva"
-                            : "Enabled"
-                          : settings.language === "hu"
-                            ? "Kikapcsolva"
-                            : "Off"}
-                      </span>
-                    </div>
+                  </>
+                ) : (
+                  <div className="flex flex-col items-center text-center py-2 gap-1.5">
+                    <Gamepad2 className="w-7 h-7 text-white/25" />
+                    <p className="text-[11px] text-white/55">
+                      {t.dashboard.connectControllerHint}
+                    </p>
+                    <button
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        openSettingsCategory("bluetooth");
+                      }}
+                      className="px-3 py-1 rounded-full bg-sky-500/25 hover:bg-sky-500/40 border border-sky-400/35 text-sky-100 text-[10px] font-semibold cursor-pointer"
+                    >
+                      {t.settings.bluetoothPairNew}
+                    </button>
                   </div>
                 )}
-
-                {/* Action bar neatly pinned at the bottom */}
-                <div className="flex items-center justify-between gap-2 mt-auto pt-2 border-t border-white/10">
-                  <button
-                    onClick={() => {
-                      ps5Audio.playSelect();
-                      openSettingsCategory("bluetooth");
-                    }}
-                    className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-sky-200 transition cursor-pointer"
-                  >
-                    Bluetooth
-                  </button>
-                  <button
-                    onClick={() => {
-                      ps5Audio.playLaunch();
-                      if (isTauriRuntime()) void api.triggerDualSenseHaptic(140, 120, 200);
-                    }}
-                    className="px-3.5 py-1.5 rounded-full bg-white/12 hover:bg-white hover:text-slate-950 text-[11px] font-semibold transition cursor-pointer"
-                  >
-                    {t.dashboard.testHaptics}
-                  </button>
-                </div>
-              </>
-            ) : (
-              <div className="flex-1 flex flex-col justify-start items-center text-center pt-4 gap-2.5">
-                <Gamepad2 className="w-9 h-9 text-white/25" />
-                <p className="text-xs text-white/55">
-                  {t.dashboard.connectControllerHint}
-                </p>
-                <button
-                  onClick={() => {
-                    ps5Audio.playSelect();
-                    openSettingsCategory("bluetooth");
-                  }}
-                  className="px-3.5 py-1.5 rounded-full bg-sky-500/25 hover:bg-sky-500/40 border border-sky-400/35 text-sky-100 text-[11px] font-semibold cursor-pointer"
-                >
-                  {t.settings.bluetoothPairNew}
-                </button>
-              </div>
+              </motion.div>
             )}
-          </motion.div>
+
+            {/* 4. ULTRA-COMPACT PRIMETORRENT MINI-CARD (ZERO WASTED SPACE!) */}
+            {w.showTorrents && (() => {
+              const isHu = settings.language === "hu";
+              const downloadingList = transmission.torrents.filter(
+                (x) => x.status === 2 || x.status === 3 || x.status === 4,
+              );
+              const seedingList = transmission.torrents.filter(
+                (x) => x.status === 5 || x.status === 6,
+              );
+              const topItem = downloadingList[0] ?? seedingList[0] ?? null;
+
+              return (
+                <motion.div
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.25, delay: 0.1 }}
+                  className="ps5-glass ps5-card-sheen rounded-[22px] p-3.5 flex flex-col justify-between gap-2 flex-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Download className="w-4 h-4 text-rose-400 shrink-0" />
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-semibold text-white leading-tight">
+                          PrimeTorrent
+                        </h3>
+                        <p className="text-[9px] font-mono text-sky-300/80 truncate">
+                          ↓{downloadingList.length} • ↑{seedingList.length} • :
+                          {transmission.listenPort || 6881}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        setActiveScreen("torrents");
+                      }}
+                      className="px-2.5 py-1 rounded-full bg-white/12 hover:bg-white hover:text-slate-950 text-[10px] font-semibold transition cursor-pointer shrink-0"
+                    >
+                      {t.common.open}
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="rounded-xl bg-white/[0.05] border border-white/8 px-2.5 py-1.5 flex items-center justify-between">
+                      <div className="min-w-0">
+                        <p className="text-[9px] text-white/50">{isHu ? "Letöltés" : "DL"}</p>
+                        <p className="text-xs font-bold text-sky-300 tabular-nums truncate">
+                          {formatSpeed(transmission.downloadSpeed)}
+                        </p>
+                      </div>
+                      <ArrowDown className="w-3.5 h-3.5 text-sky-400/75 shrink-0" />
+                    </div>
+                    <div
+                      className={`rounded-xl px-2.5 py-1.5 flex items-center justify-between border ${
+                        seedingList.length > 0 || transmission.uploadSpeed > 0
+                          ? "bg-emerald-500/12 border-emerald-400/35"
+                          : "bg-white/[0.05] border-white/8"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <p className="text-[9px] text-white/50">{isHu ? "Feltöltés" : "UL"}</p>
+                        <p className="text-xs font-bold text-emerald-300 tabular-nums truncate">
+                          {formatSpeed(transmission.uploadSpeed)}
+                        </p>
+                      </div>
+                      <ArrowUp className="w-3.5 h-3.5 text-emerald-400/80 shrink-0" />
+                    </div>
+                  </div>
+
+                  {topItem ? (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-[10px]">
+                        <span className="text-white/80 truncate">{topItem.name}</span>
+                        <span className="font-bold text-sky-300 tabular-nums shrink-0">
+                          {Math.round(topItem.percentDone * 100)}%
+                        </span>
+                      </div>
+                      <div className="h-1 rounded-full bg-white/10 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full ${
+                            topItem.status === 5 || topItem.status === 6
+                              ? "bg-emerald-400"
+                              : "bg-sky-400"
+                          }`}
+                          style={{ width: `${Math.round(topItem.percentDone * 100)}%` }}
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-[10px] text-white/45 truncate font-mono">
+                      {transmission.downloadDir || settings.transmission.downloadDir}
+                    </p>
+                  )}
+                </motion.div>
+              );
+            })()}
+          </div>
         )}
 
-        {/* 4. PRIMETORRENT LIVE ACTIVITY TILE (DOWNLOADING + SEEDING + UPLOAD SPEED!) */}
-        {w.showTorrents && (() => {
-          const isHu = settings.language === "hu";
-          const downloadingList = transmission.torrents.filter(
-            (x) => x.status === 2 || x.status === 3 || x.status === 4,
-          );
-          const seedingList = transmission.torrents.filter(
-            (x) => x.status === 5 || x.status === 6,
-          );
-          // Show active downloads AND active seeded torrents together (up to 4 rows) so seeded
-          // torrents and their live upload speeds are ALWAYS visible on the Dashboard widget!
-          const prioritized = [
-            ...downloadingList,
-            ...seedingList,
-            ...transmission.torrents.filter((x) => x.status === 0),
-          ].slice(0, 4);
-
-          return (
-            <motion.div
-              initial={{ opacity: 0, y: 12 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.28, delay: 0.12 }}
-              className="col-span-12 lg:col-span-5 ps5-glass ps5-card-sheen rounded-[24px] p-5 flex flex-col justify-start gap-3"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <Download className="w-5 h-5 text-rose-400 shrink-0" />
-                  <div className="min-w-0">
-                    <h3 className="text-base font-semibold text-white">PrimeTorrent</h3>
-                    <p className="text-[10px] font-mono text-sky-300/85 truncate">
-                      Port {transmission.listenPort || 6881} • ↓ {downloadingList.length}{" "}
-                      {isHu ? "letöltés" : "dl"} • ↑ {seedingList.length}{" "}
-                      {isHu ? "seedelve" : "seeding"}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  onClick={() => {
-                    ps5Audio.playSelect();
-                    setActiveScreen("torrents");
-                  }}
-                  className="px-3.5 py-1.5 rounded-full bg-white/12 hover:bg-white hover:text-slate-950 text-xs font-semibold transition cursor-pointer shrink-0"
-                >
-                  {t.common.open}
-                </button>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="rounded-2xl bg-white/[0.05] border border-white/8 p-3.5 flex items-center justify-between">
-                  <div>
-                    <p className="text-[11px] text-white/55">{t.torrents.downloadSpeed}</p>
-                    <p className="text-lg font-semibold text-sky-300 tabular-nums">
-                      {formatSpeed(transmission.downloadSpeed)}
-                    </p>
-                  </div>
-                  <ArrowDown className="w-5 h-5 text-sky-400/70" />
-                </div>
-                <div
-                  className={`rounded-2xl p-3.5 flex items-center justify-between border transition ${
-                    seedingList.length > 0 || transmission.uploadSpeed > 0
-                      ? "bg-emerald-500/12 border-emerald-400/35"
-                      : "bg-white/[0.05] border-white/8"
-                  }`}
-                >
-                  <div>
-                    <p className="text-[11px] text-white/60">
-                      {t.torrents.uploadSpeed}
-                      {seedingList.length > 0 ? ` (${seedingList.length})` : ""}
-                    </p>
-                    <p className="text-lg font-semibold text-emerald-300 tabular-nums">
-                      {formatSpeed(transmission.uploadSpeed)}
-                    </p>
-                  </div>
-                  <ArrowUp className="w-5 h-5 text-emerald-400/85" />
-                </div>
-              </div>
-
-              {prioritized.length > 0 ? (
-                <div className="space-y-2.5">
-                  {prioritized.map((item) => {
-                    const pct = Math.round(item.percentDone * 100);
-                    const isSeeding = item.status === 5 || item.status === 6;
-                    const isPaused = item.status === 0;
-                    return (
-                      <div key={item.id} className="space-y-1">
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span
-                              className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase shrink-0 ${
-                                isSeeding
-                                  ? "bg-emerald-500/20 text-emerald-300 border border-emerald-400/35"
-                                  : isPaused
-                                    ? "bg-amber-500/20 text-amber-200 border border-amber-400/30"
-                                    : "bg-sky-500/20 text-sky-200 border border-sky-400/35"
-                              }`}
-                            >
-                              {isSeeding
-                                ? "SEED"
-                                : isPaused
-                                  ? isHu
-                                    ? "SZÜNET"
-                                    : "PAUSED"
-                                  : `${pct}%`}
-                            </span>
-                            <span className="text-white/85 truncate">{item.name}</span>
-                          </div>
-                          <span className="text-[11px] font-semibold tabular-nums shrink-0 flex items-center gap-1.5">
-                            {isSeeding ? (
-                              <span className="text-emerald-300">
-                                ↑ {formatSpeed(item.rateUpload)}
-                              </span>
-                            ) : (
-                              <>
-                                <span className="text-sky-300">
-                                  ↓ {formatSpeed(item.rateDownload)}
-                                </span>
-                                {item.rateUpload > 0 && (
-                                  <span className="text-emerald-300/90">
-                                    ↑ {formatSpeed(item.rateUpload)}
-                                  </span>
-                                )}
-                              </>
-                            )}
-                          </span>
-                        </div>
-                        <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
-                          <div
-                            className={`h-full rounded-full ${
-                              isSeeding
-                                ? "bg-emerald-400"
-                                : isPaused
-                                  ? "bg-amber-400/65"
-                                  : "bg-sky-400"
-                            }`}
-                            style={{ width: `${pct}%` }}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                <p className="text-xs text-white/50 truncate font-mono mt-auto pt-2 border-t border-white/10">
-                  {t.torrents.downloadDir}:{" "}
-                  {transmission.downloadDir || settings.transmission.downloadDir}
-                </p>
-              )}
-            </motion.div>
-          );
-        })()}
-
-        {/* 5. QUICK RESUME / RECENT GAMES TILE */}
+        {/* 5. FULL-WIDTH QUICK LAUNCH SHELF (12 COLS — 100% FITS ABOVE BOTTOM BAR ON 1080p/1440p/4K!) */}
         {w.showRecentGames && (
           <motion.div
-            initial={{ opacity: 0, y: 12 }}
+            initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.28, delay: 0.15 }}
-            className="col-span-12 lg:col-span-7 ps5-glass ps5-card-sheen rounded-[24px] p-5 flex flex-col justify-start gap-3.5"
+            transition={{ duration: 0.25, delay: 0.12 }}
+            className="col-span-12 ps5-glass ps5-card-sheen rounded-[22px] p-4 flex flex-col justify-start gap-2.5"
           >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <Gamepad2 className="w-5 h-5 text-sky-400" />
-                <h3 className="text-base font-semibold text-white">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Gamepad2 className="w-4 h-4 text-sky-400" />
+                <h3 className="text-sm font-semibold text-white">
                   {t.dashboard.recentGamesTile}
                 </h3>
+                <span className="text-[10px] text-white/45 hidden sm:inline">
+                  • {visibleGames.length} {t.library.installedCount}
+                </span>
               </div>
               <div className="flex items-center gap-2">
                 <button
                   onClick={() => void scanLibrary()}
-                  className="px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                  className="px-3 py-1 rounded-full bg-white/10 hover:bg-white/20 text-[11px] font-medium flex items-center gap-1.5 cursor-pointer transition"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? "animate-spin" : ""}`} />
+                  <RefreshCw className={`w-3 h-3 ${isScanning ? "animate-spin" : ""}`} />
                   <span>{t.home.scanNow}</span>
                 </button>
                 <button
                   onClick={onOpenExePicker}
-                  className="px-3.5 py-1.5 rounded-full bg-sky-500/25 hover:bg-sky-500/35 border border-sky-400/35 text-sky-100 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                  className="px-3 py-1 rounded-full bg-sky-500/25 hover:bg-sky-500/35 border border-sky-400/35 text-sky-100 text-[11px] font-medium flex items-center gap-1.5 cursor-pointer transition"
                 >
-                  <FolderPlus className="w-3.5 h-3.5" />
+                  <FolderPlus className="w-3 h-3" />
                   <span>+ .exe</span>
                 </button>
               </div>
             </div>
 
             {recentGames.length === 0 ? (
-              <div className="flex-1 flex flex-col items-center justify-center py-6 text-center gap-2">
+              <div className="flex flex-col items-center justify-center py-4 text-center gap-1">
                 <p className="text-sm text-white/75 font-medium">{t.dashboard.noGamesYet}</p>
                 <p className="text-xs text-white/50 max-w-md">{t.dashboard.noGamesHint}</p>
               </div>
             ) : (
-              <div className="grid grid-cols-3 sm:grid-cols-4 xl:grid-cols-6 gap-2.5">
+              <div className="grid grid-cols-4 md:grid-cols-6 xl:grid-cols-8 gap-2.5">
                 {recentGames.map((g) => {
                   const cover = resolveAssetUrl(g.coverPath) || resolveAssetUrl(g.heroPath);
                   return (
                     <button
                       key={g.id}
                       onClick={() => void launchGame(g.id)}
-                      className="group relative aspect-[3/4] rounded-2xl overflow-hidden border border-white/14 hover:border-white/75 hover:scale-[1.03] transition cursor-pointer text-left shadow-lg"
+                      className="group relative aspect-[4/5] max-h-[9.5rem] w-full rounded-xl overflow-hidden border border-white/14 hover:border-white/80 hover:-translate-y-0.5 transition-all duration-200 cursor-pointer text-left shadow-lg"
                       style={{
                         background: `linear-gradient(145deg, ${g.accentColor}88, #080d1a)`,
                       }}
@@ -1657,12 +1403,12 @@ export const DashboardHub: React.FC<{
                         />
                       ) : (
                         <div className="w-full h-full flex items-center justify-center p-2 text-center">
-                          <span className="text-xs font-semibold text-white">{g.title}</span>
+                          <span className="text-[11px] font-semibold text-white">{g.title}</span>
                         </div>
                       )}
-                      <span className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-inset ring-white/18 bg-gradient-to-b from-white/12 via-transparent to-black/85" />
+                      <span className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-inset ring-white/18 bg-gradient-to-b from-white/10 via-transparent to-black/88" />
                       <div className="absolute inset-x-0 bottom-0 p-2 flex flex-col gap-0.5">
-                        <span className="text-[11px] font-semibold text-white line-clamp-1">
+                        <span className="text-[11px] font-semibold text-white line-clamp-1 drop-shadow">
                           {g.title}
                         </span>
                         {g.playtimeMinutes > 0 && (
@@ -1672,8 +1418,8 @@ export const DashboardHub: React.FC<{
                         )}
                       </div>
                       <div className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 flex items-center justify-center transition">
-                        <span className="w-9 h-9 rounded-full bg-white text-slate-950 flex items-center justify-center shadow-lg">
-                          <Play className="w-4 h-4 fill-current ml-0.5" />
+                        <span className="w-8 h-8 rounded-full bg-white text-slate-950 flex items-center justify-center shadow-lg">
+                          <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
                         </span>
                       </div>
                     </button>
