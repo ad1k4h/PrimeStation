@@ -119,10 +119,10 @@ export const TopBar: React.FC<TopBarProps> = ({ topBarRef }) => {
   return (
     <header
       ref={topBarRef}
-      className="relative z-30 flex items-center justify-between px-10 pt-6 pb-3"
+      className="relative z-30 flex items-center justify-between px-6 xl:px-10 pt-4 pb-2"
     >
       {/* Left: Authentic PS5 Games / Media Tab Switcher */}
-      <div className="flex items-center gap-7">
+      <div className="flex items-center gap-5 shrink-0">
         <div className="flex items-center gap-2 opacity-55">
           <PSButtonGlyph button="l1" />
         </div>
@@ -132,7 +132,7 @@ export const TopBar: React.FC<TopBarProps> = ({ topBarRef }) => {
             setActiveScreen("home");
             setHomeTab("games");
           }}
-          className={`text-[22px] tracking-tight transition-all duration-200 cursor-pointer ${
+          className={`text-[1.35rem] tracking-tight transition-all duration-200 cursor-pointer ${
             activeScreen === "home" && homeTab === "games"
               ? "text-white font-semibold scale-105"
               : "text-white/45 font-light hover:text-white/80"
@@ -146,7 +146,7 @@ export const TopBar: React.FC<TopBarProps> = ({ topBarRef }) => {
             setActiveScreen("home");
             setHomeTab("media");
           }}
-          className={`text-[22px] tracking-tight transition-all duration-200 cursor-pointer ${
+          className={`text-[1.35rem] tracking-tight transition-all duration-200 cursor-pointer ${
             activeScreen === "home" && homeTab === "media"
               ? "text-white font-semibold scale-105"
               : "text-white/45 font-light hover:text-white/80"
@@ -160,7 +160,7 @@ export const TopBar: React.FC<TopBarProps> = ({ topBarRef }) => {
       </div>
 
       {/* Right: 100% Controller-Reachable Pinned Mini-Widgets + Search + Settings + Player + DualSense + Network + Clock */}
-      <div className="flex items-center gap-2.5">
+      <div className="flex items-center justify-end gap-2 min-w-0">
         {/* Pinned Top-Bar Hardware Mini-Widgets */}
         {w.topBarCpuTemp && telemetry && (
           <button
@@ -374,7 +374,7 @@ export const TopBar: React.FC<TopBarProps> = ({ topBarRef }) => {
         </button>
 
         {/* Crisp Clock */}
-        <span className="text-[19px] font-light tracking-wide text-white/95 tabular-nums min-w-[72px] text-right">
+        <span className="text-[1.15rem] font-light tracking-wide text-white/95 tabular-nums min-w-[4.25rem] text-right shrink-0">
           {clock}
         </span>
 

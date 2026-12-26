@@ -8,7 +8,7 @@ use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -842,19 +842,58 @@ pub struct TelemetryMonitor {
     history: Arc<Mutex<VecDeque<TelemetryHistoryPoint>>>,
     paused: Arc<AtomicBool>,
     reprobe: Arc<AtomicBool>,
+    lifetime_uptime_seconds: Arc<AtomicU64>,
+    lifetime_playtime_minutes: Arc<AtomicU64>,
+    session_start: Instant,
+    base_lifetime_uptime: u64,
 }
 
 impl TelemetryMonitor {
-    pub fn new() -> Self {
+    pub fn new(
+        base_dir: PathBuf,
+        initial_lifetime_uptime_secs: u64,
+        initial_lifetime_playtime_mins: u64,
+    ) -> Self {
         let cached = Arc::new(Mutex::new(HardwareTelemetry::default()));
         let history = Arc::new(Mutex::new(VecDeque::with_capacity(256)));
         let paused = Arc::new(AtomicBool::new(false));
         let reprobe = Arc::new(AtomicBool::new(false));
+        let lifetime_uptime_seconds = Arc::new(AtomicU64::new(initial_lifetime_uptime_secs));
+        let lifetime_playtime_minutes = Arc::new(AtomicU64::new(initial_lifetime_playtime_mins));
+        let session_start = Instant::now();
+
+        // Lightweight persistent lifetime-uptime accumulator (flushes stats.json once per 60s!)
+        {
+            let uptime_arc = Arc::clone(&lifetime_uptime_seconds);
+            let playtime_arc = Arc::clone(&lifetime_playtime_minutes);
+            let dir_for_stats = base_dir;
+            let start_ts = session_start;
+            thread::Builder::new()
+                .name("primestation-stats".into())
+                .spawn(move || {
+                    let st = crate::storage::Storage::new(dir_for_stats);
+                    loop {
+                        thread::sleep(Duration::from_secs(60));
+                        let total_up = initial_lifetime_uptime_secs
+                            .saturating_add(start_ts.elapsed().as_secs());
+                        uptime_arc.store(total_up, Ordering::Relaxed);
+                        let stats = crate::models::LifetimeStats {
+                            total_uptime_seconds: total_up,
+                            total_playtime_minutes: playtime_arc.load(Ordering::Relaxed),
+                        };
+                        let _ = st.save_lifetime_stats(&stats);
+                    }
+                })
+                .ok();
+        }
 
         let cached_bg = Arc::clone(&cached);
         let history_bg = Arc::clone(&history);
         let paused_bg = Arc::clone(&paused);
         let reprobe_bg = Arc::clone(&reprobe);
+        let uptime_bg = Arc::clone(&lifetime_uptime_seconds);
+        let playtime_bg = Arc::clone(&lifetime_playtime_minutes);
+        let session_start_bg = session_start;
 
         thread::Builder::new()
             .name("primestation-telemetry".into())
@@ -1298,6 +1337,13 @@ impl TelemetryMonitor {
                         disk_free_gb: cached_disk_free,
                         disk_total_gb: cached_disk_total,
                         uptime_seconds: System::uptime(),
+                        lifetime_uptime_seconds: {
+                            let v = initial_lifetime_uptime_secs
+                                .saturating_add(session_start_bg.elapsed().as_secs());
+                            uptime_bg.store(v, Ordering::Relaxed);
+                            v
+                        },
+                        lifetime_playtime_minutes: playtime_bg.load(Ordering::Relaxed),
                         sensors: sensors.into_iter().take(8).collect(),
                         fans: fans.into_iter().take(8).collect(),
                         top_cpu_process: cached_top_cpu.clone(),
@@ -1346,6 +1392,10 @@ impl TelemetryMonitor {
             history,
             paused,
             reprobe,
+            lifetime_uptime_seconds,
+            lifetime_playtime_minutes,
+            session_start,
+            base_lifetime_uptime: initial_lifetime_uptime_secs,
         }
     }
 
@@ -1357,8 +1407,40 @@ impl TelemetryMonitor {
         self.reprobe.store(true, Ordering::SeqCst);
     }
 
+    pub fn record_playtime_added(&self, base_dir: &PathBuf, added_minutes: u64, games_total_minutes: u64) {
+        let prev = self.lifetime_playtime_minutes.load(Ordering::Relaxed);
+        let next = prev.saturating_add(added_minutes).max(games_total_minutes);
+        self.lifetime_playtime_minutes.store(next, Ordering::Relaxed);
+        let total_up = self
+            .base_lifetime_uptime
+            .saturating_add(self.session_start.elapsed().as_secs());
+        self.lifetime_uptime_seconds.store(total_up, Ordering::Relaxed);
+        let st = crate::storage::Storage::new(base_dir.clone());
+        let _ = st.save_lifetime_stats(&crate::models::LifetimeStats {
+            total_uptime_seconds: total_up,
+            total_playtime_minutes: next,
+        });
+    }
+
+    pub fn persist_lifetime_stats_now(&self, base_dir: &PathBuf) {
+        let total_up = self
+            .base_lifetime_uptime
+            .saturating_add(self.session_start.elapsed().as_secs());
+        self.lifetime_uptime_seconds.store(total_up, Ordering::Relaxed);
+        let st = crate::storage::Storage::new(base_dir.clone());
+        let _ = st.save_lifetime_stats(&crate::models::LifetimeStats {
+            total_uptime_seconds: total_up,
+            total_playtime_minutes: self.lifetime_playtime_minutes.load(Ordering::Relaxed),
+        });
+    }
+
     pub fn snapshot(&self) -> HardwareTelemetry {
-        self.cached.lock().map(|g| g.clone()).unwrap_or_default()
+        let mut snap = self.cached.lock().map(|g| g.clone()).unwrap_or_default();
+        snap.lifetime_uptime_seconds = self
+            .base_lifetime_uptime
+            .saturating_add(self.session_start.elapsed().as_secs());
+        snap.lifetime_playtime_minutes = self.lifetime_playtime_minutes.load(Ordering::Relaxed);
+        snap
     }
 
     pub fn history_snapshot(&self) -> Vec<TelemetryHistoryPoint> {

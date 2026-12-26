@@ -162,6 +162,8 @@ export const hu: TranslationDict = {
     storage: "Tárhely",
     free: "szabad",
     uptime: "Üzemidő",
+    totalUptime: "Összes üzemidő",
+    totalPlaytime: "Összes játékidő",
     sensorsDetected: "Élő hardverszenzorok",
   },
 
@@ -449,6 +451,13 @@ export const hu: TranslationDict = {
     appearanceGlassBlur: "Üveghatás (Blur) erőssége",
     appearanceAccent: "Konzol kiemelő szín",
     appearanceTileSize: "Kezdőképernyő csempék mérete",
+    appearanceUiScale: "Felület méretezése (TV / 4K Scale)",
+    appearanceUiScaleDesc: "Reszponzív 1080p, 1440p és 4K (2160p) kijelzőkre. Nagy tévén válassz nagyobb méretet a tökéletes olvashatóságért.",
+    uiScaleOptions: {
+      small: "Kicsi (alapértelmezett)",
+      large: "Nagy",
+      largest: "Legnagyobb",
+    },
     appearanceClock24h: "24 órás óra formátum",
     appearanceCardSheen: "Finom kártya kiemelés",
     appearanceFocusPulse: "Finom fókuszgyűrű lélegzés",

@@ -1,4 +1,4 @@
-use crate::models::{AppSettings, BrowserBookmark, Game};
+use crate::models::{AppSettings, BrowserBookmark, Game, LifetimeStats};
 use std::fs;
 use std::path::PathBuf;
 
@@ -33,6 +33,25 @@ impl Storage {
 
     fn bookmarks_path(&self) -> PathBuf {
         self.base_dir.join("bookmarks.json")
+    }
+
+    fn stats_path(&self) -> PathBuf {
+        self.base_dir.join("stats.json")
+    }
+
+    pub fn load_lifetime_stats(&self) -> LifetimeStats {
+        let path = self.stats_path();
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Ok(stats) = serde_json::from_str::<LifetimeStats>(&raw) {
+                return stats;
+            }
+        }
+        LifetimeStats::default()
+    }
+
+    pub fn save_lifetime_stats(&self, stats: &LifetimeStats) -> Result<(), String> {
+        let json = serde_json::to_string_pretty(stats).map_err(|e| e.to_string())?;
+        self.atomic_write(self.stats_path(), &json)
     }
 
     fn atomic_write(&self, target: PathBuf, content: &str) -> Result<(), String> {
@@ -215,6 +234,7 @@ mod tests {
         s.ui_sounds_enabled = false;
         s.boot_sound_enabled = false;
         s.appearance.tile_size = "large".into();
+        s.appearance.ui_scale = "largest".into();
         s.appearance.clock_24h = false;
         s.appearance.enable_card_sheen = false;
         s.appearance.enable_focus_pulse = false;
@@ -237,7 +257,17 @@ mod tests {
         assert!(!loaded.ui_sounds_enabled);
         assert!(!loaded.boot_sound_enabled);
         assert_eq!(loaded.appearance.tile_size, "large");
+        assert_eq!(loaded.appearance.ui_scale, "largest");
         assert!(!loaded.appearance.clock_24h);
+
+        let stats = LifetimeStats {
+            total_uptime_seconds: 12_345,
+            total_playtime_minutes: 678,
+        };
+        storage.save_lifetime_stats(&stats).expect("save stats");
+        let loaded_stats = storage.load_lifetime_stats();
+        assert_eq!(loaded_stats.total_uptime_seconds, 12_345);
+        assert_eq!(loaded_stats.total_playtime_minutes, 678);
         assert!(!loaded.appearance.enable_card_sheen);
         assert!(!loaded.appearance.enable_focus_pulse);
         assert!(loaded.performance.game_mode_enabled);

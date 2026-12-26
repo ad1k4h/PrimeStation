@@ -704,60 +704,55 @@ export const TransmissionScreen: React.FC = () => {
 
   return (
     <motion.div
-      initial={{ opacity: 0, y: 18 }}
+      initial={{ opacity: 0, y: 12 }}
       animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: 14 }}
-      className="relative z-20 flex flex-col h-full w-full px-10 pt-7 pb-16"
+      exit={{ opacity: 0, y: 10 }}
+      transition={{ duration: 0.22 }}
+      className="relative z-20 flex flex-col h-full w-full overflow-hidden px-5 xl:px-8 pt-3.5 pb-12"
     >
-      {/* Header (100% Controller Navigable via Up from list, Create shortcut, or automatically when list is empty!) */}
+      {/* Compact Single-Screen Header Bar (100% Controller Navigable via Up / Create!) */}
       <div
         ref={headerRef}
-        className={`flex items-center justify-between gap-4 mb-5 px-3 py-2.5 rounded-2xl transition ${
+        className={`flex items-center justify-between gap-2.5 flex-wrap mb-2.5 px-2.5 py-2 rounded-2xl transition shrink-0 ${
           focusZone === "header"
-            ? "bg-white/[0.05] border border-sky-400/50 shadow-[0_0_24px_rgba(56,189,248,0.18)]"
+            ? "bg-white/[0.06] border border-sky-400/55 shadow-[0_0_22px_rgba(56,189,248,0.18)]"
             : "border border-transparent"
         }`}
       >
-        <div className="flex items-center gap-4 min-w-0">
+        <div className="flex items-center gap-3 min-w-0">
           <button
             onClick={() => {
               ps5Audio.playBack();
               setActiveScreen("home");
             }}
-            className="w-11 h-11 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center transition cursor-pointer shrink-0"
+            className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center transition cursor-pointer shrink-0"
           >
-            <ArrowLeft className="w-5 h-5" />
+            <ArrowLeft className="w-4 h-4" />
           </button>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2.5 flex-wrap">
-              <h1 className="text-3xl font-semibold tracking-tight text-white">
-                {t.torrents.title}
-              </h1>
-              <span
-                className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
-                  transmission.connected
-                    ? "bg-emerald-500/20 text-emerald-300 border-emerald-400/35"
-                    : "bg-amber-500/20 text-amber-200 border-amber-400/35"
-                }`}
-              >
-                {transmission.connected ? t.media.connected : t.media.offline}
-              </span>
-              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-white/8 text-white/75 border border-white/12">
-                Port {transmission.listenPort || settings.transmission.listenPort} •{" "}
-                {transmission.peerLimit || settings.transmission.peerLimit} peers •{" "}
-                {transmission.workerThreads || settings.transmission.workerThreads} threads • Max{" "}
-                {(transmission.maxActiveTorrents ?? settings.transmission.maxActiveTorrents) === 0
-                  ? "∞"
-                  : transmission.maxActiveTorrents || settings.transmission.maxActiveTorrents}
-              </span>
-            </div>
-            <p className="text-xs text-white/55 mt-0.5 flex items-center gap-2">
-              <span>{t.torrents.subtitle}</span>
-            </p>
+          <div className="min-w-0 flex items-center gap-2.5 flex-wrap">
+            <h1 className="text-xl xl:text-2xl font-semibold tracking-tight text-white">
+              {t.torrents.title}
+            </h1>
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                transmission.connected
+                  ? "bg-emerald-500/20 text-emerald-300 border-emerald-400/35"
+                  : "bg-amber-500/20 text-amber-200 border-amber-400/35"
+              }`}
+            >
+              {transmission.connected ? t.media.connected : t.media.offline}
+            </span>
+            <span className="hidden xl:inline-flex px-2 py-0.5 rounded-full text-[10px] font-mono bg-white/8 text-white/70 border border-white/12">
+              Port {transmission.listenPort || settings.transmission.listenPort} •{" "}
+              {transmission.peerLimit || settings.transmission.peerLimit} peers • Max{" "}
+              {(transmission.maxActiveTorrents ?? settings.transmission.maxActiveTorrents) === 0
+                ? "∞"
+                : transmission.maxActiveTorrents || settings.transmission.maxActiveTorrents}
+            </span>
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-2 flex-wrap shrink-0">
           <button
             onClick={() => {
               ps5Audio.playSelect();
@@ -769,39 +764,39 @@ export const TransmissionScreen: React.FC = () => {
                   .catch(() => {});
               }
             }}
-            className={`h-11 px-4 rounded-full text-xs font-semibold flex items-center gap-2 border transition cursor-pointer ${
+            className={`h-9 px-3 rounded-full text-xs font-semibold flex items-center gap-1.5 border transition cursor-pointer ${
               transmission.altSpeedEnabled
                 ? "bg-amber-400/25 border-amber-400/50 text-amber-200"
                 : "bg-white/8 border-white/15 text-white/80 hover:bg-white/15"
             }`}
           >
-            <Gauge className="w-4 h-4" />
+            <Gauge className="w-3.5 h-3.5" />
             <span>{t.torrents.turtleMode}</span>
           </button>
 
           <button
             onClick={handlePickStandaloneIso}
-            className="h-11 px-4 rounded-full bg-indigo-500/25 hover:bg-indigo-500/40 border border-indigo-400/40 text-indigo-100 font-semibold text-xs flex items-center gap-2 transition cursor-pointer"
+            className="h-9 px-3 rounded-full bg-indigo-500/25 hover:bg-indigo-500/40 border border-indigo-400/40 text-indigo-100 font-semibold text-xs flex items-center gap-1.5 transition cursor-pointer"
           >
-            <Disc3 className="w-4 h-4" />
+            <Disc3 className="w-3.5 h-3.5" />
             <span>{t.torrents.mountIsoFile}</span>
           </button>
 
           <button
             onClick={handleAddMagnet}
-            className="h-11 px-5 rounded-full bg-white text-slate-950 font-semibold text-sm flex items-center gap-2 hover:bg-sky-100 transition cursor-pointer"
+            className="h-9 px-3.5 rounded-full bg-white text-slate-950 font-semibold text-xs flex items-center gap-1.5 hover:bg-sky-100 transition cursor-pointer"
           >
             <PSButtonGlyph button="triangle" />
-            <Link2 className="w-4 h-4" />
+            <Link2 className="w-3.5 h-3.5" />
             <span>{t.torrents.addMagnet}</span>
           </button>
 
           <button
             onClick={handleAddFile}
-            className="h-11 px-4 rounded-full bg-white/12 hover:bg-white/22 border border-white/15 text-white font-medium text-sm flex items-center gap-2 transition cursor-pointer"
+            className="h-9 px-3.5 rounded-full bg-white/12 hover:bg-white/22 border border-white/15 text-white font-medium text-xs flex items-center gap-1.5 transition cursor-pointer"
           >
             <PSButtonGlyph button="square" />
-            <FilePlus2 className="w-4 h-4" />
+            <FilePlus2 className="w-3.5 h-3.5" />
             <span>{t.torrents.addFile}</span>
           </button>
 
@@ -811,7 +806,7 @@ export const TransmissionScreen: React.FC = () => {
               openSettingsCategory("transmission");
             }}
             title={t.torrents.engineSettings}
-            className="w-11 h-11 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 flex items-center justify-center transition cursor-pointer"
+            className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 flex items-center justify-center transition cursor-pointer"
           >
             <Settings className="w-4 h-4" />
           </button>
@@ -819,114 +814,106 @@ export const TransmissionScreen: React.FC = () => {
           <button
             onClick={() => openPowerMenu()}
             title={`${t.controlCenter.powerTitle} (${t.controlCenter.exitApp})`}
-            className="w-11 h-11 rounded-full bg-white/10 hover:bg-rose-500 text-white border border-white/15 hover:border-rose-400/60 flex items-center justify-center transition cursor-pointer"
+            className="w-9 h-9 rounded-full bg-white/10 hover:bg-rose-500 text-white border border-white/15 hover:border-rose-400/60 flex items-center justify-center transition cursor-pointer"
           >
             <Power className="w-4 h-4" />
           </button>
         </div>
       </div>
 
-      {/* Live Speed Telemetry Bar */}
-      <div className="grid grid-cols-4 gap-4 mb-6">
-        <div className="ps5-glass rounded-2xl p-4 flex items-center justify-between">
-          <div>
-            <p className="text-xs text-white/55">{t.torrents.downloadSpeed}</p>
-            <p className="text-xl font-semibold text-sky-300 tabular-nums mt-0.5">
-              {formatSpeed(transmission.downloadSpeed)}
-            </p>
-          </div>
-          <ArrowDown className="w-6 h-6 text-sky-400/75" />
-        </div>
-        <div className="ps5-glass rounded-2xl p-4 flex items-center justify-between">
-          <div>
-            <p className="text-xs text-white/55">{t.torrents.uploadSpeed}</p>
-            <p className="text-xl font-semibold text-emerald-300 tabular-nums mt-0.5">
-              {formatSpeed(transmission.uploadSpeed)}
-            </p>
-          </div>
-          <ArrowUp className="w-6 h-6 text-emerald-400/75" />
-        </div>
-        <div className="ps5-glass rounded-2xl p-4 flex items-center justify-between">
-          <div>
-            <p className="text-xs text-white/55">{t.torrents.active}</p>
-            <p className="text-xl font-semibold text-white tabular-nums mt-0.5">
-              {transmission.activeCount} / {transmission.torrents.length}
-            </p>
-          </div>
-          <Download className="w-6 h-6 text-white/55" />
-        </div>
-        <button
-          onClick={() =>
-            openFileBrowser({
-              title: t.torrents.changeFolder,
-              mode: "folder",
-              onSelect: async (dir) => {
-                const nextDirs = Array.from(
-                  new Set([dir, ...(settings.transmission.downloadDirs ?? []), settings.transmission.downloadDir].filter(Boolean)),
-                );
-                await updateSettings({
-                  transmission: { ...settings.transmission, downloadDir: dir, downloadDirs: nextDirs },
-                });
-                await applyTorrentSettings();
-              },
-            })
-          }
-          className="ps5-glass rounded-2xl p-4 flex items-center justify-between min-w-0 hover:border-sky-400/50 transition text-left cursor-pointer"
-        >
-          <div className="min-w-0 pr-2">
-            <p className="text-xs text-sky-300 font-medium">{t.torrents.downloadDir}</p>
-            <p className="text-xs font-mono text-white/85 truncate mt-1.5">
+      {/* Unified Compact Telemetry + Filter Tabs + Download Directory Strip (fits 1080p/1440p/4K cleanly!) */}
+      <div className="ps5-glass rounded-2xl px-3.5 py-2 mb-3 flex items-center justify-between gap-3 flex-wrap shrink-0">
+        {/* Live Speed & Active Counters */}
+        <div className="flex items-center gap-2.5 flex-wrap text-xs tabular-nums">
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-sky-500/12 border border-sky-400/25 text-sky-300 font-semibold">
+            <ArrowDown className="w-3.5 h-3.5" />
+            {formatSpeed(transmission.downloadSpeed)}
+          </span>
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-500/12 border border-emerald-400/25 text-emerald-300 font-semibold">
+            <ArrowUp className="w-3.5 h-3.5" />
+            {formatSpeed(transmission.uploadSpeed)}
+          </span>
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/[0.06] border border-white/10 text-white/85 font-semibold">
+            <Download className="w-3.5 h-3.5 text-white/60" />
+            {transmission.activeCount} / {transmission.torrents.length}
+          </span>
+          <button
+            onClick={() =>
+              openFileBrowser({
+                title: t.torrents.changeFolder,
+                mode: "folder",
+                onSelect: async (dir) => {
+                  const nextDirs = Array.from(
+                    new Set(
+                      [
+                        dir,
+                        ...(settings.transmission.downloadDirs ?? []),
+                        settings.transmission.downloadDir,
+                      ].filter(Boolean),
+                    ),
+                  );
+                  await updateSettings({
+                    transmission: { ...settings.transmission, downloadDir: dir, downloadDirs: nextDirs },
+                  });
+                  await applyTorrentSettings();
+                },
+              })
+            }
+            title={transmission.downloadDir || settings.transmission.downloadDir}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/[0.06] hover:bg-white/15 border border-white/10 hover:border-sky-400/45 text-white/80 text-[11px] font-mono max-w-[16rem] truncate transition cursor-pointer"
+          >
+            <HardDrive className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+            <span className="truncate">
               {transmission.downloadDir || settings.transmission.downloadDir}
-            </p>
-          </div>
-          <HardDrive className="w-5 h-5 text-sky-300 shrink-0" />
-        </button>
-      </div>
-
-      {/* Filter Tabs */}
-      <div className="flex items-center justify-between mb-5">
-        <div className="flex items-center gap-2.5">
-          <PSButtonGlyph button="l1" />
-          {TABS.map((key, idx) => (
-            <button
-              key={key}
-              onClick={() => {
-                ps5Audio.playTab();
-                setTabIdx(idx);
-                setSelectedIdx(0);
-              }}
-              className={`px-4 py-2 rounded-full text-sm font-medium transition cursor-pointer ${
-                idx === tabIdx
-                  ? "bg-white text-slate-950 font-semibold"
-                  : "bg-white/8 text-white/70 hover:bg-white/15"
-              }`}
-            >
-              {t.torrents.tabs[key]}
-            </button>
-          ))}
-          <PSButtonGlyph button="r1" />
+            </span>
+          </button>
         </div>
 
-        {transmission.connected && transmission.torrents.length > 0 && (
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => void controlSelected(0, "start-all")}
-              className="px-3.5 py-1.5 rounded-full bg-white/8 hover:bg-white/18 text-xs font-medium cursor-pointer"
-            >
-              {t.torrents.resumeAll}
-            </button>
-            <button
-              onClick={() => void controlSelected(0, "stop-all")}
-              className="px-3.5 py-1.5 rounded-full bg-white/8 hover:bg-white/18 text-xs font-medium cursor-pointer"
-            >
-              {t.torrents.pauseAll}
-            </button>
+        {/* Compact Filter Tabs + Resume/Pause All */}
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5">
+            <PSButtonGlyph button="l1" />
+            {TABS.map((key, idx) => (
+              <button
+                key={key}
+                onClick={() => {
+                  ps5Audio.playTab();
+                  setTabIdx(idx);
+                  setSelectedIdx(0);
+                }}
+                className={`px-3 py-1 rounded-full text-xs font-medium transition cursor-pointer ${
+                  idx === tabIdx
+                    ? "bg-white text-slate-950 font-semibold"
+                    : "bg-white/8 text-white/70 hover:bg-white/15"
+                }`}
+              >
+                {t.torrents.tabs[key]}
+              </button>
+            ))}
+            <PSButtonGlyph button="r1" />
           </div>
-        )}
+
+          {transmission.connected && transmission.torrents.length > 0 && (
+            <div className="flex items-center gap-1.5 pl-1 border-l border-white/12">
+              <button
+                onClick={() => void controlSelected(0, "start-all")}
+                className="px-2.5 py-1 rounded-full bg-white/8 hover:bg-white/18 text-[11px] font-medium cursor-pointer"
+              >
+                {t.torrents.resumeAll}
+              </button>
+              <button
+                onClick={() => void controlSelected(0, "stop-all")}
+                className="px-2.5 py-1 rounded-full bg-white/8 hover:bg-white/18 text-[11px] font-medium cursor-pointer"
+              >
+                {t.torrents.pauseAll}
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* Main Content */}
-      <div className="flex-1 overflow-y-auto no-scrollbar space-y-3 p-3">
+      {/* Main Scrollable High-Density Torrent List (fills remaining single viewport cleanly) */}
+      <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar space-y-2 px-1 py-1">
         {!transmission.connected ? (
           <div className="h-full ps5-glass rounded-3xl p-10 flex flex-col items-center justify-center text-center gap-4">
             <Download className="w-14 h-14 text-sky-400/75" />
@@ -991,33 +978,33 @@ export const TransmissionScreen: React.FC = () => {
                   setActionIdx(0);
                   setActionMenuTorrent(item);
                 }}
-                className={`rounded-3xl p-5 transition cursor-pointer ${
+                className={`rounded-2xl px-4 py-3 transition cursor-pointer ${
                   focusedRow
                     ? "ps5-glass ps5-focus-ring"
                     : focusedActions
-                      ? "ps5-glass border border-sky-400/55 shadow-[0_0_24px_rgba(56,189,248,0.18)]"
-                      : "ps5-glass opacity-85 hover:opacity-100"
+                      ? "ps5-glass border border-sky-400/55 shadow-[0_0_20px_rgba(56,189,248,0.18)]"
+                      : "ps5-glass opacity-88 hover:opacity-100"
                 }`}
               >
-                <div className="flex items-center justify-between gap-5">
+                <div className="flex items-center justify-between gap-4">
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2.5">
+                    <div className="flex items-center gap-2">
                       <span className="text-[11px] font-mono text-white/40 w-5 shrink-0">
                         #{idx + 1}
                       </span>
                       {isComplete ? (
-                        <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                       ) : isPaused ? (
-                        <Pause className="w-4 h-4 text-amber-300 shrink-0" />
+                        <Pause className="w-3.5 h-3.5 text-amber-300 shrink-0" />
                       ) : (
-                        <Download className="w-4 h-4 text-sky-400 shrink-0 animate-pulse" />
+                        <Download className="w-3.5 h-3.5 text-sky-400 shrink-0 animate-pulse" />
                       )}
-                      <h3 className="text-base font-semibold text-white truncate">
+                      <h3 className="text-sm font-semibold text-white truncate">
                         {item.name}
                       </h3>
                       {isoPath && (
                         <span
-                          className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold shrink-0 ${
+                          className={`px-1.5 py-0.5 rounded-md border text-[10px] font-semibold shrink-0 ${
                             isComplete
                               ? "bg-indigo-500/25 border-indigo-400/35 text-indigo-200"
                               : "bg-white/8 border-white/15 text-white/55"
@@ -1028,8 +1015,8 @@ export const TransmissionScreen: React.FC = () => {
                       )}
                     </div>
 
-                    {/* Progress Bar */}
-                    <div className="mt-3 h-2 w-full rounded-full bg-white/10 overflow-hidden">
+                    {/* Slim Progress Bar */}
+                    <div className="mt-2 h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
                       <div
                         className={`h-full rounded-full transition-all duration-500 ${
                           isComplete
@@ -1042,7 +1029,7 @@ export const TransmissionScreen: React.FC = () => {
                       />
                     </div>
 
-                    <div className="mt-2.5 flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-white/65 tabular-nums">
+                    <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-0.5 text-[11px] text-white/65 tabular-nums">
                       <span className="font-semibold text-white">{pct.toFixed(1)}%</span>
                       <span>
                         {formatBytes(item.downloadedEver)} / {formatBytes(item.totalSize)}
@@ -1063,12 +1050,12 @@ export const TransmissionScreen: React.FC = () => {
                     </div>
 
                     {item.errorString && (
-                      <p className="mt-1.5 text-xs text-rose-400">{item.errorString}</p>
+                      <p className="mt-1 text-[11px] text-rose-400">{item.errorString}</p>
                     )}
                   </div>
 
-                  {/* Row Controls (100% Controller Reachable by pressing Right from the torrent row!) */}
-                  <div className="flex items-center gap-2 shrink-0">
+                  {/* Compact Row Controls (100% Controller Reachable via Right D-Pad!) */}
+                  <div className="flex items-center gap-1.5 shrink-0">
                     {isoPath &&
                       (isComplete ? (
                         <button
@@ -1077,13 +1064,13 @@ export const TransmissionScreen: React.FC = () => {
                             void handleMountIsoPath(isoPath);
                           }}
                           title={t.torrents.actions.mountIso}
-                          className={`h-10 px-4 rounded-full border text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer ${
+                          className={`h-8 px-3 rounded-full border text-[11px] font-semibold flex items-center gap-1.5 transition cursor-pointer ${
                             activeActionId === "iso"
                               ? "bg-white text-slate-950 border-white ps5-focus-ring scale-105"
                               : "bg-indigo-500/25 hover:bg-indigo-500 border-indigo-400/45 text-indigo-100 hover:text-white"
                           }`}
                         >
-                          <Disc3 className="w-4 h-4" />
+                          <Disc3 className="w-3.5 h-3.5" />
                           <span>{settings.language === "hu" ? "ISO Mount" : "Mount ISO"}</span>
                         </button>
                       ) : (
@@ -1095,9 +1082,9 @@ export const TransmissionScreen: React.FC = () => {
                               ? "Az ISO csak 100%-os letöltés után mountolható"
                               : "ISO can only be mounted once 100% downloaded"
                           }
-                          className="h-10 px-3.5 rounded-full bg-white/[0.05] border border-white/12 text-white/40 text-xs font-semibold flex items-center gap-1.5 cursor-not-allowed"
+                          className="h-8 px-2.5 rounded-full bg-white/[0.05] border border-white/12 text-white/40 text-[11px] font-semibold flex items-center gap-1 cursor-not-allowed"
                         >
-                          <Lock className="w-3.5 h-3.5" />
+                          <Lock className="w-3 h-3" />
                           <span>ISO {pct.toFixed(0)}%</span>
                         </button>
                       ))}
@@ -1109,20 +1096,20 @@ export const TransmissionScreen: React.FC = () => {
                         void controlSelected(item.id, isPaused ? "start" : "stop");
                       }}
                       title={isPaused ? t.torrents.actions.resume : t.torrents.actions.pause}
-                      className={`w-11 h-11 rounded-full flex items-center justify-center transition cursor-pointer ${
+                      className={`w-9 h-9 rounded-full flex items-center justify-center transition cursor-pointer ${
                         activeActionId === "play_pause"
                           ? "bg-white text-slate-950 ps5-focus-ring scale-110"
                           : "bg-white/12 hover:bg-white hover:text-slate-950 text-white"
                       }`}
                     >
                       {isPaused ? (
-                        <Play className="w-4 h-4 fill-current" />
+                        <Play className="w-3.5 h-3.5 fill-current" />
                       ) : (
-                        <Pause className="w-4 h-4" />
+                        <Pause className="w-3.5 h-3.5" />
                       )}
                     </button>
 
-                    <div className="flex flex-col gap-1">
+                    <div className="flex flex-col gap-0.5">
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
@@ -1131,13 +1118,13 @@ export const TransmissionScreen: React.FC = () => {
                         }}
                         disabled={idx === 0}
                         title={t.torrents.actions.moveUp}
-                        className={`w-7 h-5 rounded-md disabled:opacity-25 flex items-center justify-center transition cursor-pointer ${
+                        className={`w-6 h-4 rounded-md disabled:opacity-25 flex items-center justify-center transition cursor-pointer ${
                           activeActionId === "move_up"
                             ? "bg-white text-slate-950 ps5-focus-ring scale-110"
                             : "bg-white/10 hover:bg-white hover:text-slate-950 text-white"
                         }`}
                       >
-                        <ChevronUp className="w-3.5 h-3.5" />
+                        <ChevronUp className="w-3 h-3" />
                       </button>
                       <button
                         onClick={(e) => {
@@ -1147,13 +1134,13 @@ export const TransmissionScreen: React.FC = () => {
                         }}
                         disabled={idx === filtered.length - 1}
                         title={t.torrents.actions.moveDown}
-                        className={`w-7 h-5 rounded-md disabled:opacity-25 flex items-center justify-center transition cursor-pointer ${
+                        className={`w-6 h-4 rounded-md disabled:opacity-25 flex items-center justify-center transition cursor-pointer ${
                           activeActionId === "move_down"
                             ? "bg-white text-slate-950 ps5-focus-ring scale-110"
                             : "bg-white/10 hover:bg-white hover:text-slate-950 text-white"
                         }`}
                       >
-                        <ChevronDown className="w-3.5 h-3.5" />
+                        <ChevronDown className="w-3 h-3" />
                       </button>
                     </div>
 
@@ -1165,7 +1152,7 @@ export const TransmissionScreen: React.FC = () => {
                         setActionMenuTorrent(item);
                       }}
                       title={t.common.options}
-                      className={`w-10 h-10 rounded-full flex items-center justify-center transition cursor-pointer ${
+                      className={`w-8 h-8 rounded-full flex items-center justify-center transition cursor-pointer ${
                         activeActionId === "options"
                           ? "bg-white text-slate-950 ps5-focus-ring scale-110"
                           : "bg-white/10 hover:bg-white hover:text-slate-950 text-white/85"

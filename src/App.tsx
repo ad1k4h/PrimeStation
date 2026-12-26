@@ -99,6 +99,7 @@ export function App() {
     );
     root.dataset.cardSheen = ap.enableCardSheen ? "on" : "off";
     root.dataset.focusPulse = ap.enableFocusPulse ? "on" : "off";
+    root.dataset.uiScale = ap.uiScale || "small";
     root.dataset.perfNoAnim = disableAnimations ? "on" : "off";
     root.dataset.perfNoBlur = disableBlur ? "on" : "off";
   }, [settings.appearance, disableAnimations, disableBlur]);

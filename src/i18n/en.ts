@@ -160,6 +160,8 @@ export const en = {
     storage: "Storage",
     free: "free",
     uptime: "Uptime",
+    totalUptime: "Total Uptime",
+    totalPlaytime: "Total Playtime",
     sensorsDetected: "Live Hardware Sensors",
   },
 
@@ -447,6 +449,13 @@ export const en = {
     appearanceGlassBlur: "Glassmorphism Blur Depth",
     appearanceAccent: "Console Accent Glow",
     appearanceTileSize: "Home Screen Tile Size",
+    appearanceUiScale: "Interface Scale (TV / 4K)",
+    appearanceUiScaleDesc: "Responsive across 1080p, 1440p, and 4K (2160p). Increase scale for comfortable couch viewing on large TVs.",
+    uiScaleOptions: {
+      small: "Small (Default)",
+      large: "Large",
+      largest: "Largest",
+    },
     appearanceClock24h: "24-Hour Clock Format",
     appearanceCardSheen: "Subtle Card Gloss Highlight",
     appearanceFocusPulse: "Subtle Focus Ring Breathing",

@@ -298,6 +298,7 @@ pub struct AppearanceSettings {
     pub glass_blur: String,       // "subtle" | "standard" | "frosted"
     pub accent_color: String,
     pub tile_size: String,        // "compact" | "standard" | "large"
+    pub ui_scale: String,         // "small" (default) | "large" | "largest"
     pub clock_24h: bool,
     pub enable_card_sheen: bool,
     pub enable_focus_pulse: bool,
@@ -318,6 +319,7 @@ impl Default for AppearanceSettings {
             glass_blur: "standard".to_string(),
             accent_color: "#0070d1".to_string(),
             tile_size: "standard".to_string(),
+            ui_scale: "small".to_string(),
             clock_24h: true,
             enable_card_sheen: false,
             enable_focus_pulse: false,
@@ -759,6 +761,13 @@ pub struct TelemetryHistoryPoint {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LifetimeStats {
+    pub total_uptime_seconds: u64,
+    pub total_playtime_minutes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct HardwareTelemetry {
     pub cpu_usage_percent: f32,
@@ -789,6 +798,10 @@ pub struct HardwareTelemetry {
     pub disk_free_gb: f64,
     pub disk_total_gb: f64,
     pub uptime_seconds: u64,
+    #[serde(default)]
+    pub lifetime_uptime_seconds: u64,
+    #[serde(default)]
+    pub lifetime_playtime_minutes: u64,
     pub sensors: Vec<SensorReading>,
     #[serde(default)]
     pub fans: Vec<FanReading>,

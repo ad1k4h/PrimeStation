@@ -181,6 +181,7 @@ export interface AppearanceSettings {
   glassBlur: "subtle" | "standard" | "frosted" | string;
   accentColor: string;
   tileSize: "compact" | "standard" | "large" | string;
+  uiScale?: "small" | "large" | "largest" | string;
   clock24h: boolean;
   enableCardSheen: boolean;
   enableFocusPulse: boolean;
@@ -461,6 +462,8 @@ export interface HardwareTelemetry {
   diskFreeGb: number;
   diskTotalGb: number;
   uptimeSeconds: number;
+  lifetimeUptimeSeconds?: number;
+  lifetimePlaytimeMinutes?: number;
   sensors: SensorReading[];
   fans?: FanReading[];
   topCpuProcess?: ProcessUsageItem | null;

@@ -944,9 +944,14 @@ fn launch_game_cmd(
                     g.playtime_minutes += elapsed_mins;
                     g.last_played = Some(Utc::now().to_rfc3339());
                 }
-                let storage = Storage::new(base_dir);
+                let games_total_mins: u64 = list.iter().map(|g| g.playtime_minutes).sum();
+                let storage = Storage::new(base_dir.clone());
                 let _ = storage.save_games(&list);
                 let _ = app_for_save.emit("games-updated", list.clone());
+                if let Some(st) = app_for_save.try_state::<AppState>() {
+                    st.telemetry
+                        .record_playtime_added(&base_dir, elapsed_mins, games_total_mins);
+                }
             }
         }),
     );
@@ -1765,7 +1770,14 @@ pub fn run() {
 
             let dualsense = DualSenseManager::start(app.handle().clone());
             let transmission = Arc::new(TransmissionManager::new(storage.transmission_config_dir.clone()));
-            let telemetry = TelemetryMonitor::new();
+            let loaded_stats = storage.load_lifetime_stats();
+            let games_playtime_sum: u64 = games.iter().map(|g| g.playtime_minutes).sum();
+            let initial_playtime = loaded_stats.total_playtime_minutes.max(games_playtime_sum);
+            let telemetry = TelemetryMonitor::new(
+                storage.base_dir.clone(),
+                loaded_stats.total_uptime_seconds,
+                initial_playtime,
+            );
             let network = NetworkMonitor::new();
 
             dualsense.send(DualSenseCommand::SetEnabled(settings.dualsense.enabled));
@@ -1951,6 +1963,7 @@ pub fn run() {
                     let _ = window.set_always_on_top(false);
                     let _ = window.hide();
                     if let Some(state) = window.try_state::<AppState>() {
+                        state.telemetry.persist_lifetime_stats_now(&state.storage.base_dir);
                         state.dualsense.send(DualSenseCommand::SetGameTranslation {
                             mode: "none".to_string(),
                             rumble_passthrough: false,
@@ -1967,6 +1980,7 @@ pub fn run() {
                 tauri::WindowEvent::Destroyed => {
                     logger::info("app", "Main window Destroyed — ensuring daemon shutdown");
                     if let Some(state) = window.try_state::<AppState>() {
+                        state.telemetry.persist_lifetime_stats_now(&state.storage.base_dir);
                         state.dualsense.send(DualSenseCommand::SetGameTranslation {
                             mode: "none".to_string(),
                             rumble_passthrough: false,

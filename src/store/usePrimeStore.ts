@@ -111,6 +111,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     glassBlur: "standard",
     accentColor: "#0070d1",
     tileSize: "standard",
+    uiScale: "small",
     clock24h: true,
     enableCardSheen: false,
     enableFocusPulse: false,

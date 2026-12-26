@@ -1222,6 +1222,41 @@ export const SettingsScreen: React.FC = () => {
                 </div>
               </div>
 
+              {/* Responsive UI Scale (Small [default] / Large / Largest — tuned for 1080p, 1440p, 4K TV!) */}
+              <div className="p-5 rounded-2xl bg-gradient-to-br from-sky-500/12 via-white/[0.06] to-indigo-500/10 border border-sky-400/30 space-y-3">
+                <div>
+                  <p className="text-base font-semibold text-white">
+                    {t.settings.appearanceUiScale}
+                  </p>
+                  <p className="text-xs text-white/60 mt-0.5 leading-relaxed">
+                    {t.settings.appearanceUiScaleDesc}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2.5">
+                  {(["small", "large", "largest"] as const).map((sc) => {
+                    const active = (settings.appearance.uiScale || "small") === sc;
+                    return (
+                      <button
+                        key={sc}
+                        onClick={() => {
+                          ps5Audio.playSelect();
+                          void updateSettings({
+                            appearance: { ...settings.appearance, uiScale: sc },
+                          });
+                        }}
+                        className={`px-5 py-2 rounded-full text-xs font-semibold cursor-pointer transition ${
+                          active
+                            ? "bg-white text-slate-950 shadow-lg"
+                            : "bg-white/10 text-white/80 hover:bg-white/20"
+                        }`}
+                      >
+                        {t.settings.uiScaleOptions[sc]}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               {/* Home Tile Size + 24h Clock */}
               <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
                 <p className="text-base font-medium text-white">{t.settings.appearanceTileSize}</p>

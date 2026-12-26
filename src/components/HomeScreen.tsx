@@ -215,7 +215,8 @@ export const HomeScreen: React.FC = () => {
     };
   }, [homeTab, activeGame, activeMediaTile, setBackdrop, syncAccentToDualSense]);
 
-  const lastRibbonMoveTs = useRef(0);
+  const ribbonGlideRaf = useRef<number>(0);
+  const ribbonTargetLeft = useRef<number>(0);
   const lastRibbonMouse = useRef({ x: -1, y: -1 });
   const handleRibbonMouseMove = (e: React.MouseEvent, onFocus: () => void) => {
     if (
@@ -227,23 +228,54 @@ export const HomeScreen: React.FC = () => {
     }
   };
 
-  // Instant scroll on rapid hold (<180ms), silky smooth scroll on calm taps (prevents overlapping 400ms scroll queue!)
+  // Silky critically-damped GPU exponential-ease camera glide (ZERO bounce, ZERO snapping, 60-144Hz!)
+  // Because every tile now keeps a FIXED layout box (scaling purely via GPU transform), tile offsets
+  // never shift mid-animation — holding Left/Right glides like native PlayStation 5!
   useEffect(() => {
     const container = ribbonScrollRef.current;
     if (!container) return;
     const idx = homeTab === "games" ? clampedGameIdx : clampedMediaIdx;
     const el = container.children[idx] as HTMLElement | undefined;
-    if (el) {
-      const now = performance.now();
-      const rapid = now - lastRibbonMoveTs.current < 260;
-      lastRibbonMoveTs.current = now;
-      el.scrollIntoView({
-        behavior: rapid ? "auto" : "smooth",
-        inline: "center",
-        block: "nearest",
-      });
-    }
+    if (!el) return;
+
+    const maxScroll = Math.max(0, container.scrollWidth - container.clientWidth);
+    // Anchor focused tile smoothly around 28% from the left (classic PS5 ribbon cadence)
+    const desiredAnchor = container.clientWidth * 0.28;
+    const elCenter = el.offsetLeft + el.offsetWidth * 0.5;
+    ribbonTargetLeft.current = Math.max(0, Math.min(maxScroll, elCenter - desiredAnchor));
+
+    if (ribbonGlideRaf.current) return;
+
+    let lastTs = performance.now();
+    const step = (now: number) => {
+      const c = ribbonScrollRef.current;
+      if (!c) {
+        ribbonGlideRaf.current = 0;
+        return;
+      }
+      const dt = Math.min(0.05, Math.max(0.004, (now - lastTs) / 1000));
+      lastTs = now;
+      const diff = ribbonTargetLeft.current - c.scrollLeft;
+      if (Math.abs(diff) < 0.6) {
+        c.scrollLeft = ribbonTargetLeft.current;
+        ribbonGlideRaf.current = 0;
+        return;
+      }
+      // Critically-damped exponential approach (k = 15): crisp start, butter-smooth landing, 0 overshoot!
+      c.scrollLeft += diff * (1 - Math.exp(-15 * dt));
+      ribbonGlideRaf.current = requestAnimationFrame(step);
+    };
+    ribbonGlideRaf.current = requestAnimationFrame(step);
   }, [clampedGameIdx, clampedMediaIdx, homeTab]);
+
+  useEffect(() => {
+    return () => {
+      if (ribbonGlideRaf.current) {
+        cancelAnimationFrame(ribbonGlideRaf.current);
+        ribbonGlideRaf.current = 0;
+      }
+    };
+  }, []);
 
   // Keep spatial focus synchronized when entering/leaving TopBar, Dashboard, Game Hub, or Bookmark Modal
   useEffect(() => {
@@ -619,12 +651,13 @@ export const HomeScreen: React.FC = () => {
 
   const isDashboardActive = homeTab === "games" && activeRibbonItem.kind === "dashboard";
   const tileSize = settings.appearance?.tileSize || "standard";
-  const tileDims =
+  // Fixed rem layout boxes so scaling is 100% GPU `transform` (ZERO layout shift/bounce on rapid scroll!)
+  const tileBoxClass =
     tileSize === "compact"
-      ? { active: "w-[110px] h-[110px]", idle: "w-[84px] h-[84px]" }
+      ? "w-[5.25rem] h-[5.25rem]"
       : tileSize === "large"
-        ? { active: "w-[144px] h-[144px]", idle: "w-[110px] h-[110px]" }
-        : { active: "w-[126px] h-[126px]", idle: "w-[96px] h-[96px]" };
+        ? "w-[6.75rem] h-[6.75rem]"
+        : "w-[5.95rem] h-[5.95rem]";
 
   return (
     <div className="relative z-10 flex flex-col h-full w-full overflow-hidden">
@@ -633,22 +666,22 @@ export const HomeScreen: React.FC = () => {
       <div className="flex-1 relative overflow-hidden">
         <motion.div
           animate={{ y: focusZone === "hub" && activeGame ? "-76vh" : "0vh" }}
-          transition={{ duration: 0.55, ease: [0.22, 1, 0.36, 1] }}
+          transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
           className={activeGame ? "h-[180vh] w-full flex flex-col" : "h-full w-full flex flex-col"}
         >
           {/* ============================================================== */}
-          {/* ABOVE THE FOLD: PS5 RIBBON + DASHBOARD OR CLEAN HERO STAGE */}
+          {/* ABOVE THE FOLD: SILKY GPU RIBBON + DASHBOARD OR CLEAN HERO STAGE */}
           {/* ============================================================== */}
           <div
             className={`${
               activeGame ? "h-[88vh]" : "h-full"
-            } flex flex-col ${isDashboardActive ? "justify-start" : "justify-between"} px-10 pb-12 overflow-hidden`}
+            } flex flex-col ${isDashboardActive ? "justify-start" : "justify-between"} px-6 xl:px-10 pb-10 overflow-hidden`}
           >
-            {/* Horizontal PS5 Squircle Tile Ribbon */}
-            <div className="pt-2 shrink-0">
+            {/* Horizontal GPU-Composited PS5 Squircle Tile Ribbon */}
+            <div className="pt-1 shrink-0">
               <div
                 ref={ribbonScrollRef}
-                className="flex items-center gap-4 overflow-x-auto no-scrollbar py-5 px-4 -mx-2"
+                className="flex items-center gap-5 overflow-x-auto no-scrollbar py-5 px-6 -mx-3"
               >
                 {homeTab === "games"
                   ? ribbonItems.map((item, idx) => {
@@ -672,16 +705,25 @@ export const HomeScreen: React.FC = () => {
                                 }
                               })
                             }
-                            className={`relative shrink-0 rounded-[20px] flex flex-col items-center justify-center gap-1.5 transition-all duration-300 cursor-pointer ${
-                              isSelected ? tileDims.active : `${tileDims.idle} opacity-78 hover:opacity-100`
+                            style={{
+                              transform: isSelected
+                                ? "translate3d(0, -2px, 0) scale(1.18)"
+                                : "translate3d(0, 0, 0) scale(1)",
+                              boxShadow: isRing
+                                ? "0 0 0 2.5px rgba(255,255,255,0.98), 0 16px 38px -6px rgba(0,112,209,0.75), 0 0 24px rgba(56,189,248,0.45)"
+                                : undefined,
+                            }}
+                            className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.25rem] flex flex-col items-center justify-center gap-1.5 overflow-hidden cursor-pointer ${
+                              isSelected ? "z-20 opacity-100" : "z-10 opacity-78 hover:opacity-100"
                             } ${
                               isRing
-                                ? "ps5-focus-ring bg-gradient-to-br from-[#0070d1] via-sky-600/80 to-indigo-950"
-                                : "bg-white/10 border border-white/15 backdrop-blur-md"
+                                ? "bg-gradient-to-br from-[#0078e7] via-sky-600/90 to-indigo-950"
+                                : "bg-gradient-to-br from-slate-800/85 to-slate-950/90 border border-white/16 backdrop-blur-md"
                             }`}
                           >
-                            <LayoutDashboard className={isSelected ? "w-10 h-10 text-white" : "w-8 h-8 text-white/85"} />
-                            <span className="text-[11px] font-semibold text-white/95">
+                            <span className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-inset ring-white/22 bg-gradient-to-b from-white/18 via-transparent to-black/35" />
+                            <LayoutDashboard className="relative z-10 w-8 h-8 text-white drop-shadow" />
+                            <span className="relative z-10 text-[0.68rem] font-semibold text-white/95 tracking-wide">
                               {t.dashboard.tileTitle}
                             </span>
                           </button>
@@ -706,16 +748,25 @@ export const HomeScreen: React.FC = () => {
                                 }
                               })
                             }
-                            className={`relative shrink-0 rounded-[20px] flex flex-col items-center justify-center gap-1.5 transition-all duration-300 cursor-pointer ${
-                              isSelected ? tileDims.active : `${tileDims.idle} opacity-78 hover:opacity-100`
+                            style={{
+                              transform: isSelected
+                                ? "translate3d(0, -2px, 0) scale(1.18)"
+                                : "translate3d(0, 0, 0) scale(1)",
+                              boxShadow: isRing
+                                ? "0 0 0 2.5px rgba(255,255,255,0.98), 0 16px 38px -6px rgba(56,189,248,0.68), 0 0 24px rgba(99,102,241,0.45)"
+                                : undefined,
+                            }}
+                            className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.25rem] flex flex-col items-center justify-center gap-1.5 overflow-hidden cursor-pointer ${
+                              isSelected ? "z-20 opacity-100" : "z-10 opacity-78 hover:opacity-100"
                             } ${
                               isRing
-                                ? "ps5-focus-ring bg-gradient-to-br from-sky-500/55 to-indigo-900/85"
-                                : "bg-white/10 border border-white/15 backdrop-blur-md"
+                                ? "bg-gradient-to-br from-sky-500/80 via-indigo-700/85 to-slate-950"
+                                : "bg-gradient-to-br from-slate-800/85 to-slate-950/90 border border-white/16 backdrop-blur-md"
                             }`}
                           >
-                            <Grid2x2 className={isSelected ? "w-10 h-10 text-white" : "w-8 h-8 text-white/85"} />
-                            <span className="text-[11px] font-semibold text-white/90">
+                            <span className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-inset ring-white/22 bg-gradient-to-b from-white/18 via-transparent to-black/35" />
+                            <Grid2x2 className="relative z-10 w-8 h-8 text-white drop-shadow" />
+                            <span className="relative z-10 px-2 py-0.5 rounded-full bg-black/35 border border-white/15 text-[0.65rem] font-bold text-white/95 tabular-nums">
                               {visibleGames.length}
                             </span>
                           </button>
@@ -725,6 +776,7 @@ export const HomeScreen: React.FC = () => {
                       const g = item.game;
                       const coverUrl = resolveAssetUrl(g.coverPath) || resolveAssetUrl(g.heroPath);
                       const isRunningThis = runningGame?.gameId === g.id;
+                      const glowAccent = g.accentColor || "#0070d1";
 
                       return (
                         <button
@@ -746,35 +798,51 @@ export const HomeScreen: React.FC = () => {
                               }
                             })
                           }
-                          className={`relative shrink-0 rounded-[20px] overflow-hidden transition-all duration-300 cursor-pointer ${
-                            isSelected ? tileDims.active : `${tileDims.idle} opacity-82 hover:opacity-100`
-                          } ${isRing ? "ps5-focus-ring" : "border border-white/15"}`}
+                          className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.25rem] overflow-hidden cursor-pointer ${
+                            isSelected
+                              ? "z-20 opacity-100"
+                              : "z-10 opacity-82 hover:opacity-100 border border-white/16"
+                          }`}
                           style={{
-                            background: `linear-gradient(145deg, ${g.accentColor}88, #0b1120)`,
+                            background: `linear-gradient(145deg, ${glowAccent}99, #090e1c)`,
+                            transform: isSelected
+                              ? "translate3d(0, -2px, 0) scale(1.19)"
+                              : "translate3d(0, 0, 0) scale(1)",
+                            boxShadow: isRing
+                              ? `0 0 0 2.5px rgba(255,255,255,0.98), 0 18px 40px -8px ${glowAccent}cc, 0 0 26px ${glowAccent}55`
+                              : isSelected
+                                ? `0 0 0 1.5px rgba(255,255,255,0.65), 0 14px 32px -8px ${glowAccent}99`
+                                : "0 8px 20px -8px rgba(0,0,0,0.7)",
                           }}
                         >
                           {coverUrl ? (
                             <img
                               src={coverUrl}
                               alt={g.title}
-                              className="w-full h-full object-cover"
+                              loading="eager"
+                              decoding="async"
+                              className={`w-full h-full object-cover transition-[filter] duration-200 ${
+                                isSelected ? "brightness-105 contrast-[1.03]" : "brightness-90"
+                              }`}
                               draggable={false}
                             />
                           ) : (
                             <div className="w-full h-full flex flex-col items-center justify-center p-2 text-center">
-                              <Gamepad2 className="w-7 h-7 text-white/80 mb-1" />
-                              <span className="text-[11px] font-semibold text-white line-clamp-2 leading-tight">
+                              <Gamepad2 className="w-7 h-7 text-white/85 mb-1 drop-shadow" />
+                              <span className="text-[0.68rem] font-semibold text-white line-clamp-2 leading-tight">
                                 {g.title}
                               </span>
                             </div>
                           )}
+                          {/* 4K Specular Top Glass Bevel & Subtle Vignette */}
+                          <span className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-inset ring-white/22 bg-gradient-to-b from-white/18 via-transparent to-black/40" />
                           {g.favorite && (
-                            <span className="absolute top-2 right-2 w-5 h-5 rounded-full bg-black/55 backdrop-blur flex items-center justify-center">
+                            <span className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-black/60 backdrop-blur border border-white/15 flex items-center justify-center shadow">
                               <Star className="w-3 h-3 text-amber-300 fill-amber-300" />
                             </span>
                           )}
                           {isRunningThis && (
-                            <span className="absolute bottom-1.5 inset-x-1.5 py-0.5 rounded-full bg-emerald-500/90 text-[9px] font-bold uppercase tracking-wider text-slate-950 text-center">
+                            <span className="absolute bottom-1.5 inset-x-1.5 py-0.5 rounded-full bg-emerald-400 text-[0.55rem] font-extrabold uppercase tracking-wider text-slate-950 text-center shadow-lg">
                               {t.common.playing}
                             </span>
                           )}
@@ -798,16 +866,24 @@ export const HomeScreen: React.FC = () => {
                                 }
                               })
                             }
-                            className={`relative shrink-0 rounded-[20px] flex flex-col items-center justify-center gap-2 px-2 transition-all duration-300 cursor-pointer ${
-                              isSelected ? "w-[132px] h-[132px]" : "w-[104px] h-[104px] opacity-80 hover:opacity-100"
+                            style={{
+                              transform: isSelected
+                                ? "translate3d(0, -2px, 0) scale(1.18)"
+                                : "translate3d(0, 0, 0) scale(1)",
+                              boxShadow: isRing
+                                ? "0 0 0 2.5px rgba(255,255,255,0.98), 0 16px 36px -6px rgba(56,189,248,0.6)"
+                                : undefined,
+                            }}
+                            className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.25rem] flex flex-col items-center justify-center gap-1.5 px-2 overflow-hidden cursor-pointer ${
+                              isSelected ? "z-20 opacity-100" : "z-10 opacity-78 hover:opacity-100"
                             } ${
                               isRing
-                                ? "ps5-focus-ring bg-gradient-to-br from-sky-500/45 to-indigo-900/80"
+                                ? "bg-gradient-to-br from-sky-500/55 to-indigo-900/90"
                                 : "bg-white/10 border border-dashed border-white/25 backdrop-blur-md"
                             }`}
                           >
-                            <Plus className={isSelected ? "w-10 h-10 text-white" : "w-8 h-8 text-white/85"} />
-                            <span className="text-[11px] font-semibold text-white/95 text-center leading-tight">
+                            <Plus className="w-8 h-8 text-white" />
+                            <span className="text-[0.65rem] font-semibold text-white/95 text-center leading-tight line-clamp-2">
                               {tile.title}
                             </span>
                           </button>
@@ -838,22 +914,31 @@ export const HomeScreen: React.FC = () => {
                               }
                             })
                           }
-                          className={`relative shrink-0 rounded-[20px] flex flex-col items-center justify-center gap-2 px-2 transition-all duration-300 cursor-pointer ${
-                            isSelected ? "w-[132px] h-[132px]" : "w-[104px] h-[104px] opacity-82 hover:opacity-100"
-                          } ${isRing ? "ps5-focus-ring" : "border border-white/15"}`}
+                          className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.25rem] flex flex-col items-center justify-center gap-2 px-2 overflow-hidden cursor-pointer ${
+                            isSelected ? "z-20 opacity-100" : "z-10 opacity-82 hover:opacity-100 border border-white/16"
+                          }`}
                           style={{
-                            background: `linear-gradient(145deg, ${tile.accent}cc 0%, #0a1020 100%)`,
+                            background: `linear-gradient(150deg, ${tile.accent}dd 0%, #091020 100%)`,
+                            transform: isSelected
+                              ? "translate3d(0, -2px, 0) scale(1.19)"
+                              : "translate3d(0, 0, 0) scale(1)",
+                            boxShadow: isRing
+                              ? `0 0 0 2.5px rgba(255,255,255,0.98), 0 18px 40px -8px ${tile.accent}cc, 0 0 24px ${tile.accent}55`
+                              : "0 8px 20px -8px rgba(0,0,0,0.7)",
                           }}
                         >
-                          <BrandIcon
-                            idOrUrl={iconKey}
-                            className={isSelected ? "w-12 h-12 drop-shadow-md" : "w-9 h-9 drop-shadow"}
-                          />
-                          <span className="text-[11px] font-semibold text-white/95 leading-tight text-center max-w-full truncate">
+                          <span className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-inset ring-white/24 bg-gradient-to-b from-white/22 via-transparent to-black/35" />
+                          <span className="relative z-10 w-11 h-11 rounded-2xl bg-black/25 backdrop-blur-sm border border-white/15 flex items-center justify-center shadow-inner">
+                            <BrandIcon
+                              idOrUrl={iconKey}
+                              className="w-7 h-7 drop-shadow-md"
+                            />
+                          </span>
+                          <span className="relative z-10 text-[0.68rem] font-semibold text-white/95 leading-tight text-center max-w-full truncate">
                             {tile.title}
                           </span>
                           {tile.kind === "transmission" && txActiveCount > 0 && (
-                            <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded-full bg-white text-slate-950 text-[10px] font-bold">
+                            <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-full bg-white text-slate-950 text-[0.6rem] font-bold shadow">
                               {txActiveCount}
                             </span>
                           )}
@@ -863,8 +948,8 @@ export const HomeScreen: React.FC = () => {
               </div>
 
               {/* Active Tile Label directly under ribbon */}
-              <div className="h-6 pl-2 flex items-center gap-3">
-                <span className="text-sm font-medium text-white/90 tracking-wide">
+              <div className="h-5 pl-2 flex items-center gap-3">
+                <span className="text-sm font-semibold text-white/95 tracking-wide drop-shadow">
                   {homeTab === "media"
                     ? activeMediaTile?.title
                     : activeRibbonItem.kind === "dashboard"

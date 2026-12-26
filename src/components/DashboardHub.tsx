@@ -1,9 +1,12 @@
 import React, { useEffect, useState } from "react";
-import { motion } from "framer-motion";
+import { AnimatePresence, motion } from "framer-motion";
 import {
   Activity,
   ArrowDown,
   ArrowUp,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
   Cpu,
   Download,
   ExternalLink,
@@ -114,10 +117,23 @@ function gpuVendorStyle(vendor: string | null | undefined): {
   };
 }
 
-function formatUptime(secs: number): string {
-  const h = Math.floor(secs / 3600);
+function formatDurationSeconds(secs: number, lang: "en" | "hu" | string): string {
+  const isHu = lang === "hu";
+  const d = Math.floor(secs / 86400);
+  const h = Math.floor((secs % 86400) / 3600);
   const m = Math.floor((secs % 3600) / 60);
-  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+  if (d > 0) return isHu ? `${d}n ${h}ó` : `${d}d ${h}h`;
+  if (h > 0) return isHu ? `${h}ó ${m}p` : `${h}h ${m}m`;
+  return isHu ? `${m}p` : `${m}m`;
+}
+
+function formatDurationMinutes(mins: number, lang: "en" | "hu" | string): string {
+  const isHu = lang === "hu";
+  if (mins <= 0) return isHu ? "0p" : "0m";
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  if (h > 0) return isHu ? `${h}ó ${m}p` : `${h}h ${m}m`;
+  return isHu ? `${m}p` : `${m}m`;
 }
 
 export const DashboardHub: React.FC<{
@@ -162,6 +178,8 @@ export const DashboardHub: React.FC<{
   const [editing, setEditing] = useState(false);
   const [newsSourceFilter, setNewsSourceFilter] = useState<string>("all");
   const [installingSensor, setInstallingSensor] = useState(false);
+  const [storagePage, setStoragePage] = useState(0);
+  const [storageHover, setStorageHover] = useState(false);
 
   const handleActivateCpuSensor = async () => {
     if (!isTauriRuntime() || installingSensor) return;
@@ -335,7 +353,34 @@ export const DashboardHub: React.FC<{
   }, [isSuspendedForGame, w.showNews, news.length, newsLoading, fetchNews]);
 
   const visibleGames = games.filter((g) => !g.hidden);
-  const recentGames = visibleGames.slice(0, 5);
+  const recentGames = visibleGames.slice(0, 6);
+  const totalGamesPlaytimeMins = React.useMemo(
+    () => games.reduce((acc, g) => acc + (g.playtimeMinutes || 0), 0),
+    [games],
+  );
+  const effectiveLifetimePlaytimeMins = Math.max(
+    telemetry?.lifetimePlaytimeMinutes ?? 0,
+    totalGamesPlaytimeMins,
+  );
+  const allDrives = systemInfo?.drives ?? [];
+  const drivesPerPage = (settings.appearance?.uiScale || "small") === "largest" ? 3 : 4;
+  const totalStoragePages = Math.max(1, Math.ceil(allDrives.length / drivesPerPage));
+  const safeStoragePage = storagePage % totalStoragePages;
+  const pagedDrives = allDrives.slice(
+    safeStoragePage * drivesPerPage,
+    safeStoragePage * drivesPerPage + drivesPerPage,
+  );
+  const totalStorageGb = allDrives.reduce((a, d) => a + d.totalGb, 0);
+  const totalStorageFreeGb = allDrives.reduce((a, d) => a + d.availableGb, 0);
+
+  // Auto-fade to next Storage & Drives page every 7s when there are more drives than fit cleanly!
+  useEffect(() => {
+    if (totalStoragePages <= 1 || storageHover || isSuspendedForGame) return;
+    const id = window.setInterval(() => {
+      setStoragePage((p) => (p + 1) % totalStoragePages);
+    }, 7000);
+    return () => clearInterval(id);
+  }, [totalStoragePages, storageHover, isSuspendedForGame]);
   const gpuStyle = gpuVendorStyle(telemetry?.gpuVendor);
   const vramPct =
     telemetry?.gpuVramTotalMb && telemetry?.gpuVramUsedMb != null
@@ -399,39 +444,68 @@ export const DashboardHub: React.FC<{
   return (
     <motion.div
       ref={scrollRef}
-      initial={{ opacity: 0, y: 18 }}
+      initial={{ opacity: 0, y: 14 }}
       animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: -12 }}
-      transition={{ duration: 0.34, ease: [0.22, 1, 0.36, 1] }}
-      className="flex-1 overflow-y-auto no-scrollbar pb-24 pt-3 px-4 space-y-5"
+      exit={{ opacity: 0, y: -10 }}
+      transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+      className="flex-1 overflow-y-auto no-scrollbar pb-20 pt-2 px-1 xl:px-2 space-y-4"
     >
-      {/* Dashboard Header Bar */}
+      {/* Dashboard Header Bar — Compact, Informative & Zero Wasted Space */}
       <div className="flex items-center justify-between gap-4 flex-wrap">
         <div className="space-y-1">
-          <div className="flex items-center gap-3 flex-wrap">
-            <h2 className="text-3xl font-semibold tracking-tight text-white">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <h2 className="text-2xl xl:text-3xl font-semibold tracking-tight text-white">
               {smartGreeting.headline},{" "}
               <span className="text-sky-300">{settings.userName}</span>
             </h2>
             <span
-              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-xs font-semibold ${smartGreeting.badgeStyle}`}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-xs font-semibold ${smartGreeting.badgeStyle}`}
             >
               <span>{smartGreeting.badgeEmoji}</span>
               <span>{smartGreeting.badgeLabel}</span>
             </span>
           </div>
-          <p className="text-sm text-white/80 font-medium">{smartGreeting.quip}</p>
-          <p className="text-xs text-white/50 flex items-center gap-3 flex-wrap pt-0.5">
-            <span>PrimeStation v1.0.0</span>
+          <p className="text-xs xl:text-sm text-white/75 font-medium">{smartGreeting.quip}</p>
+          <div className="flex items-center gap-2 flex-wrap pt-0.5 text-[11px] tabular-nums">
+            <span className="px-2.5 py-0.5 rounded-full bg-white/[0.07] border border-white/10 text-white/75 font-medium">
+              PrimeStation v1.0.0
+            </span>
             {telemetry && (
-              <span>
-                • {t.widgets.uptime}: {formatUptime(telemetry.uptimeSeconds)}
+              <span className="px-2.5 py-0.5 rounded-full bg-white/[0.07] border border-white/10 text-white/75">
+                {t.widgets.uptime}:{" "}
+                <strong className="text-white">
+                  {formatDurationSeconds(telemetry.uptimeSeconds, settings.language)}
+                </strong>
               </span>
             )}
-            <span>
-              • {visibleGames.length} {t.library.installedCount}
+            {telemetry && (
+              <span className="px-2.5 py-0.5 rounded-full bg-sky-500/12 border border-sky-400/25 text-sky-200 flex items-center gap-1">
+                <Clock className="w-3 h-3 text-sky-300" />
+                <span>
+                  {t.widgets.totalUptime}:{" "}
+                  <strong className="text-white">
+                    {formatDurationSeconds(
+                      telemetry.lifetimeUptimeSeconds ?? telemetry.uptimeSeconds,
+                      settings.language,
+                    )}
+                  </strong>
+                </span>
+              </span>
+            )}
+            <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/12 border border-emerald-400/25 text-emerald-200 flex items-center gap-1">
+              <Gamepad2 className="w-3 h-3 text-emerald-300" />
+              <span>
+                {t.widgets.totalPlaytime}:{" "}
+                <strong className="text-white">
+                  {formatDurationMinutes(effectiveLifetimePlaytimeMins, settings.language)}
+                </strong>
+              </span>
             </span>
-          </p>
+            <span className="px-2.5 py-0.5 rounded-full bg-white/[0.07] border border-white/10 text-white/75">
+              <strong className="text-white">{visibleGames.length}</strong>{" "}
+              {t.library.installedCount}
+            </span>
+          </div>
         </div>
 
         <div className="flex items-center gap-2.5 flex-wrap">
@@ -564,10 +638,10 @@ export const DashboardHub: React.FC<{
         {/* 1. DETAILED HARDWARE THERMALS & GPU (NVIDIA / AMD RADEON / APPLE METAL) TILE */}
         {w.showPerformance && (
           <motion.div
-            initial={{ opacity: 0, y: 14 }}
+            initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.35, delay: 0.04 }}
-            className="col-span-12 lg:col-span-6 ps5-glass ps5-card-sheen rounded-[28px] p-6 space-y-4"
+            transition={{ duration: 0.28, delay: 0.03 }}
+            className="col-span-12 lg:col-span-6 ps5-glass ps5-card-sheen rounded-[24px] p-5 space-y-3.5"
           >
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -957,63 +1031,134 @@ export const DashboardHub: React.FC<{
           </motion.div>
         )}
 
-        {/* 2. STORAGE & DRIVES TILE */}
+        {/* 2. STORAGE & DRIVES TILE (TOP-ALIGNED IMMEDIATELY BELOW HEADER + SMOOTH FADE PAGINATION!) */}
         {w.showStorage && (
           <motion.div
-            initial={{ opacity: 0, y: 14 }}
+            initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.35, delay: 0.08 }}
-            className="col-span-12 md:col-span-6 lg:col-span-3 ps5-glass ps5-card-sheen rounded-[28px] p-6 flex flex-col justify-between space-y-4"
+            transition={{ duration: 0.28, delay: 0.06 }}
+            onMouseEnter={() => setStorageHover(true)}
+            onMouseLeave={() => setStorageHover(false)}
+            className="col-span-12 md:col-span-6 lg:col-span-3 ps5-glass ps5-card-sheen rounded-[24px] p-5 flex flex-col justify-start gap-3"
           >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <HardDrive className="w-5 h-5 text-amber-300" />
-                <h3 className="text-base font-semibold text-white">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <HardDrive className="w-5 h-5 text-amber-300 shrink-0" />
+                <h3 className="text-base font-semibold text-white truncate">
                   {t.dashboard.storageTile}
                 </h3>
               </div>
-              <span className="text-xs text-white/55">{systemInfo?.drives.length ?? 0}</span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {totalStoragePages > 1 && (
+                  <>
+                    <button
+                      onClick={() => {
+                        ps5Audio.playMove();
+                        setStoragePage((p) => (p - 1 + totalStoragePages) % totalStoragePages);
+                      }}
+                      aria-label="Previous storage page"
+                      className="w-6 h-6 rounded-full bg-white/10 hover:bg-white hover:text-slate-950 flex items-center justify-center transition cursor-pointer"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="text-[10px] font-bold text-amber-200 tabular-nums px-1">
+                      {safeStoragePage + 1}/{totalStoragePages}
+                    </span>
+                    <button
+                      onClick={() => {
+                        ps5Audio.playMove();
+                        setStoragePage((p) => (p + 1) % totalStoragePages);
+                      }}
+                      aria-label="Next storage page"
+                      className="w-6 h-6 rounded-full bg-white/10 hover:bg-white hover:text-slate-950 flex items-center justify-center transition cursor-pointer"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                )}
+                <span className="px-2 py-0.5 rounded-full bg-white/10 text-[10px] font-semibold text-white/80 tabular-nums">
+                  {allDrives.length}
+                </span>
+              </div>
             </div>
 
-            <div className="space-y-2.5 flex-1 max-h-[320px] overflow-y-auto no-scrollbar pr-0.5">
-              {(systemInfo?.drives ?? []).map((drv) => {
-                const used = Math.max(0, drv.totalGb - drv.availableGb);
-                const pct = drv.totalGb > 0 ? (used / drv.totalGb) * 100 : 0;
-                return (
-                  <div key={drv.mountPoint} className="space-y-1">
-                    <div className="flex items-center justify-between text-xs gap-2">
-                      <span className="font-medium text-white/90 truncate max-w-[125px]">
-                        {drv.name}
-                      </span>
-                      <span className="text-sky-300 font-semibold tabular-nums shrink-0">
-                        {drv.availableGb} GB {t.widgets.free}
-                      </span>
-                    </div>
-                    <div className="h-2 rounded-full bg-white/10 overflow-hidden">
+            {/* First drive begins IMMEDIATELY below the header; smooth opacity fade when paged */}
+            <div className="flex-1 flex flex-col justify-start">
+              <AnimatePresence mode="wait">
+                <motion.div
+                  key={`storage-page-${safeStoragePage}`}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.24, ease: "easeOut" }}
+                  className="space-y-2.5"
+                >
+                  {pagedDrives.map((drv) => {
+                    const used = Math.max(0, drv.totalGb - drv.availableGb);
+                    const pct = drv.totalGb > 0 ? (used / drv.totalGb) * 100 : 0;
+                    return (
                       <div
-                        className={`h-full rounded-full transition-all ${
-                          pct > 88 ? "bg-rose-400" : pct > 72 ? "bg-amber-300" : "bg-sky-400"
-                        }`}
-                        style={{ width: `${Math.min(100, pct)}%` }}
-                      />
-                    </div>
-                    <p className="text-[10px] text-white/45 tabular-nums">
-                      {used.toFixed(0)} / {drv.totalGb.toFixed(0)} GB ({drv.mountPoint})
-                    </p>
-                  </div>
-                );
-              })}
+                        key={drv.mountPoint}
+                        className="rounded-xl bg-white/[0.045] border border-white/8 px-3 py-2 space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between text-xs gap-2">
+                          <span className="font-semibold text-white/95 truncate">
+                            {drv.name}
+                          </span>
+                          <span className="text-sky-300 font-semibold tabular-nums shrink-0">
+                            {drv.availableGb.toFixed(1)} GB {t.widgets.free}
+                          </span>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all duration-500 ${
+                              pct > 88 ? "bg-rose-400" : pct > 72 ? "bg-amber-300" : "bg-sky-400"
+                            }`}
+                            style={{ width: `${Math.min(100, pct)}%` }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between text-[10px] text-white/50 tabular-nums">
+                          <span>{drv.mountPoint}</span>
+                          <span>
+                            {used.toFixed(0)} / {drv.totalGb.toFixed(0)} GB ({Math.round(pct)}%)
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </motion.div>
+              </AnimatePresence>
             </div>
+
+            {/* Aggregate Total Storage Summary cleanly anchored at bottom */}
+            {allDrives.length > 0 && (
+              <div className="mt-auto pt-2.5 border-t border-white/10 flex items-center justify-between gap-2 text-[11px] tabular-nums">
+                <span className="text-white/55">
+                  {settings.language === "hu" ? "Összes szabad" : "Total Free"}
+                </span>
+                <span className="font-semibold text-amber-200">
+                  {totalStorageFreeGb >= 1024
+                    ? `${(totalStorageFreeGb / 1024).toFixed(2)} TB`
+                    : `${totalStorageFreeGb.toFixed(0)} GB`}{" "}
+                  <span className="text-white/45 font-normal">
+                    /{" "}
+                    {totalStorageGb >= 1024
+                      ? `${(totalStorageGb / 1024).toFixed(1)} TB`
+                      : `${totalStorageGb.toFixed(0)} GB`}
+                  </span>
+                </span>
+              </div>
+            )}
           </motion.div>
         )}
 
-        {/* 3. DUALSENSE / DUALSHOCK CONTROLLER BATTERY TILE (TOP-TO-BOTTOM CONNECTED LIST!) */}
+        {/* 3. DUALSENSE / DUALSHOCK / XBOX CONTROLLER BATTERY TILE (TOP-TO-BOTTOM + ZERO EMPTY VOID!) */}
         {w.showController && (
           <motion.div
-            initial={{ opacity: 0, y: 14 }}
+            initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.35, delay: 0.12 }}
-            className="col-span-12 md:col-span-6 lg:col-span-3 ps5-glass ps5-card-sheen rounded-[28px] p-6 flex flex-col gap-3.5"
+            transition={{ duration: 0.28, delay: 0.09 }}
+            className="col-span-12 md:col-span-6 lg:col-span-3 ps5-glass ps5-card-sheen rounded-[24px] p-5 flex flex-col justify-start gap-3"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
@@ -1211,8 +1356,56 @@ export const DashboardHub: React.FC<{
                   </div>
                 )}
 
+                {/* Informative Input Status Card when 1 controller is connected (eliminates empty middle void!) */}
+                {connectedControllers.length === 1 && (
+                  <div className="rounded-2xl bg-white/[0.04] border border-white/8 p-3 space-y-2 text-[11px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-white/50">
+                        {settings.language === "hu" ? "Gombkiosztás" : "Button Prompts"}
+                      </span>
+                      <span className="font-semibold text-white">
+                        {inputGlyphs === "xbox" ? "Xbox (A/B/X/Y)" : "PlayStation (✕/○/□/△)"}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-white/50">
+                        {settings.language === "hu" ? "Bemenet-átfordítás" : "Input Translation"}
+                      </span>
+                      <span
+                        className={`font-semibold ${
+                          settings.dualsense.inputTranslationEnabled
+                            ? "text-emerald-300"
+                            : "text-white/45"
+                        }`}
+                      >
+                        {settings.dualsense.inputTranslationEnabled
+                          ? settings.language === "hu"
+                            ? "Aktív (ViGEmBus)"
+                            : "Active (ViGEmBus)"
+                          : settings.language === "hu"
+                            ? "Kikapcsolva"
+                            : "Off"}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-white/50">
+                        {settings.language === "hu" ? "Haptika & R2/L2" : "Haptics & Triggers"}
+                      </span>
+                      <span className="font-semibold text-sky-200">
+                        {settings.dualsense.hapticsEnabled
+                          ? settings.language === "hu"
+                            ? "Bekapcsolva"
+                            : "Enabled"
+                          : settings.language === "hu"
+                            ? "Kikapcsolva"
+                            : "Off"}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
                 {/* Action bar neatly pinned at the bottom */}
-                <div className="flex items-center justify-between gap-2 mt-auto pt-1">
+                <div className="flex items-center justify-between gap-2 mt-auto pt-2 border-t border-white/10">
                   <button
                     onClick={() => {
                       ps5Audio.playSelect();
@@ -1272,10 +1465,10 @@ export const DashboardHub: React.FC<{
 
           return (
             <motion.div
-              initial={{ opacity: 0, y: 14 }}
+              initial={{ opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.35, delay: 0.16 }}
-              className="col-span-12 lg:col-span-5 ps5-glass ps5-card-sheen rounded-[28px] p-6 flex flex-col justify-between space-y-4"
+              transition={{ duration: 0.28, delay: 0.12 }}
+              className="col-span-12 lg:col-span-5 ps5-glass ps5-card-sheen rounded-[24px] p-5 flex flex-col justify-start gap-3"
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -1395,7 +1588,7 @@ export const DashboardHub: React.FC<{
                   })}
                 </div>
               ) : (
-                <p className="text-xs text-white/50 truncate font-mono">
+                <p className="text-xs text-white/50 truncate font-mono mt-auto pt-2 border-t border-white/10">
                   {t.torrents.downloadDir}:{" "}
                   {transmission.downloadDir || settings.transmission.downloadDir}
                 </p>
@@ -1407,10 +1600,10 @@ export const DashboardHub: React.FC<{
         {/* 5. QUICK RESUME / RECENT GAMES TILE */}
         {w.showRecentGames && (
           <motion.div
-            initial={{ opacity: 0, y: 14 }}
+            initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.35, delay: 0.2 }}
-            className="col-span-12 lg:col-span-7 ps5-glass ps5-card-sheen rounded-[28px] p-6 flex flex-col justify-between space-y-4"
+            transition={{ duration: 0.28, delay: 0.15 }}
+            className="col-span-12 lg:col-span-7 ps5-glass ps5-card-sheen rounded-[24px] p-5 flex flex-col justify-start gap-3.5"
           >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
@@ -1443,14 +1636,14 @@ export const DashboardHub: React.FC<{
                 <p className="text-xs text-white/50 max-w-md">{t.dashboard.noGamesHint}</p>
               </div>
             ) : (
-              <div className="grid grid-cols-5 gap-3">
+              <div className="grid grid-cols-3 sm:grid-cols-4 xl:grid-cols-6 gap-2.5">
                 {recentGames.map((g) => {
                   const cover = resolveAssetUrl(g.coverPath) || resolveAssetUrl(g.heroPath);
                   return (
                     <button
                       key={g.id}
                       onClick={() => void launchGame(g.id)}
-                      className="group relative aspect-[3/4] rounded-2xl overflow-hidden border border-white/12 hover:border-white/60 hover:scale-[1.04] transition cursor-pointer text-left"
+                      className="group relative aspect-[3/4] rounded-2xl overflow-hidden border border-white/14 hover:border-white/75 hover:scale-[1.03] transition cursor-pointer text-left shadow-lg"
                       style={{
                         background: `linear-gradient(145deg, ${g.accentColor}88, #080d1a)`,
                       }}
@@ -1467,12 +1660,18 @@ export const DashboardHub: React.FC<{
                           <span className="text-xs font-semibold text-white">{g.title}</span>
                         </div>
                       )}
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-transparent to-transparent flex flex-col justify-end p-2.5">
+                      <span className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-inset ring-white/18 bg-gradient-to-b from-white/12 via-transparent to-black/85" />
+                      <div className="absolute inset-x-0 bottom-0 p-2 flex flex-col gap-0.5">
                         <span className="text-[11px] font-semibold text-white line-clamp-1">
                           {g.title}
                         </span>
+                        {g.playtimeMinutes > 0 && (
+                          <span className="text-[9px] text-sky-200/85 font-medium tabular-nums">
+                            {formatDurationMinutes(g.playtimeMinutes, settings.language)}
+                          </span>
+                        )}
                       </div>
-                      <div className="absolute inset-0 bg-black/35 opacity-0 group-hover:opacity-100 flex items-center justify-center transition">
+                      <div className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 flex items-center justify-center transition">
                         <span className="w-9 h-9 rounded-full bg-white text-slate-950 flex items-center justify-center shadow-lg">
                           <Play className="w-4 h-4 fill-current ml-0.5" />
                         </span>
@@ -1488,10 +1687,10 @@ export const DashboardHub: React.FC<{
         {/* 6. LIVE GAMER & ESPORTS NEWS HUB TILE (Esport1, PC Guru, GameStar, IGN, PC Gamer, Custom RSS) */}
         {w.showNews && (
           <motion.div
-            initial={{ opacity: 0, y: 14 }}
+            initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.35, delay: 0.24 }}
-            className="col-span-12 ps5-glass rounded-[28px] p-6 space-y-4"
+            transition={{ duration: 0.28, delay: 0.18 }}
+            className="col-span-12 ps5-glass rounded-[24px] p-5 space-y-3.5"
           >
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div className="flex items-center gap-2.5">
