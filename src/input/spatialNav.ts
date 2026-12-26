@@ -172,66 +172,129 @@ export function moveSpatialFocus(
   let best: HTMLElement | null = null;
   let bestScore = Infinity;
 
-  // Bounding-box edge & overlap spatial navigation (Steam Big Picture / PS5 grade):
-  // Moving down/up from a right-aligned button onto a full-width button below it has 0 lateral gap,
-  // so full-width buttons (e.g. "Scan All Platforms & Folders") are NEVER skipped!
-  for (const cand of list) {
-    if (cand === current) continue;
-    const r = cand.getBoundingClientRect();
-    const cx = r.left + r.width / 2;
-    const cy = r.top + r.height / 2;
+  // Authentic PlayStation 5 / Steam Big Picture 2-Tier Console Spatial Navigation:
+  //
+  // 1. HORIZONTAL (left / right):
+  //    - STRICT TIER 1 (same visual row — vertical overlap or |Δy| <= 65% height): ALWAYS wins over
+  //      any off-row element! Pressing Right from "Bluetooth" ALWAYS hits "Rezgés teszt" on the same row
+  //      and NEVER drops down onto Quick Launch below!
+  //    - TIER 2 (fallback ONLY when ZERO same-row neighbors exist): rejects steep vertical angles
+  //      (gapY > max(72, gapX * 0.75)) so pressing Left/Right never warps onto a completely different row!
+  //
+  // 2. VERTICAL (up / down):
+  //    - Recognizes `[data-spatial-row="true"]` full-width strips (like the Control Center Telemetry Bar
+  //      hosting the Diagnostic Overlay toggle!) so moving Down from Running Apps lands cleanly on the
+  //      Telemetry Bar instead of skipping over it to the row underneath!
+  //    - Respects multi-column Bento cards on Dashboard so moving Down inside Col 3 stays inside Col 3!
+  if (dir === "left" || dir === "right") {
+    let bestSameRow: HTMLElement | null = null;
+    let bestSameRowScore = Infinity;
+    let bestFallback: HTMLElement | null = null;
+    let bestFallbackScore = Infinity;
 
-    let score = Infinity;
+    for (const cand of list) {
+      if (cand === current) continue;
+      const r = cand.getBoundingClientRect();
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
 
-    if (dir === "down") {
-      if (cy <= curCy + 4) continue;
-      if (r.top < curRect.bottom - Math.min(curRect.height, r.height) * 0.45) continue;
-      const gapY = Math.max(0, r.top - curRect.bottom);
-      const overlapX = Math.max(0, Math.min(curRect.right, r.right) - Math.max(curRect.left, r.left));
-      if (overlapX > 0) {
-        score = gapY + Math.abs(cx - curCx) * 0.04;
+      if (dir === "right") {
+        if (cx <= curCx + 4) continue;
+        if (r.left < curRect.right - Math.min(curRect.width, r.width) * 0.45) continue;
       } else {
-        const gapX = Math.min(Math.abs(r.left - curRect.right), Math.abs(curRect.left - r.right));
-        score = gapY + 80 + gapX * 2.2;
+        if (cx >= curCx - 4) continue;
+        if (r.right > curRect.left + Math.min(curRect.width, r.width) * 0.45) continue;
       }
-    } else if (dir === "up") {
-      if (cy >= curCy - 4) continue;
-      if (r.bottom > curRect.top + Math.min(curRect.height, r.height) * 0.45) continue;
-      const gapY = Math.max(0, curRect.top - r.bottom);
-      const overlapX = Math.max(0, Math.min(curRect.right, r.right) - Math.max(curRect.left, r.left));
-      if (overlapX > 0) {
-        score = gapY + Math.abs(cx - curCx) * 0.04;
+
+      const gapX =
+        dir === "right"
+          ? Math.max(0, r.left - curRect.right)
+          : Math.max(0, curRect.left - r.right);
+      const overlapY = Math.max(
+        0,
+        Math.min(curRect.bottom, r.bottom) - Math.max(curRect.top, r.top),
+      );
+      const sameRow =
+        overlapY > 0 || Math.abs(cy - curCy) <= Math.max(curRect.height, r.height) * 0.65;
+
+      if (sameRow) {
+        const score = gapX + Math.abs(cy - curCy) * 1.4;
+        if (score < bestSameRowScore) {
+          bestSameRowScore = score;
+          bestSameRow = cand;
+        }
       } else {
-        const gapX = Math.min(Math.abs(r.left - curRect.right), Math.abs(curRect.left - r.right));
-        score = gapY + 80 + gapX * 2.2;
-      }
-    } else if (dir === "right") {
-      if (cx <= curCx + 4) continue;
-      if (r.left < curRect.right - Math.min(curRect.width, r.width) * 0.45) continue;
-      const gapX = Math.max(0, r.left - curRect.right);
-      const overlapY = Math.max(0, Math.min(curRect.bottom, r.bottom) - Math.max(curRect.top, r.top));
-      if (overlapY > 0) {
-        score = gapX + Math.abs(cy - curCy) * 0.04;
-      } else {
-        const gapY = Math.min(Math.abs(r.top - curRect.bottom), Math.abs(curRect.top - r.bottom));
-        score = gapX + 80 + gapY * 2.2;
-      }
-    } else {
-      if (cx >= curCx - 4) continue;
-      if (r.right > curRect.left + Math.min(curRect.width, r.width) * 0.45) continue;
-      const gapX = Math.max(0, curRect.left - r.right);
-      const overlapY = Math.max(0, Math.min(curRect.bottom, r.bottom) - Math.max(curRect.top, r.top));
-      if (overlapY > 0) {
-        score = gapX + Math.abs(cy - curCy) * 0.04;
-      } else {
-        const gapY = Math.min(Math.abs(r.top - curRect.bottom), Math.abs(curRect.top - r.bottom));
-        score = gapX + 80 + gapY * 2.2;
+        const gapY = Math.min(
+          Math.abs(r.top - curRect.bottom),
+          Math.abs(curRect.top - r.bottom),
+        );
+        // Never warp steeply downward/upward into another section when user pressed Left/Right!
+        if (gapY > Math.max(72, gapX * 0.75)) continue;
+        const score = gapX + gapY * 5.0;
+        if (score < bestFallbackScore) {
+          bestFallbackScore = score;
+          bestFallback = cand;
+        }
       }
     }
 
-    if (score < bestScore) {
-      bestScore = score;
-      best = cand;
+    best = bestSameRow ?? bestFallback;
+  } else {
+    // VERTICAL (up / down)
+    for (const cand of list) {
+      if (cand === current) continue;
+      const r = cand.getBoundingClientRect();
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
+
+      if (dir === "down") {
+        if (cy <= curCy + 4) continue;
+        if (r.top < curRect.bottom - Math.min(curRect.height, r.height) * 0.45) continue;
+      } else {
+        if (cy >= curCy - 4) continue;
+        if (r.bottom > curRect.top + Math.min(curRect.height, r.height) * 0.45) continue;
+      }
+
+      const gapY =
+        dir === "down"
+          ? Math.max(0, r.top - curRect.bottom)
+          : Math.max(0, curRect.top - r.bottom);
+
+      // If candidate lives inside a full-width `[data-spatial-row="true"]` strip (e.g. Control Center
+      // Telemetry / Diagnostic Overlay bar), measure horizontal alignment against the strip too so
+      // pressing Down from Running Apps lands cleanly on Diagnostic Overlay instead of jumping over it!
+      const rowStrip = cand.closest<HTMLElement>('[data-spatial-row="true"]');
+      const curRowStrip = current.closest<HTMLElement>('[data-spatial-row="true"]');
+      const effRect =
+        rowStrip && rowStrip !== curRowStrip ? rowStrip.getBoundingClientRect() : r;
+
+      const directOverlapX = Math.max(
+        0,
+        Math.min(curRect.right, r.right) - Math.max(curRect.left, r.left),
+      );
+      const stripOverlapX = Math.max(
+        0,
+        Math.min(curRect.right, effRect.right) - Math.max(curRect.left, effRect.left),
+      );
+
+      let score: number;
+      if (directOverlapX > 0) {
+        score = gapY * 4.5 + Math.abs(cx - curCx) * 0.08;
+      } else if (stripOverlapX > 0) {
+        // Directly in the spanning horizontal row below/above us (e.g. Telemetry bar -> Diagnostic Overlay!)
+        score = gapY * 4.5 + 18 + Math.abs(cx - curCx) * 0.06;
+      } else {
+        const gapX = Math.min(
+          Math.abs(r.left - curRect.right),
+          Math.abs(curRect.left - r.right),
+        );
+        score = gapY * 4.5 + 140 + gapX * 2.2;
+      }
+
+      if (score < bestScore) {
+        bestScore = score;
+        best = cand;
+      }
     }
   }
 

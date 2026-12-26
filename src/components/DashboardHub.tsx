@@ -1259,7 +1259,10 @@ export const DashboardHub: React.FC<{
                   transition={{ duration: 0.25, delay: 0.1 }}
                   className="ps5-glass ps5-card-sheen rounded-[22px] p-3.5 flex flex-col justify-between gap-2 flex-1"
                 >
-                  <div className="flex items-center justify-between gap-2">
+                  <div
+                    data-spatial-row="true"
+                    className="flex items-center justify-between gap-2"
+                  >
                     <div className="flex items-center gap-2 min-w-0">
                       <Download className="w-4 h-4 text-rose-400 shrink-0" />
                       <div className="min-w-0">
@@ -1348,7 +1351,10 @@ export const DashboardHub: React.FC<{
             transition={{ duration: 0.25, delay: 0.12 }}
             className="col-span-12 ps5-glass ps5-card-sheen rounded-[22px] p-4 flex flex-col justify-start gap-2.5"
           >
-            <div className="flex items-center justify-between gap-3">
+            <div
+              data-spatial-row="true"
+              className="flex items-center justify-between gap-3"
+            >
               <div className="flex items-center gap-2">
                 <Gamepad2 className="w-4 h-4 text-sky-400" />
                 <h3 className="text-sm font-semibold text-white">

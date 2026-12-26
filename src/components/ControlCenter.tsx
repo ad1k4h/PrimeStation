@@ -485,7 +485,10 @@ export const ControlCenter: React.FC = () => {
           >
             {/* 1. AUTHENTIC PS5 RUNNING APPLICATIONS BAR (Game, PrimeBrowser, ISO Installer) */}
             {runningApps.length > 0 && expandedPanel !== "switcher" && (
-              <div className="w-full ps5-glass rounded-3xl px-5 py-4 border border-sky-400/25 space-y-2.5">
+              <div
+                data-spatial-row="true"
+                className="w-full ps5-glass rounded-3xl px-5 py-4 border border-sky-400/25 space-y-2.5"
+              >
                 <div className="flex items-center justify-between text-xs">
                   <span className="uppercase tracking-[0.2em] text-sky-300 font-semibold flex items-center gap-2">
                     <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
@@ -1232,7 +1235,10 @@ export const ControlCenter: React.FC = () => {
             {!expandedPanel && (
               <div className="w-full space-y-3">
                 {notifications.length > 0 && (
-                  <div className="ps5-glass rounded-3xl px-5 py-3.5 flex items-center justify-between gap-4">
+                  <div
+                    data-spatial-row="true"
+                    className="ps5-glass rounded-3xl px-5 py-3.5 flex items-center justify-between gap-4"
+                  >
                     <div className="flex items-center gap-3 min-w-0 flex-1 overflow-x-auto no-scrollbar">
                       <Bell className="w-4 h-4 text-sky-400 shrink-0" />
                       <div className="flex items-center gap-3 min-w-0">
@@ -1267,7 +1273,10 @@ export const ControlCenter: React.FC = () => {
                 )}
 
                 {/* Enriched Live CPU / GPU / VRAM Bar + 1-Click Diagnostic Overlay Checkbox */}
-                <div className="ps5-glass rounded-3xl px-5 py-3 flex items-center justify-between gap-3 flex-wrap">
+                <div
+                  data-spatial-row="true"
+                  className="ps5-glass rounded-3xl px-5 py-3 flex items-center justify-between gap-3 flex-wrap"
+                >
                   <div className="flex items-center gap-3 flex-wrap text-xs tabular-nums">
                     <Activity className="w-4 h-4 text-emerald-400 shrink-0" />
                     <div className="flex items-center gap-1.5">
@@ -1401,7 +1410,10 @@ export const ControlCenter: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-3 flex-wrap justify-center">
+                <div
+                  data-spatial-row="true"
+                  className="flex items-center gap-3 flex-wrap justify-center"
+                >
                   <button
                     onClick={() => {
                       ps5Audio.playSelect();

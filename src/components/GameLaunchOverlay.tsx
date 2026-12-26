@@ -52,13 +52,13 @@ export const GameLaunchOverlay: React.FC = () => {
     }
   }, [cancelling, cancelGameLaunch]);
 
-  // Priority 88: captures Circle / Cross during launch phase so user can cleanly cancel anytime!
+  // Priority 88: ONLY Cross (X / A) cancels launch during launching phase (Circle is intentionally ignored!).
   useConsoleInput(
     88,
     isLaunching,
     useCallback(
       (action) => {
-        if (action === "circle" || action === "cross") {
+        if (action === "cross") {
           void handleCancel();
         }
         return true;
@@ -153,20 +153,17 @@ export const GameLaunchOverlay: React.FC = () => {
               />
             </div>
 
-            {/* Cancel Launch Action Button */}
-            <div className="mt-9 flex flex-col items-center gap-3">
+            {/* Cancel Launch Action Button (Cross / X only — no Circle subtitle!) */}
+            <div className="mt-9 flex flex-col items-center">
               <button
                 onClick={() => void handleCancel()}
                 disabled={cancelling}
                 className="ps5-pill-btn ps5-focus-ring h-12 px-7 rounded-full bg-white text-slate-950 hover:bg-rose-500 hover:text-white font-semibold text-sm flex items-center gap-2.5 cursor-pointer disabled:opacity-50 transition"
               >
-                <PSButtonGlyph button="circle" />
+                <PSButtonGlyph button="cross" />
                 <XCircle className="w-4 h-4" />
                 <span>{cancelling ? t.launchOverlay.cancelling : t.launchOverlay.cancelLaunch}</span>
               </button>
-              <span className="text-[11px] text-white/45 tracking-wide">
-                {t.launchOverlay.pressCircleHint}
-              </span>
             </div>
           </motion.div>
         </motion.div>
