@@ -1,3 +1,5 @@
+#[cfg(target_os = "windows")]
+use crate::models::GameErrorDialogPayload;
 use crate::models::{Game, RunningGameInfo};
 use chrono::Utc;
 use std::collections::HashSet;
@@ -14,7 +16,12 @@ pub struct LauncherState {
     pub running: Arc<Mutex<Option<RunningGameInfo>>>,
     pub active_install_dir: Arc<Mutex<Option<String>>>,
     pub active_root_dirs: Arc<Mutex<Vec<String>>>,
+    pub active_exe_stem: Arc<Mutex<String>>,
+    pub active_game_title: Arc<Mutex<String>>,
+    pub active_exe_path: Arc<Mutex<Option<String>>>,
     pub tracked_extra_pids: Arc<Mutex<HashSet<u32>>>,
+    pub intercepted_error_hwnds: Arc<Mutex<HashSet<usize>>>,
+    pub active_job_handle: Arc<AtomicUsize>,
     pub active_game_hwnd: Arc<AtomicUsize>,
     pub overlay_active: Arc<AtomicBool>,
     pub user_minimized: Arc<AtomicBool>,
@@ -29,7 +36,12 @@ impl LauncherState {
             running: Arc::new(Mutex::new(None)),
             active_install_dir: Arc::new(Mutex::new(None)),
             active_root_dirs: Arc::new(Mutex::new(Vec::new())),
+            active_exe_stem: Arc::new(Mutex::new(String::new())),
+            active_game_title: Arc::new(Mutex::new(String::new())),
+            active_exe_path: Arc::new(Mutex::new(None)),
             tracked_extra_pids: Arc::new(Mutex::new(HashSet::new())),
+            intercepted_error_hwnds: Arc::new(Mutex::new(HashSet::new())),
+            active_job_handle: Arc::new(AtomicUsize::new(0)),
             active_game_hwnd: Arc::new(AtomicUsize::new(0)),
             overlay_active: Arc::new(AtomicBool::new(false)),
             user_minimized: Arc::new(AtomicBool::new(false)),
@@ -153,6 +165,7 @@ pub mod win32_focus {
         fn GetWindowLongPtrW(hWnd: HWND, nIndex: i32) -> isize;
         fn SetWindowLongPtrW(hWnd: HWND, nIndex: i32, dwNewLong: isize) -> isize;
         fn GetWindowThreadProcessId(hWnd: HWND, lpdwProcessId: *mut u32) -> u32;
+        fn GetClassNameW(hWnd: HWND, lpClassName: *mut u16, nMaxCount: i32) -> i32;
         fn IsWindow(hWnd: HWND) -> BOOL;
         fn IsWindowVisible(hWnd: HWND) -> BOOL;
         fn IsIconic(hWnd: HWND) -> BOOL;
@@ -255,6 +268,15 @@ pub mod win32_focus {
             GetWindowThreadProcessId(hwnd, &mut pid);
             if pid == 0 || pid == ctx.self_pid || !ctx.target_pids.contains(&pid) {
                 return 1;
+            }
+            // Never mistake a Windows #32770 crash / missing-DLL error dialog for the real game window!
+            let mut cls_buf = [0u16; 64];
+            let cls_len = GetClassNameW(hwnd, cls_buf.as_mut_ptr(), cls_buf.len() as i32);
+            if cls_len > 0 {
+                let cls_str = String::from_utf16_lossy(&cls_buf[..cls_len as usize]);
+                if cls_str == "#32770" || cls_str == "NUIDialog" {
+                    return 1;
+                }
             }
             let mut rect = RECT::default();
             if GetWindowRect(hwnd, &mut rect) == 0 {
@@ -618,6 +640,631 @@ pub mod win32_focus {
             }
         }
     }
+}
+
+/// Windows Job Object + Win32 Error Dialog Interception & Embedding Engine.
+///
+/// 1. Assigns every launched game process to a Windows Job Object with `KILL_ON_JOB_CLOSE` so
+///    closing a game atomically kills the game AND every child/grandchild/crash-reporter subprocess!
+/// 2. Intercepts ugly Windows `#32770` / `csrss.exe` System Error / missing-DLL / Crash dialogs,
+///    hides them off-screen immediately, reads their title/body/buttons, and forwards user button
+///    clicks (e.g. `OK`) or clean dismissal straight back to the hidden Win32 dialog!
+#[cfg(target_os = "windows")]
+pub mod win32_dialogs {
+    use crate::models::GameErrorButton;
+    use std::collections::HashSet;
+    use std::ffi::c_void;
+
+    type HWND = *mut c_void;
+    type HANDLE = *mut c_void;
+    type BOOL = i32;
+    type LPARAM = isize;
+    type UINT = u32;
+
+    const SW_HIDE: i32 = 0;
+    const HWND_BOTTOM: HWND = 1 as HWND;
+    const SWP_NOSIZE: UINT = 0x0001;
+    const SWP_NOACTIVATE: UINT = 0x0010;
+    const WM_CLOSE: UINT = 0x0010;
+    const WM_COMMAND: UINT = 0x0111;
+    const BM_CLICK: UINT = 0x00F5;
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+    const PROCESS_SET_QUOTA: u32 = 0x0100;
+    const PROCESS_TERMINATE: u32 = 0x0001;
+
+    #[repr(C)]
+    #[derive(Default, Copy, Clone)]
+    struct RECT {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JOBOBJECT_BASIC_LIMIT_INFORMATION {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct IO_COUNTERS {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+        basic_limit_information: JOBOBJECT_BASIC_LIMIT_INFORMATION,
+        io_info: IO_COUNTERS,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    const _: () = assert!(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() == 144);
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateJobObjectW(lpJobAttributes: *mut c_void, lpName: *const u16) -> HANDLE;
+        fn SetInformationJobObject(
+            hJob: HANDLE,
+            JobObjectInformationClass: u32,
+            lpJobObjectInformation: *const c_void,
+            cbJobObjectInformationLength: u32,
+        ) -> BOOL;
+        fn AssignProcessToJobObject(hJob: HANDLE, hProcess: HANDLE) -> BOOL;
+        fn TerminateJobObject(hJob: HANDLE, uExitCode: UINT) -> BOOL;
+        fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: BOOL, dwProcessId: u32) -> HANDLE;
+        fn CloseHandle(hObject: HANDLE) -> BOOL;
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumWindows(lpEnumFunc: extern "system" fn(HWND, LPARAM) -> BOOL, lParam: LPARAM) -> BOOL;
+        fn EnumChildWindows(
+            hWndParent: HWND,
+            lpEnumFunc: extern "system" fn(HWND, LPARAM) -> BOOL,
+            lParam: LPARAM,
+        ) -> BOOL;
+        fn IsWindow(hWnd: HWND) -> BOOL;
+        fn IsWindowVisible(hWnd: HWND) -> BOOL;
+        fn GetWindowRect(hWnd: HWND, lpRect: *mut RECT) -> BOOL;
+        fn GetWindowThreadProcessId(hWnd: HWND, lpdwProcessId: *mut u32) -> u32;
+        fn GetClassNameW(hWnd: HWND, lpClassName: *mut u16, nMaxCount: i32) -> i32;
+        fn GetWindowTextW(hWnd: HWND, lpString: *mut u16, nMaxCount: i32) -> i32;
+        fn GetDlgCtrlID(hWnd: HWND) -> i32;
+        fn ShowWindow(hWnd: HWND, nCmdShow: i32) -> BOOL;
+        fn SetWindowPos(
+            hWnd: HWND,
+            hWndInsertAfter: HWND,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            uFlags: UINT,
+        ) -> BOOL;
+        fn PostMessageW(hWnd: HWND, msg: UINT, wParam: usize, lParam: LPARAM) -> BOOL;
+    }
+
+    pub fn create_and_assign_game_job(pid: u32) -> usize {
+        if pid == 0 {
+            return 0;
+        }
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+            if job.is_null() {
+                return 0;
+            }
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let _ = SetInformationJobObject(
+                job,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION) as *const c_void,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+            let hproc = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+            if !hproc.is_null() {
+                let assigned = AssignProcessToJobObject(job, hproc);
+                let _ = CloseHandle(hproc);
+                if assigned != 0 {
+                    return job as usize;
+                }
+            }
+            let _ = CloseHandle(job);
+            0
+        }
+    }
+
+    pub fn terminate_and_close_job(job_raw: usize) {
+        if job_raw == 0 {
+            return;
+        }
+        unsafe {
+            let job = job_raw as HANDLE;
+            let _ = TerminateJobObject(job, 1);
+            let _ = CloseHandle(job);
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    pub struct CapturedErrorDialog {
+        pub hwnd: usize,
+        pub owner_pid: u32,
+        pub title: String,
+        pub message: String,
+        pub buttons: Vec<GameErrorButton>,
+    }
+
+    unsafe fn read_window_text(hwnd: HWND) -> String {
+        let mut buf = [0u16; 2048];
+        let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        if n <= 0 {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..n as usize]).trim().to_string()
+    }
+
+    unsafe fn read_window_class(hwnd: HWND) -> String {
+        let mut buf = [0u16; 128];
+        let n = GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        if n <= 0 {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..n as usize]).trim().to_string()
+    }
+
+    fn clean_accelerator(label: &str) -> String {
+        label.replace('&', "").trim().to_string()
+    }
+
+    fn is_error_title(t: &str) -> bool {
+        let l = t.to_lowercase();
+        l.contains("system error")
+            || l.contains("application error")
+            || l.contains("bad image")
+            || l.contains("rendszerhiba")
+            || l.contains("alkalmazáshiba")
+            || l.contains("fatal")
+            || l.contains("crash")
+            || l.contains("error")
+            || l.contains("hiba")
+            || l.contains("exception")
+            || l.contains("runtime library")
+            || l.contains("directx")
+            || l.contains("unreal engine")
+            || l.contains("entry point not found")
+            || l.contains("belépési pont")
+    }
+
+    fn looks_like_error_body(msg: &str) -> bool {
+        let l = msg.to_lowercase();
+        l.contains(".dll")
+            || l.contains("not found")
+            || l.contains("was not found")
+            || l.contains("nem található")
+            || l.contains("0xc000")
+            || l.contains("0x887a")
+            || l.contains("reinstalling")
+            || l.contains("újratelepít")
+            || l.contains("unable to start")
+            || l.contains("cannot proceed")
+            || l.contains("nem folytatható")
+            || l.contains("fatal")
+            || l.contains("exception")
+            || l.contains("directx")
+            || l.contains("vulkan")
+            || l.contains("crash")
+            || l.contains("failed to initialize")
+            || l.contains("runtime")
+            || l.contains("memory")
+    }
+
+    struct ChildCollectCtx {
+        texts: Vec<String>,
+        buttons: Vec<GameErrorButton>,
+    }
+
+    extern "system" fn collect_child_cb(child: HWND, lparam: LPARAM) -> BOOL {
+        unsafe {
+            let ctx = &mut *(lparam as *mut ChildCollectCtx);
+            let cls = read_window_class(child);
+            let txt = read_window_text(child);
+            if txt.is_empty() {
+                return 1;
+            }
+            if cls.eq_ignore_ascii_case("Button") {
+                let clean = clean_accelerator(&txt);
+                if !clean.is_empty() && clean.len() <= 36 {
+                    let ctrl_id = GetDlgCtrlID(child);
+                    if !ctx.buttons.iter().any(|b| b.ctrl_id == ctrl_id && b.label == clean) {
+                        ctx.buttons.push(GameErrorButton {
+                            ctrl_id,
+                            label: clean,
+                        });
+                    }
+                }
+            } else if cls.eq_ignore_ascii_case("Static")
+                || cls.eq_ignore_ascii_case("Edit")
+                || cls.to_lowercase().contains("richedit")
+                || cls.eq_ignore_ascii_case("SysLink")
+            {
+                if !ctx.texts.iter().any(|t| t == &txt) {
+                    ctx.texts.push(txt);
+                }
+            }
+            1
+        }
+    }
+
+    struct ScanCtx {
+        active_pids: HashSet<u32>,
+        exe_stem_lower: String,
+        game_title_lower: String,
+        already_captured: HashSet<usize>,
+        self_pid: u32,
+        found: Vec<CapturedErrorDialog>,
+    }
+
+    extern "system" fn scan_dialogs_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        unsafe {
+            let ctx = &mut *(lparam as *mut ScanCtx);
+            if IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            let hwnd_u = hwnd as usize;
+            if ctx.already_captured.contains(&hwnd_u) {
+                return 1;
+            }
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == 0 || pid == ctx.self_pid {
+                return 1;
+            }
+            let mut rect = RECT::default();
+            if GetWindowRect(hwnd, &mut rect) == 0 {
+                return 1;
+            }
+            let w = rect.right - rect.left;
+            let h = rect.bottom - rect.top;
+            // Skip invisible micro-windows AND full-screen real game windows!
+            if w < 140 || h < 70 || (w > 1100 && h > 800) {
+                return 1;
+            }
+
+            let cls = read_window_class(hwnd);
+            let title = read_window_text(hwnd);
+            let title_l = title.to_lowercase();
+
+            let is_dialog_cls = cls == "#32770"
+                || cls == "NUIDialog"
+                || cls.to_lowercase().contains("dialog")
+                || cls.to_lowercase().contains("crash");
+            let pid_matches = ctx.active_pids.contains(&pid);
+            let title_matches = (!ctx.exe_stem_lower.is_empty()
+                && title_l.contains(&ctx.exe_stem_lower))
+                || (ctx.game_title_lower.len() >= 4 && title_l.contains(&ctx.game_title_lower));
+            let err_title = is_error_title(&title);
+
+            // Must be linked to the launched game (either by PID tree or by `<exe> - System Error` title!)
+            let candidate = (is_dialog_cls && (pid_matches || title_matches))
+                || ((pid_matches || title_matches) && err_title && w <= 1050 && h <= 780);
+            if !candidate {
+                return 1;
+            }
+
+            let mut child_ctx = ChildCollectCtx {
+                texts: Vec::new(),
+                buttons: Vec::new(),
+            };
+            EnumChildWindows(
+                hwnd,
+                collect_child_cb,
+                (&mut child_ctx as *mut ChildCollectCtx) as LPARAM,
+            );
+            let message = child_ctx.texts.join("\n");
+
+            if !err_title && !looks_like_error_body(&message) {
+                return 1;
+            }
+
+            // Immediately hide & move off-screen so the ugly white Windows popup vanishes from the 4K TV!
+            let _ = ShowWindow(hwnd, SW_HIDE);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_BOTTOM,
+                -32000,
+                -32000,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+
+            let buttons = if child_ctx.buttons.is_empty() {
+                vec![GameErrorButton {
+                    ctrl_id: 1,
+                    label: "OK".to_string(),
+                }]
+            } else {
+                child_ctx.buttons
+            };
+
+            ctx.found.push(CapturedErrorDialog {
+                hwnd: hwnd_u,
+                owner_pid: pid,
+                title: if title.is_empty() {
+                    "System Error".to_string()
+                } else {
+                    title
+                },
+                message: if message.is_empty() {
+                    "The application reported a system error.".to_string()
+                } else {
+                    message
+                },
+                buttons,
+            });
+            1
+        }
+    }
+
+    pub fn scan_and_intercept_error_dialogs(
+        active_pids: &HashSet<u32>,
+        exe_stem_lower: &str,
+        game_title_lower: &str,
+        already_captured: &HashSet<usize>,
+    ) -> Vec<CapturedErrorDialog> {
+        let mut ctx = ScanCtx {
+            active_pids: active_pids.clone(),
+            exe_stem_lower: exe_stem_lower.to_string(),
+            game_title_lower: game_title_lower.to_string(),
+            already_captured: already_captured.clone(),
+            self_pid: std::process::id(),
+            found: Vec::new(),
+        };
+        unsafe {
+            EnumWindows(scan_dialogs_cb, (&mut ctx as *mut ScanCtx) as LPARAM);
+        }
+        ctx.found
+    }
+
+    struct ClickBtnCtx {
+        target_id: i32,
+        clicked: bool,
+    }
+
+    extern "system" fn click_child_btn_cb(child: HWND, lparam: LPARAM) -> BOOL {
+        unsafe {
+            let ctx = &mut *(lparam as *mut ClickBtnCtx);
+            let cls = read_window_class(child);
+            if cls.eq_ignore_ascii_case("Button") {
+                let cid = GetDlgCtrlID(child);
+                if cid == ctx.target_id || (ctx.target_id <= 0 && (cid == 1 || cid == 2)) {
+                    let _ = PostMessageW(child, BM_CLICK, 0, 0);
+                    ctx.clicked = true;
+                    return 0;
+                }
+            }
+            1
+        }
+    }
+
+    /// Clicks the requested native Win32 dialog button (or cleanly closes the hidden dialog).
+    pub fn respond_to_dialog(hwnd_raw: usize, ctrl_id: i32) {
+        if hwnd_raw == 0 {
+            return;
+        }
+        unsafe {
+            let hwnd = hwnd_raw as HWND;
+            if IsWindow(hwnd) == 0 {
+                return;
+            }
+            let mut cctx = ClickBtnCtx {
+                target_id: ctrl_id,
+                clicked: false,
+            };
+            EnumChildWindows(
+                hwnd,
+                click_child_btn_cb,
+                (&mut cctx as *mut ClickBtnCtx) as LPARAM,
+            );
+            if ctrl_id > 0 {
+                let _ = PostMessageW(hwnd, WM_COMMAND, (ctrl_id as usize) & 0xFFFF, 0);
+            }
+            if !cctx.clicked || ctrl_id <= 0 {
+                let _ = PostMessageW(hwnd, WM_COMMAND, 1, 0); // IDOK
+                let _ = PostMessageW(hwnd, WM_COMMAND, 2, 0); // IDCANCEL
+                let _ = PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            }
+        }
+    }
+
+    /// Dismisses ALL previously intercepted error dialogs AND sweeps any still-visible matching
+    /// `#32770` / `csrss.exe` System Error dialogs so ZERO error boxes linger after closing a game!
+    pub fn dismiss_all_game_error_dialogs(
+        captured_hwnds: &[usize],
+        active_pids: &HashSet<u32>,
+        exe_stem_lower: &str,
+        game_title_lower: &str,
+    ) {
+        for &h in captured_hwnds {
+            respond_to_dialog(h, 2); // IDCANCEL / close
+            respond_to_dialog(h, 1); // IDOK
+            unsafe {
+                if h != 0 && IsWindow(h as HWND) != 0 {
+                    let _ = PostMessageW(h as HWND, WM_CLOSE, 0, 0);
+                }
+            }
+        }
+        let extra = scan_and_intercept_error_dialogs(
+            active_pids,
+            exe_stem_lower,
+            game_title_lower,
+            &HashSet::new(),
+        );
+        for dlg in extra {
+            respond_to_dialog(dlg.hwnd, 2);
+            respond_to_dialog(dlg.hwnd, 1);
+            unsafe {
+                let _ = PostMessageW(dlg.hwnd as HWND, WM_CLOSE, 0, 0);
+            }
+        }
+    }
+}
+
+/// Forwards a user's button click (e.g. `OK`) from PrimeStation's embedded Game Error Modal
+/// directly to the hidden native Windows dialog and removes it from tracking.
+pub fn respond_to_game_error_dialog(
+    app: &AppHandle,
+    launcher: &LauncherState,
+    hwnd: usize,
+    ctrl_id: i32,
+    keep_modal: bool,
+) {
+    #[cfg(target_os = "windows")]
+    win32_dialogs::respond_to_dialog(hwnd, ctrl_id);
+    #[cfg(not(target_os = "windows"))]
+    let _ = (hwnd, ctrl_id);
+
+    if let Ok(mut set) = launcher.intercepted_error_hwnds.lock() {
+        set.remove(&hwnd);
+    }
+    if !keep_modal {
+        let _ = app.emit("game-error-dismissed", hwnd);
+    }
+}
+
+/// Called on PrimeStation app exit / OS CloseRequested so no hidden Windows error dialogs
+/// remain stranded off-screen!
+pub fn cleanup_on_app_exit(launcher: &LauncherState) {
+    let captured_hwnds: Vec<usize> = launcher
+        .intercepted_error_hwnds
+        .lock()
+        .ok()
+        .map(|mut s| s.drain().collect())
+        .unwrap_or_default();
+    let exe_stem_l = launcher
+        .active_exe_stem
+        .lock()
+        .ok()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    let game_title_l = launcher
+        .active_game_title
+        .lock()
+        .ok()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    #[cfg(target_os = "windows")]
+    {
+        if !captured_hwnds.is_empty() || !exe_stem_l.is_empty() {
+            win32_dialogs::dismiss_all_game_error_dialogs(
+                &captured_hwnds,
+                &HashSet::new(),
+                &exe_stem_l,
+                &game_title_l,
+            );
+        }
+        let job = launcher.active_job_handle.swap(0, Ordering::SeqCst);
+        if job != 0 {
+            win32_dialogs::terminate_and_close_job(job);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (captured_hwnds, exe_stem_l, game_title_l);
+}
+
+#[cfg(target_os = "windows")]
+fn poll_and_emit_error_dialogs(
+    app: &AppHandle,
+    active_pids: &HashSet<u32>,
+    exe_stem_lower: &str,
+    game_title_lower: &str,
+    game_id: &str,
+    game_title: &str,
+    exe_path: Option<&str>,
+    install_dir: Option<&str>,
+    intercepted_arc: &Arc<Mutex<HashSet<usize>>>,
+) -> bool {
+    let already = intercepted_arc
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    let dialogs = win32_dialogs::scan_and_intercept_error_dialogs(
+        active_pids,
+        exe_stem_lower,
+        game_title_lower,
+        &already,
+    );
+    if dialogs.is_empty() {
+        return false;
+    }
+
+    let library_games = app
+        .try_state::<crate::AppState>()
+        .and_then(|st| st.games.lock().ok().map(|g| g.clone()))
+        .unwrap_or_default();
+
+    for dlg in dialogs {
+        if let Ok(mut set) = intercepted_arc.lock() {
+            set.insert(dlg.hwnd);
+        }
+        crate::logger::warn(
+            "launcher",
+            &format!(
+                "Intercepted & embedded Windows error dialog for '{}': [{}] {}",
+                game_title, dlg.title, dlg.message
+            ),
+        );
+        let diagnosis = crate::repair::diagnose_game_error(
+            &dlg.title,
+            &dlg.message,
+            exe_path,
+            install_dir,
+            &library_games,
+        );
+        let payload = GameErrorDialogPayload {
+            id: format!("err-{}-{}", dlg.hwnd, Utc::now().timestamp_millis()),
+            hwnd: dlg.hwnd,
+            owner_pid: dlg.owner_pid,
+            game_id: game_id.to_string(),
+            game_title: game_title.to_string(),
+            exe_path: exe_path.map(|s| s.to_string()),
+            install_dir: install_dir.map(|s| s.to_string()),
+            dialog_title: dlg.title,
+            message: dlg.message,
+            buttons: dlg.buttons,
+            diagnosis,
+            captured_at: Utc::now().to_rfc3339(),
+        };
+
+        // Lift PrimeStation cleanly to foreground so the user immediately sees & controls the embedded error modal!
+        if let Some(st) = app.try_state::<crate::AppState>() {
+            st.launcher.set_overlay_active(true);
+            bring_primestation_over_game_overlay(app, &st.launcher);
+            st.dualsense
+                .send(crate::dualsense::DualSenseCommand::SetGameLocked(false));
+        }
+        let _ = app.emit("game-error-dialog", payload);
+    }
+    true
 }
 
 #[cfg(target_os = "windows")]
@@ -1142,6 +1789,35 @@ pub fn launch_game(
     if let Ok(mut elock) = launcher.tracked_extra_pids.lock() {
         elock.clear();
     }
+    if let Ok(mut ilock) = launcher.intercepted_error_hwnds.lock() {
+        ilock.clear();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let prev_job = launcher.active_job_handle.swap(0, Ordering::SeqCst);
+        if prev_job != 0 {
+            win32_dialogs::terminate_and_close_job(prev_job);
+        }
+    }
+
+    let exe_stem_lower = game
+        .executable_path
+        .as_deref()
+        .and_then(|p| Path::new(p).file_stem())
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    let game_title_lower = game.title.trim().to_lowercase();
+    if let Ok(mut slock) = launcher.active_exe_stem.lock() {
+        *slock = exe_stem_lower.clone();
+    }
+    if let Ok(mut tlock) = launcher.active_game_title.lock() {
+        *tlock = game_title_lower.clone();
+    }
+    if let Ok(mut plock) = launcher.active_exe_path.lock() {
+        *plock = game.executable_path.clone();
+    }
+    let _ = app.emit("game-error-cleared", ());
 
     // Snapshot pre-existing PIDs so we can accurately detect newly spawned game/bootstrapper processes
     let mut init_sys = System::new();
@@ -1191,6 +1867,14 @@ pub fn launch_game(
             let child = spawn_executable(exe_path, work_dir, &game.launch_args, game.run_as_admin)?;
             let pid = child.id();
 
+            // Assign game process to a Windows Job Object with KILL_ON_JOB_CLOSE so closing the game
+            // atomically kills the game AND every child/grandchild/crash-reporter subprocess!
+            #[cfg(target_os = "windows")]
+            {
+                let job = win32_dialogs::create_and_assign_game_job(pid);
+                launcher.active_job_handle.store(job, Ordering::SeqCst);
+            }
+
             let info = RunningGameInfo {
                 game_id: game.id.clone(),
                 title: game.title.clone(),
@@ -1207,10 +1891,17 @@ pub fn launch_game(
 
             let app_clone = app.clone();
             let game_id = game.id.clone();
+            let game_title_clone = game.title.clone();
+            let exe_path_clone = game.executable_path.clone();
+            let install_dir_clone = install_dir_str.clone();
+            let exe_stem_clone = exe_stem_lower.clone();
+            let game_title_lower_clone = game_title_lower.clone();
             let running_clone = Arc::clone(&launcher.running);
             let dir_clone = Arc::clone(&launcher.active_install_dir);
             let roots_clone = Arc::clone(&launcher.active_root_dirs);
             let extra_pids_clone = Arc::clone(&launcher.tracked_extra_pids);
+            let intercepted_clone = Arc::clone(&launcher.intercepted_error_hwnds);
+            let job_clone = Arc::clone(&launcher.active_job_handle);
             let active_hwnd_clone = Arc::clone(&launcher.active_game_hwnd);
             let overlay_clone = Arc::clone(&launcher.overlay_active);
             let user_min_clone = Arc::clone(&launcher.user_minimized);
@@ -1304,6 +1995,33 @@ pub fn launch_game(
                         }
                     }
 
+                    // Intercept & embed any Windows System Error / missing-DLL / Crash dialogs BEFORE window detection!
+                    #[cfg(target_os = "windows")]
+                    {
+                        let _ = poll_and_emit_error_dialogs(
+                            &app_clone,
+                            &active_pids,
+                            &exe_stem_clone,
+                            &game_title_lower_clone,
+                            &game_id,
+                            &game_title_clone,
+                            exe_path_clone.as_deref(),
+                            install_dir_clone.as_deref(),
+                            &intercepted_clone,
+                        );
+                    }
+                    #[cfg(not(target_os = "windows"))]
+                    {
+                        let _ = (
+                            &game_title_clone,
+                            &exe_path_clone,
+                            &install_dir_clone,
+                            &exe_stem_clone,
+                            &game_title_lower_clone,
+                            &intercepted_clone,
+                        );
+                    }
+
                     // Detect game window (and continuously enforce forced Always-on-Top on the game!)
                     #[cfg(target_os = "windows")]
                     {
@@ -1378,6 +2096,7 @@ pub fn launch_game(
                         } else if !window_ready
                             && start_instant.elapsed() >= Duration::from_secs(18)
                             && !active_pids.is_empty()
+                            && intercepted_clone.lock().map(|s| s.is_empty()).unwrap_or(true)
                         {
                             // Fallback if anti-cheat / fullscreen exclusive hid HWND from EnumWindows
                             set_primestation_topmost(&app_clone, false, true);
@@ -1460,6 +2179,17 @@ pub fn launch_game(
                 if let Ok(mut elock) = extra_pids_clone.lock() {
                     elock.clear();
                 }
+                #[cfg(target_os = "windows")]
+                {
+                    let j = job_clone.swap(0, Ordering::SeqCst);
+                    if j != 0 {
+                        win32_dialogs::terminate_and_close_job(j);
+                    }
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let _ = &job_clone;
+                }
                 active_hwnd_clone.store(0, Ordering::SeqCst);
                 overlay_clone.store(false, Ordering::SeqCst);
 
@@ -1509,10 +2239,16 @@ pub fn launch_game(
 
         let app_clone = app.clone();
         let game_id = game.id.clone();
+        let game_title_clone = game.title.clone();
+        let exe_path_clone = game.executable_path.clone();
+        let install_dir_clone = install_dir_str.clone();
+        let exe_stem_clone = exe_stem_lower.clone();
+        let game_title_lower_clone = game_title_lower.clone();
         let running_clone = Arc::clone(&launcher.running);
         let dir_clone = Arc::clone(&launcher.active_install_dir);
         let roots_clone = Arc::clone(&launcher.active_root_dirs);
         let extra_pids_clone = Arc::clone(&launcher.tracked_extra_pids);
+        let intercepted_clone = Arc::clone(&launcher.intercepted_error_hwnds);
         let active_hwnd_clone = Arc::clone(&launcher.active_game_hwnd);
         let overlay_clone = Arc::clone(&launcher.overlay_active);
         let user_min_clone = Arc::clone(&launcher.user_minimized);
@@ -1598,6 +2334,32 @@ pub fn launch_game(
 
                 #[cfg(target_os = "windows")]
                 {
+                    let _ = poll_and_emit_error_dialogs(
+                        &app_clone,
+                        &active_pids,
+                        &exe_stem_clone,
+                        &game_title_lower_clone,
+                        &game_id,
+                        &game_title_clone,
+                        exe_path_clone.as_deref(),
+                        install_dir_clone.as_deref(),
+                        &intercepted_clone,
+                    );
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let _ = (
+                        &game_title_clone,
+                        &exe_path_clone,
+                        &install_dir_clone,
+                        &exe_stem_clone,
+                        &game_title_lower_clone,
+                        &intercepted_clone,
+                    );
+                }
+
+                #[cfg(target_os = "windows")]
+                {
                     let mut found = if need_full_scan {
                         win32_focus::find_visible_window_for_pids(&active_pids, 240, 160)
                     } else if fast_hwnd_alive {
@@ -1667,7 +2429,10 @@ pub fn launch_game(
                                 }
                             }
                         }
-                    } else if !window_ready && start_instant.elapsed() >= Duration::from_secs(15) {
+                    } else if !window_ready
+                        && start_instant.elapsed() >= Duration::from_secs(15)
+                        && intercepted_clone.lock().map(|s| s.is_empty()).unwrap_or(true)
+                    {
                         set_primestation_topmost(&app_clone, false, true);
                         window_ready = true;
                         if let Ok(mut lock) = running_clone.lock() {
@@ -1798,6 +2563,24 @@ pub fn stop_running_game(app: &AppHandle, launcher: &LauncherState) -> Result<()
         .ok()
         .map(|s| s.clone())
         .unwrap_or_default();
+    let captured_hwnds: Vec<usize> = launcher
+        .intercepted_error_hwnds
+        .lock()
+        .ok()
+        .map(|mut s| s.drain().collect())
+        .unwrap_or_default();
+    let exe_stem_l = launcher
+        .active_exe_stem
+        .lock()
+        .ok()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    let game_title_l = launcher
+        .active_game_title
+        .lock()
+        .ok()
+        .map(|s| s.clone())
+        .unwrap_or_default();
 
     let mut pids_to_kill: HashSet<u32> = HashSet::new();
     if let Some(pid) = pid_opt {
@@ -1814,11 +2597,70 @@ pub fn stop_running_game(app: &AppHandle, launcher: &LauncherState) -> Result<()
             &HashSet::new(),
         );
         pids_to_kill.extend(found);
+
+        // Also catch out-of-tree Windows Error Reporting (`WerFault.exe`) or crash-handler
+        // processes referencing any of our game's PIDs or executable stem!
+        let snapshot_pids: Vec<String> = pids_to_kill.iter().map(|p| p.to_string()).collect();
+        for (proc_pid, proc_info) in sys.processes() {
+            let pname = proc_info.name().to_string_lossy().to_lowercase();
+            if pname == "werfault.exe"
+                || pname == "werfaultsecure.exe"
+                || pname.contains("crashreport")
+                || pname.contains("bugsplat")
+            {
+                let cmd_joined = proc_info
+                    .cmd()
+                    .iter()
+                    .map(|c| c.to_string_lossy().to_lowercase())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let matches_pid = snapshot_pids.iter().any(|p| cmd_joined.contains(p));
+                let matches_stem = !exe_stem_l.is_empty() && cmd_joined.contains(&exe_stem_l);
+                if matches_pid || matches_stem {
+                    pids_to_kill.insert(proc_pid.as_u32());
+                }
+            }
+        }
     }
 
-    for pid in pids_to_kill {
-        kill_pid_tree(pid);
+    // 1. Dismiss ALL intercepted & visible Windows error dialogs (including csrss.exe System Error boxes!)
+    #[cfg(target_os = "windows")]
+    win32_dialogs::dismiss_all_game_error_dialogs(
+        &captured_hwnds,
+        &pids_to_kill,
+        &exe_stem_l,
+        &game_title_l,
+    );
+    #[cfg(not(target_os = "windows"))]
+    let _ = (&captured_hwnds, &exe_stem_l, &game_title_l);
+
+    // 2. Atomically terminate the Windows Job Object (kills game + ALL child/grandchild/crash-reporter processes!)
+    #[cfg(target_os = "windows")]
+    {
+        let job = launcher.active_job_handle.swap(0, Ordering::SeqCst);
+        if job != 0 {
+            win32_dialogs::terminate_and_close_job(job);
+        }
     }
+
+    // 3. Sweep full process trees + install-dir processes + WerFault crash handlers!
+    for pid in &pids_to_kill {
+        kill_pid_tree(*pid);
+    }
+
+    // 4. Late sweep (250ms) in case a dying child spawned a late CrashReporter / System Error popup!
+    #[cfg(target_os = "windows")]
+    {
+        let late_pids = pids_to_kill.clone();
+        let late_stem = exe_stem_l.clone();
+        let late_title = game_title_l.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(250));
+            win32_dialogs::dismiss_all_game_error_dialogs(&[], &late_pids, &late_stem, &late_title);
+        });
+    }
+
+    let _ = app.emit("game-error-cleared", ());
 
     if let Ok(mut lock) = launcher.running.lock() {
         if let Some(info) = lock.take() {
@@ -1833,6 +2675,18 @@ pub fn stop_running_game(app: &AppHandle, launcher: &LauncherState) -> Result<()
     }
     if let Ok(mut elock) = launcher.tracked_extra_pids.lock() {
         elock.clear();
+    }
+    if let Ok(mut ilock) = launcher.intercepted_error_hwnds.lock() {
+        ilock.clear();
+    }
+    if let Ok(mut slock) = launcher.active_exe_stem.lock() {
+        slock.clear();
+    }
+    if let Ok(mut tlock) = launcher.active_game_title.lock() {
+        tlock.clear();
+    }
+    if let Ok(mut plock) = launcher.active_exe_path.lock() {
+        *plock = None;
     }
 
     if let Some(win) = app.get_webview_window("main") {

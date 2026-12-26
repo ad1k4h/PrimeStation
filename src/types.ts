@@ -613,6 +613,79 @@ export interface RunningGameInfo {
   phase?: "launching" | "running" | string;
 }
 
+export interface GameErrorButton {
+  ctrlId: number;
+  label: string;
+}
+
+export interface GameRepairAction {
+  id: string;
+  kind: string;
+  labelEn: string;
+  labelHu: string;
+  descEn: string;
+  descHu: string;
+  recommended: boolean;
+  payload?: string | null;
+  targetPath?: string | null;
+}
+
+export interface GameErrorDiagnosis {
+  category: string;
+  missingFile: string | null;
+  errorCode: string | null;
+  summaryEn: string;
+  summaryHu: string;
+  actions: GameRepairAction[];
+}
+
+export interface GameErrorDialogPayload {
+  id: string;
+  hwnd: number;
+  ownerPid: number;
+  gameId: string;
+  gameTitle: string;
+  exePath: string | null;
+  installDir: string | null;
+  dialogTitle: string;
+  message: string;
+  buttons: GameErrorButton[];
+  diagnosis: GameErrorDiagnosis;
+  capturedAt: string;
+}
+
+export interface GameRepairResult {
+  success: boolean;
+  messageEn: string;
+  messageHu: string;
+  shouldRetryLaunch: boolean;
+}
+
+export interface GameTrailerItem {
+  id: string;
+  gameTitle: string;
+  trailerTitle: string;
+  streamUrl: string;
+  thumbnail: string;
+  source: string;
+  steamAppId?: string | null;
+  gameId?: string | null;
+}
+
+export interface VideoPlayerTrack {
+  id: string;
+  title: string;
+  subtitle?: string;
+  streamUrl: string;
+  thumbnail?: string;
+  badge?: string;
+}
+
+export interface VideoPlayerRequest {
+  tracks: VideoPlayerTrack[];
+  initialIndex: number;
+}
+
 export type ActiveScreen =
   | "home"
   | "library"

@@ -119,7 +119,7 @@ export const TopBar: React.FC<TopBarProps> = ({ topBarRef }) => {
   return (
     <header
       ref={topBarRef}
-      className="relative z-30 flex items-center justify-between px-6 xl:px-10 pt-4 pb-2"
+      className="relative z-20 flex items-center justify-between px-6 xl:px-10 pt-3 pb-0.5"
     >
       {/* Left: Authentic PS5 Games / Media Tab Switcher */}
       <div className="flex items-center gap-5 shrink-0">

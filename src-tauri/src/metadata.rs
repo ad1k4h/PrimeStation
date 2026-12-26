@@ -1162,6 +1162,7 @@ async fn enrich_from_steam(
                                     .or_else(|| m.pointer("/mp4/480"))
                                     .or_else(|| m.pointer("/webm/max"))
                                     .or_else(|| m.pointer("/webm/480"))
+                                    .or_else(|| m.get("hls_h264"))
                                     .and_then(|v| v.as_str())
                                     .map(|u| u.replace("http://", "https://"));
                                 if let Some(url) = stream_url {

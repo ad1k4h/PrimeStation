@@ -7,6 +7,7 @@ import { BrowserScreen } from "./components/BrowserScreen";
 import { ControlCenter } from "./components/ControlCenter";
 import { DonateModal } from "./components/DonateModal";
 import { FileBrowserModal } from "./components/FileBrowserModal";
+import { GameErrorModal } from "./components/GameErrorModal";
 import { GameLaunchOverlay } from "./components/GameLaunchOverlay";
 import { GameLibraryScreen } from "./components/GameLibraryScreen";
 import { GameOptionsModal } from "./components/GameOptionsModal";
@@ -19,6 +20,7 @@ import { ToastContainer } from "./components/ToastContainer";
 import { TorrentDestModal } from "./components/TorrentDestModal";
 import { TransmissionScreen } from "./components/TransmissionScreen";
 import { UpdateModal } from "./components/UpdateModal";
+import { VideoPlayerModal } from "./components/VideoPlayerModal";
 import { VirtualKeyboard } from "./components/VirtualKeyboard";
 import { ps5Audio } from "./audio/ps5Audio";
 import { getTranslations } from "./i18n";
@@ -39,6 +41,7 @@ import type {
   ControllerStatus,
   ControllerTakeoverPayload,
   Game,
+  GameErrorDialogPayload,
   InputGlyphFamily,
   RunningGameInfo,
 } from "./types";
@@ -50,6 +53,7 @@ export function App() {
   const setBootComplete = usePrimeStore((s) => s.setBootComplete);
   const activeScreen = usePrimeStore((s) => s.activeScreen);
   const runningGame = usePrimeStore((s) => s.runningGame);
+  const gameErrorDialogs = usePrimeStore((s) => s.gameErrorDialogs);
   const runningInstaller = usePrimeStore((s) => s.runningInstaller);
   const stopRunningInstaller = usePrimeStore((s) => s.stopRunningInstaller);
   const systemInfo = usePrimeStore((s) => s.systemInfo);
@@ -74,8 +78,10 @@ export function App() {
   const perf = settings.performance;
   const isGameLaunching = Boolean(runningGame && runningGame.phase === "launching");
   const isGameActiveRunning = Boolean(runningGame && runningGame.phase !== "launching");
-  // Keep PrimeStation input UNLOCKED during "launching" so user can press Circle (Cancel Launch)!
-  const inGameLocked = isGameActiveRunning && !controlCenterOpen && !inGameUiUnlocked;
+  const hasGameError = gameErrorDialogs.length > 0;
+  // Keep PrimeStation input UNLOCKED during "launching" AND whenever an embedded Game Error Modal is open!
+  const inGameLocked =
+    isGameActiveRunning && !controlCenterOpen && !inGameUiUnlocked && !hasGameError;
   const inGameLowPower = inGameLocked && (perf?.gameModeEnabled ?? true);
   // TRUE ZERO-CPU / ZERO-GPU IN-GAME UI HIBERNATION:
   // While a game is visibly running in front of PrimeStation (and Overlay / PrimeStation UI is NOT open),
@@ -303,6 +309,18 @@ export function App() {
         document.documentElement.classList.add("ps5-cursor-hidden");
         if (isTauriRuntime()) void api.setCursorVisible(false);
       }
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<GameErrorDialogPayload>("game-error-dialog", (payload) => {
+      usePrimeStore.getState().pushGameErrorDialog(payload);
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<number>("game-error-dismissed", (hwnd) => {
+      usePrimeStore.getState().dismissGameErrorDialog(hwnd);
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<void>("game-error-cleared", () => {
+      usePrimeStore.getState().clearGameErrorDialogs();
     }).then((u) => unlisteners.push(u));
 
     void safeListen<string>("browser-url-changed", (url) => {
@@ -696,6 +714,7 @@ export function App() {
 
       {/* Overlays & Modals */}
       <ControlCenter />
+      <GameErrorModal />
       {!hibernateUiInGame && (
         <>
           <UpdateModal />
@@ -705,6 +724,7 @@ export function App() {
           <TelemetryHistoryModal />
           <GameOptionsModal />
           <GameLaunchOverlay />
+          <VideoPlayerModal />
           <MetadataPickerModal />
           <FileBrowserModal />
           <VirtualKeyboard />

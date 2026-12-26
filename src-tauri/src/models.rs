@@ -1041,3 +1041,82 @@ pub struct RunningGameInfo {
 fn default_running_phase() -> String {
     "running".to_string()
 }
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameErrorButton {
+    pub ctrl_id: i32,
+    pub label: String,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameRepairAction {
+    pub id: String,
+    pub kind: String, // "copy_local_dll" | "download_amd_ags" | "install_vcredist_2022" | "install_vcredist_legacy" | "install_directx" | "install_dotnet" | "install_openal" | "install_physx" | "install_all_runtimes" | "run_local_redist" | "defender_exclusion" | "open_drivers" | "reveal_folder"
+    pub label_en: String,
+    pub label_hu: String,
+    pub desc_en: String,
+    pub desc_hu: String,
+    pub recommended: bool,
+    #[serde(default)]
+    pub payload: Option<String>,
+    #[serde(default)]
+    pub target_path: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GameErrorDiagnosis {
+    pub category: String, // "missing_dll" | "vcredist" | "directx" | "dotnet" | "gpu_driver" | "antivirus" | "crash" | "unknown"
+    pub missing_file: Option<String>,
+    pub error_code: Option<String>,
+    pub summary_en: String,
+    pub summary_hu: String,
+    pub actions: Vec<GameRepairAction>,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameErrorDialogPayload {
+    pub id: String,
+    pub hwnd: usize,
+    pub owner_pid: u32,
+    pub game_id: String,
+    pub game_title: String,
+    pub exe_path: Option<String>,
+    pub install_dir: Option<String>,
+    pub dialog_title: String,
+    pub message: String,
+    pub buttons: Vec<GameErrorButton>,
+    pub diagnosis: GameErrorDiagnosis,
+    pub captured_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameRepairResult {
+    pub success: bool,
+    pub message_en: String,
+    pub message_hu: String,
+    pub should_retry_launch: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameTrailerItem {
+    pub id: String,
+    pub game_title: String,
+    pub trailer_title: String,
+    pub stream_url: String,
+    pub thumbnail: String,
+    pub source: String, // "Library" | "Trending" | "Featured"
+    #[serde(default)]
+    pub steam_app_id: Option<String>,
+    #[serde(default)]
+    pub game_id: Option<String>,
+}

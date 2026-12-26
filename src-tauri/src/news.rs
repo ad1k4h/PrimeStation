@@ -1,8 +1,11 @@
 use crate::cache;
-use crate::models::{CustomNewsFeed, NewsArticle, NewsPortalInfo};
+use crate::models::{CustomNewsFeed, Game, GameTrailerItem, NewsArticle, NewsPortalInfo};
 use futures_util::future::join_all;
 use reqwest::Client;
+use serde_json::Value;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 fn news_client() -> Client {
     cache::shared_http_client()
@@ -110,12 +113,95 @@ fn attach_cached_news_images(thumb_dir: &Path, mut list: Vec<NewsArticle>) -> Ve
     list
 }
 
+async fn eagerly_cache_thumbnails(thumb_dir: &Path, urls: &[String], max_count: usize) {
+    let futs = urls
+        .iter()
+        .take(max_count)
+        .filter(|u| u.starts_with("http"))
+        .map(|url| {
+            let dir = thumb_dir.to_path_buf();
+            let u = url.clone();
+            async move {
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(2600),
+                    cache::download_and_cache_image(&dir, &u, 800),
+                )
+                .await;
+            }
+        })
+        .collect::<Vec<_>>();
+    let _ = tokio::time::timeout(Duration::from_millis(3200), join_all(futs)).await;
+}
+
 fn spawn_news_thumb_cache(thumb_dir: PathBuf, urls: Vec<String>) {
     tauri::async_runtime::spawn(async move {
-        for url in urls.into_iter().take(18) {
-            let _ = cache::download_and_cache_image(&thumb_dir, &url, 800).await;
+        for url in urls.into_iter().take(24) {
+            if url.starts_with("http") {
+                let _ = cache::download_and_cache_image(&thumb_dir, &url, 800).await;
+            }
         }
     });
+}
+
+/// Fetches the first ~48KB of an article page to extract `<meta property="og:image">` or
+/// `<meta name="twitter:image">` whenever an RSS feed (such as GAMEPOD.hu) omits thumbnails!
+async fn fetch_article_og_image(client: &Client, article_url: &str) -> Option<String> {
+    let resp = tokio::time::timeout(
+        Duration::from_millis(2600),
+        client.get(article_url).send(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let html = tokio::time::timeout(Duration::from_millis(1800), resp.text())
+        .await
+        .ok()?
+        .ok()?;
+    let head = if html.len() > 48_000 {
+        let mut cut = 48_000;
+        while cut > 0 && !html.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        &html[..cut]
+    } else {
+        &html
+    };
+    extract_og_image_from_html(head)
+}
+
+pub fn extract_og_image_from_html(html: &str) -> Option<String> {
+    let lower = html.to_lowercase();
+    let mut offset = 0usize;
+    while let Some(rel) = lower[offset..].find("<meta") {
+        let pos = offset + rel;
+        let rest_orig = &html[pos..];
+        let rest_low = &lower[pos..];
+        let Some(gt) = rest_orig.find('>') else {
+            break;
+        };
+        let tag_orig = &rest_orig[..gt + 1];
+        let tag_low = &rest_low[..gt + 1];
+        offset = pos + gt + 1;
+
+        if tag_low.contains("og:image") || tag_low.contains("twitter:image") {
+            if tag_low.contains("og:image:width")
+                || tag_low.contains("og:image:height")
+                || tag_low.contains("og:image:type")
+                || tag_low.contains("og:image:alt")
+            {
+                continue;
+            }
+            if let Some(raw_url) = extract_attr_case_insensitive(tag_orig, "content") {
+                if let Some(clean) = normalize_image_url(&raw_url) {
+                    return Some(clean);
+                }
+            }
+        }
+    }
+    None
 }
 
 pub async fn fetch_gaming_news(
@@ -136,13 +222,21 @@ pub async fn fetch_gaming_news(
             .collect::<Vec<_>>()
             .join(",")
     );
-    let cache_file = news_cache_dir.join(format!("feed_{}.json", cache::url_hash(&key_src)));
+    // v2 key ensures legacy imageless cache entries auto-refresh cleanly!
+    let cache_file = news_cache_dir.join(format!("feed_v2_{}.json", cache::url_hash(&key_src)));
 
-    // 1. Instant hit from 25-minute local disk cache (0 network latency, instant Dashboard load!)
+    // 1. Fast hit from 25-minute local disk cache (also eagerly caches any missing local thumb files!)
     if let Some(cached) = cache::read_json_cache::<Vec<NewsArticle>>(&cache_file, 25 * 60) {
         if !cached.is_empty() {
-            let urls: Vec<String> = cached.iter().filter_map(|a| a.image_url.clone()).collect();
-            spawn_news_thumb_cache(thumb_dir.clone(), urls);
+            let missing_local: Vec<String> = cached
+                .iter()
+                .filter_map(|a| a.image_url.clone())
+                .filter(|u| u.starts_with("http") && cache::find_cached_image(&thumb_dir, u).is_none())
+                .collect();
+            if !missing_local.is_empty() {
+                eagerly_cache_thumbnails(&thumb_dir, &missing_local, 12).await;
+                spawn_news_thumb_cache(thumb_dir.clone(), missing_local);
+            }
             return attach_cached_news_images(&thumb_dir, cached);
         }
     }
@@ -153,7 +247,6 @@ pub async fn fetch_gaming_news(
     let mut targets: Vec<(String, String)> = Vec::new();
 
     if selected_portals.is_empty() {
-        // Smart defaults by active language (HU automatically includes Esport1, PC Guru, GameStar, IGN HU, Gamekapocs, GAMEPOD!)
         for portal in &catalog {
             if portal.language == language {
                 targets.push((portal.name.clone(), portal.url.clone()));
@@ -173,7 +266,6 @@ pub async fn fetch_gaming_news(
         }
     }
 
-    // Fetch all selected portals concurrently for blazing-fast load times
     let futures = targets
         .into_iter()
         .map(|(name, url)| {
@@ -184,7 +276,6 @@ pub async fn fetch_gaming_news(
 
     let batches: Vec<Vec<NewsArticle>> = join_all(futures).await;
 
-    // Round-robin interleave articles across portals so the feed always showcases a rich variety!
     let mut merged: Vec<NewsArticle> = Vec::new();
     let max_per_source = 6usize;
     for round in 0..max_per_source {
@@ -201,18 +292,326 @@ pub async fn fetch_gaming_news(
     merged.truncate(24);
 
     if merged.is_empty() {
-        // Offline / network failure fallback: ALWAYS return last cached news from disk!
         if let Some(stale) = cache::read_json_cache::<Vec<NewsArticle>>(&cache_file, u64::MAX) {
             return attach_cached_news_images(&thumb_dir, stale);
         }
         return Vec::new();
     }
 
-    // Persist news feed to disk & cache all article thumbnails locally in background!
+    // 2. Enrich ANY article lacking an RSS image via parallel OpenGraph `og:image` scraping!
+    // (Solves GAMEPOD.hu and text-only feeds so every single news card has a crisp 16:9 photo!)
+    let og_indices: Vec<usize> = merged
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| a.image_url.is_none())
+        .map(|(i, _)| i)
+        .take(10)
+        .collect();
+    if !og_indices.is_empty() {
+        let og_futs = og_indices.iter().map(|&idx| {
+            let c = client.clone();
+            let u = merged[idx].url.clone();
+            async move { (idx, fetch_article_og_image(&c, &u).await) }
+        });
+        if let Ok(results) = tokio::time::timeout(Duration::from_millis(3200), join_all(og_futs)).await {
+            for (idx, img) in results {
+                if let Some(url) = img {
+                    merged[idx].image_url = Some(url);
+                }
+            }
+        }
+    }
+
+    // 3. Persist enriched articles & eagerly cache top 16 thumbnails to local disk BEFORE returning
+    // so WebView2 renders 100% crisp local images with ZERO hotlink / Referer failures!
     cache::write_json_cache(&cache_file, &merged);
     let urls: Vec<String> = merged.iter().filter_map(|a| a.image_url.clone()).collect();
-    spawn_news_thumb_cache(thumb_dir.clone(), urls);
+    eagerly_cache_thumbnails(&thumb_dir, &urls, 16).await;
+    if urls.len() > 16 {
+        spawn_news_thumb_cache(thumb_dir.clone(), urls[16..].to_vec());
+    }
     attach_cached_news_images(&thumb_dir, merged)
+}
+
+// =========================================================================
+// OFFICIAL GAME TRAILERS & SHOWCASE FEED (Steam HLS 1080p + Library Games!)
+// =========================================================================
+const IGNORED_NON_GAME_APPIDS: &[u32] = &[
+    431960,  // Wallpaper Engine
+    1675200, // Steam Deck hardware
+    4165910, // Steam Machine hardware
+    250820,  // SteamVR
+    1493710, // Proton
+    228980,  // Steamworks Common Redistributables
+];
+
+pub async fn fetch_game_trailers(
+    cache_dir: &Path,
+    library_games: &[Game],
+    allow_nsfw: bool,
+) -> Vec<GameTrailerItem> {
+    let trailers_dir = cache_dir.join("trailers");
+    let thumb_dir = trailers_dir.join("thumbs");
+    let cache_file = trailers_dir.join(format!("feed_v1_{}.json", if allow_nsfw { "all" } else { "sfw" }));
+
+    // Build instant list of user's own already-cached library game trailers first
+    let mut library_trailers: Vec<GameTrailerItem> = Vec::new();
+    let mut seen_urls: HashSet<String> = HashSet::new();
+    for g in library_games {
+        if g.hidden {
+            continue;
+        }
+        for (idx, v) in g.videos.iter().take(2).enumerate() {
+            if !v.url.starts_with("http") || !seen_urls.insert(v.url.clone()) {
+                continue;
+            }
+            let thumb = cache::find_cached_image(&thumb_dir, &v.thumbnail)
+                .or_else(|| {
+                    g.hero_path
+                        .as_deref()
+                        .filter(|p| Path::new(p).exists())
+                        .map(|s| s.to_string())
+                })
+                .unwrap_or_else(|| v.thumbnail.clone());
+            library_trailers.push(GameTrailerItem {
+                id: format!("lib-{}-{}", g.id, idx),
+                game_title: g.title.clone(),
+                trailer_title: v.title.clone(),
+                stream_url: v.url.clone(),
+                thumbnail: thumb,
+                source: "Library".to_string(),
+                steam_app_id: g.external_id.clone(),
+                game_id: Some(g.id.clone()),
+            });
+            if library_trailers.len() >= 8 {
+                break;
+            }
+        }
+        if library_trailers.len() >= 8 {
+            break;
+        }
+    }
+
+    // 1. Check 3-hour local disk cache for trending/featured trailers
+    if let Some(mut cached) = cache::read_json_cache::<Vec<GameTrailerItem>>(&cache_file, 3 * 3600) {
+        if !cached.is_empty() {
+            for item in &mut cached {
+                if let Some(local) = cache::find_cached_image(&thumb_dir, &item.thumbnail) {
+                    item.thumbnail = local;
+                }
+            }
+            return merge_trailers(library_trailers, cached);
+        }
+    }
+
+    let client = news_client();
+    let mut candidate_appids: Vec<(u32, &'static str)> = Vec::new();
+    let mut seen_ids: HashSet<u32> = HashSet::new();
+
+    // Seed up to 4 of the user's own installed Steam-matched games whose videos weren't populated yet!
+    for g in library_games.iter().filter(|g| !g.hidden && g.videos.is_empty()) {
+        if let Some(ref sid) = g.external_id {
+            if let Ok(num) = sid.parse::<u32>() {
+                if !IGNORED_NON_GAME_APPIDS.contains(&num) && seen_ids.insert(num) {
+                    candidate_appids.push((num, "Library"));
+                    if candidate_appids.len() >= 4 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // Fetch Steam Most Played AAA Games + Featured Specials concurrently
+    let (charts_res, featured_res) = tokio::join!(
+        tokio::time::timeout(
+            Duration::from_secs(4),
+            client
+                .get("https://api.steampowered.com/ISteamChartsService/GetMostPlayedGames/v1/")
+                .send()
+        ),
+        tokio::time::timeout(
+            Duration::from_secs(4),
+            client
+                .get("https://store.steampowered.com/api/featuredcategories/?l=english&cc=US")
+                .send()
+        )
+    );
+
+    if let Ok(Ok(resp)) = charts_res {
+        if let Ok(json) = resp.json::<Value>().await {
+            if let Some(ranks) = json.pointer("/response/ranks").and_then(|v| v.as_array()) {
+                for r in ranks.iter().take(16) {
+                    if let Some(id) = r.get("appid").and_then(|v| v.as_u64()) {
+                        let id32 = id as u32;
+                        if !IGNORED_NON_GAME_APPIDS.contains(&id32) && seen_ids.insert(id32) {
+                            candidate_appids.push((id32, "Trending"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok(Ok(resp)) = featured_res {
+        if let Ok(json) = resp.json::<Value>().await {
+            for bucket in ["specials", "top_sellers", "new_releases"] {
+                if let Some(items) = json.pointer(&format!("/{}/items", bucket)).and_then(|v| v.as_array()) {
+                    for it in items.iter().take(6) {
+                        if let Some(id) = it.get("id").and_then(|v| v.as_u64()) {
+                            let id32 = id as u32;
+                            if !IGNORED_NON_GAME_APPIDS.contains(&id32) && seen_ids.insert(id32) {
+                                candidate_appids.push((id32, "Featured"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Curated evergreen AAA showcase fallback AppIDs if charts API was rate-limited
+    for fallback_id in [1091500u32, 1245620, 292030, 1174180, 1551360, 2358720, 1888930, 2215430] {
+        if seen_ids.insert(fallback_id) {
+            candidate_appids.push((fallback_id, "Featured"));
+        }
+    }
+
+    candidate_appids.truncate(14);
+
+    // Fetch Steam appdetails concurrently (bounded timeout) & extract HLS/MP4 HD trailers
+    let detail_futs = candidate_appids.into_iter().map(|(appid, source)| {
+        let c = client.clone();
+        async move { fetch_steam_trailer_for_app(&c, appid, source, allow_nsfw).await }
+    });
+
+    let fetched: Vec<GameTrailerItem> =
+        match tokio::time::timeout(Duration::from_secs(6), join_all(detail_futs)).await {
+            Ok(results) => results.into_iter().flatten().collect(),
+            Err(_) => Vec::new(),
+        };
+
+    if fetched.is_empty() {
+        if let Some(mut stale) = cache::read_json_cache::<Vec<GameTrailerItem>>(&cache_file, u64::MAX) {
+            for item in &mut stale {
+                if let Some(local) = cache::find_cached_image(&thumb_dir, &item.thumbnail) {
+                    item.thumbnail = local;
+                }
+            }
+            return merge_trailers(library_trailers, stale);
+        }
+        return library_trailers;
+    }
+
+    // Cache trailer feed & eagerly cache 16:9 thumbnails locally!
+    cache::write_json_cache(&cache_file, &fetched);
+    let thumb_urls: Vec<String> = fetched.iter().map(|t| t.thumbnail.clone()).collect();
+    eagerly_cache_thumbnails(&thumb_dir, &thumb_urls, 12).await;
+
+    let mut localized = fetched;
+    for item in &mut localized {
+        if let Some(local) = cache::find_cached_image(&thumb_dir, &item.thumbnail) {
+            item.thumbnail = local;
+        }
+    }
+
+    merge_trailers(library_trailers, localized)
+}
+
+fn merge_trailers(
+    library: Vec<GameTrailerItem>,
+    remote: Vec<GameTrailerItem>,
+) -> Vec<GameTrailerItem> {
+    let mut out = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for item in library.into_iter().chain(remote.into_iter()) {
+        if seen.insert(item.stream_url.clone()) {
+            out.push(item);
+        }
+        if out.len() >= 14 {
+            break;
+        }
+    }
+    out
+}
+
+async fn fetch_steam_trailer_for_app(
+    client: &Client,
+    appid: u32,
+    source: &str,
+    allow_nsfw: bool,
+) -> Option<GameTrailerItem> {
+    let url = format!(
+        "https://store.steampowered.com/api/appdetails?appids={}&l=english",
+        appid
+    );
+    let resp = tokio::time::timeout(Duration::from_millis(3200), client.get(&url).send())
+        .await
+        .ok()?
+        .ok()?;
+    let json: Value = resp.json().await.ok()?;
+    let entry = json.get(appid.to_string())?;
+    if entry.get("success").and_then(|v| v.as_bool()) != Some(true) {
+        return None;
+    }
+    let data = entry.get("data")?;
+    let app_type = data.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    if app_type != "game" {
+        return None;
+    }
+    if !allow_nsfw {
+        if let Some(ids) = data.pointer("/content_descriptors/ids").and_then(|v| v.as_array()) {
+            let is_adult = ids.iter().any(|x| x.as_u64() == Some(3) || x.as_u64() == Some(4));
+            if is_adult {
+                return None;
+            }
+        }
+    }
+
+    let game_title = data.get("name").and_then(|v| v.as_str())?.trim().to_string();
+    let header_fallback = data
+        .get("header_image")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .replace("http://", "https://");
+    let movies = data.get("movies").and_then(|v| v.as_array())?;
+
+    for m in movies {
+        let stream_url = m
+            .get("hls_h264")
+            .or_else(|| m.pointer("/mp4/max"))
+            .or_else(|| m.pointer("/mp4/480"))
+            .or_else(|| m.pointer("/webm/max"))
+            .or_else(|| m.pointer("/webm/480"))
+            .and_then(|v| v.as_str())
+            .map(|u| u.replace("http://", "https://"));
+
+        if let Some(stream) = stream_url {
+            let trailer_title = m
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Official Trailer")
+                .trim()
+                .to_string();
+            let thumb = m
+                .get("thumbnail")
+                .and_then(|v| v.as_str())
+                .filter(|u| u.starts_with("http"))
+                .map(|u| u.replace("http://", "https://"))
+                .unwrap_or(header_fallback);
+            return Some(GameTrailerItem {
+                id: format!("steam-trailer-{}", appid),
+                game_title,
+                trailer_title,
+                stream_url: stream,
+                thumbnail: thumb,
+                source: source.to_string(),
+                steam_app_id: Some(appid.to_string()),
+                game_id: None,
+            });
+        }
+    }
+    None
 }
 
 async fn fetch_single_rss(
@@ -220,7 +619,10 @@ async fn fetch_single_rss(
     source_name: &str,
     url: &str,
 ) -> Result<Vec<NewsArticle>, String> {
-    let resp = client.get(url).send().await.map_err(|e| e.to_string())?;
+    let resp = tokio::time::timeout(Duration::from_secs(5), client.get(url).send())
+        .await
+        .map_err(|_| "RSS timeout".to_string())?
+        .map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
         return Err(format!("HTTP {}", resp.status()));
     }
@@ -251,23 +653,24 @@ fn parse_rss_items(xml: &str, source_name: &str) -> Vec<NewsArticle> {
             continue;
         }
 
-        let raw_desc = extract_tag_text(block, "description")
-            .or_else(|| extract_tag_text(block, "content:encoded"))
-            .unwrap_or_default();
-        let summary = clean_html_text(&raw_desc);
+        let raw_desc = extract_tag_text(block, "description").unwrap_or_default();
+        let raw_content = extract_tag_text(block, "content:encoded").unwrap_or_default();
+        let summary_src = if raw_desc.is_empty() { &raw_content } else { &raw_desc };
+        let summary = clean_html_text(summary_src);
         let pub_date = extract_tag_text(block, "pubDate")
             .or_else(|| extract_tag_text(block, "dc:date"))
             .unwrap_or_default();
         let image_url = extract_image_url(block)
+            .or_else(|| extract_img_src(&raw_content))
             .or_else(|| extract_img_src(&raw_desc))
-            .or_else(|| extract_tag_text(block, "image").filter(|u| u.starts_with("http")));
+            .or_else(|| extract_tag_text(block, "image").and_then(|u| normalize_image_url(&u)));
 
         idx += 1;
         articles.push(NewsArticle {
             id: format!("{}-{}", source_name.to_lowercase().replace([' ', '.'], "-"), idx),
             title: decode_entities(&title),
             summary: summary.chars().take(180).collect(),
-            url: link.trim().to_string(),
+            url: decode_entities(link.trim()),
             image_url,
             source: source_name.to_string(),
             published_at: format_pub_date(&pub_date),
@@ -300,21 +703,23 @@ fn parse_atom_entries(xml: &str, source_name: &str) -> Vec<NewsArticle> {
             continue;
         }
 
-        let raw_desc = extract_tag_text(block, "summary")
-            .or_else(|| extract_tag_text(block, "content"))
-            .unwrap_or_default();
-        let summary = clean_html_text(&raw_desc);
+        let raw_summary = extract_tag_text(block, "summary").unwrap_or_default();
+        let raw_content = extract_tag_text(block, "content").unwrap_or_default();
+        let summary_src = if raw_summary.is_empty() { &raw_content } else { &raw_summary };
+        let summary = clean_html_text(summary_src);
         let pub_date = extract_tag_text(block, "updated")
             .or_else(|| extract_tag_text(block, "published"))
             .unwrap_or_default();
-        let image_url = extract_image_url(block).or_else(|| extract_img_src(&raw_desc));
+        let image_url = extract_image_url(block)
+            .or_else(|| extract_img_src(&raw_content))
+            .or_else(|| extract_img_src(&raw_summary));
 
         idx += 1;
         articles.push(NewsArticle {
             id: format!("{}-a{}", source_name.to_lowercase().replace([' ', '.'], "-"), idx),
             title: decode_entities(&title),
             summary: summary.chars().take(180).collect(),
-            url: link.trim().to_string(),
+            url: decode_entities(link.trim()),
             image_url,
             source: source_name.to_string(),
             published_at: format_pub_date(&pub_date),
@@ -328,6 +733,25 @@ fn parse_atom_entries(xml: &str, source_name: &str) -> Vec<NewsArticle> {
     articles
 }
 
+fn normalize_image_url(raw: &str) -> Option<String> {
+    let clean = decode_entities(raw.trim());
+    if clean.is_empty() || clean.starts_with("data:") {
+        return None;
+    }
+    let full = if clean.starts_with("//") {
+        format!("https:{}", clean)
+    } else if clean.starts_with("http://") || clean.starts_with("https://") {
+        clean
+    } else {
+        return None;
+    };
+    let lower = full.to_lowercase();
+    if lower.contains("1x1.") || lower.contains("pixel.") || lower.contains("gravatar.com/avatar") {
+        return None;
+    }
+    Some(full)
+}
+
 fn extract_atom_link(block: &str) -> Option<String> {
     let mut cursor = block;
     while let Some(pos) = cursor.find("<link") {
@@ -335,7 +759,7 @@ fn extract_atom_link(block: &str) -> Option<String> {
         let end = slice.find('>').unwrap_or(slice.len().min(300));
         let tag = &slice[..end];
         cursor = &slice[end..];
-        if let Some(href) = extract_attr(tag, "href") {
+        if let Some(href) = extract_attr_case_insensitive(tag, "href") {
             if href.starts_with("http") {
                 return Some(href);
             }
@@ -362,15 +786,25 @@ fn extract_tag_text(block: &str, tag: &str) -> Option<String> {
 }
 
 fn extract_image_url(block: &str) -> Option<String> {
-    for marker in ["<media:content", "<media:thumbnail", "<enclosure"] {
-        if let Some(pos) = block.find(marker) {
-            let slice = &block[pos..];
-            let end = slice.find('>').unwrap_or(slice.len().min(450));
+    for marker in ["<media:content", "<media:thumbnail", "<enclosure", "<itunes:image"] {
+        let mut cursor = block;
+        while let Some(pos) = cursor.find(marker) {
+            let slice = &cursor[pos..];
+            let end = slice.find('>').unwrap_or(slice.len().min(600));
             let tag_str = &slice[..end];
-            if let Some(url) = extract_attr(tag_str, "url") {
-                if url.starts_with("http") {
-                    return Some(url);
-                }
+            cursor = &slice[end..];
+            let lower_tag = tag_str.to_lowercase();
+            // Skip audio/video enclosures so we don't mistake an MP3 podcast for a thumbnail
+            if marker == "<enclosure"
+                && (lower_tag.contains("audio/") || lower_tag.contains("video/"))
+            {
+                continue;
+            }
+            if let Some(url) = extract_attr_case_insensitive(tag_str, "url")
+                .or_else(|| extract_attr_case_insensitive(tag_str, "href"))
+                .and_then(|u| normalize_image_url(&u))
+            {
+                return Some(url);
             }
         }
     }
@@ -378,18 +812,38 @@ fn extract_image_url(block: &str) -> Option<String> {
 }
 
 fn extract_img_src(html: &str) -> Option<String> {
-    let pos = html.find("<img")?;
-    let slice = &html[pos..];
-    let end = slice.find('>').unwrap_or(slice.len().min(450));
-    let tag_str = &slice[..end];
-    extract_attr(tag_str, "src").filter(|u| u.starts_with("http"))
+    let decoded = if html.contains("&lt;img") {
+        decode_entities(html)
+    } else {
+        html.to_string()
+    };
+    let lower = decoded.to_lowercase();
+    let mut offset = 0usize;
+    while let Some(rel) = lower[offset..].find("<img") {
+        let pos = offset + rel;
+        let slice = &decoded[pos..];
+        let end = slice.find('>').unwrap_or(slice.len().min(600));
+        let tag_str = &slice[..end];
+        offset = pos + end;
+        for attr in ["data-src", "data-lazy-src", "data-original", "src"] {
+            if let Some(url) = extract_attr_case_insensitive(tag_str, attr)
+                .and_then(|u| normalize_image_url(&u))
+            {
+                return Some(url);
+            }
+        }
+    }
+    None
 }
 
-fn extract_attr(tag: &str, attr: &str) -> Option<String> {
+fn extract_attr_case_insensitive(tag: &str, attr: &str) -> Option<String> {
+    let lower = tag.to_lowercase();
+    let attr_l = attr.to_lowercase();
     for quote in ['"', '\''] {
-        let needle = format!("{}={}", attr, quote);
-        if let Some(p) = tag.find(&needle) {
-            let rest = &tag[p + needle.len()..];
+        let needle = format!("{}={}", attr_l, quote);
+        if let Some(p) = lower.find(&needle) {
+            let start = p + needle.len();
+            let rest = &tag[start..];
             if let Some(e) = rest.find(quote) {
                 return Some(rest[..e].to_string());
             }
@@ -442,4 +896,33 @@ fn format_pub_date(raw: &str) -> String {
         return format!("{} {} {}", parts[1], parts[2], time_short);
     }
     raw.chars().take(16).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_rss_and_og_images_cleanly() {
+        let html = r#"<html><head>
+            <meta property="og:image:width" content="1280" />
+            <meta property="og:image" content="https://cdn.rios.hu/dl/cnt/2026-12/365277i1280x720.jpg" />
+        </head></html>"#;
+        assert_eq!(
+            extract_og_image_from_html(html).as_deref(),
+            Some("https://cdn.rios.hu/dl/cnt/2026-12/365277i1280x720.jpg")
+        );
+
+        let rss = r#"<rss><channel><item>
+            <title>Test News</title>
+            <link>https://example.com/a</link>
+            <content:encoded><![CDATA[<p><img data-src="//cdn.example.com/hero.jpg?a=1&amp;b=2" /></p>]]></content:encoded>
+        </item></channel></rss>"#;
+        let parsed = parse_rss_items(rss, "Test");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(
+            parsed[0].image_url.as_deref(),
+            Some("https://cdn.example.com/hero.jpg?a=1&b=2")
+        );
+    }
 }

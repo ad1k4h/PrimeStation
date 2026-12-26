@@ -9,8 +9,8 @@ import {
   Clock,
   Cpu,
   Download,
-  ExternalLink,
   Fan,
+  Film,
   Flame,
   FolderPlus,
   Gamepad2,
@@ -32,6 +32,7 @@ import {
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
 import { getSmartGreeting } from "../lib/greetings";
+import { sortGamesByMostRecentlyLaunched } from "../lib/sortGames";
 import { api, isTauriRuntime, resolveAssetUrl } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import type { ConnectedControllerInfo, TelemetryHistoryPoint } from "../types";
@@ -155,6 +156,10 @@ export const DashboardHub: React.FC<{
   const news = usePrimeStore((s) => s.news);
   const newsLoading = usePrimeStore((s) => s.newsLoading);
   const fetchNews = usePrimeStore((s) => s.fetchNews);
+  const trailers = usePrimeStore((s) => s.trailers);
+  const trailersLoading = usePrimeStore((s) => s.trailersLoading);
+  const fetchTrailers = usePrimeStore((s) => s.fetchTrailers);
+  const openVideoPlayer = usePrimeStore((s) => s.openVideoPlayer);
   const launchGame = usePrimeStore((s) => s.launchGame);
   const scanLibrary = usePrimeStore((s) => s.scanLibrary);
   const isScanning = usePrimeStore((s) => s.isScanning);
@@ -177,6 +182,7 @@ export const DashboardHub: React.FC<{
     (perf?.suspendDashboardInGame ?? true);
   const [editing, setEditing] = useState(false);
   const [newsSourceFilter, setNewsSourceFilter] = useState<string>("all");
+  const [failedThumbIds, setFailedThumbIds] = useState<Record<string, boolean>>({});
   const [installingSensor, setInstallingSensor] = useState(false);
   const [storagePage, setStoragePage] = useState(0);
   const [storageHover, setStorageHover] = useState(false);
@@ -345,14 +351,29 @@ export const DashboardHub: React.FC<{
     [telemetryHistory],
   );
 
-  // Auto-load live gaming news when Dashboard opens or language changes (skipped when suspended in-game)
+  // Auto-load live gaming news & official HD trailers when Dashboard opens (skipped when suspended in-game)
   useEffect(() => {
     if (!isSuspendedForGame && w.showNews && news.length === 0 && !newsLoading) {
       void fetchNews();
     }
-  }, [isSuspendedForGame, w.showNews, news.length, newsLoading, fetchNews]);
+    if (!isSuspendedForGame && w.showNews && trailers.length === 0 && !trailersLoading) {
+      void fetchTrailers();
+    }
+  }, [
+    isSuspendedForGame,
+    w.showNews,
+    news.length,
+    newsLoading,
+    fetchNews,
+    trailers.length,
+    trailersLoading,
+    fetchTrailers,
+  ]);
 
-  const visibleGames = games.filter((g) => !g.hidden);
+  const visibleGames = React.useMemo(
+    () => sortGamesByMostRecentlyLaunched(games.filter((g) => !g.hidden)),
+    [games],
+  );
   const recentGames = visibleGames.slice(0, 8);
   const totalGamesPlaytimeMins = React.useMemo(
     () => games.reduce((acc, g) => acc + (g.playtimeMinutes || 0), 0),
@@ -1436,141 +1457,381 @@ export const DashboardHub: React.FC<{
           </motion.div>
         )}
 
-        {/* 6. LIVE GAMER & ESPORTS NEWS HUB TILE (Esport1, PC Guru, GameStar, IGN, PC Gamer, Custom RSS) */}
-        {w.showNews && (
-          <motion.div
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.28, delay: 0.18 }}
-            className="col-span-12 ps5-glass rounded-[24px] p-5 space-y-3.5"
-          >
-            <div className="flex items-center justify-between gap-3 flex-wrap">
-              <div className="flex items-center gap-2.5">
-                <Newspaper className="w-5 h-5 text-sky-400" />
-                <h3 className="text-base font-semibold text-white">
-                  {t.dashboard.newsTile}
-                </h3>
-              </div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  onClick={() => {
-                    ps5Audio.playSelect();
-                    openSettingsCategory("news");
-                  }}
-                  className="px-3.5 py-1.5 rounded-full bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/35 text-sky-100 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition"
-                >
-                  <SlidersHorizontal className="w-3.5 h-3.5" />
-                  <span>{t.settings.newsCustomizeBtn}</span>
-                </button>
-                <button
-                  onClick={() => {
-                    ps5Audio.playSelect();
-                    void fetchNews();
-                  }}
-                  className="px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${newsLoading ? "animate-spin" : ""}`} />
-                  <span>{t.common.refresh}</span>
-                </button>
-              </div>
-            </div>
+        {/* 6. OFFICIAL GAME TRAILERS & EDITORIAL GAMING NEWS HUB */}
+        {w.showNews && (() => {
+          const isHu = settings.language === "hu";
+          const trailerTracks = trailers.map((tr) => ({
+            id: tr.id,
+            title: tr.gameTitle,
+            subtitle: tr.trailerTitle,
+            streamUrl: tr.streamUrl,
+            thumbnail: tr.thumbnail,
+            badge:
+              tr.source === "Library"
+                ? isHu
+                  ? "Könyvtáradból"
+                  : "In Your Library"
+                : tr.source === "Trending"
+                  ? isHu
+                    ? "Népszerű"
+                    : "Trending"
+                  : isHu
+                    ? "Kiemelt"
+                    : "Featured",
+          }));
 
-            {/* Interactive Portal Filter Chips (All / Esport1 / PC Guru / GameStar / IGN / etc.) */}
-            {newsSources.length > 1 && (
-              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-                <button
-                  onClick={() => {
-                    ps5Audio.playTab();
-                    setNewsSourceFilter("all");
-                  }}
-                  className={`px-3.5 py-1.5 rounded-full text-xs font-semibold shrink-0 transition cursor-pointer ${
-                    newsSourceFilter === "all"
-                      ? "bg-white text-slate-950"
-                      : "bg-white/8 text-white/70 hover:bg-white/16 hover:text-white"
-                  }`}
-                >
-                  {t.common.all} ({news.length})
-                </button>
-                {newsSources.map((src) => (
-                  <button
-                    key={src}
-                    onClick={() => {
-                      ps5Audio.playTab();
-                      setNewsSourceFilter(src);
-                    }}
-                    className={`px-3.5 py-1.5 rounded-full text-xs font-semibold shrink-0 transition cursor-pointer ${
-                      newsSourceFilter === src
-                        ? "bg-sky-500 text-white"
-                        : "bg-white/8 text-white/70 hover:bg-white/16 hover:text-white"
-                    }`}
-                  >
-                    {src}
-                  </button>
-                ))}
-              </div>
-            )}
+          const sourceAccent = (src: string) => {
+            const s = src.toLowerCase();
+            if (s.includes("esport")) return "from-amber-600/55 via-orange-950/80 to-slate-950";
+            if (s.includes("pc guru") || s.includes("pcguru"))
+              return "from-rose-600/55 via-red-950/80 to-slate-950";
+            if (s.includes("gamestar")) return "from-orange-600/55 via-amber-950/80 to-slate-950";
+            if (s.includes("ign")) return "from-red-600/55 via-rose-950/80 to-slate-950";
+            if (s.includes("gamepod")) return "from-emerald-600/55 via-teal-950/80 to-slate-950";
+            return "from-sky-600/55 via-indigo-950/80 to-slate-950";
+          };
 
-            {filteredNews.length === 0 ? (
-              <p className="text-xs text-white/50 py-4">
-                {newsLoading ? t.common.loading : t.dashboard.newsEmpty}
-              </p>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
-                {filteredNews.slice(0, 12).map((article, idx) => (
-                  <button
-                    key={article.id}
-                    onClick={() => openBrowserWithUrl(article.url)}
-                    className={`group rounded-2xl overflow-hidden bg-white/[0.05] hover:bg-white/[0.11] border border-white/10 hover:border-sky-400/50 text-left flex flex-col transition cursor-pointer ${
-                      idx === 0 && filteredNews.length >= 4 ? "md:col-span-2" : ""
-                    }`}
-                  >
-                    {article.imageUrl ? (
-                      <div
-                        className={`${
-                          idx === 0 && filteredNews.length >= 4 ? "h-48" : "h-32"
-                        } w-full overflow-hidden bg-black/40 relative`}
-                      >
-                        <img
-                          src={resolveAssetUrl(article.imageUrl) || article.imageUrl}
-                          alt={article.title}
-                          className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
-                          draggable={false}
-                        />
-                        <span className="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-md bg-black/75 backdrop-blur border border-white/15 text-[10px] font-bold text-sky-200 uppercase tracking-wider">
-                          {article.source}
-                        </span>
-                      </div>
-                    ) : (
-                      <div className="px-4 pt-3.5 flex items-center justify-between">
-                        <span className="px-2.5 py-0.5 rounded-md bg-sky-500/20 text-[10px] font-bold text-sky-200 uppercase tracking-wider">
-                          {article.source}
-                        </span>
-                        <ExternalLink className="w-3.5 h-3.5 text-white/35" />
-                      </div>
+          return (
+            <motion.div
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.28, delay: 0.16 }}
+              className="col-span-12 space-y-3.5"
+            >
+              {/* 6A. OFFICIAL HD GAME TRAILERS SHOWCASE (Plays in Native Controller Video Player!) */}
+              <div className="ps5-glass ps5-card-sheen rounded-[24px] p-5 space-y-3.5">
+                <div
+                  data-spatial-row="true"
+                  className="flex items-center justify-between gap-3 flex-wrap"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Film className="w-5 h-5 text-sky-400" />
+                    <h3 className="text-base font-semibold text-white">
+                      {isHu ? "Hivatalos Előzetesek és Videók" : "Official Game Trailers & Videos"}
+                    </h3>
+                    {trailers.length > 0 && (
+                      <span className="px-2 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/35 text-sky-200 text-[10px] font-bold">
+                        HD • PrimeVideo
+                      </span>
                     )}
-                    <div className="p-4 flex-1 flex flex-col justify-between gap-2">
-                      <p
-                        className={`${
-                          idx === 0 && filteredNews.length >= 4 ? "text-base" : "text-sm"
-                        } font-semibold text-white leading-snug line-clamp-2 group-hover:text-sky-200 transition`}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {trailerTracks.length > 0 && (
+                      <button
+                        onClick={() => {
+                          ps5Audio.playSelect();
+                          openVideoPlayer(trailerTracks, 0);
+                        }}
+                        className="px-3.5 py-1.5 rounded-full bg-white text-slate-950 hover:bg-sky-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition"
                       >
-                        {article.title}
-                      </p>
-                      {article.summary && (
-                        <p className="text-[11px] text-white/55 line-clamp-2 leading-relaxed">
-                          {article.summary}
-                        </p>
-                      )}
-                      {article.publishedAt && (
-                        <p className="text-[10px] text-white/40 pt-1">{article.publishedAt}</p>
-                      )}
-                    </div>
-                  </button>
-                ))}
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        <span>{isHu ? "Összes lejátszása" : "Play All"}</span>
+                      </button>
+                    )}
+                    <button
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        void fetchTrailers();
+                      }}
+                      className="px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-xs font-medium flex items-center gap-1.5 cursor-pointer transition"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${trailersLoading ? "animate-spin" : ""}`} />
+                      <span>{t.common.refresh}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {trailers.length === 0 ? (
+                  <p className="text-xs text-white/50 py-2">
+                    {trailersLoading
+                      ? t.common.loading
+                      : isHu
+                        ? "Előzetesek betöltése a Steam és könyvtárad alapján..."
+                        : "Loading official HD game trailers..."}
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                    {trailers.slice(0, 8).map((tr, idx) => {
+                      const thumbSrc = resolveAssetUrl(tr.thumbnail) || tr.thumbnail;
+                      const thumbBroken = Boolean(failedThumbIds[`tr-${tr.id}`]);
+                      return (
+                        <button
+                          key={tr.id}
+                          onClick={() => {
+                            ps5Audio.playSelect();
+                            openVideoPlayer(trailerTracks, idx);
+                          }}
+                          className="group relative aspect-video rounded-2xl overflow-hidden border border-white/14 hover:border-sky-400/80 bg-slate-950 text-left shadow-xl transition-all duration-200 cursor-pointer"
+                        >
+                          {thumbSrc && !thumbBroken ? (
+                            <img
+                              src={thumbSrc}
+                              alt={tr.gameTitle}
+                              referrerPolicy="no-referrer"
+                              onError={() =>
+                                setFailedThumbIds((prev) => ({ ...prev, [`tr-${tr.id}`]: true }))
+                              }
+                              className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
+                              draggable={false}
+                            />
+                          ) : (
+                            <div className="w-full h-full bg-gradient-to-br from-sky-700/45 via-indigo-950 to-slate-950 flex items-center justify-center">
+                              <Film className="w-10 h-10 text-sky-300/40" />
+                            </div>
+                          )}
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/92 via-black/25 to-black/25" />
+
+                          {/* Top Source & HD Badges */}
+                          <div className="absolute top-2.5 inset-x-2.5 flex items-center justify-between gap-2">
+                            <span
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider backdrop-blur border ${
+                                tr.source === "Library"
+                                  ? "bg-emerald-500/30 border-emerald-400/50 text-emerald-100"
+                                  : "bg-black/70 border-white/18 text-sky-200"
+                              }`}
+                            >
+                              {tr.source === "Library"
+                                ? isHu
+                                  ? "Könyvtár"
+                                  : "Library"
+                                : tr.source === "Trending"
+                                  ? isHu
+                                    ? "Népszerű"
+                                    : "Trending"
+                                  : isHu
+                                    ? "Kiemelt"
+                                    : "Featured"}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded bg-black/70 border border-white/15 text-[9px] font-extrabold text-white/90">
+                              HD
+                            </span>
+                          </div>
+
+                          {/* Center Play Disc */}
+                          <div className="absolute inset-0 flex items-center justify-center">
+                            <span className="w-12 h-12 rounded-full bg-white/90 group-hover:bg-sky-400 text-slate-950 group-hover:text-white flex items-center justify-center shadow-[0_8px_30px_rgba(0,0,0,0.7)] group-hover:scale-110 transition">
+                              <Play className="w-5 h-5 fill-current ml-0.5" />
+                            </span>
+                          </div>
+
+                          {/* Bottom Title Scrim */}
+                          <div className="absolute inset-x-0 bottom-0 p-3 space-y-0.5">
+                            <p className="text-sm font-bold text-white truncate drop-shadow">
+                              {tr.gameTitle}
+                            </p>
+                            <p className="text-[11px] text-white/70 truncate">
+                              {tr.trailerTitle}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-            )}
-          </motion.div>
-        )}
+
+              {/* 6B. EDITORIAL GAMING & ESPORTS NEWS MAGAZINE (Guaranteed Visuals + Portal Filters!) */}
+              <div className="ps5-glass ps5-card-sheen rounded-[24px] p-5 space-y-3.5">
+                <div
+                  data-spatial-row="true"
+                  className="flex items-center justify-between gap-3 flex-wrap"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Newspaper className="w-5 h-5 text-sky-400" />
+                    <h3 className="text-base font-semibold text-white">
+                      {t.dashboard.newsTile}
+                    </h3>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        openSettingsCategory("news");
+                      }}
+                      className="px-3.5 py-1.5 rounded-full bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/35 text-sky-100 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition"
+                    >
+                      <SlidersHorizontal className="w-3.5 h-3.5" />
+                      <span>{t.settings.newsCustomizeBtn}</span>
+                    </button>
+                    <button
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        setFailedThumbIds({});
+                        void fetchNews();
+                      }}
+                      className="px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${newsLoading ? "animate-spin" : ""}`} />
+                      <span>{t.common.refresh}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Portal Filter Chips */}
+                {newsSources.length > 1 && (
+                  <div
+                    data-spatial-row="true"
+                    className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1"
+                  >
+                    <button
+                      onClick={() => {
+                        ps5Audio.playTab();
+                        setNewsSourceFilter("all");
+                      }}
+                      className={`px-3.5 py-1.5 rounded-full text-xs font-semibold shrink-0 transition cursor-pointer ${
+                        newsSourceFilter === "all"
+                          ? "bg-white text-slate-950"
+                          : "bg-white/8 text-white/70 hover:bg-white/16 hover:text-white"
+                      }`}
+                    >
+                      {t.common.all} ({news.length})
+                    </button>
+                    {newsSources.map((src) => (
+                      <button
+                        key={src}
+                        onClick={() => {
+                          ps5Audio.playTab();
+                          setNewsSourceFilter(src);
+                        }}
+                        className={`px-3.5 py-1.5 rounded-full text-xs font-semibold shrink-0 transition cursor-pointer ${
+                          newsSourceFilter === src
+                            ? "bg-sky-500 text-white"
+                            : "bg-white/8 text-white/70 hover:bg-white/16 hover:text-white"
+                        }`}
+                      >
+                        {src}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {filteredNews.length === 0 ? (
+                  <p className="text-xs text-white/50 py-4">
+                    {newsLoading ? t.common.loading : t.dashboard.newsEmpty}
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+                    {filteredNews.slice(0, 12).map((article, idx) => {
+                      const isLead = idx === 0 && filteredNews.length >= 4;
+                      const imgSrc = article.imageUrl
+                        ? resolveAssetUrl(article.imageUrl) || article.imageUrl
+                        : null;
+                      const imgBroken = Boolean(failedThumbIds[`art-${article.id}`]);
+                      const hasValidImg = Boolean(imgSrc && !imgBroken);
+
+                      if (isLead) {
+                        return (
+                          <button
+                            key={article.id}
+                            onClick={() => openBrowserWithUrl(article.url)}
+                            className="group relative md:col-span-2 min-h-[16rem] rounded-2xl overflow-hidden border border-white/14 hover:border-sky-400/75 text-left flex flex-col justify-end shadow-xl transition cursor-pointer"
+                          >
+                            {hasValidImg ? (
+                              <img
+                                src={imgSrc!}
+                                alt={article.title}
+                                referrerPolicy="no-referrer"
+                                onError={() =>
+                                  setFailedThumbIds((prev) => ({
+                                    ...prev,
+                                    [`art-${article.id}`]: true,
+                                  }))
+                                }
+                                className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition duration-700"
+                                draggable={false}
+                              />
+                            ) : (
+                              <div
+                                className={`absolute inset-0 bg-gradient-to-br ${sourceAccent(article.source)} flex items-center justify-center`}
+                              >
+                                <Newspaper className="w-16 h-16 text-white/15" />
+                              </div>
+                            )}
+                            <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/55 to-black/15" />
+                            <div className="relative z-10 p-5 space-y-2">
+                              <div className="flex items-center gap-2">
+                                <span className="px-2.5 py-0.5 rounded-md bg-sky-500/85 text-white text-[10px] font-extrabold uppercase tracking-wider shadow">
+                                  {article.source}
+                                </span>
+                                {article.publishedAt && (
+                                  <span className="text-[11px] text-white/70 font-medium">
+                                    {article.publishedAt}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-lg xl:text-xl font-bold text-white leading-snug line-clamp-2 group-hover:text-sky-200 transition drop-shadow">
+                                {article.title}
+                              </p>
+                              {article.summary && (
+                                <p className="text-xs text-white/75 line-clamp-2 leading-relaxed max-w-2xl">
+                                  {article.summary}
+                                </p>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      }
+
+                      return (
+                        <button
+                          key={article.id}
+                          onClick={() => openBrowserWithUrl(article.url)}
+                          className="group rounded-2xl overflow-hidden bg-white/[0.05] hover:bg-white/[0.11] border border-white/12 hover:border-sky-400/60 text-left flex flex-col transition cursor-pointer shadow-lg"
+                        >
+                          <div className="aspect-[16/9] w-full overflow-hidden bg-slate-950 relative shrink-0">
+                            {hasValidImg ? (
+                              <img
+                                src={imgSrc!}
+                                alt={article.title}
+                                referrerPolicy="no-referrer"
+                                onError={() =>
+                                  setFailedThumbIds((prev) => ({
+                                    ...prev,
+                                    [`art-${article.id}`]: true,
+                                  }))
+                                }
+                                className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
+                                draggable={false}
+                              />
+                            ) : (
+                              <div
+                                className={`w-full h-full bg-gradient-to-br ${sourceAccent(article.source)} flex flex-col items-center justify-center gap-1.5`}
+                              >
+                                <Newspaper className="w-8 h-8 text-white/30" />
+                                <span className="text-[10px] font-bold uppercase tracking-widest text-white/45">
+                                  {article.source}
+                                </span>
+                              </div>
+                            )}
+                            <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-transparent to-transparent" />
+                            <span className="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-md bg-black/75 backdrop-blur border border-white/15 text-[10px] font-bold text-sky-200 uppercase tracking-wider">
+                              {article.source}
+                            </span>
+                            {article.publishedAt && (
+                              <span className="absolute bottom-2 right-2.5 text-[10px] font-medium text-white/80 drop-shadow">
+                                {article.publishedAt}
+                              </span>
+                            )}
+                          </div>
+                          <div className="p-3.5 flex-1 flex flex-col justify-between gap-1.5">
+                            <p className="text-sm font-semibold text-white leading-snug line-clamp-2 group-hover:text-sky-200 transition">
+                              {article.title}
+                            </p>
+                            {article.summary && (
+                              <p className="text-[11px] text-white/55 line-clamp-2 leading-relaxed">
+                                {article.summary}
+                              </p>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </motion.div>
+          );
+        })()}
       </div>
     </motion.div>
   );

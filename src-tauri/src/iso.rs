@@ -32,6 +32,9 @@ pub fn stop_running_installer(app: &AppHandle) -> Result<(), String> {
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x08000000;
+            let mut pids = HashSet::new();
+            pids.insert(pid);
+            crate::launcher::win32_dialogs::dismiss_all_game_error_dialogs(&[], &pids, "", "");
             let _ = Command::new("taskkill")
                 .args(["/PID", &pid.to_string(), "/T", "/F"])
                 .creation_flags(CREATE_NO_WINDOW)

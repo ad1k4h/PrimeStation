@@ -14,7 +14,6 @@ import {
   Square,
   Star,
   Trash2,
-  X,
 } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
@@ -25,9 +24,10 @@ import {
   focusFirstIn,
   moveSpatialFocus,
 } from "../input/spatialNav";
+import { sortGamesByMostRecentlyLaunched } from "../lib/sortGames";
 import { resolveAssetUrl } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
-import type { Game, GameVideo } from "../types";
+import type { Game } from "../types";
 import { BottomHintBar } from "./BottomHintBar";
 import { BrandIcon } from "./BrandIcons";
 import { DashboardHub } from "./DashboardHub";
@@ -95,9 +95,16 @@ export const HomeScreen: React.FC = () => {
   const gameOptionsGameId = usePrimeStore((s) => s.gameOptionsGameId);
   const virtualKeyboard = usePrimeStore((s) => s.virtualKeyboard);
   const fileBrowser = usePrimeStore((s) => s.fileBrowser);
+  const videoPlayer = usePrimeStore((s) => s.videoPlayer);
+  const openVideoPlayer = usePrimeStore((s) => s.openVideoPlayer);
 
   const t = getTranslations(settings.language);
-  const visibleGames = useMemo(() => games.filter((g) => !g.hidden), [games]);
+  // Automatically sort Top Ribbon games strictly by Most Recently Launched (`lastPlayed` desc):
+  // 1st game = most recently launched, 2nd = 2nd most recently launched, etc.!
+  const visibleGames = useMemo(
+    () => sortGamesByMostRecentlyLaunched(games.filter((g) => !g.hidden)),
+    [games],
+  );
 
   // Authentic PS5 Ribbon: Dashboard (Welcome Hub) -> Game Library -> Games
   // (Game Scan & Manual Add live cleanly in Settings!)
@@ -151,7 +158,6 @@ export const HomeScreen: React.FC = () => {
   );
   const [heroBtnIndex, setHeroBtnIndex] = useState(0);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
-  const [activeVideo, setActiveVideo] = useState<GameVideo | null>(null);
 
   // Add Media Bookmark Modal state
   const [bookmarkModalOpen, setBookmarkModalOpen] = useState(false);
@@ -164,7 +170,6 @@ export const HomeScreen: React.FC = () => {
   const hubScrollRef = useRef<HTMLDivElement | null>(null);
   const bookmarkModalRef = useRef<HTMLDivElement | null>(null);
   const ribbonScrollRef = useRef<HTMLDivElement | null>(null);
-  const videoElRef = useRef<HTMLVideoElement | null>(null);
 
   const clampedGameIdx = Math.max(0, Math.min(selectedRibbonIndex, ribbonItems.length - 1));
   const activeRibbonItem = ribbonItems[clampedGameIdx] ?? ribbonItems[0];
@@ -173,16 +178,23 @@ export const HomeScreen: React.FC = () => {
   const clampedMediaIdx = Math.max(0, Math.min(selectedMediaIndex, mediaTiles.length - 1));
   const activeMediaTile = mediaTiles[clampedMediaIdx] ?? mediaTiles[0];
 
-  // Pause/close trailer immediately when a game starts, and duck ambient audio according to Performance settings
-  useEffect(() => {
-    if (runningGame && activeVideo) {
-      videoElRef.current?.pause();
-      setActiveVideo(null);
-    }
-    const perf = settings.performance;
-    const muteForGame = Boolean(runningGame) && (!perf?.gameModeEnabled || perf.suspendAudioInGame);
-    ps5Audio.setAmbientSuspended(Boolean(activeVideo) || muteForGame);
-  }, [activeVideo, runningGame, settings.performance]);
+  const openGameTrailersInPlayer = useCallback(
+    (game: Game, startIndex = 0) => {
+      if (!game.videos || game.videos.length === 0) return;
+      openVideoPlayer(
+        game.videos.map((v, i) => ({
+          id: `${game.id}-vid-${i}`,
+          title: game.title,
+          subtitle: v.title,
+          streamUrl: v.url,
+          thumbnail: v.thumbnail || game.heroPath || game.coverPath || undefined,
+          badge: settings.language === "hu" ? "Előzetes" : "Trailer",
+        })),
+        startIndex,
+      );
+    },
+    [openVideoPlayer, settings.language],
+  );
 
   // Debounced Hero Artwork & DualSense Lightbar sync:
   // Keeps rapid D-Pad / Stick tile flicking at locked 60–144 FPS with ZERO Bluetooth HID write stalls!
@@ -305,7 +317,7 @@ export const HomeScreen: React.FC = () => {
   // Right Analog Stick smooth scrolling inside Dashboard & Game Hub
   useEffect(() => {
     return controllerBus.subscribeSticks((st) => {
-      if (activeScreen !== "home" || controlCenterOpen || donateModalOpen || telemetryHistoryOpen || addGameModalOpen || gameOptionsGameId || virtualKeyboard || fileBrowser) {
+      if (activeScreen !== "home" || controlCenterOpen || donateModalOpen || telemetryHistoryOpen || addGameModalOpen || gameOptionsGameId || virtualKeyboard || fileBrowser || videoPlayer) {
         return;
       }
       if (Math.abs(st.ry) > 0.36 && Math.abs(st.ry) > Math.abs(st.rx) * 1.15) {
@@ -325,6 +337,7 @@ export const HomeScreen: React.FC = () => {
     gameOptionsGameId,
     virtualKeyboard,
     fileBrowser,
+    videoPlayer,
     homeTab,
     activeRibbonItem.kind,
     focusZone,
@@ -382,13 +395,13 @@ export const HomeScreen: React.FC = () => {
         } else if (heroBtnIndex === 2) {
           setGameOptionsGameId(activeGame.id);
         } else if (heroBtnIndex === 3 && activeGame.videos[0]) {
-          setActiveVideo(activeGame.videos[0]);
+          openGameTrailersInPlayer(activeGame, 0);
         }
       } else {
         if (heroBtnIndex === 1) {
           setGameOptionsGameId(activeGame.id);
         } else if (heroBtnIndex === 2 && activeGame.videos[0]) {
-          setActiveVideo(activeGame.videos[0]);
+          openGameTrailersInPlayer(activeGame, 0);
         } else {
           void launchGame(activeGame.id);
         }
@@ -404,6 +417,7 @@ export const HomeScreen: React.FC = () => {
     setActiveScreen,
     openBrowserWithUrl,
     openAddBookmarkModal,
+    openGameTrailersInPlayer,
     returnToGame,
     stopRunningGame,
     launchGame,
@@ -418,29 +432,11 @@ export const HomeScreen: React.FC = () => {
     !addGameModalOpen &&
     !gameOptionsGameId &&
     !virtualKeyboard &&
-    !fileBrowser;
+    !fileBrowser &&
+    !videoPlayer;
 
   const handleInput = useCallback(
     (action: string) => {
-      // Fullscreen Trailer Video Player controls
-      if (activeVideo) {
-        if (action === "circle") {
-          ps5Audio.playBack();
-          setActiveVideo(null);
-        } else if (action === "cross") {
-          const v = videoElRef.current;
-          if (v) {
-            if (v.paused) void v.play();
-            else v.pause();
-          }
-        } else if (action === "left" || action === "l1") {
-          if (videoElRef.current) videoElRef.current.currentTime = Math.max(0, videoElRef.current.currentTime - 10);
-        } else if (action === "right" || action === "r1") {
-          if (videoElRef.current) videoElRef.current.currentTime += 10;
-        }
-        return true;
-      }
-
       if (lightboxUrl) {
         if (action === "circle" || action === "cross") {
           ps5Audio.playBack();
@@ -608,7 +604,6 @@ export const HomeScreen: React.FC = () => {
       return true;
     },
     [
-      activeVideo,
       lightboxUrl,
       bookmarkModalOpen,
       submitBookmark,
@@ -651,14 +646,29 @@ export const HomeScreen: React.FC = () => {
 
   const isDashboardActive = homeTab === "games" && activeRibbonItem.kind === "dashboard";
   const tileSize = settings.appearance?.tileSize || "standard";
-  // Render focused tile at TRUE 1:1 native size (`scale(1)`) and scale unfocused tiles DOWN (`scale(0.84)`)
-  // so 4K TV artwork is NEVER upscaled or softened by Chromium GPU rasterization!
+  // macOS Launchbar Dock Wave + 1:1 4K Sharpness:
+  // Focused tile (dist=0) renders at TRUE 1:1 native resolution (scale 1.0, lifted -10px with spring bounce!)
+  // while neighboring tiles taper gracefully (0.89 -> 0.81 -> 0.75) like macOS Dock magnification!
   const tileBoxClass =
     tileSize === "compact"
-      ? "w-[5.9rem] h-[5.9rem]"
+      ? "w-[6.35rem] h-[6.35rem]"
       : tileSize === "large"
-        ? "w-[7.5rem] h-[7.5rem]"
-        : "w-[6.75rem] h-[6.75rem]";
+        ? "w-[8.15rem] h-[8.15rem]"
+        : "w-[7.25rem] h-[7.25rem]";
+
+  const getDockWaveTransform = (dist: number) => {
+    if (dist === 0) return "translate3d(0, -10px, 0) scale(1)";
+    if (dist === 1) return "translate3d(0, -4px, 0) scale(0.89)";
+    if (dist === 2) return "translate3d(0, 0px, 0) scale(0.81)";
+    return "translate3d(0, 3px, 0) scale(0.75)";
+  };
+
+  const getDockWaveZ = (dist: number) => {
+    if (dist === 0) return "z-30 opacity-100";
+    if (dist === 1) return "z-20 opacity-92 hover:opacity-100";
+    if (dist === 2) return "z-10 opacity-84 hover:opacity-100";
+    return "z-10 opacity-76 hover:opacity-100";
+  };
 
   return (
     <div className="relative z-10 flex flex-col h-full w-full overflow-hidden">
@@ -671,22 +681,23 @@ export const HomeScreen: React.FC = () => {
           className={activeGame ? "h-[180vh] w-full flex flex-col" : "h-full w-full flex flex-col"}
         >
           {/* ============================================================== */}
-          {/* ABOVE THE FOLD: UNCLIPPED 4K HALO RIBBON + LUXURY CONSOLE STAGE */}
+          {/* ABOVE THE FOLD: UNOBSTRUCTED 360° HALO + MACOS DOCK WAVE RIBBON */}
           {/* ============================================================== */}
           <div
             className={`${
               activeGame ? "h-[88vh]" : "h-full"
             } flex flex-col ${isDashboardActive ? "justify-start" : "justify-between"} px-6 xl:px-10 pb-8 overflow-visible`}
           >
-            {/* Horizontal GPU-Composited PS5 Squircle Tile Ribbon — generous 38px unclipped bloom padding! */}
+            {/* Horizontal GPU-Composited Dock-Wave Tile Ribbon — ZERO top overlap under Games/Media bar! */}
             <div className="shrink-0 relative z-20">
               <div
                 ref={ribbonScrollRef}
-                className="flex items-center gap-2.5 overflow-x-auto no-scrollbar py-9 -my-6 px-10 -mx-8"
+                className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-9 pb-8 -mb-5 px-10 -mx-8"
               >
                 {homeTab === "games"
                   ? ribbonItems.map((item, idx) => {
-                      const isSelected = idx === clampedGameIdx;
+                      const dist = Math.abs(idx - clampedGameIdx);
+                      const isSelected = dist === 0;
                       const isRing = isSelected && focusZone === "ribbon";
 
                       if (item.kind === "dashboard") {
@@ -707,18 +718,14 @@ export const HomeScreen: React.FC = () => {
                               })
                             }
                             style={{
-                              transform: isSelected
-                                ? "translate3d(0, -3px, 0) scale(1)"
-                                : "translate3d(0, 0, 0) scale(0.84)",
+                              transform: getDockWaveTransform(dist),
                               boxShadow: isRing
-                                ? "0 0 0 2.5px rgba(255,255,255,0.98), 0 0 28px rgba(56,189,248,0.58), 0 18px 42px -6px rgba(0,112,209,0.78)"
+                                ? "0 0 0 2.5px rgba(255,255,255,0.98), 0 0 24px rgba(56,189,248,0.65), 0 16px 36px -6px rgba(0,112,209,0.85)"
                                 : isSelected
-                                  ? "0 0 0 1.5px rgba(255,255,255,0.55), 0 14px 32px -8px rgba(0,112,209,0.55)"
+                                  ? "0 0 0 1.5px rgba(255,255,255,0.55), 0 12px 28px -8px rgba(0,112,209,0.55)"
                                   : "0 10px 22px -10px rgba(0,0,0,0.72)",
                             }}
-                            className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.35rem] flex flex-col items-center justify-center gap-1.5 overflow-hidden cursor-pointer ${
-                              isSelected ? "z-20 opacity-100" : "z-10 opacity-78 hover:opacity-100"
-                            } ${
+                            className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.35rem] flex flex-col items-center justify-center gap-1.5 overflow-hidden cursor-pointer ${getDockWaveZ(dist)} ${
                               isRing
                                 ? "bg-gradient-to-br from-[#0ea5e9] via-[#0070d1] to-indigo-950"
                                 : "bg-gradient-to-br from-slate-800/85 to-slate-950/90 border border-white/16 backdrop-blur-md"
@@ -752,18 +759,14 @@ export const HomeScreen: React.FC = () => {
                               })
                             }
                             style={{
-                              transform: isSelected
-                                ? "translate3d(0, -3px, 0) scale(1)"
-                                : "translate3d(0, 0, 0) scale(0.84)",
+                              transform: getDockWaveTransform(dist),
                               boxShadow: isRing
-                                ? "0 0 0 2.5px rgba(255,255,255,0.98), 0 0 28px rgba(99,102,241,0.55), 0 18px 42px -6px rgba(56,189,248,0.72)"
+                                ? "0 0 0 2.5px rgba(255,255,255,0.98), 0 0 24px rgba(99,102,241,0.62), 0 16px 36px -6px rgba(56,189,248,0.78)"
                                 : isSelected
-                                  ? "0 0 0 1.5px rgba(255,255,255,0.55), 0 14px 32px -8px rgba(56,189,248,0.5)"
+                                  ? "0 0 0 1.5px rgba(255,255,255,0.55), 0 12px 28px -8px rgba(56,189,248,0.5)"
                                   : "0 10px 22px -10px rgba(0,0,0,0.72)",
                             }}
-                            className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.35rem] flex flex-col items-center justify-center gap-1.5 overflow-hidden cursor-pointer ${
-                              isSelected ? "z-20 opacity-100" : "z-10 opacity-78 hover:opacity-100"
-                            } ${
+                            className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.35rem] flex flex-col items-center justify-center gap-1.5 overflow-hidden cursor-pointer ${getDockWaveZ(dist)} ${
                               isRing
                                 ? "bg-gradient-to-br from-sky-500/85 via-indigo-700/90 to-slate-950"
                                 : "bg-gradient-to-br from-slate-800/85 to-slate-950/90 border border-white/16 backdrop-blur-md"
@@ -803,20 +806,16 @@ export const HomeScreen: React.FC = () => {
                               }
                             })
                           }
-                          className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.35rem] overflow-hidden cursor-pointer ${
-                            isSelected
-                              ? "z-20 opacity-100"
-                              : "z-10 opacity-84 hover:opacity-100 border border-white/16"
+                          className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.35rem] overflow-hidden cursor-pointer ${getDockWaveZ(dist)} ${
+                            isSelected ? "" : "border border-white/16"
                           }`}
                           style={{
                             background: `linear-gradient(145deg, ${glowAccent}99, #090e1c)`,
-                            transform: isSelected
-                              ? "translate3d(0, -3px, 0) scale(1)"
-                              : "translate3d(0, 0, 0) scale(0.84)",
+                            transform: getDockWaveTransform(dist),
                             boxShadow: isRing
-                              ? `0 0 0 2.5px rgba(255,255,255,0.98), 0 0 28px ${glowAccent}75, 0 18px 42px -6px ${glowAccent}cc`
+                              ? `0 0 0 2.5px rgba(255,255,255,0.98), 0 0 24px ${glowAccent}85, 0 16px 36px -6px ${glowAccent}d5`
                               : isSelected
-                                ? `0 0 0 1.5px rgba(255,255,255,0.65), 0 14px 32px -8px ${glowAccent}99`
+                                ? `0 0 0 1.5px rgba(255,255,255,0.65), 0 12px 28px -8px ${glowAccent}99`
                                 : "0 10px 22px -10px rgba(0,0,0,0.72)",
                           }}
                         >
@@ -855,7 +854,8 @@ export const HomeScreen: React.FC = () => {
                       );
                     })
                   : mediaTiles.map((tile, idx) => {
-                      const isSelected = idx === clampedMediaIdx;
+                      const dist = Math.abs(idx - clampedMediaIdx);
+                      const isSelected = dist === 0;
                       const isRing = isSelected && focusZone === "ribbon";
 
                       if (tile.kind === "add_bookmark") {
@@ -872,16 +872,12 @@ export const HomeScreen: React.FC = () => {
                               })
                             }
                             style={{
-                              transform: isSelected
-                                ? "translate3d(0, -3px, 0) scale(1)"
-                                : "translate3d(0, 0, 0) scale(0.84)",
+                              transform: getDockWaveTransform(dist),
                               boxShadow: isRing
-                                ? "0 0 0 2.5px rgba(255,255,255,0.98), 0 0 26px rgba(56,189,248,0.58), 0 18px 40px -6px rgba(56,189,248,0.68)"
+                                ? "0 0 0 2.5px rgba(255,255,255,0.98), 0 0 24px rgba(56,189,248,0.65), 0 16px 36px -6px rgba(56,189,248,0.75)"
                                 : "0 10px 22px -10px rgba(0,0,0,0.7)",
                             }}
-                            className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.35rem] flex flex-col items-center justify-center gap-1.5 px-2 overflow-hidden cursor-pointer ${
-                              isSelected ? "z-20 opacity-100" : "z-10 opacity-78 hover:opacity-100"
-                            } ${
+                            className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.35rem] flex flex-col items-center justify-center gap-1.5 px-2 overflow-hidden cursor-pointer ${getDockWaveZ(dist)} ${
                               isRing
                                 ? "bg-gradient-to-br from-sky-500/60 to-indigo-900/90"
                                 : "bg-white/10 border border-dashed border-white/25 backdrop-blur-md"
@@ -919,16 +915,14 @@ export const HomeScreen: React.FC = () => {
                               }
                             })
                           }
-                          className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.35rem] flex flex-col items-center justify-center gap-2 px-2 overflow-hidden cursor-pointer ${
-                            isSelected ? "z-20 opacity-100" : "z-10 opacity-84 hover:opacity-100 border border-white/16"
+                          className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.35rem] flex flex-col items-center justify-center gap-2 px-2 overflow-hidden cursor-pointer ${getDockWaveZ(dist)} ${
+                            isSelected ? "" : "border border-white/16"
                           }`}
                           style={{
                             background: `linear-gradient(150deg, ${tile.accent}dd 0%, #091020 100%)`,
-                            transform: isSelected
-                              ? "translate3d(0, -3px, 0) scale(1)"
-                              : "translate3d(0, 0, 0) scale(0.84)",
+                            transform: getDockWaveTransform(dist),
                             boxShadow: isRing
-                              ? `0 0 0 2.5px rgba(255,255,255,0.98), 0 0 28px ${tile.accent}70, 0 18px 42px -6px ${tile.accent}cc`
+                              ? `0 0 0 2.5px rgba(255,255,255,0.98), 0 0 24px ${tile.accent}80, 0 16px 36px -6px ${tile.accent}d5`
                               : "0 10px 22px -10px rgba(0,0,0,0.72)",
                           }}
                         >
@@ -1188,7 +1182,7 @@ export const HomeScreen: React.FC = () => {
                         <button
                           onClick={() => {
                             ps5Audio.playSelect();
-                            setActiveVideo(activeGame.videos[0]);
+                            openGameTrailersInPlayer(activeGame, 0);
                           }}
                           className={`ps5-pill-btn h-13 px-6 rounded-full font-semibold text-sm flex items-center gap-2 cursor-pointer ${
                             focusZone === "hero" &&
@@ -1344,7 +1338,7 @@ export const HomeScreen: React.FC = () => {
                           key={`${vid.url}-${i}`}
                           onClick={() => {
                             ps5Audio.playSelect();
-                            setActiveVideo(vid);
+                            openGameTrailersInPlayer(activeGame, i);
                           }}
                           className="group relative aspect-video rounded-2xl overflow-hidden border border-white/15 hover:border-sky-400/80 transition cursor-pointer text-left"
                         >
@@ -1405,45 +1399,6 @@ export const HomeScreen: React.FC = () => {
           )}
         </motion.div>
       </div>
-
-      {/* Full-Screen Trailer Video Player Overlay */}
-      <AnimatePresence>
-        {activeVideo && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setActiveVideo(null)}
-            className="fixed inset-0 z-[155] bg-black/92 backdrop-blur-2xl flex flex-col items-center justify-center p-8"
-          >
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-5xl space-y-4"
-            >
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-3">
-                  <Film className="w-5 h-5 text-sky-400" />
-                  <h3 className="text-lg font-semibold text-white">{activeVideo.title}</h3>
-                </div>
-                <button
-                  onClick={() => setActiveVideo(null)}
-                  className="w-10 h-10 rounded-full bg-white/12 hover:bg-white hover:text-slate-950 flex items-center justify-center transition cursor-pointer"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-              <video
-                ref={videoElRef}
-                src={activeVideo.url}
-                poster={activeVideo.thumbnail}
-                controls
-                autoPlay
-                className="w-full aspect-video rounded-3xl border border-white/15 bg-black shadow-[0_24px_80px_rgba(0,0,0,0.9)]"
-              />
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
 
       {/* Full-screen Screenshot Lightbox */}
       <AnimatePresence>

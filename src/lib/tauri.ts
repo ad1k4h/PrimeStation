@@ -114,6 +114,14 @@ export const api = {
   launchGame: (gameId: string) => invoke<RunningGameInfo>("launch_game_cmd", { gameId }),
   cancelGameLaunch: () => invoke<void>("cancel_game_launch_cmd"),
   stopRunningGame: () => invoke<void>("stop_running_game_cmd"),
+  respondGameErrorDialog: (hwnd: number, ctrlId: number, keepModal = false) =>
+    invoke<void>("respond_game_error_dialog_cmd", { hwnd, ctrlId, keepModal }),
+  executeGameRepair: (kind: string, payload?: string | null, targetPath?: string | null) =>
+    invoke<import("../types").GameRepairResult>("execute_game_repair_cmd", {
+      kind,
+      payload: payload ?? null,
+      targetPath: targetPath ?? null,
+    }),
   setInGameOverlayActive: (active: boolean) =>
     invoke<void>("set_in_game_overlay_active", { active }),
   getRunningGame: () => invoke<RunningGameInfo | null>("get_running_game"),
@@ -196,6 +204,8 @@ export const api = {
 
   getNewsPortals: () => invoke<NewsPortalInfo[]>("get_news_portals_cmd"),
   getGamingNews: (language: string) => invoke<NewsArticle[]>("get_gaming_news_cmd", { language }),
+  getGameTrailers: () =>
+    invoke<import("../types").GameTrailerItem[]>("get_game_trailers_cmd"),
   getSystemInfo: () => invoke<SystemInfo>("get_system_info_cmd"),
   getTelemetry: () => invoke<HardwareTelemetry>("get_telemetry_cmd"),
   getTelemetryHistory: () => invoke<TelemetryHistoryPoint[]>("get_telemetry_history_cmd"),

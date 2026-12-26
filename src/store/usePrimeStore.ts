@@ -13,6 +13,8 @@ import type {
   DriverUpdateItem,
   FileBrowserRequest,
   Game,
+  GameErrorDialogPayload,
+  GameTrailerItem,
   HardwareTelemetry,
   HomeTab,
   InputGlyphFamily,
@@ -29,6 +31,8 @@ import type {
   ToastItem,
   TransmissionState,
   UpdateInfo,
+  VideoPlayerRequest,
+  VideoPlayerTrack,
   VirtualKeyboardRequest,
 } from "../types";
 
@@ -204,6 +208,9 @@ interface PrimeStore {
   newsPortals: NewsPortalInfo[];
   news: NewsArticle[];
   newsLoading: boolean;
+  trailers: GameTrailerItem[];
+  trailersLoading: boolean;
+  videoPlayer: VideoPlayerRequest | null;
   controller: ControllerStatus;
   inputGlyphs: InputGlyphFamily;
   transmission: TransmissionState;
@@ -214,6 +221,7 @@ interface PrimeStore {
   bluetoothState: BluetoothState | null;
   systemAudio: SystemAudioState | null;
   runningGame: RunningGameInfo | null;
+  gameErrorDialogs: GameErrorDialogPayload[];
   runningInstaller: RunningGameInfo | null;
   browserRunning: boolean;
   pendingTorrentImport: PendingTorrentImport | null;
@@ -294,6 +302,9 @@ interface PrimeStore {
   setController: (status: ControllerStatus) => void;
   setInputGlyphs: (family: InputGlyphFamily) => void;
   setRunningGame: (info: RunningGameInfo | null) => void;
+  pushGameErrorDialog: (dlg: GameErrorDialogPayload) => void;
+  dismissGameErrorDialog: (hwnd: number) => void;
+  clearGameErrorDialogs: () => void;
   setUpdateProgress: (pct: number | null) => void;
   setUpdateModalOpen: (open: boolean) => void;
 
@@ -319,6 +330,9 @@ interface PrimeStore {
   addCustomBookmark: (rawUrl: string, customTitle?: string, accent?: string) => Promise<void>;
   removeBookmark: (bookmarkId: string) => Promise<void>;
   fetchNews: () => Promise<void>;
+  fetchTrailers: () => Promise<void>;
+  openVideoPlayer: (tracks: VideoPlayerTrack[], initialIndex?: number) => void;
+  closeVideoPlayer: () => void;
   pollTransmission: () => Promise<void>;
   applyTorrentSettings: () => Promise<void>;
   moveTorrentQueue: (hash: string, direction: "up" | "down" | "top" | "bottom") => Promise<void>;
@@ -360,6 +374,9 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   newsPortals: [],
   news: [],
   newsLoading: false,
+  trailers: [],
+  trailersLoading: false,
+  videoPlayer: null,
   controller: DEFAULT_CONTROLLER,
   inputGlyphs: "playstation",
   transmission: DEFAULT_TRANSMISSION,
@@ -370,6 +387,7 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   bluetoothState: null,
   systemAudio: null,
   runningGame: null,
+  gameErrorDialogs: [],
   runningInstaller: null,
   browserRunning: false,
   pendingTorrentImport: null,
@@ -894,6 +912,17 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
       ...(runningGame ? { controlCenterOpen: false, controlCenterSummonedInGame: false } : {}),
     });
   },
+  pushGameErrorDialog: (dlg) =>
+    set((s) => ({
+      gameErrorDialogs: s.gameErrorDialogs.some((d) => d.hwnd === dlg.hwnd)
+        ? s.gameErrorDialogs
+        : [...s.gameErrorDialogs, dlg],
+    })),
+  dismissGameErrorDialog: (hwnd) =>
+    set((s) => ({
+      gameErrorDialogs: s.gameErrorDialogs.filter((d) => d.hwnd !== hwnd),
+    })),
+  clearGameErrorDialogs: () => set({ gameErrorDialogs: [] }),
   setUpdateProgress: (updateProgress) => set({ updateProgress }),
   setUpdateModalOpen: (updateModalOpen) => set({ updateModalOpen }),
 
@@ -1048,6 +1077,7 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
           startedAt: new Date().toISOString(),
           phase: "launching",
         },
+        gameErrorDialogs: [],
         inGameUiUnlocked: false,
         controlCenterOpen: false,
         controlCenterSummonedInGame: false,
@@ -1056,11 +1086,16 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     }
     try {
       const info = await api.launchGame(gameId);
+      const st = get();
       set({
         runningGame: info,
+        gameErrorDialogs: [],
         inGameUiUnlocked: false,
         controlCenterOpen: false,
         controlCenterSummonedInGame: false,
+        ...(st.activeScreen === "home" && st.homeTab === "games" && st.selectedRibbonIndex >= 2
+          ? { selectedRibbonIndex: 2 }
+          : {}),
       });
     } catch (e) {
       ps5Audio.playError();
@@ -1083,6 +1118,7 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     }
     set({
       runningGame: null,
+      gameErrorDialogs: [],
       inGameUiUnlocked: false,
       controlCenterSummonedInGame: false,
     });
@@ -1110,13 +1146,19 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
 
   stopRunningGame: async () => {
     if (!isTauriRuntime()) {
-      set({ runningGame: null, inGameUiUnlocked: false, controlCenterSummonedInGame: false });
+      set({
+        runningGame: null,
+        gameErrorDialogs: [],
+        inGameUiUnlocked: false,
+        controlCenterSummonedInGame: false,
+      });
       return;
     }
     try {
       await api.stopRunningGame();
       set({
         runningGame: null,
+        gameErrorDialogs: [],
         inGameUiUnlocked: false,
         controlCenterSummonedInGame: false,
       });
@@ -1297,6 +1339,29 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
       set({ newsLoading: false });
     }
   },
+
+  fetchTrailers: async () => {
+    if (!isTauriRuntime()) return;
+    set({ trailersLoading: true });
+    try {
+      const items = await api.getGameTrailers();
+      set({ trailers: items, trailersLoading: false });
+    } catch {
+      set({ trailersLoading: false });
+    }
+  },
+
+  openVideoPlayer: (tracks, initialIndex = 0) => {
+    if (!tracks.length) return;
+    set({
+      videoPlayer: {
+        tracks,
+        initialIndex: Math.max(0, Math.min(initialIndex, tracks.length - 1)),
+      },
+    });
+  },
+
+  closeVideoPlayer: () => set({ videoPlayer: null }),
 
   pollTransmission: async () => {
     if (!isTauriRuntime()) return;

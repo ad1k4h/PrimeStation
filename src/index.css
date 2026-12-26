@@ -86,15 +86,15 @@
   pointer-events: none;
 }
 
-/* Silky GPU-only Top Ribbon Tile — Native 1:1 4K sharpness on focus (unfocused scales DOWN, ZERO upscale pixelation!) */
+/* Silky GPU-only Top Ribbon Tile — macOS Dock Spring Wave + Native 1:1 4K sharpness on focus! */
 .ps5-ribbon-tile {
-  transform-origin: center center;
+  transform-origin: center bottom;
   backface-visibility: hidden;
   -webkit-backface-visibility: hidden;
   will-change: transform, opacity;
   transition:
-    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 320ms cubic-bezier(0.34, 1.56, 0.64, 1),
+    opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
     box-shadow 260ms cubic-bezier(0.22, 1, 0.36, 1),
     border-color 200ms ease;
 }

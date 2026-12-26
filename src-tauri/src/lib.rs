@@ -12,6 +12,7 @@ mod metadata;
 mod models;
 mod news;
 mod overlay_hud;
+mod repair;
 mod scanner;
 mod sensors;
 mod storage;
@@ -504,7 +505,8 @@ fn exit_app(app: AppHandle, state: State<AppState>) {
         game_title: String::new(),
     });
     // Guaranteed unstoppable exit (<= 300ms): close embedded browser, drop Always-on-Top,
-    // shut down torrent daemon non-blockingly, and guarantee process exit even if WebView2 hangs!
+    // dismiss any hidden game error dialogs, shut down torrent daemon non-blockingly, and guarantee process exit!
+    launcher::cleanup_on_app_exit(&state.launcher);
     let _ = browser::close(&app);
     overlay_hud::set_cursor_overlay(false);
     dualsense::unpark_desktop_cursor_if_parked();
@@ -1027,7 +1029,17 @@ fn launch_game_cmd(
         }),
     );
 
-    if launch_res.is_err() {
+    if launch_res.is_ok() {
+        // Immediately stamp `last_played` on launch so the Top Ribbon & Quick Launch
+        // automatically promote this game to slot #1 right away!
+        if let Ok(mut list) = state.games.lock() {
+            if let Some(g) = list.iter_mut().find(|item| item.id == game.id) {
+                g.last_played = Some(Utc::now().to_rfc3339());
+            }
+            let _ = state.storage.save_games(&list);
+            let _ = app.emit("games-updated", list.clone());
+        }
+    } else {
         system::set_process_low_priority(false);
         state.dualsense.send(DualSenseCommand::SetGameLocked(false));
         state.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
@@ -1138,6 +1150,32 @@ fn set_in_game_overlay_active(app: AppHandle, state: State<AppState>, active: bo
             }
         }
     }
+}
+
+#[tauri::command]
+fn respond_game_error_dialog_cmd(
+    app: AppHandle,
+    state: State<AppState>,
+    hwnd: usize,
+    ctrl_id: i32,
+    keep_modal: Option<bool>,
+) {
+    launcher::respond_to_game_error_dialog(
+        &app,
+        &state.launcher,
+        hwnd,
+        ctrl_id,
+        keep_modal.unwrap_or(false),
+    );
+}
+
+#[tauri::command]
+async fn execute_game_repair_cmd(
+    kind: String,
+    payload: Option<String>,
+    target_path: Option<String>,
+) -> Result<models::GameRepairResult, String> {
+    repair::execute_repair_action(&kind, payload.as_deref(), target_path.as_deref()).await
 }
 
 #[tauri::command]
@@ -1570,6 +1608,24 @@ async fn get_gaming_news_cmd(
         .unwrap_or_default();
     let cache_dir = state.storage.base_dir.join("cache");
     Ok(news::fetch_gaming_news(&cache_dir, &language, &selected, &custom).await)
+}
+
+#[tauri::command]
+async fn get_game_trailers_cmd(
+    state: State<'_, AppState>,
+) -> Result<Vec<models::GameTrailerItem>, String> {
+    let games = state
+        .games
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let allow_nsfw = state
+        .settings
+        .lock()
+        .map(|s| s.appearance.allow_nsfw_wallpapers)
+        .unwrap_or(false);
+    let cache_dir = state.storage.base_dir.join("cache");
+    Ok(news::fetch_game_trailers(&cache_dir, &games, allow_nsfw).await)
 }
 
 #[tauri::command]
@@ -2056,6 +2112,7 @@ pub fn run() {
                     let _ = window.set_always_on_top(false);
                     let _ = window.hide();
                     if let Some(state) = window.try_state::<AppState>() {
+                        launcher::cleanup_on_app_exit(&state.launcher);
                         state.telemetry.persist_lifetime_stats_now(&state.storage.base_dir);
                         state.dualsense.send(DualSenseCommand::SetGameTranslation {
                             mode: "none".to_string(),
@@ -2117,6 +2174,8 @@ pub fn run() {
             launch_game_cmd,
             cancel_game_launch_cmd,
             stop_running_game_cmd,
+            respond_game_error_dialog_cmd,
+            execute_game_repair_cmd,
             set_in_game_overlay_active,
             get_running_game,
             get_controller_status,
@@ -2154,6 +2213,7 @@ pub fn run() {
             get_cached_favicon_cmd,
             get_news_portals_cmd,
             get_gaming_news_cmd,
+            get_game_trailers_cmd,
             get_system_info_cmd,
             get_telemetry_cmd,
             get_telemetry_history_cmd,
