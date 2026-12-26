@@ -3,7 +3,7 @@ use chrono::Utc;
 use std::collections::HashSet;
 use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -15,7 +15,10 @@ pub struct LauncherState {
     pub active_install_dir: Arc<Mutex<Option<String>>>,
     pub active_root_dirs: Arc<Mutex<Vec<String>>>,
     pub tracked_extra_pids: Arc<Mutex<HashSet<u32>>>,
+    pub active_game_hwnd: Arc<AtomicUsize>,
     pub overlay_active: Arc<AtomicBool>,
+    pub user_minimized: Arc<AtomicBool>,
+    pub external_handoff: Arc<AtomicBool>,
     pub cancelled: Arc<AtomicBool>,
     pub generation: Arc<AtomicU64>,
 }
@@ -27,7 +30,10 @@ impl LauncherState {
             active_install_dir: Arc::new(Mutex::new(None)),
             active_root_dirs: Arc::new(Mutex::new(Vec::new())),
             tracked_extra_pids: Arc::new(Mutex::new(HashSet::new())),
+            active_game_hwnd: Arc::new(AtomicUsize::new(0)),
             overlay_active: Arc::new(AtomicBool::new(false)),
+            user_minimized: Arc::new(AtomicBool::new(false)),
+            external_handoff: Arc::new(AtomicBool::new(false)),
             cancelled: Arc::new(AtomicBool::new(false)),
             generation: Arc::new(AtomicU64::new(0)),
         }
@@ -43,6 +49,30 @@ impl LauncherState {
 
     pub fn is_overlay_active(&self) -> bool {
         self.overlay_active.load(Ordering::SeqCst)
+    }
+
+    pub fn set_active_game_hwnd(&self, hwnd: usize) {
+        self.active_game_hwnd.store(hwnd, Ordering::SeqCst);
+    }
+
+    pub fn get_active_game_hwnd(&self) -> usize {
+        self.active_game_hwnd.load(Ordering::SeqCst)
+    }
+
+    pub fn set_user_minimized(&self, minimized: bool) {
+        self.user_minimized.store(minimized, Ordering::SeqCst);
+    }
+
+    pub fn is_user_minimized(&self) -> bool {
+        self.user_minimized.load(Ordering::SeqCst)
+    }
+
+    pub fn set_external_handoff(&self, active: bool) {
+        self.external_handoff.store(active, Ordering::SeqCst);
+    }
+
+    pub fn is_external_handoff(&self) -> bool {
+        self.external_handoff.load(Ordering::SeqCst)
     }
 }
 
@@ -144,9 +174,65 @@ pub mod win32_focus {
         ) -> BOOL;
     }
 
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const STILL_ACTIVE: u32 = 259;
+
     #[link(name = "kernel32")]
     extern "system" {
         fn GetCurrentThreadId() -> u32;
+        fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: BOOL, dwProcessId: u32) -> *mut c_void;
+        fn GetExitCodeProcess(hProcess: *mut c_void, lpExitCode: *mut u32) -> BOOL;
+        fn CloseHandle(hObject: *mut c_void) -> BOOL;
+    }
+
+    /// Ultra-lightweight (<0.01ms) Windows liveness check for a single PID, avoiding full 300-process
+    /// `sysinfo::refresh_processes` scans while a game is actively running!
+    pub fn is_pid_alive(pid: u32) -> bool {
+        if pid == 0 {
+            return false;
+        }
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if h.is_null() {
+                return false;
+            }
+            let mut code: u32 = 0;
+            let ok = GetExitCodeProcess(h, &mut code);
+            let _ = CloseHandle(h);
+            ok != 0 && code == STILL_ACTIVE
+        }
+    }
+
+    pub fn is_window_alive_and_visible(hwnd_raw: usize) -> bool {
+        if hwnd_raw == 0 {
+            return false;
+        }
+        unsafe {
+            let hwnd = hwnd_raw as HWND;
+            IsWindow(hwnd) != 0 && IsWindowVisible(hwnd) != 0
+        }
+    }
+
+    pub fn is_window_minimized(hwnd_raw: isize) -> bool {
+        if hwnd_raw == 0 {
+            return false;
+        }
+        unsafe {
+            let hwnd = hwnd_raw as HWND;
+            IsWindow(hwnd) != 0 && IsIconic(hwnd) != 0
+        }
+    }
+
+    pub fn is_foreground_own_process() -> bool {
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg.is_null() {
+                return false;
+            }
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(fg, &mut pid);
+            pid == std::process::id()
+        }
     }
 
     struct SearchCtx {
@@ -273,9 +359,10 @@ pub mod win32_focus {
         }
     }
 
-    /// Lifts a window cleanly to the foreground (e.g. PS Long-Press Overlay over a running game,
-    /// OR a running game over PrimeStation) WITHOUT leaving `WS_EX_TOPMOST` permanently stuck!
-    pub fn lift_window_to_foreground_non_sticky(target_hwnd: usize) -> bool {
+    /// Forces a running game window into **Always-on-Top (`HWND_TOPMOST`)** + active foreground,
+    /// while keeping PrimeStation strictly non-topmost at `HWND_BOTTOM` directly behind it (NEVER
+    /// auto-minimized to the Windows taskbar!).
+    pub fn force_window_topmost_and_foreground(target_hwnd: usize) -> bool {
         if target_hwnd == 0 {
             return false;
         }
@@ -295,7 +382,8 @@ pub mod win32_focus {
             };
             let target_tid = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
 
-            let attached_fg = fg_tid != 0 && fg_tid != cur_tid
+            let attached_fg = fg_tid != 0
+                && fg_tid != cur_tid
                 && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
             let attached_target = target_tid != 0
                 && target_tid != cur_tid
@@ -308,31 +396,18 @@ pub mod win32_focus {
                 let _ = ShowWindow(hwnd, SW_SHOW);
             }
 
-            // One-shot Z-order lift (TOPMOST -> NOTOPMOST) elevates the target cleanly above every
-            // normal/borderless-fullscreen window while keeping WS_EX_TOPMOST=0 so Alt+Tab stays native!
-            let was_already_topmost = (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
-            if !was_already_topmost {
-                let _ = SetWindowPos(
-                    hwnd,
-                    HWND_TOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
-                );
-                let _ = SetWindowPos(
-                    hwnd,
-                    HWND_NOTOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
-                );
-            }
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
             let _ = BringWindowToTop(hwnd);
             let _ = SetForegroundWindow(hwnd);
+            let _ = SetActiveWindow(hwnd);
 
             if attached_target {
                 let _ = AttachThreadInput(cur_tid, target_tid, 0);
@@ -343,6 +418,13 @@ pub mod win32_focus {
 
             GetForegroundWindow() == hwnd
         }
+    }
+
+    pub fn release_game_topmost(game_hwnd: usize) {
+        if game_hwnd == 0 {
+            return;
+        }
+        set_window_topmost_sync(game_hwnd as isize, false, false);
     }
 
     pub fn find_visible_window_for_pids(
@@ -378,14 +460,55 @@ pub mod win32_focus {
                 set_window_topmost_sync(prime_raw, false, true);
             }
         }
-        let ok = lift_window_to_foreground_non_sticky(game_hwnd);
+        let ok = force_window_topmost_and_foreground(game_hwnd);
         if let Some(prime_raw) = prime_hwnd_opt {
             if prime_raw != 0 {
-                // Ensure PrimeStation stayed strictly non-topmost & at HWND_BOTTOM after handoff
+                // Ensure PrimeStation stayed strictly non-topmost & directly behind the game at HWND_BOTTOM
                 set_window_topmost_sync(prime_raw, false, true);
             }
         }
         ok
+    }
+
+    /// Lifts PrimeStation Overlay / UI cleanly ABOVE a forced-topmost running game:
+    /// 1. Strips `WS_EX_TOPMOST` from the running game so the game cannot cover the Overlay.
+    /// 2. Forces PrimeStation `HWND_TOPMOST` + foreground so no background popup can intrude!
+    pub fn lift_primestation_overlay_above_game(
+        prime_hwnd_raw: isize,
+        game_hwnd: usize,
+        is_fullscreen: bool,
+    ) {
+        if game_hwnd != 0 {
+            release_game_topmost(game_hwnd);
+        }
+        if prime_hwnd_raw == 0 {
+            return;
+        }
+        if is_fullscreen {
+            enforce_fullscreen_above_taskbar_and_start_menu(prime_hwnd_raw);
+        } else {
+            let _ = force_window_topmost_and_foreground(prime_hwnd_raw as usize);
+        }
+    }
+
+    /// Lightweight idle console guardian tick: if PrimeStation is not minimized and an external
+    /// stray popup stole foreground or PrimeStation lost `WS_EX_TOPMOST`, re-assert fullscreen
+    /// Always-on-Top immediately without interfering with our own child windows (e.g. PrimeBrowser).
+    pub fn enforce_primestation_topmost_guardian_tick(prime_hwnd_raw: isize) {
+        if prime_hwnd_raw == 0 {
+            return;
+        }
+        if is_window_minimized(prime_hwnd_raw) {
+            return;
+        }
+        if is_foreground_own_process() {
+            if is_window_foreground(prime_hwnd_raw as usize) && !is_window_topmost(prime_hwnd_raw) {
+                set_window_topmost_sync(prime_hwnd_raw, true, false);
+            }
+            return;
+        }
+        // An external stray window popped in front of PrimeStation in console fullscreen mode!
+        enforce_fullscreen_above_taskbar_and_start_menu(prime_hwnd_raw);
     }
 
     /// Forces PrimeStation cleanly into true edge-to-edge console fullscreen ON TOP of the Windows
@@ -585,33 +708,105 @@ pub fn minimize_primestation_to_taskbar(app: &AppHandle) -> Result<(), String> {
     win.minimize().map_err(|e| e.to_string())
 }
 
-/// Lifts PrimeStation cleanly over a running game (e.g. PS Long-Press Overlay) WITHOUT setting
-/// sticky `WS_EX_TOPMOST`, so Alt+Tab back to the game ALWAYS remains 100% functional!
-pub fn bring_primestation_over_game_non_sticky(app: &AppHandle) {
+/// Lifts PrimeStation Overlay / UI cleanly ABOVE a running game (dropping the game's Always-on-Top
+/// first, then bringing PrimeStation to `HWND_TOPMOST` foreground so the overlay & UI stay crisp
+/// on top of the game and no stray popup can appear in front!).
+pub fn bring_primestation_over_game_overlay(app: &AppHandle, launcher: &LauncherState) {
+    launcher.set_user_minimized(false);
+    launcher.set_external_handoff(false);
     if let Some(win) = app.get_webview_window("main") {
-        let _ = win.set_always_on_top(false);
+        let is_fs = win.is_fullscreen().unwrap_or(false);
         let _ = win.unminimize();
         let _ = win.show();
+        let _ = win.set_always_on_top(true);
         #[cfg(target_os = "windows")]
         {
+            let game_hwnd = launcher.get_active_game_hwnd();
             if let Ok(hwnd) = win.hwnd() {
-                let raw = hwnd.0 as usize;
+                let raw = hwnd.0 as isize;
                 let _ = app.run_on_main_thread(move || {
-                    win32_focus::set_window_topmost_sync(raw as isize, false, false);
-                    let _ = win32_focus::lift_window_to_foreground_non_sticky(raw);
+                    win32_focus::lift_primestation_overlay_above_game(raw, game_hwnd, is_fs);
                 });
             }
         }
         #[cfg(not(target_os = "windows"))]
         {
+            let _ = is_fs;
             let _ = win.set_focus();
         }
     }
 }
 
-/// Runs the PrimeStation -> Game foreground handoff on PrimeStation's main UI thread (the thread
-/// that actually owns Win32 foreground rights!), guaranteeing `SetForegroundWindow(game_hwnd)`
-/// succeeds even for non-elevated games spawned by Steam/Epic while PrimeStation runs as Admin!
+/// Lightweight idle Console Z-Order Guardian (Windows only).
+/// Checks every ~900ms (<0.02ms per check, zero process scans): when NO game is running, user
+/// hasn't explicitly minimized PrimeStation, isn't in Windowed / Mouse / External Tool mode,
+/// ensures PrimeStation stays `HWND_TOPMOST` so stray OS/app popups NEVER appear in front of it!
+pub fn start_console_zorder_guardian(app: AppHandle) {
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        thread::Builder::new()
+            .name("primestation-zorder-guard".into())
+            .spawn(move || {
+                // Let boot sequence settle before active guarding starts
+                thread::sleep(Duration::from_millis(1600));
+                loop {
+                    thread::sleep(Duration::from_millis(900));
+
+                    if crate::dualsense::is_desktop_mouse_active() {
+                        continue;
+                    }
+                    let Some(st) = app.try_state::<crate::AppState>() else {
+                        continue;
+                    };
+                    if st.launcher.get_running().is_some()
+                        || st.launcher.is_user_minimized()
+                        || st.launcher.is_external_handoff()
+                    {
+                        continue;
+                    }
+                    let want_fs = st
+                        .settings
+                        .lock()
+                        .map(|s| s.start_fullscreen)
+                        .unwrap_or(true);
+                    if !want_fs {
+                        continue;
+                    }
+                    let Some(win) = app.get_webview_window("main") else {
+                        continue;
+                    };
+                    if !win.is_fullscreen().unwrap_or(false) {
+                        continue;
+                    }
+                    let Ok(hwnd) = win.hwnd() else {
+                        continue;
+                    };
+                    let raw = hwnd.0 as isize;
+                    if win32_focus::is_window_minimized(raw) {
+                        continue;
+                    }
+                    let need_fix = !win32_focus::is_window_topmost(raw)
+                        || (!win32_focus::is_foreground_own_process()
+                            && !win32_focus::is_window_foreground(raw as usize));
+                    if need_fix {
+                        let _ = app.run_on_main_thread(move || {
+                            win32_focus::enforce_primestation_topmost_guardian_tick(raw);
+                        });
+                    }
+                }
+            })
+            .ok();
+    }
+}
+
+/// Runs the PrimeStation -> Game foreground & Always-on-Top handoff on PrimeStation's main UI
+/// thread (which owns Win32 foreground rights!), forcing the game `HWND_TOPMOST` and parking
+/// PrimeStation behind it at `HWND_BOTTOM` (NEVER auto-minimizing PrimeStation!).
 #[cfg(target_os = "windows")]
 fn dispatch_game_handoff_on_ui_thread(app: &AppHandle, game_hwnd: usize, game_pid: u32) {
     if let Some(win) = app.get_webview_window("main") {
@@ -620,14 +815,15 @@ fn dispatch_game_handoff_on_ui_thread(app: &AppHandle, game_hwnd: usize, game_pi
     let prime_hwnd = get_main_hwnd(app);
     let _ = app.run_on_main_thread(move || {
         let fg_ok = win32_focus::bring_game_above_primestation(game_hwnd, prime_hwnd);
+        let game_top = win32_focus::is_window_topmost(game_hwnd as isize);
         let still_topmost = prime_hwnd
             .map(win32_focus::is_window_topmost)
             .unwrap_or(false);
         crate::logger::info(
             "launcher",
             &format!(
-                "Win32 game handoff HWND=0x{:x} PID={} fg_ok={} prime_topmost_after={}",
-                game_hwnd, game_pid, fg_ok, still_topmost
+                "Win32 forced game Always-on-Top HWND=0x{:x} PID={} fg_ok={} game_topmost={} prime_topmost={}",
+                game_hwnd, game_pid, fg_ok, game_top, still_topmost
             ),
         );
     });
@@ -903,16 +1099,22 @@ pub fn focus_running_game_window(app: &AppHandle, launcher: &LauncherState) {
         .map(|s| s.clone())
         .unwrap_or_default();
 
-    // Always strip WS_EX_TOPMOST synchronously & drop PrimeStation behind the game!
+    // Always strip WS_EX_TOPMOST from PrimeStation & park it directly behind the game (NEVER minimized!)
     set_primestation_topmost(app, false, true);
 
     #[cfg(target_os = "windows")]
     {
+        let cached_hwnd = launcher.get_active_game_hwnd();
+        if cached_hwnd != 0 && win32_focus::is_window_alive_and_visible(cached_hwnd) {
+            dispatch_game_handoff_on_ui_thread(app, cached_hwnd, pid.unwrap_or(0));
+            return;
+        }
         let mut sys = System::new();
         let pids = collect_game_pids(&mut sys, pid, &extra_pids, &root_dirs, &HashSet::new());
         if let Some((game_hwnd, win_pid)) =
             win32_focus::find_visible_window_for_pids(&pids, 240, 160)
         {
+            launcher.set_active_game_hwnd(game_hwnd);
             dispatch_game_handoff_on_ui_thread(app, game_hwnd, win_pid);
         }
     }
@@ -934,6 +1136,9 @@ pub fn launch_game(
     let my_gen = launcher.generation.fetch_add(1, Ordering::SeqCst) + 1;
     launcher.cancelled.store(false, Ordering::SeqCst);
     launcher.set_overlay_active(false);
+    launcher.set_active_game_hwnd(0);
+    launcher.set_user_minimized(false);
+    launcher.set_external_handoff(false);
     if let Ok(mut elock) = launcher.tracked_extra_pids.lock() {
         elock.clear();
     }
@@ -1006,7 +1211,9 @@ pub fn launch_game(
             let dir_clone = Arc::clone(&launcher.active_install_dir);
             let roots_clone = Arc::clone(&launcher.active_root_dirs);
             let extra_pids_clone = Arc::clone(&launcher.tracked_extra_pids);
+            let active_hwnd_clone = Arc::clone(&launcher.active_game_hwnd);
             let overlay_clone = Arc::clone(&launcher.overlay_active);
+            let user_min_clone = Arc::clone(&launcher.user_minimized);
             let cancelled_clone = Arc::clone(&launcher.cancelled);
             let gen_clone = Arc::clone(&launcher.generation);
 
@@ -1022,9 +1229,11 @@ pub fn launch_game(
                 #[cfg(target_os = "windows")]
                 let mut last_focused_hwnd: usize = 0;
                 #[cfg(target_os = "windows")]
-                let mut handoff_count: u8 = 0;
+                let mut last_focused_pid: u32 = pid;
                 #[cfg(target_os = "windows")]
-                let mut last_handoff_at: Option<Instant> = None;
+                let mut last_full_scan = Instant::now() - Duration::from_secs(60);
+                #[cfg(target_os = "windows")]
+                let mut last_enforce_at = Instant::now() - Duration::from_secs(60);
 
                 loop {
                     if cancelled_clone.load(Ordering::SeqCst)
@@ -1034,17 +1243,17 @@ pub fn launch_game(
                         return;
                     }
 
-                    // STRICT WATCHDOG INVARIANT: While a game is launching or running, PrimeStation
-                    // MUST NEVER hold WS_EX_TOPMOST (blocks games AND blocks Alt+Tab!).
+                    let overlay_open = overlay_clone.load(Ordering::SeqCst);
+
+                    // STRICT Z-ORDER INVARIANT WHILE IN-GAME (!overlay_open):
+                    // PrimeStation MUST stay strictly non-topmost behind the game (NEVER minimized!).
                     #[cfg(target_os = "windows")]
                     {
-                        if let Some(ph) = get_main_hwnd(&app_clone) {
-                            if win32_focus::is_window_topmost(ph) {
-                                set_primestation_topmost(
-                                    &app_clone,
-                                    false,
-                                    window_ready && !overlay_clone.load(Ordering::SeqCst),
-                                );
+                        if !overlay_open {
+                            if let Some(ph) = get_main_hwnd(&app_clone) {
+                                if win32_focus::is_window_topmost(ph) {
+                                    set_primestation_topmost(&app_clone, false, window_ready);
+                                }
                             }
                         }
                     }
@@ -1056,20 +1265,56 @@ pub fn launch_game(
                         }
                     }
 
-                    #[allow(unused_mut)]
-                    let mut active_pids = collect_game_pids(
-                        &mut sys,
-                        if primary_exited { None } else { Some(pid) },
-                        &local_extra_pids,
-                        &root_dirs_lower,
-                        &preexisting_pids,
-                    );
+                    // ZERO-OVERHEAD IN-GAME FAST PATH (Windows):
+                    // Once the real game window is alive and visible, avoid scanning all 300+ OS
+                    // processes every tick! Only check the single HWND + PID (<0.01ms) and enforce
+                    // forced Always-on-Top on the game whenever `!overlay_open`.
+                    #[cfg(target_os = "windows")]
+                    let fast_hwnd_alive = window_ready
+                        && last_focused_hwnd != 0
+                        && win32_focus::is_window_alive_and_visible(last_focused_hwnd)
+                        && (last_focused_pid == 0 || win32_focus::is_pid_alive(last_focused_pid));
+                    #[cfg(not(target_os = "windows"))]
+                    let fast_hwnd_alive = false;
 
-                    // Detect game window (and splash -> real DX12/Vulkan window replacements within 45s!)
+                    #[cfg(target_os = "windows")]
+                    let need_full_scan = !fast_hwnd_alive
+                        || (start_instant.elapsed() <= Duration::from_secs(60)
+                            && last_full_scan.elapsed() >= Duration::from_secs(3));
+                    #[cfg(not(target_os = "windows"))]
+                    let need_full_scan = true;
+
+                    let mut active_pids: HashSet<u32> = HashSet::new();
+                    if need_full_scan {
+                        #[cfg(target_os = "windows")]
+                        {
+                            last_full_scan = Instant::now();
+                        }
+                        active_pids = collect_game_pids(
+                            &mut sys,
+                            if primary_exited { None } else { Some(pid) },
+                            &local_extra_pids,
+                            &root_dirs_lower,
+                            &preexisting_pids,
+                        );
+                    } else {
+                        #[cfg(target_os = "windows")]
+                        if last_focused_pid != 0 {
+                            active_pids.insert(last_focused_pid);
+                        }
+                    }
+
+                    // Detect game window (and continuously enforce forced Always-on-Top on the game!)
                     #[cfg(target_os = "windows")]
                     {
-                        let mut found =
-                            win32_focus::find_visible_window_for_pids(&active_pids, 240, 160);
+                        let mut found = if need_full_scan {
+                            win32_focus::find_visible_window_for_pids(&active_pids, 240, 160)
+                        } else if fast_hwnd_alive {
+                            Some((last_focused_hwnd, last_focused_pid))
+                        } else {
+                            None
+                        };
+
                         if found.is_none()
                             && !window_ready
                             && start_instant.elapsed() >= Duration::from_secs(2)
@@ -1094,23 +1339,23 @@ pub fn launch_game(
                         }
 
                         if let Some((game_hwnd, win_pid)) = found {
-                            let overlay_open = overlay_clone.load(Ordering::SeqCst);
-                            let should_handoff = !window_ready
-                                || (!overlay_open
-                                    && start_instant.elapsed() <= Duration::from_secs(45)
-                                    && handoff_count < 4
-                                    && (game_hwnd != last_focused_hwnd
-                                        || (handoff_count < 2
-                                            && last_handoff_at
-                                                .map(|t| t.elapsed() >= Duration::from_millis(650))
-                                                .unwrap_or(false)
-                                            && !win32_focus::is_window_foreground(game_hwnd))));
+                            if last_focused_hwnd != 0 && last_focused_hwnd != game_hwnd {
+                                win32_focus::release_game_topmost(last_focused_hwnd);
+                            }
+                            last_focused_hwnd = game_hwnd;
+                            last_focused_pid = win_pid;
+                            active_hwnd_clone.store(game_hwnd, Ordering::SeqCst);
 
-                            if should_handoff {
+                            let needs_enforce = !window_ready
+                                || (!overlay_open
+                                    && !crate::dualsense::is_desktop_mouse_active()
+                                    && last_enforce_at.elapsed() >= Duration::from_millis(750)
+                                    && (!win32_focus::is_window_topmost(game_hwnd as isize)
+                                        || !win32_focus::is_window_foreground(game_hwnd)));
+
+                            if needs_enforce {
                                 dispatch_game_handoff_on_ui_thread(&app_clone, game_hwnd, win_pid);
-                                last_focused_hwnd = game_hwnd;
-                                handoff_count = handoff_count.saturating_add(1);
-                                last_handoff_at = Some(Instant::now());
+                                last_enforce_at = Instant::now();
                             }
 
                             if !window_ready {
@@ -1154,7 +1399,7 @@ pub fn launch_game(
                     }
                     #[cfg(not(target_os = "windows"))]
                     {
-                        let _ = (&overlay_clone, &extra_pids_clone);
+                        let _ = (&overlay_open, &extra_pids_clone, &active_hwnd_clone);
                         if !window_ready && start_instant.elapsed() >= Duration::from_secs(3) {
                             window_ready = true;
                             if let Ok(mut lock) = running_clone.lock() {
@@ -1174,12 +1419,7 @@ pub fn launch_game(
                     }
 
                     // Exit detection:
-                    // - If the initial launcher/stub exited BEFORE any game window appeared (e.g. Steam
-                    //   stub handing off to Steam client), wait 25s grace before declaring exit so we
-                    //   NEVER prematurely restore PrimeStation's Always-on-Top over the launching game!
-                    // - Once a real game window WAS seen and ALL tracked processes exit, allow a 3s
-                    //   splash->game transition grace before restoring PrimeStation.
-                    if primary_exited && active_pids.is_empty() {
+                    if !fast_hwnd_alive && primary_exited && active_pids.is_empty() {
                         let grace_secs = if window_ready { 3 } else { 25 };
                         let waited_enough = grace_after_primary_exit
                             .map(|t| t.elapsed() >= Duration::from_secs(grace_secs))
@@ -1187,12 +1427,11 @@ pub fn launch_game(
                         if waited_enough {
                             break;
                         }
-                    } else if primary_exited && !active_pids.is_empty() {
-                        // Reset grace timer whenever child/game processes are alive
+                    } else if primary_exited && (!active_pids.is_empty() || fast_hwnd_alive) {
                         grace_after_primary_exit = Some(Instant::now());
                     }
 
-                    thread::sleep(Duration::from_millis(if window_ready { 700 } else { 220 }));
+                    thread::sleep(Duration::from_millis(if window_ready { 1000 } else { 220 }));
                 }
 
                 if cancelled_clone.load(Ordering::SeqCst)
@@ -1221,30 +1460,32 @@ pub fn launch_game(
                 if let Ok(mut elock) = extra_pids_clone.lock() {
                     elock.clear();
                 }
+                active_hwnd_clone.store(0, Ordering::SeqCst);
                 overlay_clone.store(false, Ordering::SeqCst);
 
                 on_exit_update(game_id.clone(), elapsed_mins);
                 let _ = app_clone.emit("game-exited", game_id);
 
-                // Restore PrimeStation seamlessly to console fullscreen & Always-on-Top foreground,
-                // and immediately hide & corner-park the OS mouse cursor if in Controller Mode!
-                if let Some(win) = app_clone.get_webview_window("main") {
-                    let is_fs = win.is_fullscreen().unwrap_or(false);
-                    if is_fs {
-                        enforce_console_fullscreen_foreground(&app_clone);
-                    } else {
-                        let _ = win.unminimize();
-                        let _ = win.show();
-                        let _ = win.set_focus();
+                // Restore PrimeStation seamlessly to console fullscreen & Always-on-Top foreground
+                // UNLESS the user explicitly minimized PrimeStation to taskbar themselves!
+                if !user_min_clone.load(Ordering::SeqCst) {
+                    if let Some(win) = app_clone.get_webview_window("main") {
+                        let is_fs = win.is_fullscreen().unwrap_or(false);
+                        if is_fs {
+                            enforce_console_fullscreen_foreground(&app_clone);
+                        } else {
+                            let _ = win.unminimize();
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
                     }
+                    crate::hide_and_park_cursor_if_controller_mode(&app_clone);
+                    let app_late = app_clone.clone();
+                    thread::spawn(move || {
+                        thread::sleep(Duration::from_millis(300));
+                        crate::hide_and_park_cursor_if_controller_mode(&app_late);
+                    });
                 }
-                crate::hide_and_park_cursor_if_controller_mode(&app_clone);
-                // Follow-up pass after 300ms in case the exiting game / Steam overlay resets cursor visibility late
-                let app_late = app_clone.clone();
-                thread::spawn(move || {
-                    thread::sleep(Duration::from_millis(300));
-                    crate::hide_and_park_cursor_if_controller_mode(&app_late);
-                });
             });
 
             return Ok(info);
@@ -1272,7 +1513,9 @@ pub fn launch_game(
         let dir_clone = Arc::clone(&launcher.active_install_dir);
         let roots_clone = Arc::clone(&launcher.active_root_dirs);
         let extra_pids_clone = Arc::clone(&launcher.tracked_extra_pids);
+        let active_hwnd_clone = Arc::clone(&launcher.active_game_hwnd);
         let overlay_clone = Arc::clone(&launcher.overlay_active);
+        let user_min_clone = Arc::clone(&launcher.user_minimized);
         let cancelled_clone = Arc::clone(&launcher.cancelled);
         let gen_clone = Arc::clone(&launcher.generation);
 
@@ -1287,9 +1530,11 @@ pub fn launch_game(
             #[cfg(target_os = "windows")]
             let mut last_focused_hwnd: usize = 0;
             #[cfg(target_os = "windows")]
-            let mut handoff_count: u8 = 0;
+            let mut last_focused_pid: u32 = 0;
             #[cfg(target_os = "windows")]
-            let mut last_handoff_at: Option<Instant> = None;
+            let mut last_full_scan = Instant::now() - Duration::from_secs(60);
+            #[cfg(target_os = "windows")]
+            let mut last_enforce_at = Instant::now() - Duration::from_secs(60);
 
             loop {
                 if cancelled_clone.load(Ordering::SeqCst)
@@ -1298,37 +1543,68 @@ pub fn launch_game(
                     return;
                 }
 
-                // STRICT WATCHDOG INVARIANT: PrimeStation MUST NEVER hold WS_EX_TOPMOST while game runs!
+                let overlay_open = overlay_clone.load(Ordering::SeqCst);
+
                 #[cfg(target_os = "windows")]
                 {
-                    if let Some(ph) = get_main_hwnd(&app_clone) {
-                        if win32_focus::is_window_topmost(ph) {
-                            set_primestation_topmost(
-                                &app_clone,
-                                false,
-                                window_ready && !overlay_clone.load(Ordering::SeqCst),
-                            );
+                    if !overlay_open {
+                        if let Some(ph) = get_main_hwnd(&app_clone) {
+                            if win32_focus::is_window_topmost(ph) {
+                                set_primestation_topmost(&app_clone, false, window_ready);
+                            }
                         }
                     }
                 }
 
-                #[allow(unused_mut)]
-                let mut active_pids = collect_game_pids(
-                    &mut sys,
-                    None,
-                    &local_extra_pids,
-                    &root_dirs_lower,
-                    &preexisting_pids,
-                );
-                if !active_pids.is_empty() {
+                #[cfg(target_os = "windows")]
+                let fast_hwnd_alive = window_ready
+                    && last_focused_hwnd != 0
+                    && win32_focus::is_window_alive_and_visible(last_focused_hwnd)
+                    && (last_focused_pid == 0 || win32_focus::is_pid_alive(last_focused_pid));
+                #[cfg(not(target_os = "windows"))]
+                let fast_hwnd_alive = false;
+
+                #[cfg(target_os = "windows")]
+                let need_full_scan = !fast_hwnd_alive
+                    || (start_instant.elapsed() <= Duration::from_secs(60)
+                        && last_full_scan.elapsed() >= Duration::from_secs(3));
+                #[cfg(not(target_os = "windows"))]
+                let need_full_scan = true;
+
+                let mut active_pids: HashSet<u32> = HashSet::new();
+                if need_full_scan {
+                    #[cfg(target_os = "windows")]
+                    {
+                        last_full_scan = Instant::now();
+                    }
+                    active_pids = collect_game_pids(
+                        &mut sys,
+                        None,
+                        &local_extra_pids,
+                        &root_dirs_lower,
+                        &preexisting_pids,
+                    );
+                } else {
+                    #[cfg(target_os = "windows")]
+                    if last_focused_pid != 0 {
+                        active_pids.insert(last_focused_pid);
+                    }
+                }
+
+                if !active_pids.is_empty() || fast_hwnd_alive {
                     saw_game_process = true;
                     empty_after_seen = None;
                 }
 
                 #[cfg(target_os = "windows")]
                 {
-                    let mut found =
-                        win32_focus::find_visible_window_for_pids(&active_pids, 240, 160);
+                    let mut found = if need_full_scan {
+                        win32_focus::find_visible_window_for_pids(&active_pids, 240, 160)
+                    } else if fast_hwnd_alive {
+                        Some((last_focused_hwnd, last_focused_pid))
+                    } else {
+                        None
+                    };
                     if found.is_none()
                         && !window_ready
                         && start_instant.elapsed() >= Duration::from_secs(2)
@@ -1355,23 +1631,23 @@ pub fn launch_game(
                     }
 
                     if let Some((game_hwnd, win_pid)) = found {
-                        let overlay_open = overlay_clone.load(Ordering::SeqCst);
-                        let should_handoff = !window_ready
-                            || (!overlay_open
-                                && start_instant.elapsed() <= Duration::from_secs(55)
-                                && handoff_count < 4
-                                && (game_hwnd != last_focused_hwnd
-                                    || (handoff_count < 2
-                                        && last_handoff_at
-                                            .map(|t| t.elapsed() >= Duration::from_millis(650))
-                                            .unwrap_or(false)
-                                        && !win32_focus::is_window_foreground(game_hwnd))));
+                        if last_focused_hwnd != 0 && last_focused_hwnd != game_hwnd {
+                            win32_focus::release_game_topmost(last_focused_hwnd);
+                        }
+                        last_focused_hwnd = game_hwnd;
+                        last_focused_pid = win_pid;
+                        active_hwnd_clone.store(game_hwnd, Ordering::SeqCst);
 
-                        if should_handoff {
+                        let needs_enforce = !window_ready
+                            || (!overlay_open
+                                && !crate::dualsense::is_desktop_mouse_active()
+                                && last_enforce_at.elapsed() >= Duration::from_millis(750)
+                                && (!win32_focus::is_window_topmost(game_hwnd as isize)
+                                    || !win32_focus::is_window_foreground(game_hwnd)));
+
+                        if needs_enforce {
                             dispatch_game_handoff_on_ui_thread(&app_clone, game_hwnd, win_pid);
-                            last_focused_hwnd = game_hwnd;
-                            handoff_count = handoff_count.saturating_add(1);
-                            last_handoff_at = Some(Instant::now());
+                            last_enforce_at = Instant::now();
                         }
 
                         if !window_ready {
@@ -1411,7 +1687,7 @@ pub fn launch_game(
                 }
                 #[cfg(not(target_os = "windows"))]
                 {
-                    let _ = (&overlay_clone, &extra_pids_clone);
+                    let _ = (&overlay_open, &extra_pids_clone, &active_hwnd_clone);
                     if !window_ready && start_instant.elapsed() >= Duration::from_secs(5) {
                         window_ready = true;
                         if let Ok(mut lock) = running_clone.lock() {
@@ -1430,10 +1706,7 @@ pub fn launch_game(
                     }
                 }
 
-                // If we observed the real game process, wait 3s after it empties (for launcher->game handoff)
-                // before declaring exit. If NO process appeared at all (e.g. Steam cloud sync / shader prep),
-                // allow up to 45s before releasing so we don't prematurely re-enable Always-on-Top!
-                if saw_game_process && active_pids.is_empty() {
+                if !fast_hwnd_alive && saw_game_process && active_pids.is_empty() {
                     let since = empty_after_seen.get_or_insert_with(Instant::now);
                     if since.elapsed() >= Duration::from_secs(4) {
                         break;
@@ -1443,7 +1716,7 @@ pub fn launch_game(
                     break;
                 }
 
-                thread::sleep(Duration::from_millis(if window_ready { 800 } else { 250 }));
+                thread::sleep(Duration::from_millis(if window_ready { 1000 } else { 250 }));
             }
 
             if cancelled_clone.load(Ordering::SeqCst)
@@ -1465,26 +1738,29 @@ pub fn launch_game(
             if let Ok(mut elock) = extra_pids_clone.lock() {
                 elock.clear();
             }
+            active_hwnd_clone.store(0, Ordering::SeqCst);
             overlay_clone.store(false, Ordering::SeqCst);
             on_exit_update(game_id.clone(), elapsed_mins);
             let _ = app_clone.emit("game-exited", game_id);
 
-            if let Some(win) = app_clone.get_webview_window("main") {
-                let is_fs = win.is_fullscreen().unwrap_or(false);
-                if is_fs {
-                    enforce_console_fullscreen_foreground(&app_clone);
-                } else {
-                    let _ = win.unminimize();
-                    let _ = win.show();
-                    let _ = win.set_focus();
+            if !user_min_clone.load(Ordering::SeqCst) {
+                if let Some(win) = app_clone.get_webview_window("main") {
+                    let is_fs = win.is_fullscreen().unwrap_or(false);
+                    if is_fs {
+                        enforce_console_fullscreen_foreground(&app_clone);
+                    } else {
+                        let _ = win.unminimize();
+                        let _ = win.show();
+                        let _ = win.set_focus();
+                    }
                 }
+                crate::hide_and_park_cursor_if_controller_mode(&app_clone);
+                let app_late = app_clone.clone();
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(300));
+                    crate::hide_and_park_cursor_if_controller_mode(&app_late);
+                });
             }
-            crate::hide_and_park_cursor_if_controller_mode(&app_clone);
-            let app_late = app_clone.clone();
-            thread::spawn(move || {
-                thread::sleep(Duration::from_millis(300));
-                crate::hide_and_park_cursor_if_controller_mode(&app_late);
-            });
         });
 
         return Ok(info);
@@ -1502,6 +1778,8 @@ pub fn stop_running_game(app: &AppHandle, launcher: &LauncherState) -> Result<()
     launcher.cancelled.store(true, Ordering::SeqCst);
     launcher.generation.fetch_add(1, Ordering::SeqCst);
     launcher.set_overlay_active(false);
+    launcher.set_active_game_hwnd(0);
+    launcher.set_user_minimized(false);
 
     let pid_opt = launcher
         .running

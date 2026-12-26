@@ -123,6 +123,8 @@ fn set_fullscreen(app: AppHandle, state: State<AppState>, fullscreen: bool) -> R
     if let Some(win) = app.get_webview_window("main") {
         let game_active = state.launcher.get_running().is_some();
         if fullscreen && !game_active {
+            state.launcher.set_user_minimized(false);
+            state.launcher.set_external_handoff(false);
             launcher::enforce_console_fullscreen_foreground(&app);
         } else {
             win.set_fullscreen(fullscreen).map_err(|e| e.to_string())?;
@@ -138,22 +140,23 @@ static WAS_FULLSCREEN_BEFORE_MINIMIZE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 /// Restores PrimeStation cleanly from the Windows taskbar (or background).
-/// STRICT INVARIANT: While a game is running (`game_active == true`), PrimeStation NEVER sets
-/// `WS_EX_TOPMOST` (Always-on-Top) — instead it lifts cleanly via non-sticky foreground focus so
-/// the PS Long-Press Overlay works AND Alt+Tab back to the game ALWAYS stays unobstructed!
+/// When a game is running, lifts the PrimeStation Overlay cleanly ON TOP of the game (first
+/// dropping the game's Always-on-Top so the game never obscures the overlay!).
 pub fn restore_main_window_from_taskbar(app: &AppHandle) {
     let Some(win) = app.get_webview_window("main") else {
         return;
     };
-    let game_active = app
-        .try_state::<AppState>()
-        .map(|st| st.launcher.get_running().is_some())
-        .unwrap_or(false);
-
-    if game_active {
-        launcher::bring_primestation_over_game_non_sticky(app);
-        hide_and_park_cursor_if_controller_mode(app);
-        return;
+    if let Some(st) = app.try_state::<AppState>() {
+        st.launcher.set_user_minimized(false);
+        st.launcher.set_external_handoff(false);
+        if st.launcher.get_running().is_some() {
+            // Set overlay_active atomically BEFORE lifting PrimeStation so the game watchdog
+            // cannot race and re-force the game on top during the PS/Guide long-press transition!
+            st.launcher.set_overlay_active(true);
+            launcher::bring_primestation_over_game_overlay(app, &st.launcher);
+            hide_and_park_cursor_if_controller_mode(app);
+            return;
+        }
     }
 
     let was_min = win.is_minimized().unwrap_or(false);
@@ -191,7 +194,8 @@ pub fn restore_main_window_from_taskbar(app: &AppHandle) {
 }
 
 #[tauri::command]
-fn minimize_app(app: AppHandle) -> Result<(), String> {
+fn minimize_app(app: AppHandle, state: State<AppState>) -> Result<(), String> {
+    state.launcher.set_user_minimized(true);
     if let Some(win) = app.get_webview_window("main") {
         let was_fs = win.is_fullscreen().unwrap_or(false);
         WAS_FULLSCREEN_BEFORE_MINIMIZE.store(was_fs, std::sync::atomic::Ordering::SeqCst);
@@ -1026,19 +1030,19 @@ fn set_in_game_overlay_active(app: AppHandle, state: State<AppState>, active: bo
         .map(|s| s.performance.clone())
         .unwrap_or_default();
     if active {
-        // User opened the overlay mid-game or explicitly returned to PrimeStation: unlock input &
-        // lift PrimeStation WITHOUT sticky Always-on-Top so Alt+Tab back to the game still works!
+        // User opened the in-game Overlay or explicitly returned to PrimeStation UI:
+        // drop the game's Always-on-Top first, then lift PrimeStation cleanly ON TOP of the game!
         system::set_process_low_priority(false);
         state.dualsense.send(DualSenseCommand::SetGameLocked(false));
         state.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
         state.telemetry.set_paused(false);
         state.network.set_paused(false);
-        launcher::bring_primestation_over_game_non_sticky(&app);
+        launcher::bring_primestation_over_game_overlay(&app, &state.launcher);
         hide_and_park_cursor_if_controller_mode(&app);
     } else {
-        // User returned to the game: strictly strip WS_EX_TOPMOST, drop PrimeStation to HWND_BOTTOM,
-        // lock PrimeStation input & re-engage Game Performance Mode!
-        launcher::set_primestation_topmost(&app, false, true);
+        // User returned to the game: drop PrimeStation behind the game (NEVER minimized!),
+        // re-force the game Always-on-Top, lock PrimeStation input & engage zero-resource mode!
+        launcher::focus_running_game_window(&app, &state.launcher);
         state.dualsense.send(DualSenseCommand::SetGameLocked(true));
         if perf.game_mode_enabled {
             if perf.lower_process_priority_in_game {
@@ -1621,7 +1625,8 @@ async fn set_system_muted_cmd(muted: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn open_os_settings_cmd(app: AppHandle, pane: String) -> Result<(), String> {
+fn open_os_settings_cmd(app: AppHandle, state: State<AppState>, pane: String) -> Result<(), String> {
+    state.launcher.set_external_handoff(true);
     connectivity::open_os_settings(&app, &pane)
 }
 
@@ -1659,8 +1664,10 @@ fn clear_diagnostic_logs_cmd() -> Result<(), String> {
 }
 
 #[tauri::command]
-fn open_log_folder_cmd() -> Result<(), String> {
+fn open_log_folder_cmd(app: AppHandle, state: State<AppState>) -> Result<(), String> {
     if let Some(p) = logger::get_log_path() {
+        state.launcher.set_external_handoff(true);
+        launcher::set_primestation_topmost(&app, false, false);
         let dir = p.parent().unwrap_or(&p);
         return system::reveal_in_file_manager(&dir.to_string_lossy());
     }
@@ -1683,12 +1690,16 @@ async fn list_directory_cmd(
 }
 
 #[tauri::command]
-fn reveal_path_cmd(path: String) -> Result<(), String> {
+fn reveal_path_cmd(app: AppHandle, state: State<AppState>, path: String) -> Result<(), String> {
+    state.launcher.set_external_handoff(true);
+    launcher::set_primestation_topmost(&app, false, false);
     system::reveal_in_file_manager(&path)
 }
 
 #[tauri::command]
-fn open_external_url_cmd(url: String) -> Result<(), String> {
+fn open_external_url_cmd(app: AppHandle, state: State<AppState>, url: String) -> Result<(), String> {
+    state.launcher.set_external_handoff(true);
+    launcher::set_primestation_topmost(&app, false, false);
     system::open_external_url(&url)
 }
 
@@ -1897,6 +1908,10 @@ pub fn run() {
                 network,
             });
 
+            // Start lightweight Console Z-Order Guardian so stray OS/background windows cannot
+            // appear in front of PrimeStation while in console fullscreen mode!
+            launcher::start_console_zorder_guardian(app.handle().clone());
+
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -1906,10 +1921,21 @@ pub fn run() {
             match event {
                 tauri::WindowEvent::Focused(true) => {
                     hide_and_park_cursor_if_controller_mode(window.app_handle());
-                    // Double-guarantee: while a game is running, PrimeStation must NEVER become WS_EX_TOPMOST!
                     if let Some(state) = window.try_state::<AppState>() {
+                        if !window.is_minimized().unwrap_or(false) {
+                            state.launcher.set_user_minimized(false);
+                            state.launcher.set_external_handoff(false);
+                        }
                         if state.launcher.get_running().is_some() {
-                            launcher::set_primestation_topmost(window.app_handle(), false, false);
+                            if !state.launcher.is_overlay_active() {
+                                // User is supposed to be in-game: keep PrimeStation behind the game!
+                                launcher::set_primestation_topmost(window.app_handle(), false, true);
+                            }
+                        } else if !dualsense::is_desktop_mouse_active()
+                            && window.is_fullscreen().unwrap_or(false)
+                        {
+                            // Re-assert Always-on-Top when returning focus to console fullscreen!
+                            launcher::set_primestation_topmost(window.app_handle(), true, false);
                         }
                     }
                 }

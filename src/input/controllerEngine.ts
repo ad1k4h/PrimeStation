@@ -429,11 +429,11 @@ export function startGlobalControllerListeners(
   const pollGamepads = () => {
     if (stopped) return;
 
-    // When native DualSense/DS4 HID is active, NEVER poll Web Gamepad or double-fire events!
+    // When native DualSense/DS4/Xbox HID is active, NEVER poll Web Gamepad or double-fire events!
     if (controllerBus.isNativeDualSenseActive()) {
       gpActiveDir = null;
       gpPrevStickDir = null;
-      scheduleNextPoll(450);
+      scheduleNextPoll(controllerBus.isInGameInputLocked() ? 2000 : 500);
       return;
     }
 

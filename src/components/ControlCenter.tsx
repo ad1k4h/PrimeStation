@@ -39,7 +39,7 @@ import { useConsoleInput } from "../input/controllerEngine";
 import {
   activateSpatialFocus,
   clearSpatialFocus,
-  focusFirstIn,
+  focusPreferredIn,
   getCurrentSpatialFocus,
   moveSpatialFocus,
   resetSpatialMemory,
@@ -134,6 +134,8 @@ export const ControlCenter: React.FC = () => {
   const [appMenuIdx, setAppMenuIdx] = useState(0);
 
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const expandedPanelRef = useRef<HTMLDivElement | null>(null);
+  const wasOpenRef = useRef(false);
 
   // Build authentic PS5 list of all live apps spawned by PrimeStation!
   const runningApps = useMemo<RunningAppCard[]>(() => {
@@ -175,6 +177,8 @@ export const ControlCenter: React.FC = () => {
   }, [runningGame, games, browserRunning, browserCurrentUrl, runningInstaller, t]);
 
   useEffect(() => {
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
     if (open) {
       if (controlCenterInitialPanel === "power") {
         setExpandedPanel("power");
@@ -183,11 +187,13 @@ export const ControlCenter: React.FC = () => {
         const pIdx = dockItems.findIndex((d) => d.id === "power");
         if (pIdx >= 0) setDockIdx(pIdx);
         clearControlCenterInitialPanel();
-      } else {
+      } else if (justOpened) {
         setFocusArea(runningApps.length > 0 ? "panel" : "dock");
       }
-      setAppMenuTarget(null);
-      void pollSystemAudio();
+      if (justOpened) {
+        setAppMenuTarget(null);
+        void pollSystemAudio();
+      }
     } else {
       clearSpatialFocus(panelRef.current);
       setAppMenuTarget(null);
@@ -199,10 +205,26 @@ export const ControlCenter: React.FC = () => {
   useEffect(() => {
     if (!open || appMenuTarget) return;
     if (focusArea === "panel") {
-      window.setTimeout(() => {
+      const applyFocus = () => {
+        if (!panelRef.current) return;
+        const scope = expandedPanel ? expandedPanelRef.current : null;
         resetSpatialMemory(panelRef.current);
-        focusFirstIn(panelRef.current);
-      }, 45);
+        focusPreferredIn(panelRef.current, scope);
+      };
+      const t1 = window.setTimeout(applyFocus, 35);
+      // Secondary verification after Framer Motion enters (only if target not already focused)
+      const t2 = window.setTimeout(() => {
+        if (!panelRef.current) return;
+        const cur = getCurrentSpatialFocus(panelRef.current);
+        const scope = expandedPanel ? expandedPanelRef.current : null;
+        if (!cur || (scope && !scope.contains(cur))) {
+          applyFocus();
+        }
+      }, 150);
+      return () => {
+        clearTimeout(t1);
+        clearTimeout(t2);
+      };
     } else {
       clearSpatialFocus(panelRef.current);
     }
@@ -538,7 +560,8 @@ export const ControlCenter: React.FC = () => {
             )}
 
             {/* 2. EXPANDED PANEL FOR SELECTED DOCK ICON */}
-            <AnimatePresence mode="wait">
+            <div ref={expandedPanelRef} className="w-full flex justify-center">
+            <AnimatePresence>
               {expandedPanel === "switcher" && (
                 <motion.div
                   key="panel-switcher"
@@ -1119,6 +1142,7 @@ export const ControlCenter: React.FC = () => {
                       </p>
                       <div className="flex gap-3">
                         <button
+                          data-default-focus="true"
                           onClick={() => {
                             if (isTauriRuntime()) void api.systemPower(powerConfirm);
                             setPowerConfirm(null);
@@ -1186,6 +1210,7 @@ export const ControlCenter: React.FC = () => {
                           <span>{t.controlCenter.restartPc}</span>
                         </button>
                         <button
+                          data-default-focus="true"
                           onClick={() => setPowerConfirm("shutdown")}
                           className="px-4 py-3.5 rounded-2xl bg-rose-500/15 text-rose-100 border border-rose-400/25 hover:bg-rose-500 hover:text-white transition flex items-center gap-3 text-sm font-semibold cursor-pointer"
                         >
@@ -1198,6 +1223,7 @@ export const ControlCenter: React.FC = () => {
                 </motion.div>
               )}
             </AnimatePresence>
+            </div>
 
             {/* 3. DEFAULT OVERLAY OVERVIEW: RECENT NOTIFICATIONS + QUICK BROWSER/BOOKMARKS + TELEMETRY */}
             {!expandedPanel && (

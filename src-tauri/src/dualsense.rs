@@ -2690,7 +2690,7 @@ fn run_controller_loop(
         let discovery_interval = if !any_connected_now {
             Duration::from_millis(750)
         } else if in_game_low_power || game_locked {
-            Duration::from_millis(2000)
+            Duration::from_millis(5000)
         } else {
             Duration::from_millis(1200)
         };
@@ -4526,10 +4526,12 @@ fn run_controller_loop(
         }
 
         // Keep true 500Hz (2ms) polling while Virtual Controller Translation is active in-game!
+        // When idle in-game with no translation active, sleep 30ms (~33Hz) for near-0% CPU while
+        // still detecting 500ms PS/Guide long-presses to summon the In-Game Overlay instantaneously.
         let translation_active = translator.is_active();
         let low_power_sleep =
             (in_game_low_power || game_locked) && !desktop_mouse_mode && !translation_active;
-        thread::sleep(Duration::from_millis(if low_power_sleep { 18 } else { 2 }));
+        thread::sleep(Duration::from_millis(if low_power_sleep { 30 } else { 2 }));
     }
 }
 

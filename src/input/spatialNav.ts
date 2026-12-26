@@ -73,8 +73,31 @@ export function focusFirstIn(container: HTMLElement | null, preferRemembered = f
     }
   }
 
-  setSpatialFocus(container, list[0], list);
-  return list[0];
+  const preferred = list.find((el) => el.getAttribute("data-default-focus") === "true");
+  const target = preferred ?? list[0];
+  setSpatialFocus(container, target, list);
+  return target;
+}
+
+/**
+ * Focuses the `[data-default-focus="true"]` element (or first focusable) inside `scope` while
+ * keeping full geometric spatial navigation registered on `container` (e.g. focusing "Shut Down PC"
+ * inside the expanded Power panel while still allowing D-Pad Up to reach the Running Apps bar!).
+ */
+export function focusPreferredIn(
+  container: HTMLElement | null,
+  scope?: HTMLElement | null,
+): HTMLElement | null {
+  if (!container) return null;
+  const fullList = getFocusables(container);
+  if (fullList.length === 0) return null;
+
+  const scopeList = scope ? getFocusables(scope) : fullList;
+  const effectiveList = scopeList.length > 0 ? scopeList : fullList;
+  const preferred = effectiveList.find((el) => el.getAttribute("data-default-focus") === "true");
+  const target = preferred ?? effectiveList[0];
+  setSpatialFocus(container, target, fullList);
+  return target;
 }
 
 export function getCurrentSpatialFocus(container: HTMLElement | null): HTMLElement | null {

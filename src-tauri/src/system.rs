@@ -53,6 +53,101 @@ struct CpuClockReading {
     core_clocks_mhz: Vec<u32>,
 }
 
+/// Computes exact 0.0..=100.0% CPU utilization from two Windows `GetSystemTimes(idle, kernel, user)`
+/// snapshots (note: Windows `kernel` time ALREADY includes `idle` time per Win32 spec).
+/// Immune to Windows PDH counter corruption & `sysinfo` 100%-stuck bugs on AMD Ryzen / localized OSes!
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn compute_win32_system_times_cpu_pct(
+    prev: (u64, u64, u64),
+    curr: (u64, u64, u64),
+) -> Option<f32> {
+    let d_idle = curr.0.saturating_sub(prev.0);
+    let d_kernel = curr.1.saturating_sub(prev.1);
+    let d_user = curr.2.saturating_sub(prev.2);
+    let d_total = d_kernel.saturating_add(d_user);
+    if d_total == 0 {
+        return None;
+    }
+    let d_busy = d_total.saturating_sub(d_idle);
+    let pct = ((d_busy as f64 / d_total as f64) * 100.0).clamp(0.0, 100.0);
+    Some(((pct * 10.0).round() / 10.0) as f32)
+}
+
+#[cfg(target_os = "windows")]
+mod win32_cpu_usage {
+    use super::compute_win32_system_times_cpu_pct;
+
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    struct FILETIME {
+        low: u32,
+        high: u32,
+    }
+
+    impl FILETIME {
+        #[inline]
+        fn to_u64(self) -> u64 {
+            ((self.high as u64) << 32) | (self.low as u64)
+        }
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetSystemTimes(
+            lp_idle_time: *mut FILETIME,
+            lp_kernel_time: *mut FILETIME,
+            lp_user_time: *mut FILETIME,
+        ) -> i32;
+    }
+
+    fn read_times() -> Option<(u64, u64, u64)> {
+        let mut idle = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        let ok = unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) };
+        if ok != 0 {
+            Some((idle.to_u64(), kernel.to_u64(), user.to_u64()))
+        } else {
+            None
+        }
+    }
+
+    pub struct WinCpuUsageMonitor {
+        prev: Option<(u64, u64, u64)>,
+        last_pct: f32,
+    }
+
+    impl WinCpuUsageMonitor {
+        pub fn new() -> Self {
+            Self {
+                prev: read_times(),
+                last_pct: 0.0,
+            }
+        }
+
+        pub fn poll(&mut self) -> Option<f32> {
+            let curr = read_times()?;
+            let out = match self.prev {
+                Some(prev) => {
+                    if let Some(pct) = compute_win32_system_times_cpu_pct(prev, curr) {
+                        self.last_pct = pct;
+                        Some(pct)
+                    } else {
+                        Some(self.last_pct)
+                    }
+                }
+                None => Some(self.last_pct),
+            };
+            self.prev = Some(curr);
+            out
+        }
+
+        pub fn reset_baseline(&mut self) {
+            self.prev = read_times();
+        }
+    }
+}
+
 /// Parses a Windows PDH `\Processor Information(*)` instance name such as `"0,0"`, `"0,15"`, `"1,3"`
 /// into a sortable `(group, core_index)` pair, ignoring aggregate instances like `"_Total"` or `"0,_Total"`.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -784,6 +879,8 @@ impl TelemetryMonitor {
                 #[cfg(target_os = "windows")]
                 let mut win_cpu_clock =
                     win32_cpu_clock::WinCpuClockMonitor::new(logical_cpus, init_freq_mhz);
+                #[cfg(target_os = "windows")]
+                let mut win_cpu_usage = win32_cpu_usage::WinCpuUsageMonitor::new();
                 #[cfg(not(target_os = "windows"))]
                 let _ = (logical_cpus, init_freq_mhz);
                 let mut win_sensors = crate::sensors::WindowsSensorEngine::new(cpu_brand);
@@ -803,36 +900,58 @@ impl TelemetryMonitor {
                 let mut cached_top_gpu: Option<ProcessUsageItem> = None;
                 let mut cached_disk_free = 0.0f64;
                 let mut cached_disk_total = 0.0f64;
+                let mut was_paused = false;
 
-                // Small warmup tick so first global_cpu_usage() is valid without blocking app startup
+                // Small warmup tick so first CPU delta is valid without blocking app startup
                 thread::sleep(Duration::from_millis(250));
 
                 loop {
                     let is_in_game_paused = paused_bg.load(Ordering::Relaxed);
-                    // While a game is running (`paused == true`), stay ultra-lightweight: skip frequent polls
-                    // and only record 1 low-overhead history sample every 15s (skipping disks & PowerShell!)
-                    // so the user's 1-hour thermal & load chart smoothly captures their gaming session!
-                    if is_in_game_paused && last_history_push.elapsed() < Duration::from_secs(15) {
-                        thread::sleep(Duration::from_millis(800));
+                    // STRICT ZERO-RESOURCE IN-GAME HIBERNATION:
+                    // While a game is actively running (`paused == true`), sleep completely —
+                    // ZERO nvidia-smi spawns (no DX12 frame-time spikes!), ZERO WMI/PowerShell,
+                    // ZERO PDH queries, and ZERO sysinfo CPU/process refreshes!
+                    if is_in_game_paused {
+                        was_paused = true;
+                        thread::sleep(Duration::from_secs(2));
                         continue;
+                    }
+                    if was_paused {
+                        was_paused = false;
+                        #[cfg(target_os = "windows")]
+                        win_cpu_usage.reset_baseline();
+                        #[cfg(not(target_os = "windows"))]
+                        sys.refresh_cpu_usage();
+                        thread::sleep(Duration::from_millis(220));
                     }
 
                     if reprobe_bg.swap(false, Ordering::SeqCst) {
                         pawnio_installed = crate::sensors::is_pawnio_installed();
                         last_pawnio_check = Instant::now();
                         win_sensors.force_reprobe();
-                    } else if !is_in_game_paused
-                        && !pawnio_installed
+                    } else if !pawnio_installed
                         && last_pawnio_check.elapsed() >= Duration::from_secs(20)
                     {
                         pawnio_installed = crate::sensors::is_pawnio_installed();
                         last_pawnio_check = Instant::now();
                     }
 
-                    sys.refresh_cpu_usage();
-                    sys.refresh_cpu_frequency();
                     sys.refresh_memory();
-                    let cpu_usage = (sys.global_cpu_usage() * 10.0).round() / 10.0;
+                    #[cfg(target_os = "windows")]
+                    let cpu_usage = match win_cpu_usage.poll() {
+                        Some(pct) => pct,
+                        None => {
+                            sys.refresh_cpu_usage();
+                            (sys.global_cpu_usage() * 10.0).round() / 10.0
+                        }
+                    };
+                    #[cfg(not(target_os = "windows"))]
+                    let cpu_usage = {
+                        sys.refresh_cpu_specifics(
+                            CpuRefreshKind::nothing().with_cpu_usage().with_frequency(),
+                        );
+                        (sys.global_cpu_usage() * 10.0).round() / 10.0
+                    };
 
                     #[cfg(target_os = "windows")]
                     let cpu_clocks = {
@@ -2345,5 +2464,30 @@ mod tests {
         assert!(is_protected_system_process(std::process::id(), "primestation.exe"));
         assert!(!is_protected_system_process(12345, "chrome.exe"));
         assert!(!is_protected_system_process(22222, "Cyberpunk2077.exe"));
+    }
+
+    #[test]
+    fn computes_exact_win32_system_times_cpu_utilization() {
+        // Windows GetSystemTimes: kernel INCLUDES idle!
+        // Example: 1000 ticks kernel (875 idle + 125 busy kernel) + 0 user -> 12.5% CPU!
+        assert_eq!(
+            compute_win32_system_times_cpu_pct((1000, 2000, 500), (1875, 3000, 500)),
+            Some(12.5)
+        );
+        // 100% idle -> 0.0% CPU (never falsely 100%!)
+        assert_eq!(
+            compute_win32_system_times_cpu_pct((1000, 2000, 500), (2000, 3000, 500)),
+            Some(0.0)
+        );
+        // Full load across kernel + user with 0 idle delta -> 100.0%
+        assert_eq!(
+            compute_win32_system_times_cpu_pct((1000, 2000, 500), (1000, 2400, 1100)),
+            Some(100.0)
+        );
+        // Zero elapsed ticks -> None (keeps previous reading instead of jumping to 100%!)
+        assert_eq!(
+            compute_win32_system_times_cpu_pct((1000, 2000, 500), (1000, 2000, 500)),
+            None
+        );
     }
 }

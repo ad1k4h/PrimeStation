@@ -77,6 +77,11 @@ export function App() {
   // Keep PrimeStation input UNLOCKED during "launching" so user can press Circle (Cancel Launch)!
   const inGameLocked = isGameActiveRunning && !controlCenterOpen && !inGameUiUnlocked;
   const inGameLowPower = inGameLocked && (perf?.gameModeEnabled ?? true);
+  // TRUE ZERO-CPU / ZERO-GPU IN-GAME UI HIBERNATION:
+  // While a game is visibly running in front of PrimeStation (and Overlay / PrimeStation UI is NOT open),
+  // unmount the animated backdrop & heavy dashboard screens completely so WebView2's GPU compositor and
+  // JS thread consume ~0% CPU and ~0% GPU! (All screen/selection state is preserved in Zustand.)
+  const hibernateUiInGame = inGameLowPower && (perf?.suspendDashboardInGame ?? true);
   const disableAnimations =
     (inGameLowPower && (perf?.pauseAnimationsInGame ?? true)) || Boolean(perf?.ecoModeAlways);
   const disableBlur =
@@ -524,10 +529,21 @@ export function App() {
       usePrimeStore.getState().setUpdateProgress(pct);
     }).then((u) => unlisteners.push(u));
 
-    // Periodic background PrimeTorrent telemetry & completion poller (respects Game Performance Mode!)
+    const isInGameSilent = () => {
+      const st = usePrimeStore.getState();
+      return Boolean(
+        st.runningGame &&
+          st.runningGame.phase !== "launching" &&
+          !st.controlCenterOpen &&
+          !st.inGameUiUnlocked,
+      );
+    };
+
+    // Periodic background PrimeTorrent telemetry & completion poller (100% silent while in-game!)
     let txTick = 0;
     const txTimer = window.setInterval(() => {
       txTick += 1;
+      if (isInGameSilent()) return;
       const st = usePrimeStore.getState();
       const pf = st.settings.performance;
       if (st.runningGame && !st.controlCenterOpen && pf?.gameModeEnabled) {
@@ -537,16 +553,10 @@ export function App() {
       void st.pollTransmission();
     }, 4000);
 
-    // Live hardware CPU/GPU temperature & RAM telemetry poller (2.5s; suspended automatically in-game!)
+    // Live hardware CPU/GPU temperature & RAM telemetry poller (2.5s; 100% suspended while in-game!)
     const telTimer = window.setInterval(() => {
+      if (isInGameSilent()) return;
       const st = usePrimeStore.getState();
-      const pf = st.settings.performance;
-      const suspendInGame =
-        Boolean(st.runningGame) &&
-        !st.controlCenterOpen &&
-        (pf?.gameModeEnabled ?? true) &&
-        (pf?.suspendDashboardInGame ?? true);
-      if (suspendInGame) return;
       const w = st.settings.widgets;
       const needsTelemetry =
         w.showPerformance ||
@@ -560,18 +570,10 @@ export function App() {
       }
     }, 2500);
 
-    // Live network status poller (8s; suspended automatically in-game!)
+    // Live network status poller (8s; 100% suspended while in-game!)
     const netTimer = window.setInterval(() => {
-      const st = usePrimeStore.getState();
-      const pf = st.settings.performance;
-      const suspendInGame =
-        Boolean(st.runningGame) &&
-        !st.controlCenterOpen &&
-        (pf?.gameModeEnabled ?? true) &&
-        (pf?.suspendDashboardInGame ?? true);
-      if (!suspendInGame) {
-        void st.pollNetwork();
-      }
+      if (isInGameSilent()) return;
+      void usePrimeStore.getState().pollNetwork();
     }, 8000);
 
     // One-time silent background driver check (NVIDIA / AMD / ViGEmBus / PlayStation Accessories / PawnIO)
@@ -655,21 +657,23 @@ export function App() {
   return (
     <MotionConfig reducedMotion={disableAnimations ? "always" : "user"}>
       <div className="relative w-screen h-screen overflow-hidden bg-[#05070e] text-white">
-        {/* Living Hero Art + Bokeh Ambient Canvas (subscribes directly to Zustand so tile nav NEVER re-renders App!) */}
-        <AmbientBackdrop
-          showHero={activeScreen === "home"}
-          dimmed={activeScreen !== "home" || controlCenterOpen}
-          paused={disableAnimations || isGameActiveRunning || isGameLaunching || activeScreen === "browser"}
-          ultraLight={disableAnimations}
-        />
+        {/* Living Hero Art + Bokeh Ambient Canvas — completely unmounted during in-game hibernation (0% GPU!) */}
+        {!hibernateUiInGame && (
+          <AmbientBackdrop
+            showHero={activeScreen === "home"}
+            dimmed={activeScreen !== "home" || controlCenterOpen}
+            paused={disableAnimations || isGameActiveRunning || isGameLaunching || activeScreen === "browser"}
+            ultraLight={disableAnimations}
+          />
+        )}
 
       {/* Cold Boot Splash Sequence (startup controlled by store init; also supports Settings 4K preview) */}
       <AnimatePresence>
         {initialized && !bootComplete && <BootSplash onFinish={handleBootFinish} />}
       </AnimatePresence>
 
-      {/* Active Console Screen */}
-      {initialized && (
+      {/* Active Console Screen — completely unmounted while a game runs in foreground so WebView2 uses ~0% CPU/GPU! */}
+      {initialized && !hibernateUiInGame && (
         <AnimatePresence mode="wait">
           {activeScreen === "home" && <HomeScreen key="screen-home" />}
           {activeScreen === "library" && <GameLibraryScreen key="screen-library" />}
@@ -682,22 +686,26 @@ export function App() {
 
       {/* Overlays & Modals */}
       <ControlCenter />
-      <UpdateModal />
-      <AddGameModal />
-      <TorrentDestModal />
-      <DonateModal />
-      <TelemetryHistoryModal />
-      <GameOptionsModal />
-      <GameLaunchOverlay />
-      <MetadataPickerModal />
-      <FileBrowserModal />
-      <VirtualKeyboard />
+      {!hibernateUiInGame && (
+        <>
+          <UpdateModal />
+          <AddGameModal />
+          <TorrentDestModal />
+          <DonateModal />
+          <TelemetryHistoryModal />
+          <GameOptionsModal />
+          <GameLaunchOverlay />
+          <MetadataPickerModal />
+          <FileBrowserModal />
+          <VirtualKeyboard />
+        </>
+      )}
       <ToastContainer />
 
-      {/* Strict In-Game Lock Shield: prevents accidental clicks on PrimeStation while a game is active */}
+      {/* Strict In-Game Lock Shield: static zero-animation, zero-blur GPU-idle backdrop behind the active game */}
       {inGameLocked && runningGame && (
-        <div className="fixed inset-0 z-[115] bg-[#04070f]/94 flex flex-col items-center justify-center p-8 text-center">
-          <div className="max-w-lg rounded-3xl bg-[#0b1120] border border-sky-400/30 p-8 space-y-5 shadow-2xl">
+        <div className="fixed inset-0 z-[115] bg-[#04070f] flex flex-col items-center justify-center p-8 text-center">
+          <div className="max-w-lg rounded-3xl bg-[#0b1120] border border-sky-400/25 p-8 space-y-5">
             <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-300 text-xs font-semibold">
               <span className="w-2 h-2 rounded-full bg-emerald-400" />
               <span>{t.settings.gameLockedBanner}</span>
