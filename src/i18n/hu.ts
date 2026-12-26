@@ -381,6 +381,7 @@ export const hu: TranslationDict = {
       general: "Általános és Nyelv",
       appearance: "Háttérképek, Témák és Animációk",
       performance: "Teljesítmény és Játék mód",
+      overlay: "Diagnosztikus Overlay (OSD)",
       widgets: "Dashboard és Felső sáv widgetek",
       news: "Játék- és Esport Hírportálok",
       display: "Kijelző és Konzol mód",

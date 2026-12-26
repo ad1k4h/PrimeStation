@@ -189,6 +189,32 @@ export interface AppearanceSettings {
   wallhavenApiKey: string;
 }
 
+export interface DiagnosticOverlaySettings {
+  enabled: boolean;
+  mode: "discreet" | "normal" | "detailed" | string;
+  position: "top_left" | "top_right" | "top_center" | "bottom_left" | "bottom_right" | string;
+  discreetLayout: "horizontal" | "vertical" | string;
+  scale: number;
+  bgColor: string;
+  bgOpacity: number;
+  visibility: "always" | "in_game_only" | string;
+  refreshMs: number;
+  showFps: boolean;
+  showFrametime: boolean;
+  showGpuTemp: boolean;
+  showGpuUsage: boolean;
+  showGpuClock: boolean;
+  showGpuMemClock: boolean;
+  showGpuFan: boolean;
+  showGpuPower: boolean;
+  showVram: boolean;
+  showCpuTemp: boolean;
+  showCpuUsage: boolean;
+  showCpuClock: boolean;
+  showCpuPerCore: boolean;
+  showRam: boolean;
+}
+
 export interface PerformanceSettings {
   gameModeEnabled: boolean;
   pauseAnimationsInGame: boolean;
@@ -258,6 +284,7 @@ export interface AppSettings {
   widgets: WidgetSettings;
   appearance: AppearanceSettings;
   performance: PerformanceSettings;
+  diagnosticOverlay: DiagnosticOverlaySettings;
   demoMode: boolean;
 }
 
@@ -443,6 +470,7 @@ export interface HardwareTelemetry {
   cpuBoostClockMhz?: number | null;
   cpuBaseClockMhz?: number | null;
   cpuCoreClocksMhz?: number[];
+  cpuCoreUsages?: number[];
   pawnioInstalled?: boolean;
   cpuSensorHint?: "install_pawnio" | "need_admin" | string | null;
   gpuVendor: string | null;
@@ -452,6 +480,7 @@ export interface HardwareTelemetry {
   gpuVramUsedMb: number | null;
   gpuVramTotalMb: number | null;
   gpuClockMhz: number | null;
+  gpuMemClockMhz?: number | null;
   gpuPowerW: number | null;
   gpuFanPercent: number | null;
   gpuFanRpm?: number | null;

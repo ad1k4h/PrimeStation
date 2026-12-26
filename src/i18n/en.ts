@@ -379,6 +379,7 @@ export const en = {
       general: "General & Language",
       appearance: "Themes, Wallpapers & Animations",
       performance: "Performance & Game Mode",
+      overlay: "Diagnostic Overlay (OSD)",
       widgets: "Dashboard & Top-Bar Widgets",
       news: "Gaming & Esports News Portals",
       display: "Display & Console",

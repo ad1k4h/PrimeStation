@@ -243,6 +243,14 @@ mod tests {
         s.performance.disable_blur_in_game = true;
         s.performance.pause_torrents_in_game = true;
         s.performance.eco_mode_always = true;
+        s.diagnostic_overlay.enabled = true;
+        s.diagnostic_overlay.mode = "detailed".into();
+        s.diagnostic_overlay.discreet_layout = "vertical".into();
+        s.diagnostic_overlay.position = "top_right".into();
+        s.diagnostic_overlay.bg_color = "#0b1224".into();
+        s.diagnostic_overlay.bg_opacity = 65;
+        s.diagnostic_overlay.show_cpu_per_core = true;
+        s.diagnostic_overlay.show_gpu_mem_clock = true;
         s.news_portals = vec!["esport1".into(), "pcguru".into(), "gamestar_hu".into()];
         s.custom_news_feeds.push(CustomNewsFeed {
             id: "custom-1".into(),
@@ -273,6 +281,14 @@ mod tests {
         assert!(loaded.performance.game_mode_enabled);
         assert!(loaded.performance.pause_torrents_in_game);
         assert!(loaded.performance.eco_mode_always);
+        assert!(loaded.diagnostic_overlay.enabled);
+        assert_eq!(loaded.diagnostic_overlay.mode, "detailed");
+        assert_eq!(loaded.diagnostic_overlay.discreet_layout, "vertical");
+        assert_eq!(loaded.diagnostic_overlay.position, "top_right");
+        assert_eq!(loaded.diagnostic_overlay.bg_color, "#0b1224");
+        assert_eq!(loaded.diagnostic_overlay.bg_opacity, 65);
+        assert!(loaded.diagnostic_overlay.show_cpu_per_core);
+        assert!(loaded.diagnostic_overlay.show_gpu_mem_clock);
         assert_eq!(loaded.news_portals, vec!["esport1", "pcguru", "gamestar_hu"]);
         assert_eq!(loaded.custom_news_feeds.len(), 1);
         assert_eq!(loaded.custom_news_feeds[0].name, "My Gaming Feed");
@@ -286,6 +302,9 @@ mod tests {
         assert!(raw.contains("\"gameModeEnabled\": true"));
         assert!(raw.contains("\"pauseTorrentsInGame\": true"));
         assert!(raw.contains("\"ecoModeAlways\": true"));
+        assert!(raw.contains("\"diagnosticOverlay\""));
+        assert!(raw.contains("\"showCpuPerCore\": true"));
+        assert!(raw.contains("\"bgOpacity\": 65"));
         assert!(raw.contains("\"newsPortals\""));
         assert!(raw.contains("\"customNewsFeeds\""));
 

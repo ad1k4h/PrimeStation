@@ -331,6 +331,73 @@ impl Default for AppearanceSettings {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct DiagnosticOverlaySettings {
+    pub enabled: bool,
+    /// "discreet" | "normal" | "detailed"
+    pub mode: String,
+    /// "top_left" | "top_right" | "top_center" | "bottom_left" | "bottom_right"
+    pub position: String,
+    /// "horizontal" | "vertical" (used in discreet mode)
+    pub discreet_layout: String,
+    /// Visual scale multiplier: 0.75..=1.50
+    pub scale: f32,
+    /// Background color hex (e.g. "#060912")
+    pub bg_color: String,
+    /// Background opacity 0..=100
+    pub bg_opacity: u8,
+    /// "always" | "in_game_only"
+    pub visibility: String,
+    /// Refresh interval in ms (250 | 500 | 1000)
+    pub refresh_ms: u32,
+    // Individual metric toggles
+    pub show_fps: bool,
+    pub show_frametime: bool,
+    pub show_gpu_temp: bool,
+    pub show_gpu_usage: bool,
+    pub show_gpu_clock: bool,
+    pub show_gpu_mem_clock: bool,
+    pub show_gpu_fan: bool,
+    pub show_gpu_power: bool,
+    pub show_vram: bool,
+    pub show_cpu_temp: bool,
+    pub show_cpu_usage: bool,
+    pub show_cpu_clock: bool,
+    pub show_cpu_per_core: bool,
+    pub show_ram: bool,
+}
+
+impl Default for DiagnosticOverlaySettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mode: "normal".to_string(),
+            position: "top_left".to_string(),
+            discreet_layout: "horizontal".to_string(),
+            scale: 1.0,
+            bg_color: "#060912".to_string(),
+            bg_opacity: 42,
+            visibility: "always".to_string(),
+            refresh_ms: 500,
+            show_fps: true,
+            show_frametime: true,
+            show_gpu_temp: true,
+            show_gpu_usage: true,
+            show_gpu_clock: true,
+            show_gpu_mem_clock: false,
+            show_gpu_fan: true,
+            show_gpu_power: false,
+            show_vram: true,
+            show_cpu_temp: true,
+            show_cpu_usage: true,
+            show_cpu_clock: true,
+            show_cpu_per_core: false,
+            show_ram: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct PerformanceSettings {
     /// Master switch: minimize PrimeStation CPU/GPU/RAM/IO load automatically while a game is running
     pub game_mode_enabled: bool,
@@ -431,6 +498,7 @@ pub struct AppSettings {
     pub widgets: WidgetSettings,
     pub appearance: AppearanceSettings,
     pub performance: PerformanceSettings,
+    pub diagnostic_overlay: DiagnosticOverlaySettings,
     pub demo_mode: bool,
 }
 
@@ -481,6 +549,7 @@ impl Default for AppSettings {
             widgets: WidgetSettings::default(),
             appearance: AppearanceSettings::default(),
             performance: PerformanceSettings::default(),
+            diagnostic_overlay: DiagnosticOverlaySettings::default(),
             demo_mode: false,
         }
     }
@@ -778,6 +847,8 @@ pub struct HardwareTelemetry {
     pub cpu_base_clock_mhz: Option<u32>,
     #[serde(default)]
     pub cpu_core_clocks_mhz: Vec<u32>,
+    #[serde(default)]
+    pub cpu_core_usages: Vec<f32>,
     pub pawnio_installed: bool,
     pub cpu_sensor_hint: Option<String>,
     pub gpu_vendor: Option<String>,
@@ -787,6 +858,8 @@ pub struct HardwareTelemetry {
     pub gpu_vram_used_mb: Option<u64>,
     pub gpu_vram_total_mb: Option<u64>,
     pub gpu_clock_mhz: Option<u32>,
+    #[serde(default)]
+    pub gpu_mem_clock_mhz: Option<u32>,
     pub gpu_power_w: Option<f32>,
     pub gpu_fan_percent: Option<u32>,
     #[serde(default)]

@@ -1,8 +1,10 @@
 mod browser;
 mod cache;
 mod connectivity;
+mod diagnostic_hud;
 mod drivers;
 mod dualsense;
+mod fps_tracker;
 mod iso;
 mod launcher;
 mod logger;
@@ -20,6 +22,7 @@ mod updater;
 mod wallpapers;
 
 use crate::connectivity::NetworkMonitor;
+use crate::diagnostic_hud::DiagnosticHudManager;
 use crate::dualsense::{parse_hex_rgb, DualSenseCommand, DualSenseManager};
 use crate::launcher::LauncherState;
 use crate::models::{
@@ -45,7 +48,8 @@ pub struct AppState {
     pub dualsense: DualSenseManager,
     pub transmission: Arc<TransmissionManager>,
     pub launcher: LauncherState,
-    pub telemetry: TelemetryMonitor,
+    pub telemetry: Arc<TelemetryMonitor>,
+    pub diagnostic_hud: DiagnosticHudManager,
     pub network: NetworkMonitor,
 }
 
@@ -104,6 +108,11 @@ async fn save_settings(
     if let Ok(mut lock) = state.settings.lock() {
         *lock = settings.clone();
     }
+
+    // Apply live Diagnostic Overlay (OSD) changes immediately (mode, metrics, opacity, position, on/off)!
+    state
+        .diagnostic_hud
+        .apply_settings(settings.diagnostic_overlay.clone(), &state.telemetry);
 
     let base_dir = state.storage.base_dir.clone();
     let settings_to_save = settings.clone();
@@ -207,8 +216,10 @@ fn minimize_app(app: AppHandle, state: State<AppState>) -> Result<(), String> {
 
 #[tauri::command]
 fn return_to_running_game(app: AppHandle, state: State<AppState>) -> Result<(), String> {
-    // Bring the running game window smoothly back ON TOP without dumping PrimeStation to the taskbar!
+    // Bring the running game window smoothly back ON TOP without dumping PrimeStation to the taskbar,
+    // and immediately hide & corner-park the Windows cursor when not in Mouse Mode!
     launcher::focus_running_game_window(&app, &state.launcher);
+    hide_and_park_cursor_with_settle(&app);
     Ok(())
 }
 
@@ -277,8 +288,8 @@ pub fn set_main_cursor_visible(app: &AppHandle, visible: bool) {
 }
 
 /// Strictly hides AND corner-parks the Windows OS cursor whenever PrimeStation is in Controller Mode
-/// (e.g., on startup, after exiting a game, or when regaining focus), while doing NOTHING if Mouse Mode
-/// is active!
+/// (e.g., on startup, after exiting a game, closing the Overlay, or regaining focus), while doing
+/// NOTHING if Mouse Mode is active!
 pub fn hide_and_park_cursor_if_controller_mode(app: &AppHandle) {
     if dualsense::is_desktop_mouse_active() {
         return;
@@ -288,9 +299,29 @@ pub fn hide_and_park_cursor_if_controller_mode(app: &AppHandle) {
     dualsense::park_desktop_cursor_corner();
 }
 
+/// Immediately hides & corner-parks the OS cursor AND runs 180ms / 450ms follow-up passes so
+/// Windows DWM / DirectX `WM_ACTIVATE` can never resurrect an unwanted arrow after closing Overlay!
+pub fn hide_and_park_cursor_with_settle(app: &AppHandle) {
+    hide_and_park_cursor_if_controller_mode(app);
+    let app_clone = app.clone();
+    std::thread::spawn(move || {
+        for delay_ms in [180u64, 270u64] {
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            if dualsense::is_desktop_mouse_active() {
+                return;
+            }
+            hide_and_park_cursor_if_controller_mode(&app_clone);
+        }
+    });
+}
+
 #[tauri::command]
 fn set_cursor_visible_cmd(app: AppHandle, visible: bool) {
-    set_main_cursor_visible(&app, visible);
+    if !visible {
+        hide_and_park_cursor_with_settle(&app);
+    } else {
+        set_main_cursor_visible(&app, true);
+    }
 }
 
 #[tauri::command]
@@ -892,6 +923,8 @@ fn launch_game_cmd(
         Box::new(move || {
             // Game window is now visibly ON TOP of PrimeStation! Lock input & engage Game Performance Mode.
             if let Some(st) = app_for_ready.try_state::<AppState>() {
+                let gpid = st.launcher.get_running().and_then(|r| r.pid);
+                st.diagnostic_hud.set_game_state(true, gpid, &st.telemetry);
                 st.dualsense.send(DualSenseCommand::SetGameLocked(true));
                 if perf_for_ready.game_mode_enabled {
                     if perf_for_ready.lower_process_priority_in_game {
@@ -918,6 +951,7 @@ fn launch_game_cmd(
             // Restore full performance, unplug virtual controller & unlock PrimeStation input immediately upon game exit
             system::set_process_low_priority(false);
             if let Some(st) = app_for_save.try_state::<AppState>() {
+                st.diagnostic_hud.set_game_state(false, None, &st.telemetry);
                 st.dualsense.send(DualSenseCommand::SetGameLocked(false));
                 st.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
                 st.dualsense.send(DualSenseCommand::SetGameTranslation {
@@ -993,6 +1027,7 @@ fn stop_running_game_cmd(app: AppHandle, state: State<AppState>) -> Result<(), S
 fn stop_running_game_inner(app: &AppHandle, state: &AppState) -> Result<(), String> {
     let res = launcher::stop_running_game(app, &state.launcher);
     system::set_process_low_priority(false);
+    state.diagnostic_hud.set_game_state(false, None, &state.telemetry);
     state.dualsense.send(DualSenseCommand::SetGameLocked(false));
     state.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
     state.dualsense.send(DualSenseCommand::SetGameTranslation {
@@ -1026,6 +1061,9 @@ fn set_in_game_overlay_active(app: AppHandle, state: State<AppState>, active: bo
         state.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
         state.telemetry.set_paused(false);
         state.network.set_paused(false);
+        if !active {
+            hide_and_park_cursor_with_settle(&app);
+        }
         return;
     }
     state.launcher.set_overlay_active(active);
@@ -1046,8 +1084,9 @@ fn set_in_game_overlay_active(app: AppHandle, state: State<AppState>, active: bo
         hide_and_park_cursor_if_controller_mode(&app);
     } else {
         // User returned to the game: drop PrimeStation behind the game (NEVER minimized!),
-        // re-force the game Always-on-Top, lock PrimeStation input & engage zero-resource mode!
+        // re-force the game Always-on-Top, hide & corner-park Windows cursor, lock input & engage zero-resource mode!
         launcher::focus_running_game_window(&app, &state.launcher);
+        hide_and_park_cursor_with_settle(&app);
         state.dualsense.send(DualSenseCommand::SetGameLocked(true));
         if perf.game_mode_enabled {
             if perf.lower_process_priority_in_game {
@@ -1773,11 +1812,13 @@ pub fn run() {
             let loaded_stats = storage.load_lifetime_stats();
             let games_playtime_sum: u64 = games.iter().map(|g| g.playtime_minutes).sum();
             let initial_playtime = loaded_stats.total_playtime_minutes.max(games_playtime_sum);
-            let telemetry = TelemetryMonitor::new(
+            let telemetry = Arc::new(TelemetryMonitor::new(
                 storage.base_dir.clone(),
                 loaded_stats.total_uptime_seconds,
                 initial_playtime,
-            );
+            ));
+            let diagnostic_hud = DiagnosticHudManager::start(Arc::clone(&telemetry));
+            diagnostic_hud.apply_settings(settings.diagnostic_overlay.clone(), &telemetry);
             let network = NetworkMonitor::new();
 
             dualsense.send(DualSenseCommand::SetEnabled(settings.dualsense.enabled));
@@ -1917,6 +1958,7 @@ pub fn run() {
                 transmission,
                 launcher: LauncherState::new(),
                 telemetry,
+                diagnostic_hud,
                 network,
             });
 

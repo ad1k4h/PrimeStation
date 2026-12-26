@@ -5,10 +5,12 @@ import {
   AlertTriangle,
   Bell,
   Bookmark,
+  Check,
   CheckCircle2,
   Disc3,
   Download,
   Gamepad2,
+  Gauge,
   Globe,
   HardDriveDownload,
   Heart,
@@ -193,6 +195,7 @@ export const ControlCenter: React.FC = () => {
       if (justOpened) {
         setAppMenuTarget(null);
         void pollSystemAudio();
+        void usePrimeStore.getState().pollTelemetry();
       }
     } else {
       clearSpatialFocus(panelRef.current);
@@ -1225,7 +1228,7 @@ export const ControlCenter: React.FC = () => {
             </AnimatePresence>
             </div>
 
-            {/* 3. DEFAULT OVERLAY OVERVIEW: RECENT NOTIFICATIONS + QUICK BROWSER/BOOKMARKS + TELEMETRY */}
+            {/* 3. DEFAULT OVERLAY OVERVIEW: RECENT NOTIFICATIONS + ENRICHED CPU/GPU/VRAM & DIAGNOSTIC OVERLAY TOGGLE */}
             {!expandedPanel && (
               <div className="w-full space-y-3">
                 {notifications.length > 0 && (
@@ -1263,55 +1266,147 @@ export const ControlCenter: React.FC = () => {
                   </div>
                 )}
 
-                <div className="ps5-glass rounded-3xl px-5 py-3.5 flex items-center gap-2.5 overflow-x-auto no-scrollbar">
-                  <button
-                    onClick={() => {
-                      ps5Audio.playSelect();
-                      setOpen(false);
-                      setActiveScreen("browser");
-                    }}
-                    className="h-10 px-4 rounded-2xl bg-sky-500/25 hover:bg-sky-500/40 border border-sky-400/40 text-sky-100 text-xs font-semibold flex items-center gap-2 shrink-0 transition cursor-pointer"
-                  >
-                    <Globe className="w-4 h-4" />
-                    <span>{t.browser.title}</span>
-                  </button>
+                {/* Enriched Live CPU / GPU / VRAM Bar + 1-Click Diagnostic Overlay Checkbox */}
+                <div className="ps5-glass rounded-3xl px-5 py-3 flex items-center justify-between gap-3 flex-wrap">
+                  <div className="flex items-center gap-3 flex-wrap text-xs tabular-nums">
+                    <Activity className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-sky-300 font-semibold">CPU</span>
+                      <span className="font-semibold text-white">
+                        {telemetry ? `${Math.round(telemetry.cpuUsagePercent)}%` : "—"}
+                        {telemetry?.cpuTempC != null ? ` • ${Math.round(telemetry.cpuTempC)}°C` : ""}
+                      </span>
+                    </div>
 
-                  {bookmarks.slice(0, 8).map((bm) => (
+                    <span className="text-white/25">|</span>
+
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-emerald-300 font-semibold">GPU</span>
+                      <span className="font-semibold text-white">
+                        {telemetry?.gpuUsagePercent != null
+                          ? `${Math.round(telemetry.gpuUsagePercent)}%`
+                          : "—"}
+                        {telemetry?.gpuTempC != null ? ` • ${Math.round(telemetry.gpuTempC)}°C` : ""}
+                      </span>
+                    </div>
+
+                    {telemetry?.gpuVramTotalMb != null && telemetry.gpuVramTotalMb > 0 && (
+                      <>
+                        <span className="text-white/25">|</span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-amber-300 font-semibold">VRAM</span>
+                          <span className="font-semibold text-white">
+                            {telemetry.gpuVramUsedMb ?? 0} / {telemetry.gpuVramTotalMb} MB
+                          </span>
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  {/* Diagnostic Overlay (OSD) Toggle Checkbox + Settings Shortcut */}
+                  <div className="flex items-center gap-2 shrink-0">
+                    {(() => {
+                      const diag = settings.diagnosticOverlay;
+                      const isOn = Boolean(diag?.enabled);
+                      const isHu = settings.language === "hu";
+                      const modeTag =
+                        diag?.mode === "discreet"
+                          ? isHu
+                            ? "Diszkrét"
+                            : "Discreet"
+                          : diag?.mode === "detailed"
+                            ? isHu
+                              ? "Részletes"
+                              : "Detailed"
+                            : isHu
+                              ? "Normál"
+                              : "Normal";
+                      return (
+                        <button
+                          onClick={() => {
+                            ps5Audio.playSelect();
+                            void updateSettings({
+                              diagnosticOverlay: {
+                                ...(settings.diagnosticOverlay ?? {
+                                  enabled: false,
+                                  mode: "normal",
+                                  position: "top_left",
+                                  discreetLayout: "horizontal",
+                                  scale: 1.0,
+                                  bgColor: "#060912",
+                                  bgOpacity: 42,
+                                  visibility: "always",
+                                  refreshMs: 500,
+                                  showFps: true,
+                                  showFrametime: true,
+                                  showGpuTemp: true,
+                                  showGpuUsage: true,
+                                  showGpuClock: true,
+                                  showGpuMemClock: false,
+                                  showGpuFan: true,
+                                  showGpuPower: false,
+                                  showVram: true,
+                                  showCpuTemp: true,
+                                  showCpuUsage: true,
+                                  showCpuClock: true,
+                                  showCpuPerCore: false,
+                                  showRam: true,
+                                }),
+                                enabled: !isOn,
+                              },
+                            });
+                          }}
+                          className={`h-9 px-3.5 rounded-2xl border text-xs font-semibold flex items-center gap-2.5 transition cursor-pointer ${
+                            isOn
+                              ? "bg-emerald-500/22 border-emerald-400/55 text-emerald-100 hover:bg-emerald-500/32"
+                              : "bg-white/[0.07] border-white/15 text-white/80 hover:bg-white/16 hover:text-white"
+                          }`}
+                        >
+                          <span
+                            className={`w-4 h-4 rounded-md border flex items-center justify-center transition ${
+                              isOn
+                                ? "bg-emerald-400 border-emerald-300 text-slate-950"
+                                : "bg-black/40 border-white/35 text-transparent"
+                            }`}
+                          >
+                            <Check className="w-3 h-3 stroke-[3]" />
+                          </span>
+                          <Gauge className="w-3.5 h-3.5 text-sky-300" />
+                          <span>
+                            {isHu ? "Diagnosztikus Overlay" : "Diagnostic Overlay"}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded-md bg-black/35 text-[10px] text-white/75">
+                            {modeTag}
+                          </span>
+                        </button>
+                      );
+                    })()}
+
                     <button
-                      key={bm.id}
-                      onClick={() => openBrowserWithUrl(bm.url)}
-                      className="h-10 px-3.5 rounded-2xl bg-white/[0.08] hover:bg-white hover:text-slate-950 border border-white/12 text-white text-xs font-medium flex items-center gap-2 shrink-0 transition cursor-pointer"
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        if (runningGame) unlockPrimeStationInGame();
+                        else setOpen(false);
+                        openSettingsCategory("overlay");
+                      }}
+                      title={
+                        settings.language === "hu"
+                          ? "Diagnosztikus Overlay testreszabása"
+                          : "Customize Diagnostic Overlay"
+                      }
+                      className="w-9 h-9 rounded-2xl bg-white/[0.08] hover:bg-white hover:text-slate-950 border border-white/14 text-white/80 flex items-center justify-center transition cursor-pointer"
                     >
-                      <BrandIcon idOrUrl={bm.url || bm.id} className="w-4 h-4 shrink-0" />
-                      <span className="max-w-[120px] truncate">{bm.title}</span>
+                      <Settings className="w-4 h-4" />
                     </button>
-                  ))}
+                  </div>
                 </div>
 
                 <div className="flex items-center gap-3 flex-wrap justify-center">
-                  {telemetry && (
-                    <div className="ps5-glass rounded-2xl px-4 py-2 flex items-center gap-3 text-xs tabular-nums">
-                      <Activity className="w-4 h-4 text-emerald-400" />
-                      <span className="text-white/60">CPU</span>
-                      <span className="font-semibold text-white">
-                        {Math.round(telemetry.cpuUsagePercent)}%
-                        {telemetry.cpuTempC != null ? ` • ${Math.round(telemetry.cpuTempC)}°C` : ""}
-                      </span>
-                      {telemetry.gpuTempC != null && (
-                        <>
-                          <span className="text-white/30">|</span>
-                          <span className="text-white/60">GPU</span>
-                          <span className="font-semibold text-violet-300">
-                            {Math.round(telemetry.gpuTempC)}°C
-                          </span>
-                        </>
-                      )}
-                    </div>
-                  )}
                   <button
                     onClick={() => {
                       ps5Audio.playSelect();
-                      setOpen(false);
+                      if (runningGame) unlockPrimeStationInGame();
+                      else setOpen(false);
                       setActiveScreen("torrents");
                     }}
                     className="ps5-glass rounded-2xl px-4 py-2 flex items-center gap-3 text-xs hover:border-sky-400/50 transition cursor-pointer"
@@ -1327,7 +1422,8 @@ export const ControlCenter: React.FC = () => {
                   <button
                     onClick={() => {
                       ps5Audio.playSelect();
-                      setOpen(false);
+                      if (runningGame) unlockPrimeStationInGame();
+                      else setOpen(false);
                       openSettingsCategory("network");
                     }}
                     className="ps5-glass rounded-2xl px-4 py-2 flex items-center gap-2.5 text-xs hover:border-sky-400/50 transition cursor-pointer"
@@ -1348,7 +1444,8 @@ export const ControlCenter: React.FC = () => {
                   <button
                     onClick={() => {
                       ps5Audio.playSelect();
-                      setOpen(false);
+                      if (runningGame) unlockPrimeStationInGame();
+                      else setOpen(false);
                       openSettingsCategory("bluetooth");
                     }}
                     className="ps5-glass rounded-2xl px-4 py-2 flex items-center gap-3 text-xs hover:border-sky-400/50 transition cursor-pointer"

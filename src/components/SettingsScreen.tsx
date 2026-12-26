@@ -13,6 +13,7 @@ import {
   FolderOpen,
   FolderPlus,
   Gamepad2,
+  Gauge,
   Globe,
   HardDrive,
   Headphones,
@@ -80,6 +81,7 @@ type CatKey =
   | "general"
   | "appearance"
   | "performance"
+  | "overlay"
   | "widgets"
   | "news"
   | "display"
@@ -95,6 +97,7 @@ const CATEGORIES: Array<{ key: CatKey; icon: React.ComponentType<{ className?: s
   { key: "general", icon: Globe },
   { key: "appearance", icon: Palette },
   { key: "performance", icon: Zap },
+  { key: "overlay", icon: Gauge },
   { key: "widgets", icon: Activity },
   { key: "news", icon: Newspaper },
   { key: "display", icon: Monitor },
@@ -106,6 +109,8 @@ const CATEGORIES: Array<{ key: CatKey; icon: React.ComponentType<{ className?: s
   { key: "transmission", icon: Download },
   { key: "system", icon: Cpu },
 ];
+
+const OVERLAY_BG_COLORS = ["#060912", "#000000", "#0b162a", "#14091d", "#071a14", "#1a1207"];
 
 const AVATAR_COLORS = ["#0070d1", "#7c3aed", "#db2777", "#dc2626", "#ea580c", "#059669", "#0284c7"];
 const ACCENT_COLORS = ["#0070d1", "#38bdf8", "#a855f7", "#ec4899", "#e11d48", "#f59e0b", "#10b981", "#e2e8f0"];
@@ -1469,6 +1474,763 @@ export const SettingsScreen: React.FC = () => {
               </div>
             </>
           )}
+
+          {activeCat === "overlay" && (() => {
+            const isHu = settings.language === "hu";
+            const diag = settings.diagnosticOverlay ?? {
+              enabled: false,
+              mode: "normal",
+              position: "top_left",
+              discreetLayout: "horizontal",
+              scale: 1.0,
+              bgColor: "#060912",
+              bgOpacity: 42,
+              visibility: "always",
+              refreshMs: 500,
+              showFps: true,
+              showFrametime: true,
+              showGpuTemp: true,
+              showGpuUsage: true,
+              showGpuClock: true,
+              showGpuMemClock: false,
+              showGpuFan: true,
+              showGpuPower: false,
+              showVram: true,
+              showCpuTemp: true,
+              showCpuUsage: true,
+              showCpuClock: true,
+              showCpuPerCore: false,
+              showRam: true,
+            };
+            const patchDiag = (patch: Partial<typeof diag>) => {
+              void updateSettings({
+                diagnosticOverlay: { ...diag, ...patch },
+              });
+            };
+            const hexToRgba = (hex: string, op: number) => {
+              const c = hex.replace("#", "");
+              const r = parseInt(c.slice(0, 2), 16) || 6;
+              const g = parseInt(c.slice(2, 4), 16) || 9;
+              const b = parseInt(c.slice(4, 6), 16) || 18;
+              return `rgba(${r}, ${g}, ${b}, ${(op / 100).toFixed(2)})`;
+            };
+            const previewAlign =
+              diag.position === "top_right"
+                ? "items-start justify-end"
+                : diag.position === "top_center"
+                  ? "items-start justify-center"
+                  : diag.position === "bottom_left"
+                    ? "items-end justify-start"
+                    : diag.position === "bottom_right"
+                      ? "items-end justify-end"
+                      : "items-start justify-start";
+            const pGpuName = (telemetry?.gpuName || "RTX 4080")
+              .replace("NVIDIA GeForce ", "")
+              .replace("AMD Radeon ", "")
+              .slice(0, 14);
+            const pGpuTemp = telemetry?.gpuTempC != null ? Math.round(telemetry.gpuTempC) : 58;
+            const pGpuUse = telemetry?.gpuUsagePercent != null ? Math.round(telemetry.gpuUsagePercent) : 86;
+            const pGpuClk = telemetry?.gpuClockMhz ?? 2580;
+            const pGpuMemClk = telemetry?.gpuMemClockMhz ?? 10500;
+            const pGpuFanRpm = telemetry?.gpuFanRpm ?? 1420;
+            const pGpuFanPct = telemetry?.gpuFanPercent ?? 45;
+            const pGpuPwr = telemetry?.gpuPowerW != null ? Math.round(telemetry.gpuPowerW) : 218;
+            const pVramUsed = telemetry?.gpuVramUsedMb ?? 5840;
+            const pVramTot = telemetry?.gpuVramTotalMb ?? 12288;
+            const pCpuTemp = telemetry?.cpuTempC != null ? Math.round(telemetry.cpuTempC) : 62;
+            const pCpuUse = telemetry ? Math.round(telemetry.cpuUsagePercent) : 38;
+            const pCpuClk = telemetry?.cpuBoostClockMhz ?? telemetry?.cpuClockMhz ?? 4450;
+            const pRamUsed = telemetry ? telemetry.ramUsedGb.toFixed(1) : "14.2";
+            const pRamTot = telemetry ? Math.round(telemetry.ramTotalGb) : 32;
+            const pRamUsedMb = Math.round((telemetry?.ramUsedGb ?? 14.2) * 1024);
+            const pRamTotMb = Math.round((telemetry?.ramTotalGb ?? 32) * 1024);
+
+            return (
+              <>
+                <div className="space-y-1">
+                  <h2 className="text-xl font-semibold text-white flex items-center gap-2.5">
+                    <Gauge className="w-5 h-5 text-emerald-400" />
+                    <span>
+                      {isHu ? "Diagnosztikus Overlay (OSD)" : "Diagnostic Overlay (OSD)"}
+                    </span>
+                  </h2>
+                  <p className="text-xs text-white/60 leading-relaxed">
+                    {isHu
+                      ? "Natív, átkattintható Windows teljesítmény-overlay játékok és PrimeStation fölé (ETW FPS + NVML/PDH — DLL injektálás nélkül, anti-cheat kompatibilis!)."
+                      : "Native click-through Windows performance OSD over live games & PrimeStation (ETW FPS + NVML/PDH — zero DLL injection, anti-cheat safe!)."}
+                  </p>
+                </div>
+
+                {/* Master Toggle */}
+                <ToggleRow
+                  title={
+                    isHu
+                      ? "Diagnosztikus Overlay megjelenítése"
+                      : "Enable Diagnostic Overlay (OSD)"
+                  }
+                  desc={
+                    isHu
+                      ? "A Vezérlőközpont (PS gomb) overlayéről is egy kattintással ki- és bekapcsolható."
+                      : "Can also be toggled with 1 click right inside the Control Center overlay (PS button)."
+                  }
+                  checked={diag.enabled}
+                  onToggle={() => patchDiag({ enabled: !diag.enabled })}
+                />
+
+                {/* LIVE VISUAL PREVIEW CARD */}
+                <div className="rounded-3xl overflow-hidden border border-white/15 bg-gradient-to-br from-[#0e1b2e] via-[#13263d] to-[#08101c] relative p-4 min-h-[210px] flex">
+                  <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_70%_40%,rgba(56,189,248,0.16),transparent_60%)] pointer-events-none" />
+                  <div className="absolute bottom-2.5 right-3.5 text-[10px] uppercase tracking-[0.2em] text-white/35 font-semibold pointer-events-none">
+                    {isHu ? "Élő előnézet" : "Live Preview"}
+                  </div>
+                  <div className={`relative z-10 w-full flex ${previewAlign}`}>
+                    <div
+                      className="font-mono leading-snug transition-all duration-200"
+                      style={{
+                        backgroundColor: hexToRgba(diag.bgColor, diag.bgOpacity),
+                        border:
+                          diag.bgOpacity >= 15
+                            ? "1px solid rgba(220,236,255,0.16)"
+                            : "1px solid transparent",
+                        borderRadius: diag.mode === "discreet" ? "12px" : "10px",
+                        padding: diag.mode === "discreet" ? "7px 11px" : "9px 13px",
+                        transform: `scale(${Math.min(1.18, Math.max(0.75, diag.scale))})`,
+                        transformOrigin:
+                          diag.position === "top_right"
+                            ? "top right"
+                            : diag.position === "bottom_left"
+                              ? "bottom left"
+                              : diag.position === "bottom_right"
+                                ? "bottom right"
+                                : diag.position === "top_center"
+                                  ? "top center"
+                                  : "top left",
+                        textShadow: "1px 1px 2px rgba(0,0,0,0.92)",
+                      }}
+                    >
+                      {diag.mode === "discreet" ? (
+                        diag.discreetLayout === "horizontal" ? (
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-semibold whitespace-nowrap">
+                            {diag.showFps && (
+                              <span>
+                                <span className="text-rose-300">FPS </span>
+                                <span className="text-white">120</span>
+                                {diag.showFrametime && (
+                                  <span className="text-white/65 font-normal"> 8.3ms</span>
+                                )}
+                              </span>
+                            )}
+                            {(diag.showGpuTemp || diag.showGpuUsage || diag.showGpuClock) && (
+                              <span>
+                                <span className="text-emerald-400">GPU</span>
+                                {diag.showGpuTemp && (
+                                  <span className="text-amber-300"> {pGpuTemp}°C</span>
+                                )}
+                                {diag.showGpuUsage && (
+                                  <span className="text-orange-400"> {pGpuUse}%</span>
+                                )}
+                                {diag.showGpuClock && (
+                                  <span className="text-white font-normal"> {pGpuClk}MHz</span>
+                                )}
+                              </span>
+                            )}
+                            {diag.showVram && (
+                              <span>
+                                <span className="text-emerald-400">VRAM </span>
+                                <span className="text-orange-400">
+                                  {pVramUsed}/{pVramTot}MB
+                                </span>
+                              </span>
+                            )}
+                            {(diag.showCpuTemp || diag.showCpuUsage || diag.showCpuClock) && (
+                              <span>
+                                <span className="text-sky-400">CPU</span>
+                                {diag.showCpuTemp && (
+                                  <span className="text-amber-300"> {pCpuTemp}°C</span>
+                                )}
+                                {diag.showCpuUsage && (
+                                  <span className="text-orange-400"> {pCpuUse}%</span>
+                                )}
+                                {diag.showCpuClock && (
+                                  <span className="text-white font-normal">
+                                    {" "}
+                                    {(pCpuClk / 1000).toFixed(2)}GHz
+                                  </span>
+                                )}
+                              </span>
+                            )}
+                            {diag.showRam && (
+                              <span>
+                                <span className="text-violet-300">RAM </span>
+                                <span className="text-white">
+                                  {pRamUsed}/{pRamTot}GB
+                                </span>
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="space-y-0.5 text-[11px] font-semibold">
+                            {diag.showFps && (
+                              <div>
+                                <span className="text-rose-300 inline-block w-11">FPS</span>
+                                <span className="text-white">120</span>
+                                {diag.showFrametime && (
+                                  <span className="text-white/65 font-normal"> 8.3 ms</span>
+                                )}
+                              </div>
+                            )}
+                            {(diag.showGpuTemp || diag.showGpuUsage || diag.showGpuClock) && (
+                              <div>
+                                <span className="text-emerald-400 inline-block w-11">GPU</span>
+                                {diag.showGpuTemp && (
+                                  <span className="text-amber-300">{pGpuTemp}°C </span>
+                                )}
+                                {diag.showGpuUsage && (
+                                  <span className="text-orange-400">{pGpuUse}% </span>
+                                )}
+                                {diag.showGpuClock && (
+                                  <span className="text-white font-normal">{pGpuClk} MHz</span>
+                                )}
+                              </div>
+                            )}
+                            {diag.showVram && (
+                              <div>
+                                <span className="text-emerald-400 inline-block w-11">VRAM</span>
+                                <span className="text-orange-400">
+                                  {pVramUsed} / {pVramTot} MB
+                                </span>
+                              </div>
+                            )}
+                            {(diag.showCpuTemp || diag.showCpuUsage || diag.showCpuClock) && (
+                              <div>
+                                <span className="text-sky-400 inline-block w-11">CPU</span>
+                                {diag.showCpuTemp && (
+                                  <span className="text-amber-300">{pCpuTemp}°C </span>
+                                )}
+                                {diag.showCpuUsage && (
+                                  <span className="text-orange-400">{pCpuUse}% </span>
+                                )}
+                                {diag.showCpuClock && (
+                                  <span className="text-white font-normal">{pCpuClk} MHz</span>
+                                )}
+                              </div>
+                            )}
+                            {diag.showRam && (
+                              <div>
+                                <span className="text-violet-300 inline-block w-11">RAM</span>
+                                <span className="text-white">
+                                  {pRamUsed} / {pRamTot} GB
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        )
+                      ) : diag.mode === "detailed" ? (
+                        <div className="space-y-0.5 text-[11px] font-semibold">
+                          {diag.showFps && (
+                            <div className="text-white">
+                              <span className="inline-block w-16">FPS</span>
+                              <span>120</span>
+                              {diag.showFrametime && (
+                                <span className="text-white/70 font-normal">
+                                  {" "}
+                                  8.3 ms · 98 min · 118 avg · 144 max
+                                </span>
+                              )}
+                            </div>
+                          )}
+                          {(diag.showCpuTemp || diag.showCpuUsage || diag.showCpuClock) && (
+                            <div>
+                              <span className="text-sky-400 inline-block w-16">CPU avg</span>
+                              {diag.showCpuTemp && (
+                                <span className="text-amber-300">{pCpuTemp}°C </span>
+                              )}
+                              {diag.showCpuUsage && (
+                                <span className="text-white">{pCpuUse}% </span>
+                              )}
+                              {diag.showCpuClock && (
+                                <span className="text-white/90 font-normal">{pCpuClk} MHz</span>
+                              )}
+                            </div>
+                          )}
+                          {diag.showCpuPerCore && (
+                            <div className="grid grid-cols-2 gap-x-4 text-[10px]">
+                              {[1, 2, 3, 4].map((c) => (
+                                <div key={c}>
+                                  <span className="text-sky-400">CPU {c} </span>
+                                  <span className="text-white/90">{22 + c * 9}% </span>
+                                  <span className="text-white/75 font-normal">
+                                    {pCpuClk - c * 25} MHz
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          {(diag.showGpuTemp ||
+                            diag.showGpuUsage ||
+                            diag.showGpuClock ||
+                            diag.showVram) && (
+                            <div>
+                              <span className="text-emerald-400 inline-block w-16">GPU</span>
+                              {diag.showGpuTemp && (
+                                <span className="text-amber-300">{pGpuTemp}°C </span>
+                              )}
+                              {diag.showGpuUsage && (
+                                <span className="text-orange-400">{pGpuUse}% </span>
+                              )}
+                              {diag.showGpuClock && (
+                                <span className="text-white font-normal">{pGpuClk} MHz </span>
+                              )}
+                              {diag.showGpuMemClock && (
+                                <span className="text-white/70 font-normal">{pGpuMemClk} MHz </span>
+                              )}
+                              {diag.showGpuFan && (
+                                <span className="text-white/85 font-normal">{pGpuFanRpm} RPM </span>
+                              )}
+                              {diag.showGpuPower && (
+                                <span className="text-orange-300 font-normal">{pGpuPwr} W </span>
+                              )}
+                              {diag.showVram && (
+                                <span className="text-orange-400">
+                                  {pVramUsed}/{pVramTot} MB
+                                </span>
+                              )}
+                            </div>
+                          )}
+                          {diag.showRam && (
+                            <div>
+                              <span className="text-violet-300 inline-block w-16">RAM</span>
+                              <span className="text-white">
+                                {pRamUsed} / {pRamTot} GB
+                              </span>
+                              <span className="text-white/65 font-normal"> ({pRamUsedMb} MB)</span>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        /* Normal Mode (Ref Image #1 — RivaTuner / MSI Afterburner bold columns) */
+                        <div className="space-y-0.5 text-sm font-bold tracking-tight">
+                          {(diag.showGpuTemp || diag.showGpuUsage) && (
+                            <div>
+                              <span className="text-emerald-400 inline-block w-28">{pGpuName}</span>
+                              {diag.showGpuTemp && (
+                                <span className="text-orange-400">{pGpuTemp} °C </span>
+                              )}
+                              {diag.showGpuUsage && (
+                                <span className="text-orange-400 ml-2">{pGpuUse} %</span>
+                              )}
+                            </div>
+                          )}
+                          {diag.showGpuClock && (
+                            <div>
+                              <span className="text-emerald-400 inline-block w-28">GPU Clock</span>
+                              <span className="text-orange-400">{pGpuClk} MHz</span>
+                            </div>
+                          )}
+                          {diag.showGpuFan && (
+                            <div>
+                              <span className="text-emerald-400 inline-block w-28">GPU Fan</span>
+                              <span className="text-orange-400">
+                                {pGpuFanRpm} RPM · {pGpuFanPct} %
+                              </span>
+                            </div>
+                          )}
+                          {diag.showVram && (
+                            <div>
+                              <span className="text-emerald-400 inline-block w-28">VRAM</span>
+                              <span className="text-orange-400">
+                                {pVramUsed} / {pVramTot} MB
+                              </span>
+                            </div>
+                          )}
+                          {(diag.showCpuTemp || diag.showCpuUsage) && (
+                            <div>
+                              <span className="text-sky-400 inline-block w-28">CPU</span>
+                              {diag.showCpuTemp && (
+                                <span className="text-orange-400">{pCpuTemp} °C </span>
+                              )}
+                              {diag.showCpuUsage && (
+                                <span className="text-orange-400 ml-2">{pCpuUse} %</span>
+                              )}
+                            </div>
+                          )}
+                          {diag.showCpuClock && (
+                            <div>
+                              <span className="text-sky-400 inline-block w-28">CPU Clock</span>
+                              <span className="text-orange-400">{pCpuClk} MHz</span>
+                            </div>
+                          )}
+                          {diag.showRam && (
+                            <div>
+                              <span className="text-sky-400 inline-block w-28">RAM</span>
+                              <span className="text-orange-400">
+                                {pRamUsedMb} / {pRamTotMb} MB
+                              </span>
+                            </div>
+                          )}
+                          {diag.showFps && (
+                            <div>
+                              <span className="text-rose-300 inline-block w-28">FPS</span>
+                              <span className="text-white">120 FPS</span>
+                              {diag.showFrametime && (
+                                <span className="text-white/70 text-xs font-normal ml-2">
+                                  8.3 ms
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Display Mode Preset Selector: Discreet / Normal / Detailed */}
+                <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+                  <p className="text-base font-medium text-white">
+                    {isHu ? "Megjelenítési mód" : "Display Style Mode"}
+                  </p>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                    {(
+                      [
+                        {
+                          id: "discreet",
+                          title: isHu ? "Diszkrét mód" : "Discreet Mode",
+                          desc: isHu
+                            ? "Kisebb, letisztult sáv vagy kompakt kártya, állítható háttérrel."
+                            : "Compact minimal pill/card with customizable translucent background.",
+                          apply: () =>
+                            patchDiag({
+                              mode: "discreet",
+                              bgOpacity: diag.bgOpacity < 25 ? 76 : diag.bgOpacity,
+                              showCpuPerCore: false,
+                            }),
+                        },
+                        {
+                          id: "normal",
+                          title: isHu ? "Normál mód" : "Normal Mode",
+                          desc: isHu
+                            ? "Klasszikus RivaTuner / Afterburner stílus — élénk, jól látható sorok."
+                            : "Classic bold RivaTuner / Afterburner color-coded OSD rows.",
+                          apply: () =>
+                            patchDiag({
+                              mode: "normal",
+                              bgOpacity: diag.bgOpacity > 65 ? 28 : diag.bgOpacity,
+                              showCpuPerCore: false,
+                            }),
+                        },
+                        {
+                          id: "detailed",
+                          title: isHu ? "Részletes mód" : "Detailed Mode",
+                          desc: isHu
+                            ? "FPS Monitor stílus — magonkénti CPU órajelek, frametime, min/avg/max."
+                            : "FPS Monitor matrix — per-core CPU clocks/loads, frametime & min/avg/max.",
+                          apply: () =>
+                            patchDiag({
+                              mode: "detailed",
+                              showCpuPerCore: true,
+                              showFrametime: true,
+                              showGpuMemClock: true,
+                            }),
+                        },
+                      ] as const
+                    ).map((m) => {
+                      const active = diag.mode === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          onClick={() => {
+                            ps5Audio.playSelect();
+                            m.apply();
+                          }}
+                          className={`p-3.5 rounded-2xl border text-left transition cursor-pointer ${
+                            active
+                              ? "bg-white text-slate-950 border-white shadow-lg"
+                              : "bg-white/[0.05] text-white border-white/12 hover:bg-white/12"
+                          }`}
+                        >
+                          <p className="text-sm font-bold">{m.title}</p>
+                          <p
+                            className={`text-[11px] mt-1 leading-snug ${
+                              active ? "text-slate-700" : "text-white/60"
+                            }`}
+                          >
+                            {m.desc}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Discreet Layout + Screen Position + Visibility */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {diag.mode === "discreet" && (
+                    <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+                      <p className="text-sm font-medium text-white">
+                        {isHu ? "Diszkrét elrendezés" : "Discreet Layout"}
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        {(
+                          [
+                            ["horizontal", isHu ? "Vízszintes sáv" : "Horizontal Bar"],
+                            ["vertical", isHu ? "Függőleges kártya" : "Vertical Card"],
+                          ] as const
+                        ).map(([val, lbl]) => (
+                          <button
+                            key={val}
+                            onClick={() => {
+                              ps5Audio.playSelect();
+                              patchDiag({ discreetLayout: val });
+                            }}
+                            className={`px-4 py-1.5 rounded-full text-xs font-semibold cursor-pointer transition ${
+                              diag.discreetLayout === val
+                                ? "bg-white text-slate-950"
+                                : "bg-white/10 text-white/80 hover:bg-white/20"
+                            }`}
+                          >
+                            {lbl}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+                    <p className="text-sm font-medium text-white">
+                      {isHu ? "Képernyő pozíció" : "Screen Position"}
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {(
+                        [
+                          ["top_left", isHu ? "Bal felső" : "Top Left"],
+                          ["top_center", isHu ? "Felső közép" : "Top Center"],
+                          ["top_right", isHu ? "Jobb felső" : "Top Right"],
+                          ["bottom_left", isHu ? "Bal alsó" : "Bottom Left"],
+                          ["bottom_right", isHu ? "Jobb alsó" : "Bottom Right"],
+                        ] as const
+                      ).map(([pos, lbl]) => (
+                        <button
+                          key={pos}
+                          onClick={() => {
+                            ps5Audio.playSelect();
+                            patchDiag({ position: pos });
+                          }}
+                          className={`px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer transition ${
+                            diag.position === pos
+                              ? "bg-white text-slate-950"
+                              : "bg-white/10 text-white/80 hover:bg-white/20"
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+                    <p className="text-sm font-medium text-white">
+                      {isHu ? "Mikor jelenjen meg?" : "Overlay Visibility"}
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {(
+                        [
+                          ["always", isHu ? "Mindig (UI + Játék)" : "Always (UI + Games)"],
+                          ["in_game_only", isHu ? "Csak játék közben" : "In-Game Only"],
+                        ] as const
+                      ).map(([vis, lbl]) => (
+                        <button
+                          key={vis}
+                          onClick={() => {
+                            ps5Audio.playSelect();
+                            patchDiag({ visibility: vis });
+                          }}
+                          className={`px-3.5 py-1.5 rounded-full text-xs font-semibold cursor-pointer transition ${
+                            diag.visibility === vis
+                              ? "bg-white text-slate-950"
+                              : "bg-white/10 text-white/80 hover:bg-white/20"
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+                    <p className="text-sm font-medium text-white">
+                      {isHu ? "Frissítési gyakoriság" : "Refresh Interval"}
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {([250, 500, 1000] as const).map((ms) => (
+                        <button
+                          key={ms}
+                          onClick={() => {
+                            ps5Audio.playSelect();
+                            patchDiag({ refreshMs: ms });
+                          }}
+                          className={`px-3.5 py-1.5 rounded-full text-xs font-semibold cursor-pointer transition ${
+                            diag.refreshMs === ms
+                              ? "bg-white text-slate-950"
+                              : "bg-white/10 text-white/80 hover:bg-white/20"
+                          }`}
+                        >
+                          {ms} ms
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Background Color, Opacity & Scale Sliders */}
+                <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-4">
+                  <div className="flex items-center justify-between gap-4 flex-wrap">
+                    <p className="text-sm font-medium text-white">
+                      {isHu ? "Háttérszín" : "Background Color"}
+                    </p>
+                    <div className="flex items-center gap-2.5">
+                      {OVERLAY_BG_COLORS.map((hex) => (
+                        <button
+                          key={hex}
+                          onClick={() => {
+                            ps5Audio.playSelect();
+                            patchDiag({ bgColor: hex });
+                          }}
+                          className={`w-8 h-8 rounded-full border-2 cursor-pointer transition ${
+                            diag.bgColor === hex
+                              ? "border-white scale-110 ring-2 ring-sky-400"
+                              : "border-white/30 opacity-80 hover:opacity-100"
+                          }`}
+                          style={{ backgroundColor: hex }}
+                        />
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-white/80 font-medium">
+                        {isHu
+                          ? "Háttér átlátszatlansága (0% = teljesen áttetsző)"
+                          : "Background Opacity (0% = fully transparent)"}
+                      </span>
+                      <span className="font-bold text-sky-300 tabular-nums">{diag.bgOpacity}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={diag.bgOpacity}
+                      onChange={(e) => patchDiag({ bgOpacity: Number(e.target.value) })}
+                      className="w-full accent-sky-400 cursor-pointer"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-white/80 font-medium">
+                        {isHu ? "Overlay mérete (Betűméret)" : "Overlay Scale (Font Size)"}
+                      </span>
+                      <span className="font-bold text-sky-300 tabular-nums">
+                        {Math.round(diag.scale * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={75}
+                      max={150}
+                      step={5}
+                      value={Math.round(diag.scale * 100)}
+                      onChange={(e) => patchDiag({ scale: Number(e.target.value) / 100 })}
+                      className="w-full accent-sky-400 cursor-pointer"
+                    />
+                  </div>
+                </div>
+
+                {/* Granular Metric Selection */}
+                <p className="text-xs uppercase tracking-[0.2em] text-sky-300 font-semibold pt-1">
+                  {isHu ? "Megjelenített szenzorok és értékek" : "Displayed Sensors & Metrics"}
+                </p>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  <ToggleRow
+                    title={isHu ? "FPS számláló (ETW)" : "FPS Counter (ETW)"}
+                    checked={diag.showFps}
+                    onToggle={() => patchDiag({ showFps: !diag.showFps })}
+                  />
+                  <ToggleRow
+                    title={isHu ? "Frametime (ms) + Min/Avg/Max" : "Frametime (ms) + Min/Avg/Max"}
+                    checked={diag.showFrametime}
+                    onToggle={() => patchDiag({ showFrametime: !diag.showFrametime })}
+                  />
+                  <ToggleRow
+                    title={isHu ? "GPU Hőmérséklet (°C)" : "GPU Temperature (°C)"}
+                    checked={diag.showGpuTemp}
+                    onToggle={() => patchDiag({ showGpuTemp: !diag.showGpuTemp })}
+                  />
+                  <ToggleRow
+                    title={isHu ? "GPU Terhelés (%)" : "GPU Usage (%)"}
+                    checked={diag.showGpuUsage}
+                    onToggle={() => patchDiag({ showGpuUsage: !diag.showGpuUsage })}
+                  />
+                  <ToggleRow
+                    title={isHu ? "GPU Órajel (MHz)" : "GPU Core Clock (MHz)"}
+                    checked={diag.showGpuClock}
+                    onToggle={() => patchDiag({ showGpuClock: !diag.showGpuClock })}
+                  />
+                  <ToggleRow
+                    title={isHu ? "GPU Memória Órajel (MHz)" : "GPU Memory Clock (MHz)"}
+                    checked={diag.showGpuMemClock}
+                    onToggle={() => patchDiag({ showGpuMemClock: !diag.showGpuMemClock })}
+                  />
+                  <ToggleRow
+                    title={isHu ? "GPU Ventilátor (RPM / %)" : "GPU Fan Speed (RPM / %)"}
+                    checked={diag.showGpuFan}
+                    onToggle={() => patchDiag({ showGpuFan: !diag.showGpuFan })}
+                  />
+                  <ToggleRow
+                    title={isHu ? "GPU Fogyasztás (W)" : "GPU Power Draw (W)"}
+                    checked={diag.showGpuPower}
+                    onToggle={() => patchDiag({ showGpuPower: !diag.showGpuPower })}
+                  />
+                  <ToggleRow
+                    title={isHu ? "VRAM (Aktuális / Összes MB)" : "VRAM (Used / Total MB)"}
+                    checked={diag.showVram}
+                    onToggle={() => patchDiag({ showVram: !diag.showVram })}
+                  />
+                  <ToggleRow
+                    title={isHu ? "CPU Hőmérséklet (°C)" : "CPU Temperature (°C)"}
+                    checked={diag.showCpuTemp}
+                    onToggle={() => patchDiag({ showCpuTemp: !diag.showCpuTemp })}
+                  />
+                  <ToggleRow
+                    title={isHu ? "CPU Terhelés (%)" : "CPU Usage (%)"}
+                    checked={diag.showCpuUsage}
+                    onToggle={() => patchDiag({ showCpuUsage: !diag.showCpuUsage })}
+                  />
+                  <ToggleRow
+                    title={isHu ? "CPU Órajel (MHz)" : "CPU Clock (MHz)"}
+                    checked={diag.showCpuClock}
+                    onToggle={() => patchDiag({ showCpuClock: !diag.showCpuClock })}
+                  />
+                  <ToggleRow
+                    title={
+                      isHu
+                        ? "CPU Magonkénti frekvencia és terhelés"
+                        : "Per-Core CPU Clocks & Usage"
+                    }
+                    checked={diag.showCpuPerCore}
+                    onToggle={() => patchDiag({ showCpuPerCore: !diag.showCpuPerCore })}
+                  />
+                  <ToggleRow
+                    title={isHu ? "RAM Memória (MB / GB)" : "System RAM Usage (MB / GB)"}
+                    checked={diag.showRam}
+                    onToggle={() => patchDiag({ showRam: !diag.showRam })}
+                  />
+                </div>
+              </>
+            );
+          })()}
 
           {activeCat === "widgets" && (
             <>

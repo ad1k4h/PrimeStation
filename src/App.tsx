@@ -131,17 +131,26 @@ export function App() {
   }, [initialize]);
 
   // Strict Controller-First Cursor Policy:
-  // PrimeStation is a living-room console — the mouse cursor stays 100% HIDDEN at startup and during
-  // normal navigation, and ONLY appears when the user explicitly activates Mouse Mode (3s Touchpad
-  // long-press / Mouse Mode button) or when an installer (setup.exe / PlayStation Accessories) runs!
+  // PrimeStation is a living-room console — the mouse cursor stays 100% HIDDEN at startup, during
+  // navigation, AND immediately whenever closing the Control Center Overlay or returning to a game,
+  // and ONLY appears when the user explicitly activates Mouse Mode or an installer is running!
   useEffect(() => {
     desktopMouseActiveRef.current = desktopMouse.active;
     const showCursor = Boolean(runningInstaller || desktopMouse.active);
     document.documentElement.classList.toggle("ps5-cursor-hidden", !showCursor);
     if (isTauriRuntime()) {
       void api.setCursorVisible(showCursor);
+      if (!showCursor && !controlCenterOpen) {
+        // Delayed follow-up hide after Control Center exit animation finishes
+        const tId = window.setTimeout(() => {
+          if (!desktopMouseActiveRef.current) {
+            void api.setCursorVisible(false);
+          }
+        }, 220);
+        return () => window.clearTimeout(tId);
+      }
     }
-  }, [runningInstaller, desktopMouse.active]);
+  }, [runningInstaller, desktopMouse.active, controlCenterOpen]);
 
   // Forward uncaught frontend errors & promise rejections into local diagnostic log (`primestation.log`)
   useEffect(() => {
