@@ -10,6 +10,7 @@ import {
   focusFirstIn,
   moveSpatialFocus,
 } from "../input/spatialNav";
+import { analyzeGamePerformance, fpsColorClass } from "../lib/perfStats";
 import { resolveAssetUrl } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import { BottomHintBar } from "./BottomHintBar";
@@ -23,6 +24,7 @@ const COLS = 5;
 export const GameLibraryScreen: React.FC = () => {
   const settings = usePrimeStore((s) => s.settings);
   const games = usePrimeStore((s) => s.games);
+  const hardwareHistory = usePrimeStore((s) => s.hardwareHistory);
   const setActiveScreen = usePrimeStore((s) => s.setActiveScreen);
   const launchGame = usePrimeStore((s) => s.launchGame);
   const runningGame = usePrimeStore((s) => s.runningGame);
@@ -321,6 +323,7 @@ export const GameLibraryScreen: React.FC = () => {
               const isFocused = focusZone === "grid" && idx === clampedIdx;
               const isRunningThis = runningGame?.gameId === game.id;
               const cover = resolveAssetUrl(game.coverPath) || resolveAssetUrl(game.heroPath);
+              const perf = analyzeGamePerformance(game, hardwareHistory);
 
               return (
                 <button
@@ -376,11 +379,23 @@ export const GameLibraryScreen: React.FC = () => {
                   )}
 
                   <div className="absolute inset-x-0 bottom-0 p-3.5 bg-gradient-to-t from-black/95 via-black/65 to-transparent">
-                    <div className="flex items-center justify-between mb-1">
+                    <div className="flex items-center justify-between mb-1 gap-1.5">
                       <SourceBadge source={game.source} compact />
-                      {game.favorite && (
-                        <Star className="w-3.5 h-3.5 text-amber-300 fill-amber-300" />
-                      )}
+                      <div className="flex items-center gap-1.5">
+                        {perf.displayPerf && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded bg-black/75 border border-white/15 text-[10px] font-bold tabular-nums ${fpsColorClass(perf.displayPerf.avgFps)}`}
+                          >
+                            {Math.round(perf.displayPerf.avgFps)} FPS
+                            {perf.gain
+                              ? ` (${perf.gain.avgPct >= 0 ? "+" : ""}${perf.gain.avgPct}%)`
+                              : ""}
+                          </span>
+                        )}
+                        {game.favorite && (
+                          <Star className="w-3.5 h-3.5 text-amber-300 fill-amber-300" />
+                        )}
+                      </div>
                     </div>
                     <p className="text-sm font-semibold text-white truncate">{game.title}</p>
                   </div>

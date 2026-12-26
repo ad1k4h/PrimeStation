@@ -1,13 +1,18 @@
 use crate::models::UpdateInfo;
 use chrono::DateTime;
 use futures_util::StreamExt;
+use once_cell::sync::Lazy;
 use reqwest::Client;
 use semver::Version;
 use serde_json::Value;
 use std::fs::File;
 use std::io::Write;
+use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
+
+static UPDATE_ETAG_CACHE: Lazy<Mutex<Option<(String, String, UpdateInfo)>>> =
+    Lazy::new(|| Mutex::new(None));
 
 const REPO_OWNER: &str = "ad1k4h";
 const REPO_NAME: &str = "PrimeStation";
@@ -73,7 +78,13 @@ pub async fn check_github_update(github_token: &str) -> Result<UpdateInfo, Strin
         .build()
         .map_err(|e| e.to_string())?;
 
-    // Try /releases/latest first, then fall back to /releases?per_page=5 (finds prereleases & rolling v1.0.0 builds too!)
+    let cached_etag = UPDATE_ETAG_CACHE.lock().ok().and_then(|g| {
+        g.as_ref()
+            .filter(|(tok, _, _)| tok == token)
+            .map(|(_, etag, info)| (etag.clone(), info.clone()))
+    });
+
+    // Try /releases/latest first with If-None-Match ETag (HTTP 304 costs ZERO GitHub rate-limit quota!)
     let latest_url = format!(
         "https://api.github.com/repos/{}/{}/releases/latest",
         REPO_OWNER, REPO_NAME
@@ -85,9 +96,28 @@ pub async fn check_github_update(github_token: &str) -> Result<UpdateInfo, Strin
     if !token.is_empty() {
         req = req.bearer_auth(token);
     }
+    if let Some((ref etag, _)) = cached_etag {
+        if !etag.is_empty() {
+            req = req.header("If-None-Match", etag);
+        }
+    }
 
     let resp = req.send().await.map_err(|e| format!("Network error: {}", e))?;
     let status = resp.status().as_u16();
+
+    // 304 Not Modified -> Zero API rate limit consumed, return fresh cached UpdateInfo immediately!
+    if status == 304 {
+        if let Some((_, cached_info)) = cached_etag {
+            return Ok(cached_info);
+        }
+    }
+
+    let response_etag = resp
+        .headers()
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string())
+        .unwrap_or_default();
 
     let release_json: Value = if status == 200 {
         resp.json().await.map_err(|e| e.to_string())?
@@ -262,7 +292,7 @@ pub async fn check_github_update(github_token: &str) -> Result<UpdateInfo, Strin
         || newer_build_number
         || newer_rolling_sha;
 
-    Ok(UpdateInfo {
+    let info = UpdateInfo {
         current_version: current_ver_str,
         latest_version: tag_name,
         current_build_number,
@@ -289,7 +319,13 @@ pub async fn check_github_update(github_token: &str) -> Result<UpdateInfo, Strin
             .and_then(|v| v.as_str())
             .unwrap_or("https://github.com/ad1k4h/PrimeStation/releases")
             .to_string(),
-    })
+    };
+    if !response_etag.is_empty() {
+        if let Ok(mut guard) = UPDATE_ETAG_CACHE.lock() {
+            *guard = Some((token.to_string(), response_etag, info.clone()));
+        }
+    }
+    Ok(info)
 }
 
 pub async fn download_and_install_update(

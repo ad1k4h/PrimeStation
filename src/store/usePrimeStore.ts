@@ -15,6 +15,8 @@ import type {
   Game,
   GameErrorDialogPayload,
   GameTrailerItem,
+  HardwareChangeEvent,
+  HardwareProfileHistory,
   HardwareTelemetry,
   HomeTab,
   InputGlyphFamily,
@@ -148,6 +150,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     visibility: "always",
     refreshMs: 500,
     showFps: true,
+    showFpsLows: true,
     showFrametime: true,
     showGpuTemp: true,
     showGpuUsage: true,
@@ -228,6 +231,9 @@ interface PrimeStore {
   updateInfo: UpdateInfo | null;
   updateProgress: number | null;
   updateModalOpen: boolean;
+  lastNotifiedUpdateKey: string | null;
+  hardwareHistory: HardwareProfileHistory | null;
+  hardwareChangeModalOpen: boolean;
 
   activeScreen: ActiveScreen;
   settingsInitialCategory: string | null;
@@ -331,6 +337,12 @@ interface PrimeStore {
   removeBookmark: (bookmarkId: string) => Promise<void>;
   fetchNews: () => Promise<void>;
   fetchTrailers: () => Promise<void>;
+  ensureGameVideos: (gameId: string) => Promise<void>;
+  fetchHardwareHistory: () => Promise<void>;
+  onHardwareChanged: (ev: HardwareChangeEvent) => void;
+  openHardwareChangeModal: () => void;
+  closeHardwareChangeModal: () => void;
+  dismissHardwareChange: () => Promise<void>;
   openVideoPlayer: (tracks: VideoPlayerTrack[], initialIndex?: number) => void;
   closeVideoPlayer: () => void;
   pollTransmission: () => Promise<void>;
@@ -347,7 +359,7 @@ interface PrimeStore {
   setSystemMuted: (muted: boolean) => Promise<void>;
   addMagnetToTransmission: (magnet: string, downloadDir?: string) => Promise<void>;
   addFileToTransmission: (filePath: string, downloadDir?: string, onlyFiles?: number[]) => Promise<void>;
-  checkForUpdates: (silent?: boolean) => Promise<void>;
+  checkForUpdates: (silent?: boolean, isStartup?: boolean) => Promise<void>;
   installUpdateNow: () => Promise<void>;
   syncAccentToDualSense: (hex: string) => void;
 }
@@ -394,6 +406,9 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   updateInfo: null,
   updateProgress: null,
   updateModalOpen: false,
+  lastNotifiedUpdateKey: null,
+  hardwareHistory: null,
+  hardwareChangeModalOpen: false,
 
   activeScreen: "home",
   settingsInitialCategory: null,
@@ -485,6 +500,10 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
         widgets: { ...DEFAULT_SETTINGS.widgets, ...(rawSettings.widgets ?? {}) },
         appearance: { ...DEFAULT_SETTINGS.appearance, ...(rawSettings.appearance ?? {}) },
         performance: { ...DEFAULT_SETTINGS.performance, ...(rawSettings.performance ?? {}) },
+        diagnosticOverlay: {
+          ...DEFAULT_SETTINGS.diagnosticOverlay,
+          ...(rawSettings.diagnosticOverlay ?? {}),
+        },
       };
 
       ps5Audio.configure(
@@ -520,12 +539,15 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
       void get().pollTransmission();
       void get().pollNetwork();
       void get().pollSystemAudio();
+      void get().fetchHardwareHistory();
       if (settings.widgets.showNews) {
         void get().fetchNews();
       }
 
       if (settings.autoCheckUpdates) {
-        void get().checkForUpdates(true);
+        window.setTimeout(() => {
+          void get().checkForUpdates(true, true);
+        }, 2000);
       }
     } catch (e) {
       console.error("PrimeStation init error:", e);
@@ -953,6 +975,10 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
         ...get().settings.performance,
         ...(patch.performance ?? {}),
       },
+      diagnosticOverlay: {
+        ...get().settings.diagnosticOverlay,
+        ...(patch.diagnosticOverlay ?? {}),
+      },
     };
     ps5Audio.configure(
       merged.uiSoundsEnabled,
@@ -1351,6 +1377,66 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     }
   },
 
+  ensureGameVideos: async (gameId: string) => {
+    if (!isTauriRuntime()) return;
+    const g = get().games.find((x) => x.id === gameId);
+    if (!g || (g.videos && g.videos.length > 0)) return;
+    try {
+      await api.ensureGameVideos(gameId);
+    } catch {
+      // ignore transient network errors
+    }
+  },
+
+  fetchHardwareHistory: async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const hist = await api.getHardwareHistory();
+      const hasUnseen = Boolean(hist.latestChange && !hist.latestChange.dismissed);
+      set({
+        hardwareHistory: hist,
+        ...(hasUnseen ? { hardwareChangeModalOpen: true } : {}),
+      });
+    } catch {
+      // ignore
+    }
+  },
+
+  onHardwareChanged: (ev: HardwareChangeEvent) => {
+    const st = get();
+    const isHu = st.settings.language === "hu";
+    set((prev) => ({
+      hardwareHistory: prev.hardwareHistory
+        ? { ...prev.hardwareHistory, latestChange: ev }
+        : { currentProfile: null, previousProfiles: [], latestChange: ev },
+      hardwareChangeModalOpen: true,
+    }));
+    const subtitle = ev.gpuChanged
+      ? `${ev.previousGpu} → ${ev.newGpu}`
+      : ev.cpuChanged
+        ? `${ev.previousCpu} → ${ev.newCpu}`
+        : `${Math.round(ev.previousRamGb)} GB → ${Math.round(ev.newRamGb)} GB RAM`;
+    st.pushToast({
+      title: isHu ? "Hardverváltozás észlelve!" : "Hardware Change Detected!",
+      subtitle,
+      kind: "success",
+    });
+  },
+
+  openHardwareChangeModal: () => set({ hardwareChangeModalOpen: true }),
+  closeHardwareChangeModal: () => set({ hardwareChangeModalOpen: false }),
+  dismissHardwareChange: async () => {
+    set({ hardwareChangeModalOpen: false });
+    if (isTauriRuntime()) {
+      try {
+        const hist = await api.dismissHardwareChange();
+        set({ hardwareHistory: hist });
+      } catch {
+        // ignore
+      }
+    }
+  },
+
   openVideoPlayer: (tracks, initialIndex = 0) => {
     if (!tracks.length) return;
     set({
@@ -1542,20 +1628,36 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     }
   },
 
-  checkForUpdates: async (silent = false) => {
+  checkForUpdates: async (silent = false, isStartup = false) => {
     if (!isTauriRuntime()) return;
     try {
       const info = await api.checkForUpdates();
       set({ updateInfo: info });
       const t = getTranslations(get().settings.language);
+      const isHu = get().settings.language === "hu";
       if (info.updateAvailable) {
-        // Automatically open the Update Popup Modal so the user can install with 1 click!
-        set({ updateModalOpen: true });
-        get().pushToast({
-          title: t.toasts.updateReady,
-          subtitle: `v${info.latestVersion}${info.latestBuild ? ` (${info.latestBuild})` : ""}`,
-          kind: "info",
-        });
+        const updateKey = `${info.latestVersion}#${info.latestBuildNumber || info.latestBuild}`;
+        const alreadyNotified = get().lastNotifiedUpdateKey === updateKey;
+
+        // Open Update Modal immediately on manual check OR initial startup check (when no game is running);
+        // during mid-session background polling, show a crisp live slide-in notification without hijacking!
+        if (!silent || (isStartup && !get().runningGame && !get().videoPlayer)) {
+          set({ updateModalOpen: true });
+        }
+        if (!silent || !alreadyNotified) {
+          set({ lastNotifiedUpdateKey: updateKey });
+          ps5Audio.playToast();
+          const buildBadge = info.latestBuildNumber
+            ? `Build #${info.latestBuildNumber}`
+            : info.latestBuild || "";
+          get().pushToast({
+            title: t.toasts.updateReady,
+            subtitle: `v${info.latestVersion}${buildBadge ? ` • ${buildBadge}` : ""} — ${
+              isHu ? "Beállítások → Rendszer" : "Settings → System"
+            }`,
+            kind: "info",
+          });
+        }
       } else if (!silent) {
         get().pushToast({
           title: t.settings.updatesTitle,

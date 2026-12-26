@@ -1,4 +1,8 @@
-use crate::models::{AppSettings, BrowserBookmark, Game, LifetimeStats};
+use crate::models::{
+    AppSettings, BrowserBookmark, Game, GameHardwarePerf, HardwareChangeEvent, HardwareProfile,
+    HardwareProfileHistory, LifetimeStats,
+};
+use chrono::Utc;
 use std::fs;
 use std::path::PathBuf;
 
@@ -37,6 +41,25 @@ impl Storage {
 
     fn stats_path(&self) -> PathBuf {
         self.base_dir.join("stats.json")
+    }
+
+    fn hardware_path(&self) -> PathBuf {
+        self.base_dir.join("hardware_profiles.json")
+    }
+
+    pub fn load_hardware_history(&self) -> HardwareProfileHistory {
+        let path = self.hardware_path();
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Ok(h) = serde_json::from_str::<HardwareProfileHistory>(&raw) {
+                return h;
+            }
+        }
+        HardwareProfileHistory::default()
+    }
+
+    pub fn save_hardware_history(&self, history: &HardwareProfileHistory) -> Result<(), String> {
+        let json = serde_json::to_string_pretty(history).map_err(|e| e.to_string())?;
+        self.atomic_write(self.hardware_path(), &json)
     }
 
     pub fn load_lifetime_stats(&self) -> LifetimeStats {
@@ -215,6 +238,210 @@ pub fn default_bookmarks() -> Vec<BrowserBookmark> {
     ]
 }
 
+fn normalize_hw_component(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub fn is_placeholder_gpu(gpu_name: &str) -> bool {
+    let l = gpu_name.trim().to_lowercase();
+    l.is_empty()
+        || l == "unknown"
+        || l.contains("microsoft basic display")
+        || l.contains("microsoft basic render")
+        || l.contains("standard vga")
+}
+
+pub fn make_hardware_profile_id(cpu_name: &str, gpu_name: &str) -> String {
+    let key = format!(
+        "{}|{}",
+        normalize_hw_component(cpu_name).to_lowercase(),
+        normalize_hw_component(gpu_name).to_lowercase()
+    );
+    format!("hw-{}", crate::cache::url_hash(&key))
+}
+
+/// Reconciles live detected CPU/GPU/RAM against saved hardware history.
+/// Returns `Some(HardwareChangeEvent)` ONLY when a genuine hardware upgrade/swap (e.g. RTX 3070 Ti ->
+/// RTX 3080 Ti, CPU upgrade, or RAM expansion >= 4 GB) is newly detected!
+pub fn reconcile_hardware_profile(
+    history: &mut HardwareProfileHistory,
+    cpu_raw: &str,
+    gpu_raw: &str,
+    gpu_vendor: &str,
+    gpu_vram_gb: f32,
+    ram_gb: f32,
+) -> Option<HardwareChangeEvent> {
+    let cpu = normalize_hw_component(cpu_raw);
+    let gpu = normalize_hw_component(gpu_raw);
+    if cpu.is_empty() && gpu.is_empty() {
+        return None;
+    }
+
+    let now = Utc::now().to_rfc3339();
+    let new_id = make_hardware_profile_id(&cpu, &gpu);
+    let new_profile = HardwareProfile {
+        id: new_id.clone(),
+        cpu_name: cpu.clone(),
+        gpu_name: gpu.clone(),
+        gpu_vendor: gpu_vendor.to_string(),
+        gpu_vram_gb: (gpu_vram_gb * 10.0).round() / 10.0,
+        ram_gb: (ram_gb * 10.0).round() / 10.0,
+        first_seen_at: now.clone(),
+        last_seen_at: now.clone(),
+    };
+
+    let Some(prev) = history.current_profile.clone() else {
+        // First time ever seeing hardware — don't lock in a placeholder GPU if GPU hasn't resolved yet
+        if !is_placeholder_gpu(&gpu) || !cpu.is_empty() {
+            history.current_profile = Some(new_profile);
+        }
+        return None;
+    };
+
+    // If GPU is temporarily placeholder (e.g. brand-new GPU installed before NVIDIA/AMD driver!),
+    // trigger a Hardware Changed / Driver Missing alert WITHOUT overwriting the previous real GPU baseline!
+    if is_placeholder_gpu(&gpu) && !is_placeholder_gpu(&prev.gpu_name) {
+        let already_flagged = history
+            .latest_change
+            .as_ref()
+            .map(|c| c.gpu_changed && is_placeholder_gpu(&c.new_gpu))
+            .unwrap_or(false);
+        if !already_flagged {
+            let ev = HardwareChangeEvent {
+                id: format!("hwchg-{}", Utc::now().timestamp_millis()),
+                detected_at: now,
+                cpu_changed: false,
+                gpu_changed: true,
+                ram_changed: false,
+                previous_cpu: prev.cpu_name.clone(),
+                new_cpu: cpu,
+                previous_gpu: prev.gpu_name.clone(),
+                new_gpu: if gpu.is_empty() {
+                    "Microsoft Basic Display Adapter (Driver Needed)".into()
+                } else {
+                    gpu
+                },
+                previous_gpu_vendor: prev.gpu_vendor.clone(),
+                new_gpu_vendor: "unknown".into(),
+                previous_ram_gb: prev.ram_gb,
+                new_ram_gb: ram_gb,
+                previous_profile_id: prev.id.clone(),
+                new_profile_id: new_id,
+                dismissed: false,
+            };
+            history.latest_change = Some(ev.clone());
+            return Some(ev);
+        }
+        return None;
+    }
+
+    let cpu_changed = !cpu.is_empty()
+        && !prev.cpu_name.is_empty()
+        && !cpu.eq_ignore_ascii_case(&prev.cpu_name);
+    let gpu_changed = !is_placeholder_gpu(&gpu)
+        && !is_placeholder_gpu(&prev.gpu_name)
+        && !gpu.eq_ignore_ascii_case(&prev.gpu_name);
+    let ram_changed = prev.ram_gb >= 2.0 && ram_gb >= 2.0 && (ram_gb - prev.ram_gb).abs() >= 3.5;
+
+    if !cpu_changed && !gpu_changed && !ram_changed {
+        // Same hardware: refresh metadata (e.g. if prev had empty GPU and now real GPU resolved)
+        if let Some(ref mut cur) = history.current_profile {
+            if is_placeholder_gpu(&cur.gpu_name) && !is_placeholder_gpu(&gpu) {
+                cur.gpu_name = gpu;
+                cur.gpu_vendor = gpu_vendor.to_string();
+                cur.gpu_vram_gb = (gpu_vram_gb * 10.0).round() / 10.0;
+                cur.id = new_id;
+            }
+            cur.last_seen_at = now;
+        }
+        return None;
+    }
+
+    // Genuine hardware upgrade/swap detected! Archive previous profile so per-game % Gain works forever!
+    if !is_placeholder_gpu(&prev.gpu_name)
+        && !history.previous_profiles.iter().any(|p| p.id == prev.id)
+    {
+        history.previous_profiles.insert(0, prev.clone());
+        history.previous_profiles.truncate(8);
+    }
+
+    history.current_profile = Some(new_profile);
+
+    let ev = HardwareChangeEvent {
+        id: format!("hwchg-{}", Utc::now().timestamp_millis()),
+        detected_at: now,
+        cpu_changed,
+        gpu_changed,
+        ram_changed,
+        previous_cpu: prev.cpu_name,
+        new_cpu: cpu,
+        previous_gpu: prev.gpu_name,
+        new_gpu: gpu,
+        previous_gpu_vendor: prev.gpu_vendor,
+        new_gpu_vendor: gpu_vendor.to_string(),
+        previous_ram_gb: prev.ram_gb,
+        new_ram_gb: (ram_gb * 10.0).round() / 10.0,
+        previous_profile_id: prev.id,
+        new_profile_id: new_id,
+        dismissed: false,
+    };
+    history.latest_change = Some(ev.clone());
+    Some(ev)
+}
+
+/// Merges a newly completed game session's FPS benchmark (`Avg`, `1% Low`, `0.1% Low`) into
+/// `game.perf_history` weighted by sample duration for the active hardware profile!
+pub fn merge_game_session_benchmark(
+    game: &mut Game,
+    profile: &HardwareProfile,
+    avg_fps: f32,
+    low_1_fps: f32,
+    low_01_fps: f32,
+    sample_seconds: u64,
+) {
+    let now = Utc::now().to_rfc3339();
+    let secs = sample_seconds.max(1);
+    if let Some(entry) = game
+        .perf_history
+        .iter_mut()
+        .find(|p| p.profile_id == profile.id)
+    {
+        let prev_w = entry.total_seconds.max(1) as f64;
+        let new_w = secs as f64;
+        let tot_w = prev_w + new_w;
+        entry.avg_fps = (((entry.avg_fps as f64 * prev_w + avg_fps as f64 * new_w) / tot_w) * 10.0)
+            .round() as f32
+            / 10.0;
+        entry.low_1_fps =
+            (((entry.low_1_fps as f64 * prev_w + low_1_fps as f64 * new_w) / tot_w) * 10.0).round()
+                as f32
+                / 10.0;
+        entry.low_01_fps =
+            (((entry.low_01_fps as f64 * prev_w + low_01_fps as f64 * new_w) / tot_w) * 10.0)
+                .round() as f32
+                / 10.0;
+        entry.sessions += 1;
+        entry.total_seconds += secs;
+        entry.updated_at = now;
+    } else {
+        game.perf_history.insert(
+            0,
+            GameHardwarePerf {
+                profile_id: profile.id.clone(),
+                cpu_name: profile.cpu_name.clone(),
+                gpu_name: profile.gpu_name.clone(),
+                sessions: 1,
+                total_seconds: secs,
+                avg_fps: (avg_fps * 10.0).round() / 10.0,
+                low_1_fps: (low_1_fps * 10.0).round() / 10.0,
+                low_01_fps: (low_01_fps * 10.0).round() / 10.0,
+                updated_at: now,
+            },
+        );
+        game.perf_history.truncate(8);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,6 +475,7 @@ mod tests {
         s.diagnostic_overlay.enabled = true;
         s.diagnostic_overlay.mode = "detailed".into();
         s.diagnostic_overlay.discreet_layout = "vertical".into();
+        s.diagnostic_overlay.show_fps_lows = true;
         s.diagnostic_overlay.position = "top_right".into();
         s.diagnostic_overlay.bg_color = "#0b1224".into();
         s.diagnostic_overlay.bg_opacity = 65;
@@ -313,5 +541,100 @@ mod tests {
         assert!(raw.contains("\"customNewsFeeds\""));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detects_gpu_upgrade_and_computes_weighted_perf_history() {
+        let mut hist = HardwareProfileHistory::default();
+
+        // 1. Initial registration: Ryzen 5800X3D + RTX 3070 Ti
+        let ev0 = reconcile_hardware_profile(
+            &mut hist,
+            "AMD Ryzen 7 5800X3D 8-Core Processor",
+            "NVIDIA GeForce RTX 3070 Ti",
+            "nvidia",
+            8.0,
+            32.0,
+        );
+        assert!(ev0.is_none());
+        let p3070 = hist.current_profile.clone().unwrap();
+
+        // 2. Temporary Microsoft Basic Display Adapter after swapping card before driver install
+        let ev_basic = reconcile_hardware_profile(
+            &mut hist,
+            "AMD Ryzen 7 5800X3D 8-Core Processor",
+            "Microsoft Basic Display Adapter",
+            "unknown",
+            0.0,
+            32.0,
+        );
+        assert!(ev_basic.is_some());
+        assert!(ev_basic.unwrap().gpu_changed);
+        // Must NOT overwrite RTX 3070 Ti baseline!
+        assert_eq!(hist.current_profile.as_ref().unwrap().gpu_name, "NVIDIA GeForce RTX 3070 Ti");
+
+        // 3. New RTX 3080 Ti detected with NVIDIA driver installed -> archives 3070 Ti & emits upgrade event!
+        let ev_up = reconcile_hardware_profile(
+            &mut hist,
+            "AMD Ryzen 7 5800X3D 8-Core Processor",
+            "NVIDIA GeForce RTX 3080 Ti",
+            "nvidia",
+            12.0,
+            32.0,
+        )
+        .expect("GPU upgrade event must fire");
+        assert!(ev_up.gpu_changed);
+        assert!(!ev_up.cpu_changed);
+        assert_eq!(ev_up.previous_gpu, "NVIDIA GeForce RTX 3070 Ti");
+        assert_eq!(ev_up.new_gpu, "NVIDIA GeForce RTX 3080 Ti");
+        assert_eq!(hist.previous_profiles.len(), 1);
+        assert_eq!(hist.previous_profiles[0].id, p3070.id);
+
+        // 4. Weighted multi-session benchmark merge
+        let p3080 = hist.current_profile.clone().unwrap();
+        let mut game = Game {
+            id: "g1".into(),
+            title: "Forza Horizon 6".into(),
+            sort_title: "forza horizon 6".into(),
+            source: crate::models::GameSource::Standalone,
+            external_id: None,
+            executable_path: None,
+            install_dir: None,
+            launch_uri: None,
+            launch_args: String::new(),
+            run_as_admin: false,
+            cover_path: None,
+            hero_path: None,
+            logo_path: None,
+            screenshots: vec![],
+            videos: vec![],
+            description_en: String::new(),
+            description_hu: String::new(),
+            short_description_en: String::new(),
+            short_description_hu: String::new(),
+            developer: String::new(),
+            publisher: String::new(),
+            release_date: String::new(),
+            genres: vec![],
+            metacritic: None,
+            accent_color: "#0070d1".into(),
+            playtime_minutes: 0,
+            last_played: None,
+            added_at: String::new(),
+            favorite: false,
+            hidden: false,
+            metadata_fetched: false,
+            metadata_uncertain: false,
+            controller_support: "both".into(),
+            perf_history: vec![],
+        };
+        merge_game_session_benchmark(&mut game, &p3070, 80.0, 60.0, 48.0, 600);
+        merge_game_session_benchmark(&mut game, &p3080, 110.0, 86.0, 70.0, 300);
+        merge_game_session_benchmark(&mut game, &p3080, 120.0, 92.0, 76.0, 300);
+        assert_eq!(game.perf_history.len(), 2);
+        let cur = game.perf_history.iter().find(|p| p.profile_id == p3080.id).unwrap();
+        assert_eq!(cur.sessions, 2);
+        assert!((cur.avg_fps - 115.0).abs() < 0.2);
+        assert!((cur.low_1_fps - 89.0).abs() < 0.2);
     }
 }

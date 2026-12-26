@@ -11,6 +11,7 @@ import { GameErrorModal } from "./components/GameErrorModal";
 import { GameLaunchOverlay } from "./components/GameLaunchOverlay";
 import { GameLibraryScreen } from "./components/GameLibraryScreen";
 import { GameOptionsModal } from "./components/GameOptionsModal";
+import { HardwareUpgradeModal } from "./components/HardwareUpgradeModal";
 import { HomeScreen } from "./components/HomeScreen";
 import { MetadataPickerModal } from "./components/MetadataPickerModal";
 import { SearchOverlay } from "./components/SearchOverlay";
@@ -42,6 +43,7 @@ import type {
   ControllerTakeoverPayload,
   Game,
   GameErrorDialogPayload,
+  HardwareChangeEvent,
   InputGlyphFamily,
   RunningGameInfo,
 } from "./types";
@@ -304,11 +306,19 @@ export function App() {
     }).then((u) => unlisteners.push(u));
 
     void safeListen<string>("game-exited", () => {
-      usePrimeStore.getState().setRunningGame(null);
+      const st = usePrimeStore.getState();
+      st.setRunningGame(null);
       if (!desktopMouseActiveRef.current) {
         document.documentElement.classList.add("ps5-cursor-hidden");
         if (isTauriRuntime()) void api.setCursorVisible(false);
       }
+      if (st.settings.autoCheckUpdates) {
+        window.setTimeout(() => void usePrimeStore.getState().checkForUpdates(true, false), 2500);
+      }
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<HardwareChangeEvent>("hardware-changed", (ev) => {
+      usePrimeStore.getState().onHardwareChanged(ev);
     }).then((u) => unlisteners.push(u));
 
     void safeListen<GameErrorDialogPayload>("game-error-dialog", (payload) => {
@@ -618,13 +628,14 @@ export function App() {
       }
     }, 14_000);
 
-    // Periodic idle GitHub update check (every 30 min when autoCheckUpdates is enabled & no game is running)
+    // Fast live GitHub update check every 2 minutes (uses ETag HTTP 304 -> 0 API rate-limit cost!)
+    // Notifies mid-session the moment a new build ships!
     const updTimer = window.setInterval(() => {
       const st = usePrimeStore.getState();
       if (!st.runningGame && st.settings.autoCheckUpdates && !st.updateModalOpen) {
-        void st.checkForUpdates(true);
+        void st.checkForUpdates(true, false);
       }
-    }, 30 * 60 * 1000);
+    }, 2 * 60 * 1000);
 
     // Prevent accidental WebView reload/back-navigation shortcuts (which could restart the console UI!) + F11 toggle
     const onKey = (e: KeyboardEvent) => {
@@ -715,6 +726,7 @@ export function App() {
       {/* Overlays & Modals */}
       <ControlCenter />
       <GameErrorModal />
+      <HardwareUpgradeModal />
       {!hibernateUiInGame && (
         <>
           <UpdateModal />

@@ -22,6 +22,65 @@ pub struct GameVideo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct GameHardwarePerf {
+    pub profile_id: String,
+    pub cpu_name: String,
+    pub gpu_name: String,
+    pub sessions: u32,
+    pub total_seconds: u64,
+    pub avg_fps: f32,
+    pub low_1_fps: f32,
+    pub low_01_fps: f32,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HardwareProfile {
+    pub id: String,
+    pub cpu_name: String,
+    pub gpu_name: String,
+    pub gpu_vendor: String,
+    pub gpu_vram_gb: f32,
+    pub ram_gb: f32,
+    pub first_seen_at: String,
+    pub last_seen_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HardwareChangeEvent {
+    pub id: String,
+    pub detected_at: String,
+    pub cpu_changed: bool,
+    pub gpu_changed: bool,
+    pub ram_changed: bool,
+    pub previous_cpu: String,
+    pub new_cpu: String,
+    pub previous_gpu: String,
+    pub new_gpu: String,
+    pub previous_gpu_vendor: String,
+    pub new_gpu_vendor: String,
+    pub previous_ram_gb: f32,
+    pub new_ram_gb: f32,
+    pub previous_profile_id: String,
+    pub new_profile_id: String,
+    #[serde(default)]
+    pub dismissed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct HardwareProfileHistory {
+    pub current_profile: Option<HardwareProfile>,
+    #[serde(default)]
+    pub previous_profiles: Vec<HardwareProfile>,
+    #[serde(default)]
+    pub latest_change: Option<HardwareChangeEvent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Game {
     pub id: String,
     pub title: String,
@@ -79,6 +138,9 @@ pub struct Game {
     /// `"playstation"` (DualShock/DualSense only -> translates Xbox controller to virtual DUALSHOCK 4).
     #[serde(default = "default_controller_support")]
     pub controller_support: String,
+    /// Per-hardware-configuration recorded FPS benchmarks (`Avg FPS`, `1% Low`, `0.1% Low`)
+    #[serde(default)]
+    pub perf_history: Vec<GameHardwarePerf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -360,6 +422,7 @@ pub struct DiagnosticOverlaySettings {
     pub refresh_ms: u32,
     // Individual metric toggles
     pub show_fps: bool,
+    pub show_fps_lows: bool,
     pub show_frametime: bool,
     pub show_gpu_temp: bool,
     pub show_gpu_usage: bool,
@@ -388,6 +451,7 @@ impl Default for DiagnosticOverlaySettings {
             visibility: "always".to_string(),
             refresh_ms: 500,
             show_fps: true,
+            show_fps_lows: true,
             show_frametime: true,
             show_gpu_temp: true,
             show_gpu_usage: true,

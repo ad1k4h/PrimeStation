@@ -142,6 +142,14 @@ pub fn build_hud_document(
                         spans.push(sp(format!(" {:.1}ms", ft), c_dim, false));
                     }
                 }
+                if cfg.show_fps_lows {
+                    if let Some(l1) = fps.low_1_fps {
+                        spans.push(sp(format!(" 1%:{}", l1), c_orange, false));
+                    }
+                    if let Some(l01) = fps.low_01_fps {
+                        spans.push(sp(format!(" 0.1%:{}", l01), c_dim, false));
+                    }
+                }
             }
 
             if cfg.show_gpu_temp || cfg.show_gpu_usage || cfg.show_gpu_clock || cfg.show_gpu_fan || cfg.show_gpu_power {
@@ -240,6 +248,16 @@ pub fn build_hud_document(
                     }
                 }
                 lines.push(HudLine { spans: s, compact: true });
+                if cfg.show_fps_lows && (fps.low_1_fps.is_some() || fps.low_01_fps.is_some()) {
+                    let mut ls = vec![sp("LOWS  ", c_rose, true)];
+                    if let Some(l1) = fps.low_1_fps {
+                        ls.push(sp(format!("1%:{}  ", l1), c_orange, true));
+                    }
+                    if let Some(l01) = fps.low_01_fps {
+                        ls.push(sp(format!("0.1%:{}", l01), c_dim, false));
+                    }
+                    lines.push(HudLine { spans: ls, compact: true });
+                }
             }
             if cfg.show_gpu_temp || cfg.show_gpu_usage || cfg.show_gpu_clock {
                 let mut s = vec![sp("GPU   ", c_green, true)];
@@ -341,6 +359,16 @@ pub fn build_hud_document(
                 if let Some(ft) = fps.frametime_ms {
                     s.push(sp(format!("   {:>4.1} ms", ft), c_dim, false));
                 }
+            }
+            if cfg.show_fps_lows {
+                if let Some(l1) = fps.low_1_fps {
+                    s.push(sp(format!("   1% {}", l1), c_orange, true));
+                }
+                if let Some(l01) = fps.low_01_fps {
+                    s.push(sp(format!("   0.1% {}", l01), c_rose, false));
+                }
+            }
+            if cfg.show_frametime {
                 if let (Some(mn), Some(av), Some(mx)) = (fps.min_fps, fps.avg_fps, fps.max_fps) {
                     s.push(sp(
                         format!("   {} min   {} avg   {} max", mn, av, mx),
@@ -642,6 +670,34 @@ pub fn build_hud_document(
             }
         }
         lines.push(HudLine { spans: s, compact: false });
+        if cfg.show_fps_lows {
+            lines.push(HudLine {
+                spans: vec![
+                    sp(format!("{:<12} ", "1% Low"), c_rose, true),
+                    sp(
+                        fps.low_1_fps
+                            .map(|f| format!("{:>4} FPS", f))
+                            .unwrap_or_else(|| "   — FPS".into()),
+                        c_orange,
+                        true,
+                    ),
+                ],
+                compact: false,
+            });
+            lines.push(HudLine {
+                spans: vec![
+                    sp(format!("{:<12} ", "0.1% Low"), c_rose, true),
+                    sp(
+                        fps.low_01_fps
+                            .map(|f| format!("{:>4} FPS", f))
+                            .unwrap_or_else(|| "   — FPS".into()),
+                        c_dim,
+                        true,
+                    ),
+                ],
+                compact: false,
+            });
+        }
     }
 
     HudDocument {
@@ -704,7 +760,9 @@ impl DiagnosticHudManager {
         let game_on = self.game_running.load(Ordering::Relaxed);
         let should_show = next.enabled && (next.visibility != "in_game_only" || game_on);
         telemetry.set_diagnostic_hud(should_show, next.refresh_ms);
-        self.fps_tracker.set_active(should_show && next.show_fps);
+        // Always keep ETW FPS tracking active while a game runs so per-game Avg / 1% / 0.1% Lows record automatically!
+        self.fps_tracker
+            .set_active(game_on || (should_show && next.show_fps));
         if let Ok(mut lock) = self.settings.lock() {
             *lock = next;
         }
@@ -718,11 +776,19 @@ impl DiagnosticHudManager {
     ) {
         self.game_running.store(running, Ordering::SeqCst);
         self.fps_tracker.set_target_pid(if running { pid.unwrap_or(0) } else { 0 });
+        if running {
+            self.fps_tracker.begin_game_session();
+        }
         if let Ok(cfg) = self.settings.lock() {
             let should_show = cfg.enabled && (cfg.visibility != "in_game_only" || running);
             telemetry.set_diagnostic_hud(should_show, cfg.refresh_ms);
-            self.fps_tracker.set_active(should_show && cfg.show_fps);
+            self.fps_tracker
+                .set_active(running || (should_show && cfg.show_fps));
         }
+    }
+
+    pub fn finish_game_benchmark(&self) -> Option<crate::fps_tracker::SessionBenchmarkResult> {
+        self.fps_tracker.finish_game_session()
     }
 
     #[allow(dead_code)]
@@ -1389,6 +1455,8 @@ mod tests {
         let fps = FpsSnapshot {
             fps: Some(120),
             frametime_ms: Some(8.3),
+            low_1_fps: Some(96),
+            low_01_fps: Some(74),
             min_fps: Some(98),
             avg_fps: Some(118),
             max_fps: Some(144),
@@ -1405,12 +1473,14 @@ mod tests {
         assert_eq!(d1.lines.len(), 1);
         let text1: String = d1.lines[0].spans.iter().map(|s| s.text.as_str()).collect();
         assert!(text1.contains("120"));
+        assert!(text1.contains("1%:96"));
+        assert!(text1.contains("0.1%:74"));
         assert!(text1.contains("6420/16384MB"));
 
         // 2. Normal RivaTuner mode
         cfg.mode = "normal".into();
         let d2 = build_hud_document(&cfg, &tel, &fps);
-        assert!(d2.lines.len() >= 6);
+        assert!(d2.lines.len() >= 8);
         let all2: String = d2
             .lines
             .iter()
@@ -1419,6 +1489,10 @@ mod tests {
         assert!(all2.contains("RTX 4080"));
         assert!(all2.contains("6420 / 16384 MB"));
         assert!(all2.contains("120 FPS"));
+        assert!(all2.contains("1% Low"));
+        assert!(all2.contains("96 FPS"));
+        assert!(all2.contains("0.1% Low"));
+        assert!(all2.contains("74 FPS"));
 
         // 3. Detailed FPS Monitor mode with 16-thread 2-column per-core rows
         cfg.mode = "detailed".into();

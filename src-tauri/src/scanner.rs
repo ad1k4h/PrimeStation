@@ -213,6 +213,7 @@ pub fn make_game_entry(
         metadata_fetched: false,
         metadata_uncertain: false,
         controller_support: "both".to_string(),
+        perf_history: Vec::new(),
     }
 }
 

@@ -19,28 +19,114 @@ use std::sync::{Arc, Mutex};
 pub struct FpsSnapshot {
     pub fps: Option<u32>,
     pub frametime_ms: Option<f32>,
+    pub low_1_fps: Option<u32>,
+    pub low_01_fps: Option<u32>,
     pub min_fps: Option<u32>,
     pub avg_fps: Option<u32>,
     pub max_fps: Option<u32>,
 }
 
+/// Completed full-session gameplay benchmark computed from ETW frame intervals on game exit.
+#[derive(Debug, Clone, Copy)]
+pub struct SessionBenchmarkResult {
+    pub avg_fps: f32,
+    pub low_1_fps: f32,
+    pub low_01_fps: f32,
+    pub total_frames: u64,
+    pub sample_seconds: u64,
+}
+
+fn percentile_low_fps(intervals_us: &[u32], worst_fraction: f64) -> Option<f32> {
+    if intervals_us.len() < 10 {
+        return None;
+    }
+    let mut sorted = intervals_us.to_vec();
+    // Sort DESCENDING so index 0..k are the slowest (worst) frame intervals!
+    sorted.sort_unstable_by(|a, b| b.cmp(a));
+    // Standard Intel PresentMon / CapFrameX 1% & 0.1% Low FPS:
+    // average of the slowest k frames (top 1% or top 0.1%, at least 1 frame)
+    let k = ((sorted.len() as f64) * worst_fraction).ceil().max(1.0) as usize;
+    let k = k.min(sorted.len());
+    let sum_us: u64 = sorted[..k].iter().map(|&v| v as u64).sum();
+    let avg_worst_us = sum_us as f64 / k as f64;
+    if avg_worst_us <= 0.0 {
+        return None;
+    }
+    let fps = (1_000_000.0 / avg_worst_us).clamp(1.0, 9999.0);
+    Some(((fps * 10.0).round() as f32) / 10.0)
+}
+
 /// Rolling QPC present-timestamp ring buffer computing exact live FPS, frametime (ms),
-/// and 10-second rolling min/avg/max FPS cleanly across any frame rate (10–1000+ FPS).
+/// true rolling 1% Low / 0.1% Low FPS, 10-second rolling min/avg/max FPS, AND a bounded
+/// full-session benchmark accumulator cleanly across any frame rate (10–1000+ FPS).
 ///
 /// Handles out-of-order multi-CPU ETW buffer flushes AND deduplicates simultaneous DXGI + DxgKrnl
 /// notifications for the same rendered frame (~0.05–0.8ms apart) so FPS is NEVER double-counted!
 pub struct FpsRingBuffer {
     presents_us: Vec<u64>,
+    rolling_intervals_us: VecDeque<u32>,
     fps_history: VecDeque<(u64, u32)>,
     last_present_us: u64,
+    // Full-session benchmark accumulator (persisted into per-game performance history!)
+    session_first_us: u64,
+    session_total_frames: u64,
+    session_total_us: u64,
+    session_intervals_us: Vec<u32>,
+    session_rng_state: u64,
 }
 
 impl FpsRingBuffer {
     pub fn new() -> Self {
         Self {
             presents_us: Vec::with_capacity(256),
+            rolling_intervals_us: VecDeque::with_capacity(1200),
             fps_history: VecDeque::with_capacity(64),
             last_present_us: 0,
+            session_first_us: 0,
+            session_total_frames: 0,
+            session_total_us: 0,
+            session_intervals_us: Vec::with_capacity(4096),
+            session_rng_state: 0x9E37_79B9_7F4A_7C15,
+        }
+    }
+
+    fn record_interval_us(&mut self, ts_us: u64, dt_us: u64) {
+        // Ignore sub-1ms duplicates (>1000 FPS) and multi-second loading-screen stalls (>500ms / <2 FPS)
+        if dt_us < 1_000 || dt_us > 500_000 {
+            return;
+        }
+        let dt32 = dt_us as u32;
+
+        // 1. Rolling 1200-frame buffer for live HUD 1% Low & 0.1% Low
+        if self.rolling_intervals_us.len() >= 1200 {
+            self.rolling_intervals_us.pop_front();
+        }
+        self.rolling_intervals_us.push_back(dt32);
+
+        // 2. Full-session benchmark accumulator (skips initial 5s intro/loading warmup!)
+        if self.session_first_us == 0 {
+            self.session_first_us = ts_us;
+            return;
+        }
+        if ts_us.saturating_sub(self.session_first_us) < 5_000_000 {
+            return;
+        }
+        self.session_total_frames += 1;
+        self.session_total_us += dt_us;
+
+        const MAX_SESSION_SAMPLES: usize = 16_384;
+        if self.session_intervals_us.len() < MAX_SESSION_SAMPLES {
+            self.session_intervals_us.push(dt32);
+        } else {
+            // Fast deterministic reservoir sampling (Algorithm R) so hours-long sessions stay exact in <64KB!
+            self.session_rng_state = self
+                .session_rng_state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let idx = (self.session_rng_state % self.session_total_frames) as usize;
+            if idx < MAX_SESSION_SAMPLES {
+                self.session_intervals_us[idx] = dt32;
+            }
         }
     }
 
@@ -54,11 +140,13 @@ impl FpsRingBuffer {
         // Fast path: chronological arrival (common case)
         if let Some(&back) = self.presents_us.last() {
             if ts_us >= back {
+                let dt = ts_us.saturating_sub(back);
                 // Deduplicate same-frame DXGI + DxgKrnl firing within 1000 us (1.0 ms)
-                if ts_us.saturating_sub(back) < 1_000 {
+                if dt < 1_000 {
                     return;
                 }
                 self.presents_us.push(ts_us);
+                self.record_interval_us(ts_us, dt);
             } else {
                 // Out-of-order arrival from another CPU's ETW buffer -> binary-search insert + dedup!
                 match self.presents_us.binary_search(&ts_us) {
@@ -78,13 +166,16 @@ impl FpsRingBuffer {
             }
         } else {
             self.presents_us.push(ts_us);
+            if self.session_first_us == 0 {
+                self.session_first_us = ts_us;
+            }
         }
 
         if ts_us > self.last_present_us {
             self.last_present_us = ts_us;
         }
 
-        // Keep last 1.5s of frame timestamps (gives smooth 1.0s measurement even with 1s ETW flush)
+        // Keep last 1.6s of frame timestamps (gives smooth 1.0s measurement even with 1s ETW flush)
         let cutoff = self.last_present_us.saturating_sub(1_600_000);
         if self.presents_us.len() > 8 && self.presents_us[0] < cutoff {
             let drop_n = self.presents_us.partition_point(|&t| t < cutoff);
@@ -100,8 +191,45 @@ impl FpsRingBuffer {
 
     pub fn clear(&mut self) {
         self.presents_us.clear();
+        self.rolling_intervals_us.clear();
         self.fps_history.clear();
         self.last_present_us = 0;
+    }
+
+    pub fn clear_all(&mut self) {
+        self.clear();
+        self.session_first_us = 0;
+        self.session_total_frames = 0;
+        self.session_total_us = 0;
+        self.session_intervals_us.clear();
+    }
+
+    pub fn session_frame_count(&self) -> u64 {
+        self.session_total_frames
+    }
+
+    pub fn finish_session_benchmark(&self) -> Option<SessionBenchmarkResult> {
+        if self.session_total_frames < 120 || self.session_total_us < 6_000_000 {
+            return None;
+        }
+        let sample_seconds = (self.session_total_us / 1_000_000).max(1);
+        let avg_fps_raw = (self.session_total_frames as f64) * 1_000_000.0
+            / (self.session_total_us as f64);
+        let avg_fps = ((avg_fps_raw.clamp(1.0, 9999.0) * 10.0).round() as f32) / 10.0;
+        let low_1 = percentile_low_fps(&self.session_intervals_us, 0.01)
+            .unwrap_or(avg_fps)
+            .min(avg_fps);
+        let low_01 = percentile_low_fps(&self.session_intervals_us, 0.001)
+            .unwrap_or(low_1)
+            .min(low_1);
+
+        Some(SessionBenchmarkResult {
+            avg_fps,
+            low_1_fps: low_1,
+            low_01_fps: low_01,
+            total_frames: self.session_total_frames,
+            sample_seconds,
+        })
     }
 
     pub fn is_fresh(&self, now_us: u64) -> bool {
@@ -178,9 +306,17 @@ impl FpsRingBuffer {
             (sum_v / n as u64) as u32
         };
 
+        let rolling_slice: Vec<u32> = self.rolling_intervals_us.iter().copied().collect();
+        let low_1 = percentile_low_fps(&rolling_slice, 0.01)
+            .map(|v| (v.round() as u32).min(fps));
+        let low_01 = percentile_low_fps(&rolling_slice, 0.001)
+            .map(|v| (v.round() as u32).min(low_1.unwrap_or(fps)));
+
         FpsSnapshot {
             fps: Some(fps),
             frametime_ms: Some(frametime_ms),
+            low_1_fps: low_1,
+            low_01_fps: low_01,
             min_fps: Some(min_v),
             avg_fps: Some(avg_v),
             max_fps: Some(max_v),
@@ -212,16 +348,38 @@ impl MultiPidFpsTracker {
             .or_insert_with(FpsRingBuffer::new)
             .push_present_us(ts_us);
 
-        // Periodically drop stale PIDs so memory stays tiny
-        if ts_us.saturating_sub(self.last_prune_us) >= 3_000_000 {
+        // Periodically drop stale PIDs that have zero session benchmark data
+        if ts_us.saturating_sub(self.last_prune_us) >= 5_000_000 {
             self.last_prune_us = ts_us;
-            self.by_pid.retain(|_, r| r.is_fresh(ts_us));
+            self.by_pid
+                .retain(|_, r| r.is_fresh(ts_us) || r.session_frame_count() >= 120);
         }
     }
 
     pub fn clear(&mut self) {
         self.by_pid.clear();
         self.last_prune_us = 0;
+    }
+
+    pub fn reset_sessions(&mut self) {
+        for r in self.by_pid.values_mut() {
+            r.clear_all();
+        }
+        self.by_pid.clear();
+        self.last_prune_us = 0;
+    }
+
+    /// Extracts the primary game's completed full-session benchmark (Avg FPS, 1% Low, 0.1% Low)
+    /// across all tracked non-self rendering PIDs, picking the PID with the most rendered frames!
+    pub fn finish_best_session(&mut self, self_pid: u32) -> Option<SessionBenchmarkResult> {
+        let best = self
+            .by_pid
+            .iter()
+            .filter(|(&pid, _)| pid != 0 && pid != self_pid)
+            .max_by_key(|(_, r)| r.session_frame_count())
+            .and_then(|(_, r)| r.finish_session_benchmark());
+        self.reset_sessions();
+        best
     }
 
     /// Priority order:
@@ -326,6 +484,21 @@ impl FpsTracker {
 
     pub fn set_target_pid(&self, pid: u32) {
         self.target_pid.store(pid, Ordering::Relaxed);
+    }
+
+    pub fn begin_game_session(&self) {
+        if let Ok(mut s) = self.streams.lock() {
+            s.reset_sessions();
+        }
+        self.active.store(true, Ordering::SeqCst);
+    }
+
+    pub fn finish_game_session(&self) -> Option<SessionBenchmarkResult> {
+        let self_pid = std::process::id();
+        self.streams
+            .lock()
+            .ok()
+            .and_then(|mut s| s.finish_best_session(self_pid))
     }
 
     pub fn snapshot(&self) -> FpsSnapshot {
@@ -848,9 +1021,11 @@ mod tests {
             }
             t += 8333;
         }
-        // Even 900ms later (ETW 1s flush lag), FPS must still report crisp 120 FPS!
+        // Even 900ms later (ETW 1s flush lag), FPS must still report crisp 120 FPS + 1% & 0.1% Lows!
         let snap = ring.compute(t + 900_000);
         assert!(snap.fps.unwrap() >= 119 && snap.fps.unwrap() <= 121);
+        assert!(snap.low_1_fps.unwrap() >= 118 && snap.low_1_fps.unwrap() <= 121);
+        assert!(snap.low_01_fps.unwrap() >= 118 && snap.low_01_fps.unwrap() <= 121);
         let ft = snap.frametime_ms.unwrap();
         assert!(ft >= 8.2 && ft <= 8.5);
         assert_eq!(snap.min_fps, snap.fps);
@@ -859,6 +1034,35 @@ mod tests {
         // Stale timestamps (>2.5s old) automatically clear cleanly
         let stale = ring.compute(t + 3_000_000);
         assert!(stale.fps.is_none());
+    }
+
+    #[test]
+    fn computes_session_benchmark_with_1_percent_and_01_percent_stutter_lows() {
+        let mut ring = FpsRingBuffer::new();
+        let mut t = 1_000_000u64;
+        // 5s warmup at 100 FPS (skipped by the 5s session warmup guard)
+        for _ in 0..500 {
+            ring.push_present_us(t);
+            t += 10_000;
+        }
+        // 10s gameplay (1000 frames): 990 frames at 10ms (100 FPS) + 9 frames at 25ms (40 FPS) + 1 hitch at 50ms (20 FPS)
+        for i in 0..1000 {
+            ring.push_present_us(t);
+            let dt = if i == 500 {
+                50_000
+            } else if i % 100 == 50 {
+                25_000
+            } else {
+                10_000
+            };
+            t += dt;
+        }
+        let bench = ring.finish_session_benchmark().expect("benchmark must exist");
+        assert!(bench.avg_fps >= 95.0 && bench.avg_fps <= 101.0);
+        assert!(bench.low_1_fps >= 30.0 && bench.low_1_fps <= 45.0);
+        assert!(bench.low_01_fps >= 18.0 && bench.low_01_fps <= 28.0);
+        assert!(bench.low_01_fps <= bench.low_1_fps);
+        assert!(bench.sample_seconds >= 9);
     }
 
     #[test]

@@ -334,73 +334,42 @@ pub async fn fetch_gaming_news(
 }
 
 // =========================================================================
-// OFFICIAL GAME TRAILERS & SHOWCASE FEED (Steam HLS 1080p + Library Games!)
+// OFFICIAL NEW & UPCOMING GAME TRAILERS FEED (Steam IStoreQueryService + Top New Releases!)
 // =========================================================================
-const IGNORED_NON_GAME_APPIDS: &[u32] = &[
+const IGNORED_OLD_OR_NON_GAME_APPIDS: &[u32] = &[
     431960,  // Wallpaper Engine
     1675200, // Steam Deck hardware
     4165910, // Steam Machine hardware
     250820,  // SteamVR
     1493710, // Proton
     228980,  // Steamworks Common Redistributables
+    730,     // Counter-Strike 2 (older evergreen)
+    570,     // Dota 2 (older evergreen)
+    578080,  // PUBG (older evergreen)
+    230410,  // Warframe (older evergreen)
+    1172470, // Apex Legends (older evergreen)
+    271590,  // GTA V Legacy
 ];
 
 pub async fn fetch_game_trailers(
     cache_dir: &Path,
-    library_games: &[Game],
+    _library_games: &[Game],
     allow_nsfw: bool,
 ) -> Vec<GameTrailerItem> {
     let trailers_dir = cache_dir.join("trailers");
     let thumb_dir = trailers_dir.join("thumbs");
-    let cache_file = trailers_dir.join(format!("feed_v1_{}.json", if allow_nsfw { "all" } else { "sfw" }));
+    // v2 prioritizes brand-new & upcoming AAA game releases first!
+    let cache_file = trailers_dir.join(format!("feed_v2_{}.json", if allow_nsfw { "all" } else { "sfw" }));
 
-    // Build instant list of user's own already-cached library game trailers first
-    let mut library_trailers: Vec<GameTrailerItem> = Vec::new();
-    let mut seen_urls: HashSet<String> = HashSet::new();
-    for g in library_games {
-        if g.hidden {
-            continue;
-        }
-        for (idx, v) in g.videos.iter().take(2).enumerate() {
-            if !v.url.starts_with("http") || !seen_urls.insert(v.url.clone()) {
-                continue;
-            }
-            let thumb = cache::find_cached_image(&thumb_dir, &v.thumbnail)
-                .or_else(|| {
-                    g.hero_path
-                        .as_deref()
-                        .filter(|p| Path::new(p).exists())
-                        .map(|s| s.to_string())
-                })
-                .unwrap_or_else(|| v.thumbnail.clone());
-            library_trailers.push(GameTrailerItem {
-                id: format!("lib-{}-{}", g.id, idx),
-                game_title: g.title.clone(),
-                trailer_title: v.title.clone(),
-                stream_url: v.url.clone(),
-                thumbnail: thumb,
-                source: "Library".to_string(),
-                steam_app_id: g.external_id.clone(),
-                game_id: Some(g.id.clone()),
-            });
-            if library_trailers.len() >= 8 {
-                break;
-            }
-        }
-        if library_trailers.len() >= 8 {
-            break;
-        }
-    }
-
-    // 1. Check 3-hour local disk cache for trending/featured trailers
-    if let Some(mut cached) = cache::read_json_cache::<Vec<GameTrailerItem>>(&cache_file, 3 * 3600) {
+    // 1. Check 2-hour local disk cache for new & upcoming trailers
+    if let Some(mut cached) = cache::read_json_cache::<Vec<GameTrailerItem>>(&cache_file, 2 * 3600) {
         if !cached.is_empty() {
             for item in &mut cached {
                 if let Some(local) = cache::find_cached_image(&thumb_dir, &item.thumbnail) {
                     item.thumbnail = local;
                 }
             }
-            return merge_trailers(library_trailers, cached);
+            return cached;
         }
     }
 
@@ -408,44 +377,28 @@ pub async fn fetch_game_trailers(
     let mut candidate_appids: Vec<(u32, &'static str)> = Vec::new();
     let mut seen_ids: HashSet<u32> = HashSet::new();
 
-    // Seed up to 4 of the user's own installed Steam-matched games whose videos weren't populated yet!
-    for g in library_games.iter().filter(|g| !g.hidden && g.videos.is_empty()) {
-        if let Some(ref sid) = g.external_id {
-            if let Ok(num) = sid.parse::<u32>() {
-                if !IGNORED_NON_GAME_APPIDS.contains(&num) && seen_ids.insert(num) {
-                    candidate_appids.push((num, "Library"));
-                    if candidate_appids.len() >= 4 {
-                        break;
-                    }
-                }
-            }
-        }
-    }
+    // Query Steam's official New & Trending + Most Wishlisted Upcoming AAA Games + Latest Monthly Top Releases!
+    let url_upcoming = "https://api.steampowered.com/IStoreQueryService/Query/v1/?input_json=%7B%22query%22%3A%7B%22count%22%3A14%2C%22sort%22%3A10%2C%22filters%22%3A%7B%22coming_soon_only%22%3Atrue%2C%22type_filters%22%3A%7B%22include_games%22%3Atrue%7D%7D%7D%2C%22context%22%3A%7B%22language%22%3A%22english%22%2C%22country_code%22%3A%22US%22%7D%2C%22data_request%22%3A%7B%22include_basic_info%22%3Atrue%7D%7D";
+    let url_trending_new = "https://api.steampowered.com/IStoreQueryService/Query/v1/?input_json=%7B%22query%22%3A%7B%22count%22%3A14%2C%22sort%22%3A12%2C%22filters%22%3A%7B%22released_only%22%3Atrue%2C%22type_filters%22%3A%7B%22include_games%22%3Atrue%7D%7D%7D%2C%22context%22%3A%7B%22language%22%3A%22english%22%2C%22country_code%22%3A%22US%22%7D%2C%22data_request%22%3A%7B%22include_basic_info%22%3Atrue%7D%7D";
+    let url_top_releases = "https://api.steampowered.com/ISteamChartsService/GetTopReleasesPages/v1/";
 
-    // Fetch Steam Most Played AAA Games + Featured Specials concurrently
-    let (charts_res, featured_res) = tokio::join!(
-        tokio::time::timeout(
-            Duration::from_secs(4),
-            client
-                .get("https://api.steampowered.com/ISteamChartsService/GetMostPlayedGames/v1/")
-                .send()
-        ),
-        tokio::time::timeout(
-            Duration::from_secs(4),
-            client
-                .get("https://store.steampowered.com/api/featuredcategories/?l=english&cc=US")
-                .send()
-        )
+    let (upcoming_res, trending_res, top_rel_res) = tokio::join!(
+        tokio::time::timeout(Duration::from_secs(4), client.get(url_upcoming).send()),
+        tokio::time::timeout(Duration::from_secs(4), client.get(url_trending_new).send()),
+        tokio::time::timeout(Duration::from_secs(4), client.get(url_top_releases).send()),
     );
 
-    if let Ok(Ok(resp)) = charts_res {
+    let mut upcoming_ids: Vec<u32> = Vec::new();
+    let mut new_rel_ids: Vec<u32> = Vec::new();
+
+    if let Ok(Ok(resp)) = upcoming_res {
         if let Ok(json) = resp.json::<Value>().await {
-            if let Some(ranks) = json.pointer("/response/ranks").and_then(|v| v.as_array()) {
-                for r in ranks.iter().take(16) {
-                    if let Some(id) = r.get("appid").and_then(|v| v.as_u64()) {
+            if let Some(items) = json.pointer("/response/store_items").and_then(|v| v.as_array()) {
+                for it in items {
+                    if let Some(id) = it.get("appid").and_then(|v| v.as_u64()) {
                         let id32 = id as u32;
-                        if !IGNORED_NON_GAME_APPIDS.contains(&id32) && seen_ids.insert(id32) {
-                            candidate_appids.push((id32, "Trending"));
+                        if !IGNORED_OLD_OR_NON_GAME_APPIDS.contains(&id32) {
+                            upcoming_ids.push(id32);
                         }
                     }
                 }
@@ -453,15 +406,32 @@ pub async fn fetch_game_trailers(
         }
     }
 
-    if let Ok(Ok(resp)) = featured_res {
+    if let Ok(Ok(resp)) = trending_res {
         if let Ok(json) = resp.json::<Value>().await {
-            for bucket in ["specials", "top_sellers", "new_releases"] {
-                if let Some(items) = json.pointer(&format!("/{}/items", bucket)).and_then(|v| v.as_array()) {
-                    for it in items.iter().take(6) {
-                        if let Some(id) = it.get("id").and_then(|v| v.as_u64()) {
-                            let id32 = id as u32;
-                            if !IGNORED_NON_GAME_APPIDS.contains(&id32) && seen_ids.insert(id32) {
-                                candidate_appids.push((id32, "Featured"));
+            if let Some(items) = json.pointer("/response/store_items").and_then(|v| v.as_array()) {
+                for it in items {
+                    if let Some(id) = it.get("appid").and_then(|v| v.as_u64()) {
+                        let id32 = id as u32;
+                        if !IGNORED_OLD_OR_NON_GAME_APPIDS.contains(&id32) {
+                            new_rel_ids.push(id32);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok(Ok(resp)) = top_rel_res {
+        if let Ok(json) = resp.json::<Value>().await {
+            if let Some(pages) = json.pointer("/response/pages").and_then(|v| v.as_array()) {
+                if let Some(first_page) = pages.first() {
+                    if let Some(items) = first_page.get("item_ids").and_then(|v| v.as_array()) {
+                        for it in items.iter().take(10) {
+                            if let Some(id) = it.get("appid").and_then(|v| v.as_u64()) {
+                                let id32 = id as u32;
+                                if !IGNORED_OLD_OR_NON_GAME_APPIDS.contains(&id32) {
+                                    new_rel_ids.push(id32);
+                                }
                             }
                         }
                     }
@@ -470,14 +440,41 @@ pub async fn fetch_game_trailers(
         }
     }
 
-    // Curated evergreen AAA showcase fallback AppIDs if charts API was rate-limited
-    for fallback_id in [1091500u32, 1245620, 292030, 1174180, 1551360, 2358720, 1888930, 2215430] {
-        if seen_ids.insert(fallback_id) {
-            candidate_appids.push((fallback_id, "Featured"));
+    // Interleave Upcoming AAA & Brand-New Releases strictly FIRST!
+    let max_len = upcoming_ids.len().max(new_rel_ids.len());
+    for i in 0..max_len {
+        if let Some(&id) = new_rel_ids.get(i) {
+            if seen_ids.insert(id) {
+                candidate_appids.push((id, "NewRelease"));
+            }
+        }
+        if let Some(&id) = upcoming_ids.get(i) {
+            if seen_ids.insert(id) {
+                candidate_appids.push((id, "Upcoming"));
+            }
+        }
+        if candidate_appids.len() >= 18 {
+            break;
         }
     }
 
-    candidate_appids.truncate(14);
+    // Fallback recent & upcoming AAA AppIDs if API was briefly rate-limited
+    for (fallback_id, tag) in [
+        (2769570u32, "Upcoming"),   // Fable
+        (2590240, "Upcoming"),      // Metro 2039
+        (4115450, "NewRelease"),    // Phantom Blade Zero
+        (2246340, "NewRelease"),    // Monster Hunter Wilds
+        (1771300, "NewRelease"),    // Kingdom Come: Deliverance II
+        (3558670, "Upcoming"),      // Tomb Raider: Legacy of Atlantis
+        (3357650, "Upcoming"),      // Pragmata
+        (2694490, "NewRelease"),    // Path of Exile 2
+    ] {
+        if seen_ids.insert(fallback_id) {
+            candidate_appids.push((fallback_id, tag));
+        }
+    }
+
+    candidate_appids.truncate(16);
 
     // Fetch Steam appdetails concurrently (bounded timeout) & extract HLS/MP4 HD trailers
     let detail_futs = candidate_appids.into_iter().map(|(appid, source)| {
@@ -486,7 +483,7 @@ pub async fn fetch_game_trailers(
     });
 
     let fetched: Vec<GameTrailerItem> =
-        match tokio::time::timeout(Duration::from_secs(6), join_all(detail_futs)).await {
+        match tokio::time::timeout(Duration::from_secs(7), join_all(detail_futs)).await {
             Ok(results) => results.into_iter().flatten().collect(),
             Err(_) => Vec::new(),
         };
@@ -498,41 +495,26 @@ pub async fn fetch_game_trailers(
                     item.thumbnail = local;
                 }
             }
-            return merge_trailers(library_trailers, stale);
+            return stale;
         }
-        return library_trailers;
+        return Vec::new();
     }
 
+    let mut trimmed = fetched;
+    trimmed.truncate(12);
+
     // Cache trailer feed & eagerly cache 16:9 thumbnails locally!
-    cache::write_json_cache(&cache_file, &fetched);
-    let thumb_urls: Vec<String> = fetched.iter().map(|t| t.thumbnail.clone()).collect();
+    cache::write_json_cache(&cache_file, &trimmed);
+    let thumb_urls: Vec<String> = trimmed.iter().map(|t| t.thumbnail.clone()).collect();
     eagerly_cache_thumbnails(&thumb_dir, &thumb_urls, 12).await;
 
-    let mut localized = fetched;
-    for item in &mut localized {
+    for item in &mut trimmed {
         if let Some(local) = cache::find_cached_image(&thumb_dir, &item.thumbnail) {
             item.thumbnail = local;
         }
     }
 
-    merge_trailers(library_trailers, localized)
-}
-
-fn merge_trailers(
-    library: Vec<GameTrailerItem>,
-    remote: Vec<GameTrailerItem>,
-) -> Vec<GameTrailerItem> {
-    let mut out = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    for item in library.into_iter().chain(remote.into_iter()) {
-        if seen.insert(item.stream_url.clone()) {
-            out.push(item);
-        }
-        if out.len() >= 14 {
-            break;
-        }
-    }
-    out
+    trimmed
 }
 
 async fn fetch_steam_trailer_for_app(

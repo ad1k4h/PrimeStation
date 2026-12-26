@@ -28,10 +28,10 @@ use crate::dualsense::{parse_hex_rgb, DualSenseCommand, DualSenseManager};
 use crate::launcher::LauncherState;
 use crate::models::{
     AppSettings, BluetoothState, BrowserBookmark, ControllerStatus, DriverUpdateItem, ExcludedGame,
-    FsEntry, Game, HardwareTelemetry, IsoMountInfo, MetadataCandidate, NetworkStatus, NewsArticle,
-    NewsPortalInfo, OnlineWallpaper, ProcessUsageItem, RunningGameInfo, ScanSummary,
-    SystemAudioState, SystemInfo, TelemetryHistoryPoint, TransmissionState, UpdateInfo,
-    VirtualControllerDriverStatus, WifiNetwork,
+    FsEntry, Game, HardwareProfileHistory, HardwareTelemetry, IsoMountInfo, MetadataCandidate,
+    NetworkStatus, NewsArticle, NewsPortalInfo, OnlineWallpaper, ProcessUsageItem, RunningGameInfo,
+    ScanSummary, SystemAudioState, SystemInfo, TelemetryHistoryPoint, TransmissionState,
+    UpdateInfo, VirtualControllerDriverStatus, WifiNetwork,
 };
 use crate::storage::Storage;
 use crate::system::TelemetryMonitor;
@@ -52,6 +52,7 @@ pub struct AppState {
     pub telemetry: Arc<TelemetryMonitor>,
     pub diagnostic_hud: DiagnosticHudManager,
     pub network: NetworkMonitor,
+    pub hardware_history: Arc<Mutex<HardwareProfileHistory>>,
 }
 
 #[tauri::command]
@@ -987,9 +988,12 @@ fn launch_game_cmd(
             }
         }),
         Box::new(move |gid, elapsed_mins| {
-            // Restore full performance, unplug virtual controller & unlock PrimeStation input immediately upon game exit
+            // Restore full performance, capture completed session FPS benchmark, unplug virtual controller & unlock PrimeStation
             system::set_process_low_priority(false);
+            let mut session_bench: Option<crate::fps_tracker::SessionBenchmarkResult> = None;
+            let mut active_hw_profile: Option<crate::models::HardwareProfile> = None;
             if let Some(st) = app_for_save.try_state::<AppState>() {
+                session_bench = st.diagnostic_hud.finish_game_benchmark();
                 st.diagnostic_hud.set_game_state(false, None, &st.telemetry);
                 st.dualsense.send(DualSenseCommand::SetGameLocked(false));
                 st.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
@@ -1000,6 +1004,11 @@ fn launch_game_cmd(
                 });
                 st.telemetry.set_paused(false);
                 st.network.set_paused(false);
+                active_hw_profile = st
+                    .hardware_history
+                    .lock()
+                    .ok()
+                    .and_then(|h| h.current_profile.clone());
             }
             let (resume_tx, tx_cfg) = settings_for_exit
                 .lock()
@@ -1016,6 +1025,23 @@ fn launch_game_cmd(
                 if let Some(g) = list.iter_mut().find(|item| item.id == gid) {
                     g.playtime_minutes += elapsed_mins;
                     g.last_played = Some(Utc::now().to_rfc3339());
+                    if let (Some(bench), Some(prof)) = (session_bench, active_hw_profile.as_ref()) {
+                        logger::info(
+                            "fps",
+                            &format!(
+                                "Recorded session benchmark for '{}': Avg {:.1} FPS, 1% Low {:.1} FPS, 0.1% Low {:.1} FPS ({}s on {})",
+                                g.title, bench.avg_fps, bench.low_1_fps, bench.low_01_fps, bench.sample_seconds, prof.gpu_name
+                            ),
+                        );
+                        storage::merge_game_session_benchmark(
+                            g,
+                            prof,
+                            bench.avg_fps,
+                            bench.low_1_fps,
+                            bench.low_01_fps,
+                            bench.sample_seconds,
+                        );
+                    }
                 }
                 let games_total_mins: u64 = list.iter().map(|g| g.playtime_minutes).sum();
                 let storage = Storage::new(base_dir.clone());
@@ -1074,9 +1100,34 @@ fn stop_running_game_cmd(app: AppHandle, state: State<AppState>) -> Result<(), S
 }
 
 fn stop_running_game_inner(app: &AppHandle, state: &AppState) -> Result<(), String> {
+    let running_gid = state.launcher.get_running().map(|r| r.game_id);
+    let session_bench = state.diagnostic_hud.finish_game_benchmark();
     let res = launcher::stop_running_game(app, &state.launcher);
     system::set_process_low_priority(false);
     state.diagnostic_hud.set_game_state(false, None, &state.telemetry);
+    if let (Some(gid), Some(bench)) = (running_gid, session_bench) {
+        let prof_opt = state
+            .hardware_history
+            .lock()
+            .ok()
+            .and_then(|h| h.current_profile.clone());
+        if let Some(prof) = prof_opt {
+            if let Ok(mut list) = state.games.lock() {
+                if let Some(g) = list.iter_mut().find(|item| item.id == gid) {
+                    storage::merge_game_session_benchmark(
+                        g,
+                        &prof,
+                        bench.avg_fps,
+                        bench.low_1_fps,
+                        bench.low_01_fps,
+                        bench.sample_seconds,
+                    );
+                }
+                let _ = state.storage.save_games(&list);
+                let _ = app.emit("games-updated", list.clone());
+            }
+        }
+    }
     state.dualsense.send(DualSenseCommand::SetGameLocked(false));
     state.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
     state.dualsense.send(DualSenseCommand::SetGameTranslation {
@@ -1629,6 +1680,78 @@ async fn get_game_trailers_cmd(
 }
 
 #[tauri::command]
+async fn ensure_game_videos_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game_id: String,
+) -> Result<Vec<models::GameVideo>, String> {
+    let target = state
+        .games
+        .lock()
+        .ok()
+        .and_then(|l| l.iter().find(|g| g.id == game_id).cloned())
+        .ok_or_else(|| "Game not found".to_string())?;
+    if !target.videos.is_empty() {
+        return Ok(target.videos);
+    }
+    let vids = metadata::fetch_videos_for_game(&target).await;
+    if !vids.is_empty() {
+        if let Ok(mut list) = state.games.lock() {
+            if let Some(slot) = list.iter_mut().find(|g| g.id == game_id) {
+                slot.videos = vids.clone();
+            }
+            let _ = state.storage.save_games(&list);
+            let _ = app.emit("games-updated", list.clone());
+        }
+    }
+    Ok(vids)
+}
+
+#[tauri::command]
+async fn get_hardware_history_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<HardwareProfileHistory, String> {
+    let tel = state.telemetry.snapshot();
+    let sys_info = tauri::async_runtime::spawn_blocking(system::get_system_info)
+        .await
+        .map_err(|e| e.to_string())?;
+    let gpu_name = tel.gpu_name.clone().unwrap_or_default();
+    let gpu_vendor = tel.gpu_vendor.clone().unwrap_or_else(|| "unknown".into());
+    let gpu_vram_gb = tel.gpu_vram_total_mb.unwrap_or(0) as f32 / 1024.0;
+    let ram_gb = sys_info.total_memory_gb as f32;
+
+    let (snapshot, changed_ev) = {
+        let mut hist = state.hardware_history.lock().map_err(|e| e.to_string())?;
+        let ev = storage::reconcile_hardware_profile(
+            &mut hist,
+            &sys_info.cpu_brand,
+            &gpu_name,
+            &gpu_vendor,
+            gpu_vram_gb,
+            ram_gb,
+        );
+        let _ = state.storage.save_hardware_history(&hist);
+        (hist.clone(), ev)
+    };
+
+    if let Some(ev) = changed_ev {
+        let _ = app.emit("hardware-changed", ev);
+    }
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn dismiss_hardware_change_cmd(state: State<AppState>) -> Result<HardwareProfileHistory, String> {
+    let mut hist = state.hardware_history.lock().map_err(|e| e.to_string())?;
+    if let Some(ref mut ch) = hist.latest_change {
+        ch.dismissed = true;
+    }
+    let _ = state.storage.save_hardware_history(&hist);
+    Ok(hist.clone())
+}
+
+#[tauri::command]
 async fn get_system_info_cmd() -> Result<SystemInfo, String> {
     tauri::async_runtime::spawn_blocking(system::get_system_info)
         .await
@@ -2056,6 +2179,107 @@ pub fn run() {
                 });
             }
 
+            let hardware_history = Arc::new(Mutex::new(storage.load_hardware_history()));
+
+            // Background backfill of official Steam HD trailers (hls_h264) for any existing library
+            // games whose `videos` array was empty prior to Build #49!
+            let video_backfill_ids: Vec<String> = games_arc
+                .lock()
+                .map(|list| {
+                    list.iter()
+                        .filter(|g| !g.hidden && g.videos.is_empty())
+                        .take(18)
+                        .map(|g| g.id.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            if !video_backfill_ids.is_empty() {
+                let vb_games = Arc::clone(&games_arc);
+                let vb_base = storage.base_dir.clone();
+                let vb_app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+                    let st = Storage::new(vb_base);
+                    let mut any_updated = false;
+                    for gid in video_backfill_ids {
+                        let target = vb_games
+                            .lock()
+                            .ok()
+                            .and_then(|l| l.iter().find(|g| g.id == gid).cloned());
+                        if let Some(game) = target {
+                            if !game.videos.is_empty() {
+                                continue;
+                            }
+                            let vids = metadata::fetch_videos_for_game(&game).await;
+                            if !vids.is_empty() {
+                                if let Ok(mut list) = vb_games.lock() {
+                                    if let Some(slot) = list.iter_mut().find(|g| g.id == gid) {
+                                        slot.videos = vids;
+                                        any_updated = true;
+                                    }
+                                    let _ = st.save_games(&list);
+                                    let _ = vb_app.emit("games-updated", list.clone());
+                                }
+                            }
+                            tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                        }
+                    }
+                    if any_updated {
+                        logger::info("metadata", "Backfilled official HD game trailers for existing library games");
+                    }
+                });
+            }
+
+            // Background Hardware Change Detection (e.g. RTX 3070 Ti -> RTX 3080 Ti, CPU/RAM upgrade):
+            // Waits 3s so NVML/WMI/DXGI finishes resolving the active GPU name cleanly, then reconciles!
+            {
+                let hw_hist = Arc::clone(&hardware_history);
+                let hw_tel = Arc::clone(&telemetry);
+                let hw_base = storage.base_dir.clone();
+                let hw_app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                    let tel = hw_tel.snapshot();
+                    let sys_info = tauri::async_runtime::spawn_blocking(system::get_system_info)
+                        .await
+                        .ok();
+                    if let Some(si) = sys_info {
+                        let gpu_name = tel.gpu_name.clone().unwrap_or_default();
+                        let gpu_vendor = tel.gpu_vendor.clone().unwrap_or_else(|| "unknown".into());
+                        let gpu_vram_gb = tel.gpu_vram_total_mb.unwrap_or(0) as f32 / 1024.0;
+                        let ram_gb = si.total_memory_gb as f32;
+                        let ev = {
+                            if let Ok(mut h) = hw_hist.lock() {
+                                let res = storage::reconcile_hardware_profile(
+                                    &mut h,
+                                    &si.cpu_brand,
+                                    &gpu_name,
+                                    &gpu_vendor,
+                                    gpu_vram_gb,
+                                    ram_gb,
+                                );
+                                let st = Storage::new(hw_base);
+                                let _ = st.save_hardware_history(&h);
+                                res
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(change) = ev {
+                            logger::info(
+                                "hardware",
+                                &format!(
+                                    "Hardware change detected! GPU: '{}' -> '{}', CPU: '{}' -> '{}'",
+                                    change.previous_gpu, change.new_gpu, change.previous_cpu, change.new_cpu
+                                ),
+                            );
+                            let _ = hw_app.emit("hardware-changed", change);
+                        }
+                    }
+                });
+            }
+
             app.manage(AppState {
                 storage,
                 settings: settings_arc,
@@ -2067,6 +2291,7 @@ pub fn run() {
                 telemetry,
                 diagnostic_hud,
                 network,
+                hardware_history,
             });
 
             // Start lightweight Console Z-Order Guardian so stray OS/background windows cannot
@@ -2214,6 +2439,9 @@ pub fn run() {
             get_news_portals_cmd,
             get_gaming_news_cmd,
             get_game_trailers_cmd,
+            ensure_game_videos_cmd,
+            get_hardware_history_cmd,
+            dismiss_hardware_change_cmd,
             get_system_info_cmd,
             get_telemetry_cmd,
             get_telemetry_history_cmd,

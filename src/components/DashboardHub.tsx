@@ -23,6 +23,7 @@ import {
   Play,
   RefreshCw,
   SlidersHorizontal,
+  Sparkles,
   Thermometer,
   TrendingUp,
   Wifi,
@@ -160,6 +161,10 @@ export const DashboardHub: React.FC<{
   const trailersLoading = usePrimeStore((s) => s.trailersLoading);
   const fetchTrailers = usePrimeStore((s) => s.fetchTrailers);
   const openVideoPlayer = usePrimeStore((s) => s.openVideoPlayer);
+  const hardwareHistory = usePrimeStore((s) => s.hardwareHistory);
+  const openHardwareChangeModal = usePrimeStore((s) => s.openHardwareChangeModal);
+  const updateInfo = usePrimeStore((s) => s.updateInfo);
+  const setUpdateModalOpen = usePrimeStore((s) => s.setUpdateModalOpen);
   const launchGame = usePrimeStore((s) => s.launchGame);
   const scanLibrary = usePrimeStore((s) => s.scanLibrary);
   const isScanning = usePrimeStore((s) => s.isScanning);
@@ -532,6 +537,40 @@ export const DashboardHub: React.FC<{
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          {/* Live Hardware Changed Sofa Assistant Pill */}
+          {hardwareHistory?.latestChange && (
+            <button
+              onClick={() => {
+                ps5Audio.playSelect();
+                openHardwareChangeModal();
+              }}
+              className="h-9 px-3.5 rounded-full bg-emerald-500/20 hover:bg-emerald-500 border border-emerald-400/50 text-emerald-100 hover:text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>
+                {settings.language === "hu" ? "Hardverváltozás!" : "Hardware Changed!"}
+              </span>
+            </button>
+          )}
+
+          {/* Instant 1-Click Live Update Ready Pill */}
+          {updateInfo?.updateAvailable && (
+            <button
+              onClick={() => {
+                ps5Audio.playSelect();
+                setUpdateModalOpen(true);
+              }}
+              className="h-9 px-3.5 rounded-full bg-sky-500/25 hover:bg-sky-500 border border-sky-400/55 text-sky-100 hover:text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer animate-pulse"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>
+                {settings.language === "hu"
+                  ? `Frissítés #${updateInfo.latestBuildNumber || ""}`
+                  : `Update #${updateInfo.latestBuildNumber || ""}`}
+              </span>
+            </button>
+          )}
+
           {/* Quick Live Network Pill */}
           <button
             onClick={() => {
@@ -1467,17 +1506,21 @@ export const DashboardHub: React.FC<{
             streamUrl: tr.streamUrl,
             thumbnail: tr.thumbnail,
             badge:
-              tr.source === "Library"
+              tr.source === "Upcoming"
                 ? isHu
-                  ? "Könyvtáradból"
-                  : "In Your Library"
-                : tr.source === "Trending"
+                  ? "Közelgő"
+                  : "Upcoming"
+                : tr.source === "NewRelease"
                   ? isHu
-                    ? "Népszerű"
-                    : "Trending"
-                  : isHu
-                    ? "Kiemelt"
-                    : "Featured",
+                    ? "Új megjelenés"
+                    : "New Release"
+                  : tr.source === "Library"
+                    ? isHu
+                      ? "Könyvtáradból"
+                      : "In Your Library"
+                    : isHu
+                      ? "Kiemelt"
+                      : "Featured",
           }));
 
           const sourceAccent = (src: string) => {
@@ -1507,7 +1550,9 @@ export const DashboardHub: React.FC<{
                   <div className="flex items-center gap-2.5">
                     <Film className="w-5 h-5 text-sky-400" />
                     <h3 className="text-base font-semibold text-white">
-                      {isHu ? "Hivatalos Előzetesek és Videók" : "Official Game Trailers & Videos"}
+                      {isHu
+                        ? "Új és Közelgő Játék Előzetesek"
+                        : "New & Upcoming Game Trailers"}
                     </h3>
                     {trailers.length > 0 && (
                       <span className="px-2 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/35 text-sky-200 text-[10px] font-bold">
@@ -1585,19 +1630,21 @@ export const DashboardHub: React.FC<{
                           <div className="absolute top-2.5 inset-x-2.5 flex items-center justify-between gap-2">
                             <span
                               className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider backdrop-blur border ${
-                                tr.source === "Library"
-                                  ? "bg-emerald-500/30 border-emerald-400/50 text-emerald-100"
-                                  : "bg-black/70 border-white/18 text-sky-200"
+                                tr.source === "Upcoming"
+                                  ? "bg-violet-500/35 border-violet-400/55 text-violet-100"
+                                  : tr.source === "NewRelease"
+                                    ? "bg-emerald-500/30 border-emerald-400/50 text-emerald-100"
+                                    : "bg-black/70 border-white/18 text-sky-200"
                               }`}
                             >
-                              {tr.source === "Library"
+                              {tr.source === "Upcoming"
                                 ? isHu
-                                  ? "Könyvtár"
-                                  : "Library"
-                                : tr.source === "Trending"
+                                  ? "Közelgő"
+                                  : "Upcoming"
+                                : tr.source === "NewRelease"
                                   ? isHu
-                                    ? "Népszerű"
-                                    : "Trending"
+                                    ? "Új játék"
+                                    : "New Release"
                                   : isHu
                                     ? "Kiemelt"
                                     : "Featured"}

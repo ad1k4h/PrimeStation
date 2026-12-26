@@ -1836,6 +1836,76 @@ fn extract_accent_color(path: &Path) -> Option<String> {
     Some(format!("#{:02x}{:02x}{:02x}", r, g, b))
 }
 
+/// Fetches official Steam HD trailers (`hls_h264` + `mp4`/`webm`) for any game in the user's
+/// library (even standalone/Epic/GOG games!) so EVERY installed game displays playable videos
+/// right next to Screenshots in its Game Hub!
+pub async fn fetch_videos_for_game(game: &Game) -> Vec<GameVideo> {
+    let client = http_client();
+    let mut appid = game
+        .external_id
+        .as_deref()
+        .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
+        .map(|s| s.to_string());
+
+    if appid.is_none() {
+        if let Some((found_id, _score)) = search_steam_appid_with_score(&client, &game.title).await {
+            appid = Some(found_id);
+        }
+    }
+
+    let Some(sid) = appid else {
+        return Vec::new();
+    };
+    let url = format!(
+        "https://store.steampowered.com/api/appdetails?appids={}&l=english",
+        sid
+    );
+    let Ok(resp) = client.get(&url).send().await else {
+        return Vec::new();
+    };
+    let Ok(json) = resp.json::<Value>().await else {
+        return Vec::new();
+    };
+    let Some(movies) = json
+        .get(&sid)
+        .and_then(|e| e.get("data"))
+        .and_then(|d| d.get("movies"))
+        .and_then(|v| v.as_array())
+    else {
+        return Vec::new();
+    };
+
+    let mut vids: Vec<GameVideo> = Vec::new();
+    for m in movies.iter().take(4) {
+        let title = m
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Official Trailer")
+            .to_string();
+        let thumbnail = m
+            .get("thumbnail")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .replace("http://", "https://");
+        let stream_url = m
+            .get("hls_h264")
+            .or_else(|| m.pointer("/mp4/max"))
+            .or_else(|| m.pointer("/mp4/480"))
+            .or_else(|| m.pointer("/webm/max"))
+            .or_else(|| m.pointer("/webm/480"))
+            .and_then(|v| v.as_str())
+            .map(|u| u.replace("http://", "https://"));
+        if let Some(u) = stream_url {
+            vids.push(GameVideo {
+                title,
+                thumbnail,
+                url: u,
+            });
+        }
+    }
+    vids
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

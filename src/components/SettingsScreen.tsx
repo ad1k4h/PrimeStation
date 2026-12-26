@@ -2408,6 +2408,11 @@ export const SettingsScreen: React.FC = () => {
                     onToggle={() => patchDiag({ showFps: !diag.showFps })}
                   />
                   <ToggleRow
+                    title={isHu ? "1% Low & 0.1% Low FPS" : "1% Low & 0.1% Low FPS"}
+                    checked={diag.showFpsLows ?? true}
+                    onToggle={() => patchDiag({ showFpsLows: !(diag.showFpsLows ?? true) })}
+                  />
+                  <ToggleRow
                     title={isHu ? "Frametime (ms) + Min/Avg/Max" : "Frametime (ms) + Min/Avg/Max"}
                     checked={diag.showFrametime}
                     onToggle={() => patchDiag({ showFrametime: !diag.showFrametime })}

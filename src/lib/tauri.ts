@@ -206,6 +206,12 @@ export const api = {
   getGamingNews: (language: string) => invoke<NewsArticle[]>("get_gaming_news_cmd", { language }),
   getGameTrailers: () =>
     invoke<import("../types").GameTrailerItem[]>("get_game_trailers_cmd"),
+  ensureGameVideos: (gameId: string) =>
+    invoke<import("../types").GameVideo[]>("ensure_game_videos_cmd", { gameId }),
+  getHardwareHistory: () =>
+    invoke<import("../types").HardwareProfileHistory>("get_hardware_history_cmd"),
+  dismissHardwareChange: () =>
+    invoke<import("../types").HardwareProfileHistory>("dismiss_hardware_change_cmd"),
   getSystemInfo: () => invoke<SystemInfo>("get_system_info_cmd"),
   getTelemetry: () => invoke<HardwareTelemetry>("get_telemetry_cmd"),
   getTelemetryHistory: () => invoke<TelemetryHistoryPoint[]>("get_telemetry_history_cmd"),

@@ -13,6 +13,54 @@ export interface GameVideo {
   url: string;
 }
 
+export interface GameHardwarePerf {
+  profileId: string;
+  cpuName: string;
+  gpuName: string;
+  sessions: number;
+  totalSeconds: number;
+  avgFps: number;
+  low1Fps: number;
+  low01Fps: number;
+  updatedAt: string;
+}
+
+export interface HardwareProfile {
+  id: string;
+  cpuName: string;
+  gpuName: string;
+  gpuVendor: string;
+  gpuVramGb: number;
+  ramGb: number;
+  firstSeenAt: string;
+  lastSeenAt: string;
+}
+
+export interface HardwareChangeEvent {
+  id: string;
+  detectedAt: string;
+  cpuChanged: boolean;
+  gpuChanged: boolean;
+  ramChanged: boolean;
+  previousCpu: string;
+  newCpu: string;
+  previousGpu: string;
+  newGpu: string;
+  previousGpuVendor: string;
+  newGpuVendor: string;
+  previousRamGb: number;
+  newRamGb: number;
+  previousProfileId: string;
+  newProfileId: string;
+  dismissed: boolean;
+}
+
+export interface HardwareProfileHistory {
+  currentProfile: HardwareProfile | null;
+  previousProfiles: HardwareProfile[];
+  latestChange: HardwareChangeEvent | null;
+}
+
 export type GameControllerSupport = "both" | "xbox" | "playstation";
 
 export interface VirtualControllerDriverStatus {
@@ -81,6 +129,7 @@ export interface Game {
   metadataFetched: boolean;
   metadataUncertain?: boolean;
   controllerSupport?: GameControllerSupport;
+  perfHistory?: GameHardwarePerf[];
 }
 
 export interface MetadataCandidate {
@@ -202,6 +251,7 @@ export interface DiagnosticOverlaySettings {
   visibility: "always" | "in_game_only" | string;
   refreshMs: number;
   showFps: boolean;
+  showFpsLows?: boolean;
   showFrametime: boolean;
   showGpuTemp: boolean;
   showGpuUsage: boolean;
