@@ -46,14 +46,76 @@ export const GameOptionsModal: React.FC = () => {
   const virtualKeyboard = usePrimeStore((s) => s.virtualKeyboard);
   const fileBrowser = usePrimeStore((s) => s.fileBrowser);
   const metadataPicker = usePrimeStore((s) => s.metadataPicker);
+  const pushToast = usePrimeStore((s) => s.pushToast);
 
   const t = getTranslations(settings.language);
   const game = useMemo(() => games.find((g) => g.id === gameId) ?? null, [games, gameId]);
   const [selectedIdx, setSelectedIdx] = useState(0);
+  const [uninstallConfirmOpen, setUninstallConfirmOpen] = useState(false);
+  const [uninstallInfo, setUninstallInfo] = useState<import("../types").GameUninstallInfo | null>(
+    null,
+  );
+  const [uninstallLoading, setUninstallLoading] = useState(false);
+  const [uninstallBusy, setUninstallBusy] = useState(false);
+  const [uninstallBtnIdx, setUninstallBtnIdx] = useState(0);
 
   useEffect(() => {
     setSelectedIdx(0);
+    setUninstallConfirmOpen(false);
+    setUninstallInfo(null);
+    setUninstallBtnIdx(0);
   }, [gameId]);
+
+  const openUninstallDialog = useCallback(async () => {
+    if (!game) return;
+    setUninstallConfirmOpen(true);
+    setUninstallBtnIdx(0);
+    setUninstallLoading(true);
+    try {
+      if (isTauriRuntime()) {
+        const info = await api.inspectGameUninstall(game.id);
+        setUninstallInfo(info);
+      }
+    } catch {
+      setUninstallInfo(null);
+    } finally {
+      setUninstallLoading(false);
+    }
+  }, [game]);
+
+  const executeUninstall = useCallback(
+    async (mode: "native" | "delete_folder") => {
+      if (!game || !isTauriRuntime()) return;
+      setUninstallBusy(true);
+      try {
+        const res = await api.uninstallGame(game.id, mode);
+        const isHu = settings.language === "hu";
+        const gb = res.freedBytes > 0 ? ` (${(res.freedBytes / 1024 ** 3).toFixed(1)} GB)` : "";
+        pushToast({
+          title: res.removedFromLibrary
+            ? isHu
+              ? `Játék eltávolítva${gb}`
+              : `Game Uninstalled${gb}`
+            : isHu
+              ? "Eltávolító elindítva"
+              : "Uninstaller Launched",
+          subtitle: game.title,
+          kind: res.removedFromLibrary ? "success" : "info",
+        });
+        setUninstallConfirmOpen(false);
+        setGameOptionsGameId(null);
+      } catch (e) {
+        pushToast({
+          title: settings.language === "hu" ? "Eltávolítás sikertelen" : "Uninstall Failed",
+          subtitle: String(e),
+          kind: "warning",
+        });
+      } finally {
+        setUninstallBusy(false);
+      }
+    },
+    [game, settings.language, pushToast, setGameOptionsGameId],
+  );
 
   const currentControllerSupport: GameControllerSupport =
     game?.controllerSupport === "xbox" || game?.controllerSupport === "playstation"
@@ -247,6 +309,18 @@ export const GameOptionsModal: React.FC = () => {
           ]
         : []),
       {
+        id: "uninstall",
+        label:
+          settings.language === "hu"
+            ? "Játék eltávolítása a lemezről (Uninstall)"
+            : "Uninstall Game from Disk",
+        icon: Trash2,
+        danger: true,
+        action: () => {
+          void openUninstallDialog();
+        },
+      },
+      {
         id: "exclude",
         label: t.gameOptions.excludeFromLibrary,
         icon: Ban,
@@ -271,6 +345,7 @@ export const GameOptionsModal: React.FC = () => {
     returnToGame,
     stopRunningGame,
     t,
+    settings.language,
     setGameOptionsGameId,
     launchGame,
     saveGameChanges,
@@ -279,16 +354,81 @@ export const GameOptionsModal: React.FC = () => {
     openVirtualKeyboard,
     openFileBrowser,
     openMetadataPicker,
+    openUninstallDialog,
     excludeGame,
     deleteGame,
     cycleControllerSupport,
   ]);
+
+  const uninstallActions = useMemo(() => {
+    const isHu = settings.language === "hu";
+    const list: Array<{ id: "native" | "delete_folder" | "cancel"; label: string; danger: boolean }> =
+      [];
+    if (uninstallInfo?.hasNativeUninstaller) {
+      list.push({
+        id: "native",
+        label:
+          uninstallInfo.uninstallerKind === "steam"
+            ? isHu
+              ? "Eltávolítás Steam-en keresztül"
+              : "Uninstall via Steam"
+            : isHu
+              ? "Hivatalos eltávolító indítása"
+              : "Run Official Uninstaller",
+        danger: true,
+      });
+    }
+    if (uninstallInfo?.canDeleteFolderSafely) {
+      list.push({
+        id: "delete_folder",
+        label: isHu
+          ? "Játékmappa teljes törlése a lemezről"
+          : "Delete Game Folder Permanently",
+        danger: true,
+      });
+    }
+    list.push({
+      id: "cancel",
+      label: t.common.cancel,
+      danger: false,
+    });
+    return list;
+  }, [uninstallInfo, settings.language, t.common.cancel]);
 
   useConsoleInput(
     80,
     Boolean(game) && !virtualKeyboard && !fileBrowser && !metadataPicker,
     useCallback(
       (action) => {
+        if (uninstallConfirmOpen) {
+          if (action === "circle") {
+            ps5Audio.playBack();
+            setUninstallConfirmOpen(false);
+            return true;
+          }
+          if (action === "up") {
+            ps5Audio.playMove();
+            setUninstallBtnIdx((i) => (i - 1 + uninstallActions.length) % uninstallActions.length);
+            return true;
+          }
+          if (action === "down") {
+            ps5Audio.playMove();
+            setUninstallBtnIdx((i) => (i + 1) % uninstallActions.length);
+            return true;
+          }
+          if (action === "cross" && !uninstallLoading && !uninstallBusy) {
+            const act = uninstallActions[uninstallBtnIdx];
+            if (!act || act.id === "cancel") {
+              ps5Audio.playBack();
+              setUninstallConfirmOpen(false);
+            } else {
+              ps5Audio.playSelect();
+              void executeUninstall(act.id);
+            }
+          }
+          return true;
+        }
+
         if (action === "circle" || action === "options") {
           ps5Audio.playBack();
           setGameOptionsGameId(null);
@@ -312,7 +452,18 @@ export const GameOptionsModal: React.FC = () => {
         }
         return true;
       },
-      [items, selectedIdx, setGameOptionsGameId, cycleControllerSupport],
+      [
+        items,
+        selectedIdx,
+        setGameOptionsGameId,
+        cycleControllerSupport,
+        uninstallConfirmOpen,
+        uninstallActions,
+        uninstallBtnIdx,
+        uninstallLoading,
+        uninstallBusy,
+        executeUninstall,
+      ],
     ),
   );
 
@@ -436,6 +587,121 @@ export const GameOptionsModal: React.FC = () => {
                 );
               })}
             </div>
+
+            {/* Safe 2-Step Controller-Navigable Game Uninstall Confirmation Overlay */}
+            <AnimatePresence>
+              {uninstallConfirmOpen && (
+                <motion.div
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  onClick={() => !uninstallBusy && setUninstallConfirmOpen(false)}
+                  className="fixed inset-0 z-[130] bg-black/78 backdrop-blur-xl flex items-center justify-center p-6"
+                >
+                  <motion.div
+                    initial={{ scale: 0.94, y: 14, opacity: 0 }}
+                    animate={{ scale: 1, y: 0, opacity: 1 }}
+                    exit={{ scale: 0.94, y: 14, opacity: 0 }}
+                    onClick={(e) => e.stopPropagation()}
+                    className="w-full max-w-lg ps5-glass rounded-3xl border border-rose-400/35 p-7 space-y-5 shadow-2xl"
+                  >
+                    <div className="flex items-start gap-3.5">
+                      <div className="w-12 h-12 rounded-2xl bg-rose-500/20 border border-rose-400/40 flex items-center justify-center shrink-0">
+                        <Trash2 className="w-6 h-6 text-rose-300" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs uppercase tracking-widest text-rose-300 font-bold">
+                          {settings.language === "hu" ? "Játék eltávolítása" : "Uninstall Game"}
+                        </p>
+                        <h3 className="text-xl font-bold text-white mt-0.5 truncate">
+                          {game.title}
+                        </h3>
+                      </div>
+                    </div>
+
+                    {uninstallLoading ? (
+                      <div className="py-5 text-center text-sm text-white/70">
+                        {settings.language === "hu"
+                          ? "Telepítési mappa és méret vizsgálata..."
+                          : "Inspecting installation folder and disk footprint..."}
+                      </div>
+                    ) : (
+                      <>
+                        <div className="rounded-2xl bg-black/40 border border-white/10 p-4 space-y-2 text-xs">
+                          <div className="flex justify-between gap-3">
+                            <span className="text-white/55">
+                              {settings.language === "hu" ? "Felszabaduló hely:" : "Space to free:"}
+                            </span>
+                            <span className="font-bold text-emerald-300 tabular-nums">
+                              {uninstallInfo && uninstallInfo.installSizeBytes > 0
+                                ? `${(uninstallInfo.installSizeBytes / 1024 ** 3).toFixed(1)} GB`
+                                : settings.language === "hu"
+                                  ? "Ismeretlen"
+                                  : "Unknown"}
+                            </span>
+                          </div>
+                          {uninstallInfo?.installDir && (
+                            <div className="pt-1.5 border-t border-white/10">
+                              <span className="text-white/50 block mb-0.5">
+                                {settings.language === "hu" ? "Mappa:" : "Folder:"}
+                              </span>
+                              <span className="font-mono text-[11px] text-white/80 break-all">
+                                {uninstallInfo.installDir}
+                              </span>
+                            </div>
+                          )}
+                          {!uninstallInfo?.hasNativeUninstaller &&
+                            !uninstallInfo?.canDeleteFolderSafely && (
+                              <p className="text-amber-300 pt-1">
+                                {settings.language === "hu"
+                                  ? "A mappa közös/védett gyökérkönyvtárban van, ezért biztonsági okból nem törölhető automatikusan."
+                                  : "Folder resides in a shared/protected root and cannot be automatically deleted for safety."}
+                              </p>
+                            )}
+                        </div>
+
+                        <div className="space-y-2">
+                          {uninstallActions.map((act, idx) => {
+                            const active = idx === uninstallBtnIdx;
+                            return (
+                              <button
+                                key={act.id}
+                                disabled={uninstallBusy}
+                                onMouseEnter={() => setUninstallBtnIdx(idx)}
+                                onClick={() => {
+                                  if (act.id === "cancel") {
+                                    ps5Audio.playBack();
+                                    setUninstallConfirmOpen(false);
+                                  } else {
+                                    ps5Audio.playSelect();
+                                    void executeUninstall(act.id);
+                                  }
+                                }}
+                                className={`w-full py-3.5 px-5 rounded-2xl text-sm font-semibold transition cursor-pointer disabled:opacity-50 ${
+                                  active
+                                    ? act.danger
+                                      ? "bg-rose-500 text-white ps5-focus-ring"
+                                      : "bg-white text-slate-950 ps5-focus-ring"
+                                    : act.danger
+                                      ? "bg-rose-500/18 text-rose-200 border border-rose-400/35 hover:bg-rose-500/30"
+                                      : "bg-white/10 text-white/85 hover:bg-white/20"
+                                }`}
+                              >
+                                {uninstallBusy && active
+                                  ? settings.language === "hu"
+                                    ? "Eltávolítás folyamatban..."
+                                    : "Uninstalling..."
+                                  : act.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </>
+                    )}
+                  </motion.div>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </motion.div>
         </motion.div>
       )}

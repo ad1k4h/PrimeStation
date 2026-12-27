@@ -72,6 +72,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     hapticsEnabled: true,
     adaptiveTriggersEnabled: true,
     touchpadMouseEnabled: true,
+    speakerVolume: 50,
     mouseModeCombo: ["dpad_down", "touchpad", "r2"],
     mouseModeHoldSeconds: 3,
     inputTranslationEnabled: true,
@@ -144,6 +145,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     pauseTorrentsInGame: false,
     reduceTorrentPollingInGame: true,
     ecoModeAlways: false,
+    autoPauseGameOnOverlay: true,
   },
   diagnosticOverlay: {
     enabled: false,

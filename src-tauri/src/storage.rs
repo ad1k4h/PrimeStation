@@ -693,6 +693,8 @@ mod tests {
             cover_path: None,
             hero_path: None,
             logo_path: None,
+            tile_path: None,
+            install_size_bytes: None,
             screenshots: vec![],
             videos: vec![],
             description_en: String::new(),
@@ -765,6 +767,8 @@ mod tests {
         assert!(legacy.cursor_auto_hide);
         assert_eq!(legacy.cursor_auto_hide_seconds, 3);
         assert_eq!(legacy.appearance.ribbon_animation, "ps5_bounce");
+        assert_eq!(legacy.dualsense.speaker_volume, 50);
+        assert!(legacy.performance.auto_pause_game_on_overlay);
 
         // Custom overrides must serialize & deserialize verbatim
         let mut custom = AppSettings::default();

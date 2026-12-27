@@ -130,6 +130,10 @@ pub struct Game {
     pub hero_path: Option<String>,
     pub logo_path: Option<String>,
     #[serde(default)]
+    pub tile_path: Option<String>,
+    #[serde(default)]
+    pub install_size_bytes: Option<u64>,
+    #[serde(default)]
     pub screenshots: Vec<String>,
     #[serde(default)]
     pub videos: Vec<GameVideo>,
@@ -250,6 +254,8 @@ pub struct DualSenseSettings {
     pub haptics_enabled: bool,
     pub adaptive_triggers_enabled: bool,
     pub touchpad_mouse_enabled: bool,
+    /// Built-in DualSense / DualShock controller speaker volume (0–100%, default 50% so it's never deafening!).
+    pub speaker_volume: u8,
     /// Customizable button combination held simultaneously to toggle Forced Controller-Mouse Mode.
     /// Default: `["dpad_down", "touchpad", "r2"]` (zero conflict with in-game Touchpad menus!).
     pub mouse_mode_combo: Vec<String>,
@@ -284,6 +290,7 @@ impl Default for DualSenseSettings {
             haptics_enabled: true,
             adaptive_triggers_enabled: true,
             touchpad_mouse_enabled: true,
+            speaker_volume: 50,
             mouse_mode_combo: vec![
                 "dpad_down".to_string(),
                 "touchpad".to_string(),
@@ -534,6 +541,8 @@ pub struct PerformanceSettings {
     pub reduce_torrent_polling_in_game: bool,
     /// Optional Eco Mode: keep animations & heavy blur disabled even on the Dashboard (for low-end PCs)
     pub eco_mode_always: bool,
+    /// Automatically sends a safe Pause (Escape) signal to the active game when summoning the In-Game Overlay
+    pub auto_pause_game_on_overlay: bool,
 }
 
 impl Default for PerformanceSettings {
@@ -550,8 +559,64 @@ impl Default for PerformanceSettings {
             pause_torrents_in_game: false,
             reduce_torrent_polling_in_game: true,
             eco_mode_always: false,
+            auto_pause_game_on_overlay: true,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayResolutionOption {
+    pub width: u32,
+    pub height: u32,
+    pub refresh_rates: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplaySettingsInfo {
+    pub supported: bool,
+    pub display_name: String,
+    pub current_width: u32,
+    pub current_height: u32,
+    pub current_refresh_hz: u32,
+    pub resolutions: Vec<DisplayResolutionOption>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayModeSnapshot {
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: u32,
+    pub previous_width: u32,
+    pub previous_height: u32,
+    pub previous_refresh_hz: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameUninstallInfo {
+    pub game_id: String,
+    pub title: String,
+    pub source: GameSource,
+    pub install_dir: Option<String>,
+    pub install_size_bytes: u64,
+    pub has_native_uninstaller: bool,
+    /// `"steam"` | `"exe_uninstaller"` | `"registry"` | `"folder_only"`
+    pub uninstaller_kind: String,
+    pub uninstaller_path: Option<String>,
+    pub can_delete_folder_safely: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameUninstallResult {
+    pub mode: String,
+    pub removed_from_library: bool,
+    pub launched_external: bool,
+    pub freed_bytes: u64,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

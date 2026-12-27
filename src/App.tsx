@@ -94,12 +94,19 @@ export function App() {
   // Keep PrimeStation input UNLOCKED during "launching" AND whenever an embedded Game Error Modal is open!
   const inGameLocked =
     isGameActiveRunning && !controlCenterOpen && !inGameUiUnlocked && !hasGameError;
+  // TRUE TRANSPARENT IN-GAME OVERLAY:
+  // When a game is running and the user opens the Overlay (Control Center) WITHOUT explicitly
+  // returning to PrimeStation's full UI, keep PrimeStation's background 100% transparent so the
+  // ACTUAL PAUSED GAME remains crystal-clear right behind the floating Control Center!
+  const isTransparentInGameOverlay = Boolean(
+    isGameActiveRunning && !inGameUiUnlocked && !hasGameError,
+  );
   const inGameLowPower = inGameLocked && (perf?.gameModeEnabled ?? true);
   // TRUE ZERO-CPU / ZERO-GPU IN-GAME UI HIBERNATION:
-  // While a game is visibly running in front of PrimeStation (and Overlay / PrimeStation UI is NOT open),
-  // unmount the animated backdrop & heavy dashboard screens completely so WebView2's GPU compositor and
-  // JS thread consume ~0% CPU and ~0% GPU! (All screen/selection state is preserved in Zustand.)
-  const hibernateUiInGame = inGameLowPower && (perf?.suspendDashboardInGame ?? true);
+  // While a game is visibly running in front of PrimeStation (including while the transparent
+  // In-Game Overlay is floating over the live game!), keep the heavy backdrop & HomeScreen unmounted!
+  const hibernateUiInGame =
+    (inGameLowPower && (perf?.suspendDashboardInGame ?? true)) || isTransparentInGameOverlay;
   const disableAnimations =
     (inGameLowPower && (perf?.pauseAnimationsInGame ?? true)) || Boolean(perf?.ecoModeAlways);
   const disableBlur =
@@ -142,6 +149,29 @@ export function App() {
       settings.dualsense.mouseModeHoldSeconds,
     );
   }, [settings.dualsense.mouseModeCombo, settings.dualsense.mouseModeHoldSeconds]);
+
+  // Automatic Monitor Resolution Change -> Live HiDPI Lanczos3 Tile Re-Conversion!
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let lastKey = `${Math.round(window.screen.width * (window.devicePixelRatio || 1))}x${Math.round(window.screen.height * (window.devicePixelRatio || 1))}`;
+    let timer: number | null = null;
+    const onResize = () => {
+      const physW = Math.round(window.screen.width * (window.devicePixelRatio || 1));
+      const physH = Math.round(window.screen.height * (window.devicePixelRatio || 1));
+      const key = `${physW}x${physH}`;
+      if (key === lastKey || physW < 1280 || physH < 720) return;
+      lastKey = key;
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        void api.rebuildGameTiles(physW, physH, false);
+      }, 900);
+    };
+    window.addEventListener("resize", onResize);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      window.removeEventListener("resize", onResize);
+    };
+  }, []);
 
   // Boot PrimeStation store & backend sync
   useEffect(() => {
@@ -862,7 +892,11 @@ export function App() {
 
   return (
     <MotionConfig reducedMotion={disableAnimations ? "always" : "user"}>
-      <div className="relative w-screen h-screen overflow-hidden bg-[#05070e] text-white">
+      <div
+        className={`relative w-screen h-screen overflow-hidden text-white ${
+          isTransparentInGameOverlay ? "bg-transparent" : "bg-[#05070e]"
+        }`}
+      >
         {/* Living Hero Art + Bokeh Ambient Canvas — completely unmounted during in-game hibernation (0% GPU!) */}
         {!hibernateUiInGame && (
           <AmbientBackdrop
@@ -911,33 +945,8 @@ export function App() {
       )}
       <ToastContainer />
 
-      {/* Strict In-Game Lock Shield: static zero-animation, zero-blur GPU-idle backdrop behind the active game */}
-      {inGameLocked && runningGame && (
-        <div className="fixed inset-0 z-[115] bg-[#04070f] flex flex-col items-center justify-center p-8 text-center">
-          <div className="max-w-lg rounded-3xl bg-[#0b1120] border border-sky-400/25 p-8 space-y-5">
-            <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-emerald-300 text-xs font-semibold">
-              <span className="w-2 h-2 rounded-full bg-emerald-400" />
-              <span>{t.settings.gameLockedBanner}</span>
-            </div>
-            <h2 className="text-2xl font-semibold text-white">{runningGame.title}</h2>
-            <p className="text-sm text-white/65 leading-relaxed">{t.settings.gameLockedHint}</p>
-            <div className="flex items-center justify-center gap-3 pt-2 flex-wrap">
-              <button
-                onClick={() => void returnToGame()}
-                className="h-11 px-6 rounded-full bg-white text-slate-950 font-semibold text-sm hover:bg-sky-100 cursor-pointer"
-              >
-                {t.controlCenter.returnToGame}
-              </button>
-              <button
-                onClick={() => openInGameOverlay()}
-                className="h-11 px-5 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-white text-sm font-medium cursor-pointer"
-              >
-                {t.settings.openOverlayBtn}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Note: During active gameplay without Control Center open, PrimeStation stays cleanly transparent
+          behind the running game (zero opaque lock screen flash when summoning the In-Game Overlay!). */}
 
       {/* Floating Quick-Return Pill when user explicitly returned to PrimeStation while a game runs in background */}
       {isGameActiveRunning && inGameUiUnlocked && !controlCenterOpen && runningGame && (

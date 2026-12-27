@@ -124,6 +124,8 @@ export interface Game {
   coverPath: string | null;
   heroPath: string | null;
   logoPath: string | null;
+  tilePath?: string | null;
+  installSizeBytes?: number | null;
   screenshots: string[];
   videos: GameVideo[];
   descriptionEn: string;
@@ -185,6 +187,7 @@ export interface DualSenseSettings {
   hapticsEnabled: boolean;
   adaptiveTriggersEnabled: boolean;
   touchpadMouseEnabled: boolean;
+  speakerVolume?: number;
   mouseModeCombo?: string[];
   mouseModeHoldSeconds?: number;
   inputTranslationEnabled?: boolean;
@@ -305,6 +308,51 @@ export interface PerformanceSettings {
   pauseTorrentsInGame: boolean;
   reduceTorrentPollingInGame: boolean;
   ecoModeAlways: boolean;
+  autoPauseGameOnOverlay?: boolean;
+}
+
+export interface DisplayResolutionOption {
+  width: number;
+  height: number;
+  refreshRates: number[];
+}
+
+export interface DisplaySettingsInfo {
+  supported: boolean;
+  displayName: string;
+  currentWidth: number;
+  currentHeight: number;
+  currentRefreshHz: number;
+  resolutions: DisplayResolutionOption[];
+}
+
+export interface DisplayModeSnapshot {
+  width: number;
+  height: number;
+  refreshHz: number;
+  previousWidth: number;
+  previousHeight: number;
+  previousRefreshHz: number;
+}
+
+export interface GameUninstallInfo {
+  gameId: string;
+  title: string;
+  source: GameSource;
+  installDir: string | null;
+  installSizeBytes: number;
+  hasNativeUninstaller: boolean;
+  uninstallerKind: "steam" | "exe_uninstaller" | "registry" | "folder_only" | string;
+  uninstallerPath: string | null;
+  canDeleteFolderSafely: boolean;
+}
+
+export interface GameUninstallResult {
+  mode: string;
+  removedFromLibrary: boolean;
+  launchedExternal: boolean;
+  freedBytes: number;
+  message: string;
 }
 
 export interface CustomNewsFeed {

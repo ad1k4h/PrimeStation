@@ -278,7 +278,7 @@ export const en = {
     returnToPrimeStation: "Return to PrimeStation",
     quickBookmarks: "Quick Browser & Bookmarks",
     recentNotifications: "Recent Notifications",
-    holdPsHint: "Hold PS Button anytime (even in-game) to summon this overlay",
+    holdPsHint: "Hold Guide / Home button anytime (even in-game) to summon this overlay",
     exitApp: "Close PrimeStation",
     minimizeDesktop: "Minimize to Desktop",
     sleepPc: "Standby / Sleep",
@@ -479,7 +479,7 @@ export const en = {
     testNotificationBtn: "Preview Slide-In Notification",
     gameLockedBanner: "Game Running — PrimeStation Locked",
     gameLockedHint:
-      "Hold the PS Button on your controller for 0.5s to open the In-Game Overlay or return to PrimeStation.",
+      "Hold the Guide / Home button on your controller for 0.5s to open the In-Game Overlay or return to PrimeStation.",
     openOverlayBtn: "Open In-Game Overlay",
     newsPortalsTitle: "Gaming & Esports News Portals",
     newsPortalsDesc: "Choose which gaming & esports portals appear in your Dashboard feed (Esport1, PC Guru, GameStar, IGN, PC Gamer, VGC, DSOGaming) or add any custom RSS URL.",
@@ -604,7 +604,7 @@ export const en = {
       "Halts the WebAudio ambient soundscape engine during gameplay to free audio DSP cycles.",
     reduceController: "Reduce Controller Polling Overhead In-Game",
     reduceControllerDesc:
-      "Suppresses high-frequency UI stick/button/touchpad wakeups while playing while keeping long-press PS Button overlay detection active.",
+      "Suppresses high-frequency UI stick/button/touchpad wakeups while playing while keeping long-press Guide / Home overlay detection active.",
     pauseTorrents: "Auto-Pause PrimeTorrent Downloads While Gaming",
     pauseTorrentsDesc:
       "Automatically pauses active downloads/uploads when launching a game (saving SSD I/O, CPU & ping) and resumes only those torrents when you exit.",

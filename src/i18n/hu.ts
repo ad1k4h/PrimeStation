@@ -280,7 +280,7 @@ export const hu: TranslationDict = {
     returnToPrimeStation: "Vissza a PrimeStation felületre",
     quickBookmarks: "Böngésző és könyvjelzők",
     recentNotifications: "Legutóbbi értesítések",
-    holdPsHint: "Tartsd nyomva a PS gombot bármikor (játék közben is) az overlay megnyitásához",
+    holdPsHint: "Tartsd nyomva a Guide / Home gombot bármikor (játék közben is) az overlay megnyitásához",
     exitApp: "Alkalmazás bezárása",
     minimizeDesktop: "Kis méret az Asztalra",
     sleepPc: "Standby / Alvó mód",
@@ -481,7 +481,7 @@ export const hu: TranslationDict = {
     testNotificationBtn: "Értesítés becsúszás előnézete",
     gameLockedBanner: "Játék fut — A PrimeStation zárolva van",
     gameLockedHint:
-      "Tartsd nyomva a PS gombot 0,5 másodpercig a játékon belüli overlay megnyitásához vagy a PrimeStationbe való visszatéréshez.",
+      "Tartsd nyomva a Guide / Home gombot 0,5 másodpercig a játékon belüli overlay megnyitásához vagy a PrimeStationbe való visszatéréshez.",
     openOverlayBtn: "Overlay megnyitása",
     newsPortalsTitle: "Játék- és Esport Hírportálok",
     newsPortalsDesc: "Válaszd ki, melyik játék- és esport portálok jelenjenek meg a Dashboardon (Esport1, PC Guru, GameStar, IGN Hungary, Gamekapocs, GAMEPOD, PC Gamer stb.), vagy adj hozzá saját RSS forrást.",
@@ -606,7 +606,7 @@ export const hu: TranslationDict = {
       "Játék alatt felfüggeszti a WebAudio hangmotort a felesleges CPU/DSP terhelés elkerüléséért.",
     reduceController: "Kontroller háttér-lekérdezés visszafogása játék közben",
     reduceControllerDesc:
-      "Leállítja a felesleges UI stick/gomb eseményeket játék alatt, miközben a hosszú PS gombos overlay továbbra is működik.",
+      "Leállítja a felesleges UI stick/gomb eseményeket játék alatt, miközben a hosszú Guide / Home gombos overlay továbbra is működik.",
     pauseTorrents: "Aktív PrimeTorrent letöltések automatikus szüneteltetése játék közben",
     pauseTorrentsDesc:
       "Játék indításakor szünetelteti a futó letöltéseket/feltöltéseket (kímélve az SSD-t, CPU-t és pinget), kilépéskor pedig csak azokat folytatja.",

@@ -7,9 +7,13 @@ import type {
   BrowserBookmark,
   ControllerStatus,
   DiagnosticLogsInfo,
+  DisplayModeSnapshot,
+  DisplaySettingsInfo,
   DriverUpdateItem,
   FsEntry,
   Game,
+  GameUninstallInfo,
+  GameUninstallResult,
   HardwareTelemetry,
   IsoMountInfo,
   MetadataCandidate,
@@ -239,6 +243,19 @@ export const api = {
   getSystemAudio: () => invoke<SystemAudioState>("get_system_audio_cmd"),
   setSystemVolume: (percent: number) => invoke<void>("set_system_volume_cmd", { percent }),
   setSystemMuted: (muted: boolean) => invoke<void>("set_system_muted_cmd", { muted }),
+  setControllerSpeakerVolume: (volume: number) =>
+    invoke<void>("set_controller_speaker_volume_cmd", { volume }),
+  getDisplayModes: () => invoke<DisplaySettingsInfo>("get_display_modes_cmd"),
+  applyDisplayMode: (width: number, height: number, refreshHz: number) =>
+    invoke<DisplayModeSnapshot>("apply_display_mode_cmd", { width, height, refreshHz }),
+  revertDisplayMode: (width: number, height: number, refreshHz: number) =>
+    invoke<void>("revert_display_mode_cmd", { width, height, refreshHz }),
+  rebuildGameTiles: (monitorWidth: number, monitorHeight: number, force = false) =>
+    invoke<number>("rebuild_game_tiles_cmd", { monitorWidth, monitorHeight, force }),
+  inspectGameUninstall: (gameId: string) =>
+    invoke<GameUninstallInfo>("inspect_game_uninstall_cmd", { gameId }),
+  uninstallGame: (gameId: string, mode: "native" | "delete_folder") =>
+    invoke<GameUninstallResult>("uninstall_game_cmd", { gameId, mode }),
   openOsSettings: (pane: "wifi" | "network" | "bluetooth" | "bluetooth_pair" | "sound") =>
     invoke<void>("open_os_settings_cmd", { pane }),
   systemPower: (action: "sleep" | "standby" | "hibernate" | "restart" | "shutdown") =>

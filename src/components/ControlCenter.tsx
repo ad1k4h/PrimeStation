@@ -470,9 +470,31 @@ export const ControlCenter: React.FC = () => {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
           onClick={handleDismissOverlay}
-          className="fixed inset-0 z-[100] bg-gradient-to-t from-black/90 via-black/65 to-black/32 backdrop-blur-xl flex flex-col justify-end items-center pb-7 px-8"
+          className={`fixed inset-0 z-[100] flex flex-col justify-end items-center pb-7 px-8 ${
+            summonedInGame && runningGame
+              ? "bg-gradient-to-t from-black/82 via-black/28 to-transparent"
+              : "bg-gradient-to-t from-black/88 via-black/60 to-black/28 backdrop-blur-xl"
+          }`}
         >
+          {/* Floating Live-Game Status Badge when Overlay floats directly over the paused game! */}
+          {summonedInGame && runningGame && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="fixed top-5 right-7 z-[105] flex items-center gap-2.5 px-4 py-2 rounded-full bg-black/68 border border-white/18 backdrop-blur-md shadow-2xl text-xs"
+            >
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+              <span className="font-semibold text-white max-w-[240px] truncate">
+                {runningGame.title}
+              </span>
+              <span className="text-white/55">•</span>
+              <span className="text-sky-200 flex items-center gap-1.5">
+                <PSButtonGlyph button="circle" />
+                <span>{t.controlCenter.returnToGame}</span>
+              </span>
+            </div>
+          )}
           {/* Bottom Slide-Up Overlay Sheet Container */}
           <motion.div
             ref={panelRef}
@@ -851,6 +873,36 @@ export const ControlCenter: React.FC = () => {
                     </div>
                   )}
 
+                  <div>
+                    <div className="flex justify-between text-sm mb-2">
+                      <span className="text-white/85 flex items-center gap-1.5">
+                        <Gamepad2 className="w-4 h-4 text-sky-300" />
+                        <span>
+                          {settings.language === "hu"
+                            ? "Kontroller hangszóró (DualSense / DualShock)"
+                            : "Controller Speaker (DualSense / DualShock)"}
+                        </span>
+                      </span>
+                      <span className="text-sky-300 font-semibold tabular-nums">
+                        {settings.dualsense.speakerVolume ?? 50}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={settings.dualsense.speakerVolume ?? 50}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (isTauriRuntime()) void api.setControllerSpeakerVolume(v);
+                        void updateSettings({
+                          dualsense: { ...settings.dualsense, speakerVolume: v },
+                        });
+                      }}
+                      className="w-full accent-sky-400"
+                    />
+                  </div>
+
                   <div className="flex items-center justify-between">
                     <span className="text-sm text-white/85">{t.controlCenter.uiSoundsEnabled}</span>
                     <button
@@ -1048,6 +1100,37 @@ export const ControlCenter: React.FC = () => {
                       </div>
                     </div>
                   )}
+
+                  {/* DualSense / DualShock Built-in Speaker Volume (Default 50%) */}
+                  <div className="p-3.5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-white/85 font-semibold flex items-center gap-1.5">
+                        <Volume2 className="w-3.5 h-3.5 text-sky-300" />
+                        <span>
+                          {settings.language === "hu"
+                            ? "Kontroller hangszóró hangerő"
+                            : "Controller Speaker Volume"}
+                        </span>
+                      </span>
+                      <span className="text-sky-300 font-bold tabular-nums">
+                        {settings.dualsense.speakerVolume ?? 50}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={settings.dualsense.speakerVolume ?? 50}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (isTauriRuntime()) void api.setControllerSpeakerVolume(v);
+                        void updateSettings({
+                          dualsense: { ...settings.dualsense, speakerVolume: v },
+                        });
+                      }}
+                      className="w-full accent-sky-400"
+                    />
+                  </div>
 
                   <div>
                     <p className="text-xs uppercase tracking-widest text-white/55 mb-2.5">

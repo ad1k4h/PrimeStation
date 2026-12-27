@@ -1,7 +1,9 @@
+mod artwork;
 mod browser;
 mod cache;
 mod connectivity;
 mod diagnostic_hud;
+mod display;
 mod drivers;
 mod dualsense;
 mod fps_tracker;
@@ -20,6 +22,7 @@ mod storage;
 mod system;
 mod translator;
 mod transmission;
+mod uninstaller;
 mod updater;
 mod wallpapers;
 
@@ -28,11 +31,13 @@ use crate::diagnostic_hud::DiagnosticHudManager;
 use crate::dualsense::{parse_hex_rgb, DualSenseCommand, DualSenseManager};
 use crate::launcher::LauncherState;
 use crate::models::{
-    AppSettings, BluetoothState, BrowserBookmark, ControllerStatus, DriverUpdateItem, ExcludedGame,
-    FsEntry, Game, HardwareProfileHistory, HardwareTelemetry, IsoMountInfo, MetadataCandidate,
-    NetworkStatus, NewsArticle, NewsPortalInfo, OnlineWallpaper, ProcessUsageItem, RunningGameInfo,
-    ScanSummary, SystemAudioState, SystemInfo, TelemetryHistoryPoint, TransmissionState,
-    UpdateInfo, VirtualControllerDriverStatus, WifiNetwork,
+    AppSettings, BluetoothState, BrowserBookmark, ControllerStatus, DisplayModeSnapshot,
+    DisplaySettingsInfo, DriverUpdateItem, ExcludedGame, FsEntry, Game, GameUninstallInfo,
+    GameUninstallResult, HardwareProfileHistory, HardwareTelemetry, IsoMountInfo,
+    MetadataCandidate, NetworkStatus, NewsArticle, NewsPortalInfo, OnlineWallpaper,
+    ProcessUsageItem, RunningGameInfo, ScanSummary, SystemAudioState, SystemInfo,
+    TelemetryHistoryPoint, TransmissionState, UpdateInfo, VirtualControllerDriverStatus,
+    WifiNetwork,
 };
 use crate::storage::Storage;
 use crate::system::TelemetryMonitor;
@@ -72,6 +77,9 @@ async fn save_settings(
         .send(DualSenseCommand::SetEnabled(settings.dualsense.enabled));
     state.dualsense.send(DualSenseCommand::SetAdaptiveTriggers(
         settings.dualsense.adaptive_triggers_enabled,
+    ));
+    state.dualsense.send(DualSenseCommand::SetSpeakerVolume(
+        settings.dualsense.speaker_volume,
     ));
     state
         .dualsense
@@ -188,6 +196,46 @@ static CURSOR_AUTO_HIDE_ENABLED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(true);
 static WAS_FULLSCREEN_BEFORE_MINIMIZE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+
+/// Zero-flash In-Game Overlay summons:
+/// 1. Optionally taps `Escape` while the game STILL owns foreground focus so single-player games
+///    cleanly enter their native Pause menu!
+/// 2. Emits `"ps-long-overlay"` FIRST so React renders ONLY the transparent floating Control Center
+///    (with zero opaque `#05070e` background or lock screen!).
+/// 3. Waits ~85ms for React & the game pause menu to paint, then lifts PrimeStation smoothly ON TOP
+///    of the live paused game!
+pub fn summon_in_game_overlay(app: &AppHandle) {
+    let auto_pause = app
+        .try_state::<AppState>()
+        .and_then(|st| {
+            st.launcher.set_overlay_active(true);
+            st.launcher.set_user_minimized(false);
+            st.launcher.set_external_handoff(false);
+            st.settings
+                .lock()
+                .ok()
+                .map(|s| s.performance.auto_pause_game_on_overlay)
+        })
+        .unwrap_or(true);
+
+    if auto_pause {
+        dualsense::tap_escape_to_pause_game();
+    }
+
+    // Tell React to switch root to `bg-transparent` & mount the Control Center BEFORE lifting the window!
+    let _ = app.emit("ps-long-overlay", true);
+
+    let app_clone = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(85));
+        if let Some(st) = app_clone.try_state::<AppState>() {
+            if st.launcher.get_running().is_some() && st.launcher.is_overlay_active() {
+                launcher::bring_primestation_over_game_overlay(&app_clone, &st.launcher);
+                hide_and_park_cursor_if_controller_mode(&app_clone);
+            }
+        }
+    });
+}
 
 /// Restores PrimeStation cleanly from the Windows taskbar (or background).
 /// When a game is running, lifts the PrimeStation Overlay cleanly ON TOP of the game (first
@@ -1952,6 +2000,267 @@ fn system_power_cmd(app: AppHandle, state: State<AppState>, action: String) -> R
 }
 
 #[tauri::command]
+fn set_controller_speaker_volume_cmd(state: State<AppState>, volume: u8) -> Result<(), String> {
+    let clamped = volume.min(100);
+    if let Ok(mut s) = state.settings.lock() {
+        s.dualsense.speaker_volume = clamped;
+    }
+    state
+        .dualsense
+        .send(DualSenseCommand::SetSpeakerVolume(clamped));
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_display_modes_cmd() -> Result<DisplaySettingsInfo, String> {
+    tauri::async_runtime::spawn_blocking(display::get_display_modes)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn apply_display_mode_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    width: u32,
+    height: u32,
+    refresh_hz: u32,
+) -> Result<DisplayModeSnapshot, String> {
+    let snap = tauri::async_runtime::spawn_blocking(move || {
+        display::apply_display_mode(width, height, refresh_hz)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    // Re-fit fullscreen window to new monitor dimensions cleanly
+    if let Some(win) = app.get_webview_window("main") {
+        if win.is_fullscreen().unwrap_or(false) {
+            launcher::enforce_console_fullscreen_foreground(&app);
+        }
+    }
+
+    // Automatically re-convert all game tiles to razor-sharp HiDPI Lanczos3 PNGs matched to new resolution!
+    let games_arc = Arc::clone(&state.games);
+    let art_dir = state.storage.artwork_dir.clone();
+    let base_dir = state.storage.base_dir.clone();
+    let app_bg = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut snapshot = games_arc.lock().map(|g| g.clone()).unwrap_or_default();
+        let rebuilt = artwork::rebuild_all_game_tiles(&mut snapshot, &art_dir, width, height, true);
+        if rebuilt > 0 {
+            if let Ok(mut lock) = games_arc.lock() {
+                for up in &snapshot {
+                    if let Some(slot) = lock.iter_mut().find(|g| g.id == up.id) {
+                        slot.tile_path = up.tile_path.clone();
+                    }
+                }
+                let st = Storage::new(base_dir);
+                let _ = st.save_games(&lock);
+                let _ = app_bg.emit("games-updated", lock.clone());
+            }
+            logger::info(
+                "artwork",
+                &format!(
+                    "Rebuilt {} HiDPI Lanczos3 game tiles for new display resolution {}x{}",
+                    rebuilt, width, height
+                ),
+            );
+        }
+    });
+
+    Ok(snap)
+}
+
+#[tauri::command]
+async fn revert_display_mode_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    width: u32,
+    height: u32,
+    refresh_hz: u32,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        display::revert_display_mode(width, height, refresh_hz)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    if let Some(win) = app.get_webview_window("main") {
+        if win.is_fullscreen().unwrap_or(false) {
+            launcher::enforce_console_fullscreen_foreground(&app);
+        }
+    }
+
+    let games_arc = Arc::clone(&state.games);
+    let art_dir = state.storage.artwork_dir.clone();
+    let base_dir = state.storage.base_dir.clone();
+    let app_bg = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut snapshot = games_arc.lock().map(|g| g.clone()).unwrap_or_default();
+        let rebuilt = artwork::rebuild_all_game_tiles(&mut snapshot, &art_dir, width, height, false);
+        if rebuilt > 0 {
+            if let Ok(mut lock) = games_arc.lock() {
+                for up in &snapshot {
+                    if let Some(slot) = lock.iter_mut().find(|g| g.id == up.id) {
+                        slot.tile_path = up.tile_path.clone();
+                    }
+                }
+                let st = Storage::new(base_dir);
+                let _ = st.save_games(&lock);
+                let _ = app_bg.emit("games-updated", lock.clone());
+            }
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+async fn rebuild_game_tiles_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    monitor_width: u32,
+    monitor_height: u32,
+    force: Option<bool>,
+) -> Result<usize, String> {
+    let games_arc = Arc::clone(&state.games);
+    let art_dir = state.storage.artwork_dir.clone();
+    let base_dir = state.storage.base_dir.clone();
+    let do_force = force.unwrap_or(false);
+    let rebuilt = tauri::async_runtime::spawn_blocking(move || {
+        let mut snapshot = games_arc.lock().map(|g| g.clone()).unwrap_or_default();
+        let count = artwork::rebuild_all_game_tiles(
+            &mut snapshot,
+            &art_dir,
+            monitor_width,
+            monitor_height,
+            do_force,
+        );
+        if count > 0 {
+            if let Ok(mut lock) = games_arc.lock() {
+                for up in &snapshot {
+                    if let Some(slot) = lock.iter_mut().find(|g| g.id == up.id) {
+                        slot.tile_path = up.tile_path.clone();
+                    }
+                }
+                let st = Storage::new(base_dir);
+                let _ = st.save_games(&lock);
+                let _ = app.emit("games-updated", lock.clone());
+            }
+        }
+        count
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rebuilt)
+}
+
+#[tauri::command]
+async fn inspect_game_uninstall_cmd(
+    state: State<'_, AppState>,
+    game_id: String,
+) -> Result<GameUninstallInfo, String> {
+    let game = state
+        .games
+        .lock()
+        .ok()
+        .and_then(|l| l.iter().find(|g| g.id == game_id).cloned())
+        .ok_or_else(|| "Game not found".to_string())?;
+    let games_arc = Arc::clone(&state.games);
+    let base_dir = state.storage.base_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let info = uninstaller::inspect_game_uninstall(&game);
+        if info.install_size_bytes > 0 {
+            if let Ok(mut lock) = games_arc.lock() {
+                if let Some(slot) = lock.iter_mut().find(|g| g.id == game.id) {
+                    if slot.install_size_bytes != Some(info.install_size_bytes) {
+                        slot.install_size_bytes = Some(info.install_size_bytes);
+                        let st = Storage::new(base_dir);
+                        let _ = st.save_games(&lock);
+                    }
+                }
+            }
+        }
+        info
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn uninstall_game_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game_id: String,
+    mode: String,
+) -> Result<GameUninstallResult, String> {
+    // Stop the game cleanly first if it is currently running!
+    if let Some(running) = state.launcher.get_running() {
+        if running.game_id == game_id {
+            let _ = launcher::stop_running_game(&app, &state.launcher);
+        }
+    }
+
+    let game = state
+        .games
+        .lock()
+        .ok()
+        .and_then(|l| l.iter().find(|g| g.id == game_id).cloned())
+        .ok_or_else(|| "Game not found".to_string())?;
+
+    let is_native_mode = mode != "delete_folder";
+    if is_native_mode {
+        // Yield Always-on-Top and enable Controller Mouse Mode while external uninstaller runs!
+        state.launcher.set_external_handoff(true);
+        launcher::set_primestation_topmost(&app, false, false);
+        state
+            .dualsense
+            .send(DualSenseCommand::SetDesktopMouseMode(true));
+        dualsense::unpark_desktop_cursor_if_parked();
+        set_main_cursor_visible(&app, true);
+    }
+
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let info = uninstaller::inspect_game_uninstall(&game);
+        uninstaller::execute_game_uninstall(&game, &info, &mode)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    if res.removed_from_library {
+        if let Ok(mut lock) = state.games.lock() {
+            lock.retain(|g| g.id != game_id);
+            let _ = state.storage.save_games(&lock);
+            let _ = app.emit("games-updated", lock.clone());
+        }
+    } else if res.launched_external {
+        // Watch in background for the game's executable to disappear after the native uninstaller finishes,
+        // then automatically prune it from PrimeStation's library!
+        let games_arc = Arc::clone(&state.games);
+        let base_dir = state.storage.base_dir.clone();
+        let app_watch = app.clone();
+        tauri::async_runtime::spawn(async move {
+            for _ in 0..90 {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                let mut changed = false;
+                if let Ok(mut lock) = games_arc.lock() {
+                    if scanner::prune_missing_games(&mut lock) > 0 {
+                        let st = Storage::new(base_dir.clone());
+                        let _ = st.save_games(&lock);
+                        let _ = app_watch.emit("games-updated", lock.clone());
+                        changed = true;
+                    }
+                }
+                if changed {
+                    break;
+                }
+            }
+        });
+    }
+
+    Ok(res)
+}
+
+#[tauri::command]
 fn get_diagnostic_logs_cmd(max_lines: Option<usize>) -> logger::DiagnosticLogsInfo {
     logger::read_recent_logs(max_lines.unwrap_or(120))
 }
@@ -2081,6 +2390,9 @@ pub fn run() {
             dualsense.send(DualSenseCommand::SetEnabled(settings.dualsense.enabled));
             dualsense.send(DualSenseCommand::SetAdaptiveTriggers(
                 settings.dualsense.adaptive_triggers_enabled,
+            ));
+            dualsense.send(DualSenseCommand::SetSpeakerVolume(
+                settings.dualsense.speaker_volume,
             ));
             dualsense.send(DualSenseCommand::SetMouseModeShortcut {
                 combo: settings.dualsense.mouse_mode_combo.clone(),
@@ -2220,6 +2532,75 @@ pub fn run() {
             }
 
             let hardware_history = Arc::new(Mutex::new(storage.load_hardware_history()));
+
+            // Background monitor-matched HiDPI Lanczos3 tile builder + install size calculator!
+            {
+                let tile_games = Arc::clone(&games_arc);
+                let tile_art_dir = storage.artwork_dir.clone();
+                let tile_base = storage.base_dir.clone();
+                let tile_app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                    let disp = tauri::async_runtime::spawn_blocking(display::get_display_modes)
+                        .await
+                        .unwrap_or_default();
+                    let mw = disp.current_width.max(1920);
+                    let mh = disp.current_height.max(1080);
+
+                    let tile_games_bg = Arc::clone(&tile_games);
+                    let tile_base_bg = tile_base.clone();
+                    let tile_app_bg = tile_app.clone();
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        let mut snapshot =
+                            tile_games_bg.lock().map(|g| g.clone()).unwrap_or_default();
+                        let rebuilt = artwork::rebuild_all_game_tiles(
+                            &mut snapshot,
+                            &tile_art_dir,
+                            mw,
+                            mh,
+                            false,
+                        );
+                        let mut size_updated = 0usize;
+                        for g in &mut snapshot {
+                            if g.hidden || g.install_size_bytes.unwrap_or(0) > 0 {
+                                continue;
+                            }
+                            if let Some(dir) = uninstaller::resolve_game_install_dir(g) {
+                                let sz = uninstaller::compute_dir_size_bytes(&dir);
+                                if sz > 0 {
+                                    g.install_size_bytes = Some(sz);
+                                    size_updated += 1;
+                                }
+                            }
+                        }
+                        if rebuilt > 0 || size_updated > 0 {
+                            if let Ok(mut lock) = tile_games_bg.lock() {
+                                for up in &snapshot {
+                                    if let Some(slot) = lock.iter_mut().find(|g| g.id == up.id) {
+                                        if up.tile_path.is_some() {
+                                            slot.tile_path = up.tile_path.clone();
+                                        }
+                                        if up.install_size_bytes.is_some() {
+                                            slot.install_size_bytes = up.install_size_bytes;
+                                        }
+                                    }
+                                }
+                                let st = Storage::new(tile_base_bg);
+                                let _ = st.save_games(&lock);
+                                let _ = tile_app_bg.emit("games-updated", lock.clone());
+                            }
+                            logger::info(
+                                "artwork",
+                                &format!(
+                                    "Prepared {} HiDPI tiles ({}x{}) and {} install footprint sizes",
+                                    rebuilt, mw, mh, size_updated
+                                ),
+                            );
+                        }
+                    })
+                    .await;
+                });
+            }
 
             // Background static DLL scan for installed games (`DLSS`, `Frame Gen`, `FSR 3`, `XeSS`, `Reflex`, `DirectStorage`, `DX12`/`Vulkan`)
             {
@@ -2560,6 +2941,13 @@ pub fn run() {
             get_system_audio_cmd,
             set_system_volume_cmd,
             set_system_muted_cmd,
+            set_controller_speaker_volume_cmd,
+            get_display_modes_cmd,
+            apply_display_mode_cmd,
+            revert_display_mode_cmd,
+            rebuild_game_tiles_cmd,
+            inspect_game_uninstall_cmd,
+            uninstall_game_cmd,
             open_os_settings_cmd,
             system_power_cmd,
             get_diagnostic_logs_cmd,

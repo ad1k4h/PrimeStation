@@ -408,6 +408,71 @@ export const SettingsScreen: React.FC = () => {
   const [wpBrokenIds, setWpBrokenIds] = useState<Record<string, boolean>>({});
   const [liveWpPage, setLiveWpPage] = useState(0);
 
+  // Monitor Resolution & Refresh Rate (Hz) Switcher + 15-Second Console Safety Confirmation!
+  const [displayModes, setDisplayModes] = useState<import("../types").DisplaySettingsInfo | null>(
+    null,
+  );
+  const [displayLoading, setDisplayLoading] = useState(false);
+  const [selectedResKey, setSelectedResKey] = useState<string>("");
+  const [selectedHz, setSelectedHz] = useState<number>(60);
+  const [applyingDisplayMode, setApplyingDisplayMode] = useState(false);
+  const [displayRevertSnap, setDisplayRevertSnap] = useState<
+    import("../types").DisplayModeSnapshot | null
+  >(null);
+  const [displayRevertCountdown, setDisplayRevertCountdown] = useState(15);
+  const [rebuildingTiles, setRebuildingTiles] = useState(false);
+
+  const loadDisplayModes = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    setDisplayLoading(true);
+    try {
+      const info = await api.getDisplayModes();
+      setDisplayModes(info);
+      setSelectedResKey(`${info.currentWidth}x${info.currentHeight}`);
+      setSelectedHz(info.currentRefreshHz || 60);
+    } catch {
+      // ignore
+    } finally {
+      setDisplayLoading(false);
+    }
+  }, []);
+
+  const handleRevertDisplayMode = useCallback(async () => {
+    const snap = displayRevertSnap;
+    setDisplayRevertSnap(null);
+    if (!snap || !isTauriRuntime()) return;
+    try {
+      await api.revertDisplayMode(snap.previousWidth, snap.previousHeight, snap.previousRefreshHz);
+      pushToast({
+        title:
+          settings.language === "hu"
+            ? "Korábbi felbontás visszaállítva"
+            : "Previous Display Mode Restored",
+        subtitle: `${snap.previousWidth}×${snap.previousHeight} @ ${snap.previousRefreshHz}Hz`,
+        kind: "info",
+      });
+      await loadDisplayModes();
+    } catch {
+      // ignore
+    }
+  }, [displayRevertSnap, settings.language, pushToast, loadDisplayModes]);
+
+  useEffect(() => {
+    if (!displayRevertSnap) return;
+    setDisplayRevertCountdown(15);
+    const id = window.setInterval(() => {
+      setDisplayRevertCountdown((c) => {
+        if (c <= 1) {
+          window.clearInterval(id);
+          void handleRevertDisplayMode();
+          return 0;
+        }
+        return c - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [displayRevertSnap, handleRevertDisplayMode]);
+
   // Native physical monitor resolution (prefers Rust EnumDisplaySettingsW true 3840x2160 over DPI-scaled CSS!)
   const detectedDisplayW =
     (systemInfo?.displayWidth && systemInfo.displayWidth >= 1280
@@ -488,6 +553,8 @@ export const SettingsScreen: React.FC = () => {
       void pollBluetooth().finally(() => setBtLoading(false));
     } else if (activeCat === "audio") {
       void pollSystemAudio();
+    } else if (activeCat === "display") {
+      void loadDisplayModes();
     } else if (activeCat === "appearance" && !wpAutoLoadedRef.current) {
       wpAutoLoadedRef.current = true;
       void loadOnlineWallpapers(wpCategory, 1);
@@ -498,7 +565,7 @@ export const SettingsScreen: React.FC = () => {
         void checkForUpdates(true);
       }
     }
-  }, [activeCat, pollNetwork, pollBluetooth, pollSystemAudio, loadOnlineWallpapers, wpCategory, loadDiagnosticLogs, loadSavedLogins, updateInfo, checkForUpdates]);
+  }, [activeCat, pollNetwork, pollBluetooth, pollSystemAudio, loadDisplayModes, loadOnlineWallpapers, wpCategory, loadDiagnosticLogs, loadSavedLogins, updateInfo, checkForUpdates]);
 
   // Reset detail scroll/focus memory ONLY when switching categories
   useEffect(() => {
@@ -667,6 +734,29 @@ export const SettingsScreen: React.FC = () => {
           return true;
         }
 
+        // 15-Second Display Mode Keep/Revert Confirmation Modal — Cross keeps, Circle reverts immediately!
+        if (displayRevertSnap) {
+          if (action === "cross") {
+            ps5Audio.playSelect();
+            setDisplayRevertSnap(null);
+            pushToast({
+              title:
+                settings.language === "hu"
+                  ? "Kijelző beállítás elmentve"
+                  : "Display Mode Confirmed",
+              subtitle: `${displayRevertSnap.width}×${displayRevertSnap.height} @ ${displayRevertSnap.refreshHz}Hz`,
+              kind: "success",
+            });
+            return true;
+          }
+          if (action === "circle") {
+            ps5Audio.playBack();
+            void handleRevertDisplayMode();
+            return true;
+          }
+          return true;
+        }
+
         // Fullscreen 4K Wallpaper Preview Modal — Circle closes, Cross applies immediately!
         if (wpPreviewItem) {
           if (action === "circle") {
@@ -789,6 +879,10 @@ export const SettingsScreen: React.FC = () => {
         changelogModalOpen,
         wpPreviewItem,
         applyOnlineWallpaper,
+        displayRevertSnap,
+        handleRevertDisplayMode,
+        settings.language,
+        pushToast,
         loadDiagnosticLogs,
       ],
     ),
@@ -1141,58 +1235,34 @@ export const SettingsScreen: React.FC = () => {
                     </p>
                   </div>
                   <span className="px-2.5 py-1 rounded-full bg-sky-500/20 border border-sky-400/35 text-sky-200 text-[10px] font-bold">
-                    7 {settings.language === "hu" ? "stílus" : "styles"}
+                    4 {settings.language === "hu" ? "stílus" : "styles"}
                   </span>
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                   {[
                     {
                       id: "ps5_bounce",
                       emoji: "⚡",
-                      hu: "PS5 Rugós Pattanás",
-                      en: "PS5 Spring Bounce",
-                      descHu: "Klasszikus pattanós kiugrás",
-                      descEn: "Classic crisp overshoot pop",
+                      hu: "Prime Rugós Pattanás",
+                      en: "Prime Spring Bounce",
+                      descHu: "Klasszikus, feszes konzolos rugó",
+                      descEn: "Signature crisp console spring",
                     },
                     {
                       id: "elastic_pop",
                       emoji: "🏀",
-                      hu: "Elasztikus Dupla-Pattanás",
-                      en: "Elastic Double-Jump",
-                      descHu: "Energetikus ruganyos ugrás",
-                      descEn: "Lively double-rebound spring",
-                    },
-                    {
-                      id: "jelly_squash",
-                      emoji: "🫧",
-                      hu: "Zselés Pattanás",
-                      en: "Jelly Squash & Pop",
-                      descHu: "Játékos rugalmas nyúlás",
-                      descEn: "Playful squash & stretch pop",
-                    },
-                    {
-                      id: "tilt_3d",
-                      emoji: "🧊",
-                      hu: "3D Döntött Kiugrott",
-                      en: "3D Perspective Tilt",
-                      descHu: "Konzolos 3D perspektíva",
-                      descEn: "Sleek living-room 3D tilt",
+                      hu: "Erős Rugós Pattanás",
+                      en: "Lively Spring Pop",
+                      descHu: "Dinamikusabb túllendülés",
+                      descEn: "Livelier spring overshoot",
                     },
                     {
                       id: "float_levitate",
                       emoji: "✨",
-                      hu: "Lebegő Kiugrott",
-                      en: "Levitate Float",
-                      descHu: "Pattanás + finom lebegés",
-                      descEn: "Pop-out + gentle float",
-                    },
-                    {
-                      id: "neon_pulse",
-                      emoji: "💥",
-                      hu: "Neon Ütés",
-                      en: "Neon Impact Flash",
-                      descHu: "Fényvillanásos kiemelés",
-                      descEn: "Kinetic brightness pop",
+                      hu: "Lebegő Fókusz",
+                      en: "Floating Focus",
+                      descHu: "Rugós kiemelés + finom lebegés",
+                      descEn: "Spring pop + subtle float",
                     },
                     {
                       id: "classic_smooth",
@@ -2206,8 +2276,8 @@ export const SettingsScreen: React.FC = () => {
                   }
                   desc={
                     isHu
-                      ? "A Vezérlőközpont (PS gomb) overlayéről is egy kattintással ki- és bekapcsolható."
-                      : "Can also be toggled with 1 click right inside the Control Center overlay (PS button)."
+                      ? "A Vezérlőközpont (Guide / Home gomb) overlayéről is egy kattintással ki- és bekapcsolható."
+                      : "Can also be toggled with 1 click right inside the Control Center overlay (Guide / Home button)."
                   }
                   checked={diag.enabled}
                   onToggle={() => patchDiag({ enabled: !diag.enabled })}
@@ -3245,6 +3315,30 @@ export const SettingsScreen: React.FC = () => {
                 />
 
                 <ToggleRow
+                  title={
+                    settings.language === "hu"
+                      ? "Játék automatikus szüneteltetése Overlay megnyitásakor"
+                      : "Auto-Pause Game When Opening In-Game Overlay"
+                  }
+                  desc={
+                    settings.language === "hu"
+                      ? "Az overlay megnyitásakor a játék a háttérben látható marad, és a PrimeStation biztonságos Pause (ESC) jelet küld a játéknak."
+                      : "Keeps your live game visible behind the translucent overlay and sends a safe Pause (ESC) signal so single-player games pause cleanly."
+                  }
+                  checked={settings.performance.autoPauseGameOnOverlay ?? true}
+                  onToggle={() =>
+                    void updateSettings({
+                      performance: {
+                        ...settings.performance,
+                        autoPauseGameOnOverlay: !(
+                          settings.performance.autoPauseGameOnOverlay ?? true
+                        ),
+                      },
+                    })
+                  }
+                />
+
+                <ToggleRow
                   title={t.performance.pauseTorrents}
                   desc={t.performance.pauseTorrentsDesc}
                   checked={settings.performance.pauseTorrentsInGame}
@@ -3295,6 +3389,256 @@ export const SettingsScreen: React.FC = () => {
 
           {activeCat === "display" && (
             <>
+              {/* NATIVE MONITOR RESOLUTION & REFRESH RATE (Hz) SWITCHER + LIVE HIDPI TILE RE-CONVERSION */}
+              <div className="p-5 rounded-2xl bg-gradient-to-br from-sky-500/16 via-indigo-950/40 to-black/45 border border-sky-400/35 space-y-4">
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <div>
+                    <p className="text-base font-semibold text-white flex items-center gap-2">
+                      <Monitor className="w-5 h-5 text-sky-300" />
+                      <span>
+                        {settings.language === "hu"
+                          ? "Felbontás és Képfrissítés (Hz)"
+                          : "Display Resolution & Refresh Rate (Hz)"}
+                      </span>
+                    </p>
+                    <p className="text-xs text-white/60 mt-0.5">
+                      {displayModes
+                        ? `${displayModes.displayName} • ${
+                            settings.language === "hu" ? "Aktív:" : "Active:"
+                          } ${displayModes.currentWidth}×${displayModes.currentHeight} @ ${displayModes.currentRefreshHz}Hz`
+                        : `${detectedDisplayW}×${detectedDisplayH}`}
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      void loadDisplayModes();
+                    }}
+                    className="px-3.5 py-2 rounded-full bg-white/10 hover:bg-white/20 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer transition"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${displayLoading ? "animate-spin" : ""}`} />
+                    <span>{settings.language === "hu" ? "Frissítés" : "Refresh"}</span>
+                  </button>
+                </div>
+
+                {displayModes && displayModes.resolutions.length > 0 && (
+                  <>
+                    <div className="space-y-2">
+                      <p className="text-[11px] uppercase tracking-widest text-white/55 font-semibold">
+                        {settings.language === "hu" ? "Felbontás" : "Resolution"}
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        {displayModes.resolutions.slice(0, 10).map((res) => {
+                          const key = `${res.width}x${res.height}`;
+                          const active = selectedResKey === key;
+                          const isCurrent =
+                            res.width === displayModes.currentWidth &&
+                            res.height === displayModes.currentHeight;
+                          const tag =
+                            res.width >= 3840
+                              ? " 4K"
+                              : res.width === 2560 && res.height === 1440
+                                ? " 1440p"
+                                : res.width === 1920 && res.height === 1080
+                                  ? " 1080p"
+                                  : "";
+                          return (
+                            <button
+                              key={key}
+                              onClick={() => {
+                                ps5Audio.playSelect();
+                                setSelectedResKey(key);
+                                if (!res.refreshRates.includes(selectedHz)) {
+                                  setSelectedHz(res.refreshRates[0] ?? 60);
+                                }
+                              }}
+                              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition cursor-pointer tabular-nums ${
+                                active
+                                  ? "bg-white text-slate-950 shadow-lg"
+                                  : "bg-white/10 text-white/85 hover:bg-white/20 border border-white/10"
+                              }`}
+                            >
+                              {res.width}×{res.height}
+                              {tag}
+                              {isCurrent ? " ✓" : ""}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {(() => {
+                      const activeResObj =
+                        displayModes.resolutions.find(
+                          (r) => `${r.width}x${r.height}` === selectedResKey,
+                        ) ?? displayModes.resolutions[0];
+                      if (!activeResObj) return null;
+                      const changed =
+                        activeResObj.width !== displayModes.currentWidth ||
+                        activeResObj.height !== displayModes.currentHeight ||
+                        selectedHz !== displayModes.currentRefreshHz;
+                      return (
+                        <div className="space-y-3 pt-1">
+                          <div className="space-y-2">
+                            <p className="text-[11px] uppercase tracking-widest text-white/55 font-semibold">
+                              {settings.language === "hu" ? "Képfrissítés (Hz)" : "Refresh Rate (Hz)"}
+                            </p>
+                            <div className="flex flex-wrap gap-2">
+                              {activeResObj.refreshRates.map((hz) => {
+                                const active = selectedHz === hz;
+                                return (
+                                  <button
+                                    key={hz}
+                                    onClick={() => {
+                                      ps5Audio.playSelect();
+                                      setSelectedHz(hz);
+                                    }}
+                                    className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer tabular-nums ${
+                                      active
+                                        ? "bg-sky-400 text-slate-950 shadow-lg"
+                                        : "bg-white/10 text-white/85 hover:bg-white/20 border border-white/10"
+                                    }`}
+                                  >
+                                    {hz} Hz
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-3 flex-wrap pt-1">
+                            {displayModes.supported && (
+                              <button
+                                disabled={!changed || applyingDisplayMode}
+                                onClick={async () => {
+                                  if (!isTauriRuntime()) return;
+                                  ps5Audio.playSelect();
+                                  setApplyingDisplayMode(true);
+                                  try {
+                                    const snap = await api.applyDisplayMode(
+                                      activeResObj.width,
+                                      activeResObj.height,
+                                      selectedHz,
+                                    );
+                                    setDisplayRevertSnap(snap);
+                                    await loadDisplayModes();
+                                  } catch (e) {
+                                    pushToast({
+                                      title:
+                                        settings.language === "hu"
+                                          ? "Felbontásváltás sikertelen"
+                                          : "Display Mode Failed",
+                                      subtitle: String(e),
+                                      kind: "warning",
+                                    });
+                                  } finally {
+                                    setApplyingDisplayMode(false);
+                                  }
+                                }}
+                                className="h-10 px-6 rounded-full bg-white text-slate-950 hover:bg-sky-100 disabled:opacity-40 text-xs font-bold cursor-pointer transition shadow-lg"
+                              >
+                                {applyingDisplayMode
+                                  ? settings.language === "hu"
+                                    ? "Alkalmazás..."
+                                    : "Applying..."
+                                  : settings.language === "hu"
+                                    ? `Alkalmazás (${activeResObj.width}×${activeResObj.height} @ ${selectedHz}Hz)`
+                                    : `Apply (${activeResObj.width}×${activeResObj.height} @ ${selectedHz}Hz)`}
+                              </button>
+                            )}
+
+                            <button
+                              disabled={rebuildingTiles}
+                              onClick={async () => {
+                                if (!isTauriRuntime()) return;
+                                ps5Audio.playSelect();
+                                setRebuildingTiles(true);
+                                try {
+                                  const count = await api.rebuildGameTiles(
+                                    displayModes.currentWidth || detectedDisplayW,
+                                    displayModes.currentHeight || detectedDisplayH,
+                                    true,
+                                  );
+                                  pushToast({
+                                    title:
+                                      settings.language === "hu"
+                                        ? "HiDPI csempe képek újrakonvertálva"
+                                        : "HiDPI Game Tiles Re-converted",
+                                    subtitle: `${count} ${
+                                      settings.language === "hu" ? "játék" : "games"
+                                    } • ${displayModes.currentWidth}×${displayModes.currentHeight} (Lanczos3)`,
+                                    kind: "success",
+                                  });
+                                } finally {
+                                  setRebuildingTiles(false);
+                                }
+                              }}
+                              className="h-10 px-4 rounded-full bg-white/12 hover:bg-white/22 border border-white/15 text-xs font-semibold text-white flex items-center gap-2 cursor-pointer transition disabled:opacity-50"
+                            >
+                              <Sparkles className="w-3.5 h-3.5 text-sky-300" />
+                              <span>
+                                {rebuildingTiles
+                                  ? settings.language === "hu"
+                                    ? "Konvertálás..."
+                                    : "Converting..."
+                                  : settings.language === "hu"
+                                    ? "Csempék újrakonvertálása a monitorhoz (HiDPI)"
+                                    : "Re-convert Tiles for Monitor (HiDPI)"}
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </>
+                )}
+
+                {/* 15-Second Console Display Confirmation Safety Modal */}
+                {displayRevertSnap && (
+                  <div className="fixed inset-0 z-[190] bg-black/82 backdrop-blur-xl flex items-center justify-center p-6">
+                    <div className="w-full max-w-md ps5-glass rounded-3xl border border-sky-400/45 p-7 text-center space-y-5 shadow-2xl">
+                      <Monitor className="w-10 h-10 text-sky-300 mx-auto" />
+                      <div className="space-y-1.5">
+                        <h3 className="text-xl font-bold text-white">
+                          {settings.language === "hu"
+                            ? "Megtartod az új kijelzőbeállítást?"
+                            : "Keep these display settings?"}
+                        </h3>
+                        <p className="text-sm text-sky-200 font-mono">
+                          {displayRevertSnap.width}×{displayRevertSnap.height} @{" "}
+                          {displayRevertSnap.refreshHz}Hz
+                        </p>
+                        <p className="text-xs text-white/60">
+                          {settings.language === "hu"
+                            ? `Automatikus visszaállítás ${displayRevertCountdown} mp múlva...`
+                            : `Reverting automatically in ${displayRevertCountdown}s...`}
+                        </p>
+                      </div>
+                      <div className="flex gap-3">
+                        <button
+                          onClick={() => {
+                            ps5Audio.playSelect();
+                            setDisplayRevertSnap(null);
+                          }}
+                          className="flex-1 py-3 rounded-2xl bg-white text-slate-950 font-bold text-sm cursor-pointer"
+                        >
+                          {settings.language === "hu" ? "Megtartás (✕)" : "Keep Changes (✕)"}
+                        </button>
+                        <button
+                          onClick={() => {
+                            ps5Audio.playBack();
+                            void handleRevertDisplayMode();
+                          }}
+                          className="flex-1 py-3 rounded-2xl bg-white/12 hover:bg-white/22 text-white font-semibold text-sm cursor-pointer"
+                        >
+                          {settings.language === "hu" ? "Visszaállítás (○)" : "Revert (○)"}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <ToggleRow
                 title={t.settings.startFullscreen}
                 desc={t.settings.startFullscreenDesc}
@@ -3899,7 +4243,7 @@ export const SettingsScreen: React.FC = () => {
 
               <div className="p-4 rounded-2xl bg-sky-500/10 border border-sky-400/25 text-xs text-sky-100/90 leading-relaxed">
                 {settings.language === "hu"
-                  ? "Új kontroller felvétele közvetlenül itt: Tartsd nyomva a DualSense-en a Create + PS gombot (vagy DUALSHOCK 4-en a Share + PS gombot), amíg gyorsan villog a fénycsík, majd nyomd meg a „Közeli eszközök keresése” gombot!"
+                  ? "Új kontroller felvétele közvetlenül itt: Tartsd nyomva a DualSense-en a Create + Home gombot (vagy DUALSHOCK 4-en a Share + Home gombot), amíg gyorsan villog a fénycsík, majd nyomd meg a „Közeli eszközök keresése” gombot!"
                   : "Pair directly inside PrimeStation: Hold Create + PS on DualSense (or Share + PS on DUALSHOCK 4) until the lightbar flashes rapidly, then click Scan Nearby Devices!"}
               </div>
 
@@ -4234,6 +4578,76 @@ export const SettingsScreen: React.FC = () => {
                 )}
               </div>
 
+              {/* DualSense / DualShock Built-in Controller Speaker Volume (Default 50%!) */}
+              <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-base font-semibold text-white flex items-center gap-2">
+                      <Volume2 className="w-4 h-4 text-sky-300" />
+                      <span>
+                        {settings.language === "hu"
+                          ? "DualSense / DualShock hangszóró hangerő"
+                          : "DualSense / DualShock Speaker Volume"}
+                      </span>
+                    </p>
+                    <p className="text-xs text-white/55 mt-0.5">
+                      {settings.language === "hu"
+                        ? "Szabályozza a kontroller beépített hangszóróját USB-n és Bluetooth-on egyaránt (alapértelmezett: 50%)."
+                        : "Controls the controller's built-in speaker over both USB and Bluetooth (default: 50%)."}
+                    </p>
+                  </div>
+                  <span className="text-lg font-bold text-sky-300 tabular-nums">
+                    {settings.dualsense.speakerVolume ?? 50}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={settings.dualsense.speakerVolume ?? 50}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (isTauriRuntime()) void api.setControllerSpeakerVolume(v);
+                    void updateSettings({
+                      dualsense: { ...settings.dualsense, speakerVolume: v },
+                    });
+                  }}
+                  className="w-full accent-sky-400"
+                />
+                <div className="flex items-center gap-2 flex-wrap">
+                  {[0, 25, 50, 75, 100].map((pct) => {
+                    const active = (settings.dualsense.speakerVolume ?? 50) === pct;
+                    return (
+                      <button
+                        key={pct}
+                        onClick={() => {
+                          ps5Audio.playSelect();
+                          if (isTauriRuntime()) void api.setControllerSpeakerVolume(pct);
+                          void updateSettings({
+                            dualsense: { ...settings.dualsense, speakerVolume: pct },
+                          });
+                        }}
+                        className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer tabular-nums ${
+                          active
+                            ? "bg-white text-slate-950 shadow"
+                            : "bg-white/10 text-white/80 hover:bg-white/20"
+                        }`}
+                      >
+                        {pct === 0
+                          ? settings.language === "hu"
+                            ? "Némítva (0%)"
+                            : "Muted (0%)"
+                          : pct === 50
+                            ? settings.language === "hu"
+                              ? "50% (Alap)"
+                              : "50% (Def)"
+                            : `${pct}%`}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               {/* PRIMARY UI CONTROLLER SELECTOR (ALL / P1 / P2 / P3 / P4) + INSTANT TAKEOVER SHORTCUT */}
               <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
                 <div>
@@ -4415,7 +4829,7 @@ export const SettingsScreen: React.FC = () => {
                         <p className="text-xs text-white/65 leading-relaxed">
                           {isHu
                             ? "Ha egy játék csak Xbox kontrollert támogat, a DualSense / DUALSHOCK 4 bemenetet automatikusan virtuális Xbox 360 kontrollerként fordítja át — és ugyanígy fordítva a csak DualShock / DualSense támogatású játékoknál. Játékonként az Options (Xbox: Menu) gomb menüjében állítható be."
-                            : "Automatically translates DualSense / DUALSHOCK 4 to a virtual Xbox 360 controller for Xbox-only games, and translates Xbox controllers to a virtual DUALSHOCK 4 for PlayStation-only games. Configure per title via Options (Xbox: Menu) → Game Controller Support."}
+                            : "Automatically translates DualSense / DUALSHOCK 4 to a virtual Xbox 360 controller for Xbox-only games, and translates Xbox controllers to a virtual DUALSHOCK 4 for DualSense/DualShock-only games. Configure per title via Options (Xbox: Menu) → Game Controller Support."}
                         </p>
                       </div>
                     </div>
@@ -5224,6 +5638,74 @@ export const SettingsScreen: React.FC = () => {
                     </div>
                   </div>
                 )}
+              </div>
+
+              {/* DualSense / DualShock Built-in Controller Speaker Volume (Default 50%!) */}
+              <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-base font-semibold text-white flex items-center gap-2">
+                      <Gamepad2 className="w-4 h-4 text-sky-300" />
+                      <span>
+                        {settings.language === "hu"
+                          ? "Kontroller hangszóró hangerő (DualSense / DualShock)"
+                          : "Controller Speaker Volume (DualSense / DualShock)"}
+                      </span>
+                    </p>
+                    <p className="text-xs text-white/55 mt-0.5">
+                      {settings.language === "hu"
+                        ? "Alapértelmezetten 50%, hogy ne legyen túl hangos a kontroller hangszórója."
+                        : "Defaults to 50% so the built-in controller speaker is never overly loud."}
+                    </p>
+                  </div>
+                  <span className="text-lg font-bold text-sky-300 tabular-nums">
+                    {settings.dualsense.speakerVolume ?? 50}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={settings.dualsense.speakerVolume ?? 50}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (isTauriRuntime()) void api.setControllerSpeakerVolume(v);
+                    void updateSettings({
+                      dualsense: { ...settings.dualsense, speakerVolume: v },
+                    });
+                  }}
+                  className="w-full accent-sky-400"
+                />
+                <div className="flex items-center gap-2 flex-wrap">
+                  {[0, 25, 50, 75, 100].map((pct) => {
+                    const active = (settings.dualsense.speakerVolume ?? 50) === pct;
+                    return (
+                      <button
+                        key={pct}
+                        onClick={() => {
+                          ps5Audio.playSelect();
+                          if (isTauriRuntime()) void api.setControllerSpeakerVolume(pct);
+                          void updateSettings({
+                            dualsense: { ...settings.dualsense, speakerVolume: pct },
+                          });
+                        }}
+                        className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer tabular-nums ${
+                          active
+                            ? "bg-white text-slate-950 shadow"
+                            : "bg-white/10 text-white/80 hover:bg-white/20"
+                        }`}
+                      >
+                        {pct === 0
+                          ? settings.language === "hu"
+                            ? "Némítva"
+                            : "Mute"
+                          : pct === 50
+                            ? "50% ★"
+                            : `${pct}%`}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               <ToggleRow

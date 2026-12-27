@@ -276,6 +276,12 @@ pub fn park_desktop_cursor_corner() {
 pub fn unpark_desktop_cursor_if_parked() {
     win32_desktop_mouse::unpark_cursor_if_parked();
 }
+
+/// Sends a clean, safe hardware `Escape` keypress to the currently focused game window so single-player
+/// games open their native Pause menu right before PrimeStation lifts the transparent In-Game Overlay.
+pub fn tap_escape_to_pause_game() {
+    win32_desktop_mouse::tap_key(win32_desktop_mouse::VK_ESCAPE);
+}
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
@@ -374,6 +380,8 @@ pub enum DualSenseCommand {
     SetPrimaryControllerMode(String),
     TriggerHaptic { left: u8, right: u8, duration_ms: u64 },
     SetAdaptiveTriggers(bool),
+    /// Sets the DualSense / DualShock internal speaker volume (0–100%, default 50%).
+    SetSpeakerVolume(u8),
     SetEnabled(bool),
     /// Suppresses high-frequency UI HID IPC wakeups while playing a game (keeps PS long-press overlay working!)
     SetInGameLowPower(bool),
@@ -1452,13 +1460,17 @@ fn send_dualsense_output(
     rgb: (u8, u8, u8),
     rumble: (u8, u8),
     adaptive_triggers: bool,
+    speaker_volume: u8,
     player_slot: u8,
 ) {
     let mut payload = [0u8; 47];
-    payload[0] = 0x03 | 0x04 | 0x08;
+    // valid_flag0: 0x03 (rumble/haptics) | 0x04 (R2) | 0x08 (L2) | 0x20 (built-in speaker gain!)
+    payload[0] = 0x03 | 0x04 | 0x08 | 0x20;
     payload[1] = 0x04 | 0x10 | 0x20;
     payload[2] = rumble.1;
     payload[3] = rumble.0;
+    // DualSense hardware internal speaker volume register (0x00 = silent, 0x32 = 50% default, 0x64 = 100%)
+    payload[5] = speaker_volume.min(100);
 
     if adaptive_triggers {
         payload[10] = 0x02;
@@ -1540,10 +1552,19 @@ fn send_output(
     rgb: (u8, u8, u8),
     rumble: (u8, u8),
     adaptive_triggers: bool,
+    speaker_volume: u8,
     player_slot: u8,
 ) {
     if kind.is_dualsense() {
-        send_dualsense_output(dev, is_bt, rgb, rumble, adaptive_triggers, player_slot);
+        send_dualsense_output(
+            dev,
+            is_bt,
+            rgb,
+            rumble,
+            adaptive_triggers,
+            speaker_volume,
+            player_slot,
+        );
     } else {
         send_ds4_output(dev, is_bt, rgb, rumble);
     }
@@ -2181,6 +2202,7 @@ fn run_controller_loop(
     let mut primary_controller_mode = "both".to_string(); // "both" | "p1" | "p2" | "p3" | "p4"
     let mut active_input_family: &'static str = "playstation"; // "playstation" | "xbox"
     let mut adaptive_triggers = true;
+    let mut speaker_volume: u8 = 50;
 
     let mut api = match HidApi::new() {
         Ok(api) => api,
@@ -2312,6 +2334,19 @@ fn run_controller_loop(
                             }
                         }
                     }
+                }
+                DualSenseCommand::SetSpeakerVolume(v) => {
+                    let clamped = v.min(100);
+                    speaker_volume = clamped;
+                    for s in &mut slots {
+                        if s.verified_alive {
+                            s.pending_output = true;
+                            s.urgent_haptic = true;
+                        }
+                    }
+                    std::thread::spawn(move || {
+                        let _ = crate::connectivity::set_controller_speaker_volume_os(clamped);
+                    });
                 }
                 DualSenseCommand::SetEnabled(v) => {
                     enabled = v;
@@ -2723,6 +2758,10 @@ fn run_controller_loop(
                         ),
                     );
                     status_dirty = true;
+                    let vol_to_apply = speaker_volume;
+                    std::thread::spawn(move || {
+                        let _ = crate::connectivity::set_controller_speaker_volume_os(vol_to_apply);
+                    });
                 }
                 slots.push(slot);
             }
@@ -3025,11 +3064,15 @@ fn run_controller_loop(
                         slots[idx].urgent_haptic = true;
                         if let Some(st) = app.try_state::<crate::AppState>() {
                             if st.launcher.get_running().is_some() {
-                                st.launcher.set_overlay_active(true);
+                                crate::summon_in_game_overlay(&app);
+                            } else {
+                                crate::restore_main_window_from_taskbar(&app);
+                                let _ = app.emit("ps-long-overlay", true);
                             }
+                        } else {
+                            crate::restore_main_window_from_taskbar(&app);
+                            let _ = app.emit("ps-long-overlay", true);
                         }
-                        crate::restore_main_window_from_taskbar(&app);
-                        let _ = app.emit("ps-long-overlay", true);
                     }
                 } else if slots[idx].ps_pressed_since.is_some() {
                     if !slots[idx].ps_long_fired && !game_locked {
@@ -3229,6 +3272,7 @@ fn run_controller_loop(
                         effective_rgb,
                         rumble,
                         adaptive_triggers,
+                        speaker_volume,
                         slot_num,
                     );
                     slots[idx].pending_output = false;
@@ -3773,6 +3817,7 @@ fn run_controller_loop(
                         slot_rgb,
                         v_rumble,
                         false,
+                        speaker_volume,
                         slot_num,
                     );
                     slots[idx].last_output_write = Instant::now();
@@ -4040,11 +4085,15 @@ fn run_controller_loop(
                     xs.active_rumble = Some(((95, 95), Instant::now() + Duration::from_millis(95)));
                     if let Some(st) = app.try_state::<crate::AppState>() {
                         if st.launcher.get_running().is_some() {
-                            st.launcher.set_overlay_active(true);
+                            crate::summon_in_game_overlay(&app);
+                        } else {
+                            crate::restore_main_window_from_taskbar(&app);
+                            let _ = app.emit("ps-long-overlay", true);
                         }
+                    } else {
+                        crate::restore_main_window_from_taskbar(&app);
+                        let _ = app.emit("ps-long-overlay", true);
                     }
-                    crate::restore_main_window_from_taskbar(&app);
-                    let _ = app.emit("ps-long-overlay", true);
                 }
             } else if xs.ps_pressed_since.is_some() {
                 if !xs.ps_long_fired && !game_locked {

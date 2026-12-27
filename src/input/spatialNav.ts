@@ -29,6 +29,59 @@ export function resetSpatialMemory(container: HTMLElement | null) {
   clearSpatialFocus(container);
 }
 
+/**
+ * Scrolls ONLY the nearest genuinely scrollable ancestor (`overflow-y: auto|scroll`) inside
+ * `container` — NEVER scrolling outer `overflow-hidden` viewport wrappers (which previously
+ * caused the Top Ribbon to be clipped off-screen when navigating back up from Game Hub!).
+ */
+function scrollElementInOwnScrollable(
+  container: HTMLElement,
+  el: HTMLElement,
+  rapid: boolean,
+) {
+  let scroller: HTMLElement | null = el.parentElement;
+  while (scroller) {
+    const cs = window.getComputedStyle(scroller);
+    const canScrollY =
+      (cs.overflowY === "auto" || cs.overflowY === "scroll") &&
+      scroller.scrollHeight > scroller.clientHeight + 2;
+    const canScrollX =
+      (cs.overflowX === "auto" || cs.overflowX === "scroll") &&
+      scroller.scrollWidth > scroller.clientWidth + 2;
+    if (canScrollY || canScrollX) {
+      const sRect = scroller.getBoundingClientRect();
+      const eRect = el.getBoundingClientRect();
+      const pad = 28;
+      let nextTop = scroller.scrollTop;
+      let nextLeft = scroller.scrollLeft;
+      if (canScrollY) {
+        if (eRect.top < sRect.top + pad) {
+          nextTop -= sRect.top + pad - eRect.top;
+        } else if (eRect.bottom > sRect.bottom - pad) {
+          nextTop += eRect.bottom - (sRect.bottom - pad);
+        }
+      }
+      if (canScrollX) {
+        if (eRect.left < sRect.left + pad) {
+          nextLeft -= sRect.left + pad - eRect.left;
+        } else if (eRect.right > sRect.right - pad) {
+          nextLeft += eRect.right - (sRect.right - pad);
+        }
+      }
+      if (nextTop !== scroller.scrollTop || nextLeft !== scroller.scrollLeft) {
+        scroller.scrollTo({
+          top: Math.max(0, nextTop),
+          left: Math.max(0, nextLeft),
+          behavior: rapid ? "auto" : "smooth",
+        });
+      }
+      return;
+    }
+    if (scroller === container) break;
+    scroller = scroller.parentElement;
+  }
+}
+
 export function setSpatialFocus(
   container: HTMLElement,
   el: HTMLElement,
@@ -42,7 +95,7 @@ export function setSpatialFocus(
     const now = performance.now();
     const rapid = now - lastSpatialMoveTs < 260;
     lastSpatialMoveTs = now;
-    el.scrollIntoView({ behavior: rapid ? "auto" : "smooth", block: "nearest", inline: "nearest" });
+    scrollElementInOwnScrollable(container, el, rapid);
   }
   const items = list ?? getFocusables(container);
   const idx = items.indexOf(el);

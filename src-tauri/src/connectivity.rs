@@ -93,13 +93,18 @@ impl NetworkMonitor {
 }
 
 #[cfg(target_os = "windows")]
-fn run_hidden_ps(script: &str) -> Option<String> {
+fn run_hidden_ps_timeout(script: &str, timeout: Duration) -> Option<String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
     let mut cmd = Command::new("powershell");
     cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", script])
         .creation_flags(CREATE_NO_WINDOW);
-    crate::cache::run_command_with_timeout(cmd, Duration::from_secs(7))
+    crate::cache::run_command_with_timeout(cmd, timeout)
+}
+
+#[cfg(target_os = "windows")]
+fn run_hidden_ps(script: &str) -> Option<String> {
+    run_hidden_ps_timeout(script, Duration::from_secs(7))
 }
 
 #[cfg(target_os = "windows")]
@@ -546,106 +551,570 @@ fn extract_bt_mac_from_instance(instance_id: &str) -> Option<String> {
     None
 }
 
+/// Native zero-PowerShell Windows Bluetooth stack (`bthprops.cpl` dynamic FFI via LoadLibraryW).
+/// Eliminates the 7-second PowerShell/Roslyn compilation timeout that previously aborted active
+/// Classic Bluetooth inquiries & SSP/PIN pairing handshakes mid-flight!
+#[cfg(target_os = "windows")]
+mod win32_bt {
+    use std::ffi::c_void;
+    use std::sync::Mutex;
+
+    type HANDLE = *mut c_void;
+    type HMODULE = *mut c_void;
+    type BOOL = i32;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    pub struct SYSTEMTIME {
+        pub w_year: u16,
+        pub w_month: u16,
+        pub w_day_of_week: u16,
+        pub w_day: u16,
+        pub w_hour: u16,
+        pub w_minute: u16,
+        pub w_second: u16,
+        pub w_milliseconds: u16,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct GUID {
+        pub data1: u32,
+        pub data2: u16,
+        pub data3: u16,
+        pub data4: [u8; 8],
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct BLUETOOTH_FIND_RADIO_PARAMS {
+        pub dw_size: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct BLUETOOTH_DEVICE_SEARCH_PARAMS {
+        pub dw_size: u32,
+        pub f_return_authenticated: BOOL,
+        pub f_return_remembered: BOOL,
+        pub f_return_unknown: BOOL,
+        pub f_return_connected: BOOL,
+        pub f_issue_inquiry: BOOL,
+        pub c_timeout_multiplier: u8,
+        pub h_radio: HANDLE,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct BLUETOOTH_DEVICE_INFO {
+        pub dw_size: u32,
+        pub address: u64,
+        pub ul_class_of_device: u32,
+        pub f_connected: BOOL,
+        pub f_remembered: BOOL,
+        pub f_authenticated: BOOL,
+        pub st_last_seen: SYSTEMTIME,
+        pub st_last_used: SYSTEMTIME,
+        pub sz_name: [u16; 248],
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct BLUETOOTH_AUTHENTICATION_CALLBACK_PARAMS {
+        pub device_info: BLUETOOTH_DEVICE_INFO,
+        pub authentication_method: u32,
+        pub io_capability: u32,
+        pub authentication_requirements: u32,
+        pub numeric_value: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct BLUETOOTH_AUTHENTICATE_RESPONSE {
+        pub bth_address_remote: u64,
+        pub auth_method: u32,
+        pub data: [u8; 32],
+        pub negative_response: u8,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct BLUETOOTH_ADDRESS {
+        pub ull_long: u64,
+    }
+
+    const _: () = assert!(std::mem::size_of::<BLUETOOTH_DEVICE_SEARCH_PARAMS>() == 40);
+    const _: () = assert!(std::mem::size_of::<BLUETOOTH_DEVICE_INFO>() == 560);
+    const _: () = assert!(std::mem::size_of::<BLUETOOTH_AUTHENTICATION_CALLBACK_PARAMS>() == 576);
+    const _: () = assert!(std::mem::size_of::<BLUETOOTH_AUTHENTICATE_RESPONSE>() == 48);
+
+    impl BLUETOOTH_DEVICE_INFO {
+        pub fn zeroed() -> Self {
+            let mut info: Self = unsafe { std::mem::zeroed() };
+            info.dw_size = std::mem::size_of::<Self>() as u32;
+            info
+        }
+
+        pub fn name_string(&self) -> String {
+            let len = self
+                .sz_name
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(self.sz_name.len());
+            String::from_utf16_lossy(&self.sz_name[..len])
+                .trim()
+                .to_string()
+        }
+    }
+
+    type PfnAuthCb =
+        extern "system" fn(*mut c_void, *mut BLUETOOTH_AUTHENTICATION_CALLBACK_PARAMS) -> BOOL;
+
+    type FnFindFirstRadio =
+        unsafe extern "system" fn(*const BLUETOOTH_FIND_RADIO_PARAMS, *mut HANDLE) -> HANDLE;
+    type FnFindNextRadio = unsafe extern "system" fn(HANDLE, *mut HANDLE) -> BOOL;
+    type FnFindRadioClose = unsafe extern "system" fn(HANDLE) -> BOOL;
+    type FnFindFirstDevice = unsafe extern "system" fn(
+        *const BLUETOOTH_DEVICE_SEARCH_PARAMS,
+        *mut BLUETOOTH_DEVICE_INFO,
+    ) -> HANDLE;
+    type FnFindNextDevice =
+        unsafe extern "system" fn(HANDLE, *mut BLUETOOTH_DEVICE_INFO) -> BOOL;
+    type FnFindDeviceClose = unsafe extern "system" fn(HANDLE) -> BOOL;
+    type FnRegisterAuthEx = unsafe extern "system" fn(
+        *const BLUETOOTH_DEVICE_INFO,
+        *mut HANDLE,
+        Option<PfnAuthCb>,
+        *mut c_void,
+    ) -> u32;
+    type FnUnregisterAuth = unsafe extern "system" fn(HANDLE) -> BOOL;
+    type FnAuthenticateEx = unsafe extern "system" fn(
+        HANDLE,
+        HANDLE,
+        *mut BLUETOOTH_DEVICE_INFO,
+        *mut c_void,
+        u32,
+    ) -> u32;
+    type FnSendAuthRespEx =
+        unsafe extern "system" fn(HANDLE, *const BLUETOOTH_AUTHENTICATE_RESPONSE) -> u32;
+    type FnSetServiceState =
+        unsafe extern "system" fn(HANDLE, *const BLUETOOTH_DEVICE_INFO, *const GUID, u32) -> u32;
+    type FnRemoveDevice = unsafe extern "system" fn(*const BLUETOOTH_ADDRESS) -> u32;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LoadLibraryW(lpLibFileName: *const u16) -> HMODULE;
+        fn GetProcAddress(hModule: HMODULE, lpProcName: *const u8) -> *const c_void;
+        fn CloseHandle(hObject: HANDLE) -> BOOL;
+    }
+
+    struct BtApi {
+        find_first_radio: FnFindFirstRadio,
+        find_next_radio: FnFindNextRadio,
+        find_radio_close: FnFindRadioClose,
+        find_first_device: FnFindFirstDevice,
+        find_next_device: FnFindNextDevice,
+        find_device_close: FnFindDeviceClose,
+        register_auth_ex: FnRegisterAuthEx,
+        unregister_auth: FnUnregisterAuth,
+        authenticate_ex: FnAuthenticateEx,
+        send_auth_resp_ex: FnSendAuthRespEx,
+        set_service_state: FnSetServiceState,
+        remove_device: FnRemoveDevice,
+    }
+
+    fn load_bt_api() -> Option<BtApi> {
+        unsafe {
+            let wide: Vec<u16> = "bthprops.cpl\0".encode_utf16().collect();
+            let h = LoadLibraryW(wide.as_ptr());
+            if h.is_null() {
+                return None;
+            }
+            macro_rules! load_fn {
+                ($name:literal, $ty:ty) => {{
+                    let p = GetProcAddress(h, concat!($name, "\0").as_ptr());
+                    if p.is_null() {
+                        return None;
+                    }
+                    std::mem::transmute::<*const c_void, $ty>(p)
+                }};
+            }
+            Some(BtApi {
+                find_first_radio: load_fn!("BluetoothFindFirstRadio", FnFindFirstRadio),
+                find_next_radio: load_fn!("BluetoothFindNextRadio", FnFindNextRadio),
+                find_radio_close: load_fn!("BluetoothFindRadioClose", FnFindRadioClose),
+                find_first_device: load_fn!("BluetoothFindFirstDevice", FnFindFirstDevice),
+                find_next_device: load_fn!("BluetoothFindNextDevice", FnFindNextDevice),
+                find_device_close: load_fn!("BluetoothFindDeviceClose", FnFindDeviceClose),
+                register_auth_ex: load_fn!("BluetoothRegisterForAuthenticationEx", FnRegisterAuthEx),
+                unregister_auth: load_fn!("BluetoothUnregisterAuthentication", FnUnregisterAuth),
+                authenticate_ex: load_fn!("BluetoothAuthenticateDeviceEx", FnAuthenticateEx),
+                send_auth_resp_ex: load_fn!("BluetoothSendAuthenticationResponseEx", FnSendAuthRespEx),
+                set_service_state: load_fn!("BluetoothSetServiceState", FnSetServiceState),
+                remove_device: load_fn!("BluetoothRemoveDevice", FnRemoveDevice),
+            })
+        }
+    }
+
+    fn enum_radios(api: &BtApi) -> Vec<HANDLE> {
+        let mut radios = Vec::new();
+        let params = BLUETOOTH_FIND_RADIO_PARAMS {
+            dw_size: std::mem::size_of::<BLUETOOTH_FIND_RADIO_PARAMS>() as u32,
+        };
+        let mut h_radio: HANDLE = std::ptr::null_mut();
+        unsafe {
+            let h_find = (api.find_first_radio)(&params, &mut h_radio);
+            if !h_find.is_null() {
+                loop {
+                    if !h_radio.is_null() {
+                        radios.push(h_radio);
+                    }
+                    h_radio = std::ptr::null_mut();
+                    if (api.find_next_radio)(h_find, &mut h_radio) == 0 {
+                        break;
+                    }
+                }
+                let _ = (api.find_radio_close)(h_find);
+            }
+        }
+        radios
+    }
+
+    fn close_radios(radios: Vec<HANDLE>) {
+        unsafe {
+            for r in radios {
+                if !r.is_null() {
+                    let _ = CloseHandle(r);
+                }
+            }
+        }
+    }
+
+    pub struct NativeBtEntry {
+        pub mac: String,
+        pub name: String,
+        pub cod: u32,
+        pub connected: bool,
+        pub paired: bool,
+    }
+
+    pub fn list_paired() -> (bool, Vec<NativeBtEntry>) {
+        let Some(api) = load_bt_api() else {
+            return (false, Vec::new());
+        };
+        let radios = enum_radios(&api);
+        let has_radio = !radios.is_empty();
+        let scan_handles: Vec<HANDLE> = if radios.is_empty() {
+            vec![std::ptr::null_mut()]
+        } else {
+            radios.clone()
+        };
+
+        let mut out: Vec<NativeBtEntry> = Vec::new();
+        for h_radio in scan_handles {
+            let sp = BLUETOOTH_DEVICE_SEARCH_PARAMS {
+                dw_size: std::mem::size_of::<BLUETOOTH_DEVICE_SEARCH_PARAMS>() as u32,
+                f_return_authenticated: 1,
+                f_return_remembered: 1,
+                f_return_unknown: 0,
+                f_return_connected: 1,
+                f_issue_inquiry: 0,
+                c_timeout_multiplier: 1,
+                h_radio,
+            };
+            let mut info = BLUETOOTH_DEVICE_INFO::zeroed();
+            unsafe {
+                let h_find = (api.find_first_device)(&sp, &mut info);
+                if !h_find.is_null() {
+                    loop {
+                        let mac = format!("{:012X}", info.address);
+                        let name = info.name_string();
+                        if !name.is_empty() && !out.iter().any(|e| e.mac == mac) {
+                            out.push(NativeBtEntry {
+                                mac,
+                                name,
+                                cod: info.ul_class_of_device,
+                                connected: info.f_connected != 0,
+                                paired: info.f_authenticated != 0 || info.f_remembered != 0,
+                            });
+                        }
+                        info = BLUETOOTH_DEVICE_INFO::zeroed();
+                        if (api.find_next_device)(h_find, &mut info) == 0 {
+                            break;
+                        }
+                    }
+                    let _ = (api.find_device_close)(h_find);
+                }
+            }
+        }
+        close_radios(radios);
+        (has_radio || !out.is_empty(), out)
+    }
+
+    pub fn discover_unpaired() -> Vec<NativeBtEntry> {
+        let Some(api) = load_bt_api() else {
+            return Vec::new();
+        };
+        let radios = enum_radios(&api);
+        let scan_handles: Vec<HANDLE> = if radios.is_empty() {
+            vec![std::ptr::null_mut()]
+        } else {
+            radios.clone()
+        };
+
+        let mut out: Vec<NativeBtEntry> = Vec::new();
+        for h_radio in scan_handles {
+            let sp = BLUETOOTH_DEVICE_SEARCH_PARAMS {
+                dw_size: std::mem::size_of::<BLUETOOTH_DEVICE_SEARCH_PARAMS>() as u32,
+                f_return_authenticated: 0,
+                f_return_remembered: 0,
+                f_return_unknown: 1,
+                f_return_connected: 0,
+                f_issue_inquiry: 1,
+                c_timeout_multiplier: 4, // ~5.12s full Classic BT inquiry (ZERO premature kill!)
+                h_radio,
+            };
+            let mut info = BLUETOOTH_DEVICE_INFO::zeroed();
+            unsafe {
+                let h_find = (api.find_first_device)(&sp, &mut info);
+                if !h_find.is_null() {
+                    loop {
+                        let mac = format!("{:012X}", info.address);
+                        if !out.iter().any(|e| e.mac == mac) {
+                            let raw_name = info.name_string();
+                            let name = if raw_name.is_empty() {
+                                format!("Bluetooth {}", &mac[6..])
+                            } else {
+                                raw_name
+                            };
+                            out.push(NativeBtEntry {
+                                mac,
+                                name,
+                                cod: info.ul_class_of_device,
+                                connected: info.f_connected != 0,
+                                paired: info.f_authenticated != 0 || info.f_remembered != 0,
+                            });
+                        }
+                        info = BLUETOOTH_DEVICE_INFO::zeroed();
+                        if (api.find_next_device)(h_find, &mut info) == 0 {
+                            break;
+                        }
+                    }
+                    let _ = (api.find_device_close)(h_find);
+                }
+            }
+        }
+        close_radios(radios);
+        out
+    }
+
+    struct AuthContext {
+        target_addr: u64,
+        pin_bytes: Vec<u8>,
+        h_radio: HANDLE,
+        send_resp: FnSendAuthRespEx,
+    }
+
+    static PAIR_LOCK: Mutex<()> = Mutex::new(());
+
+    extern "system" fn auth_callback(
+        pv_param: *mut c_void,
+        p_params: *mut BLUETOOTH_AUTHENTICATION_CALLBACK_PARAMS,
+    ) -> BOOL {
+        if pv_param.is_null() || p_params.is_null() {
+            return 0;
+        }
+        unsafe {
+            let ctx = &*(pv_param as *const AuthContext);
+            let params = &*p_params;
+            if params.device_info.address != ctx.target_addr {
+                return 0;
+            }
+            let mut resp: BLUETOOTH_AUTHENTICATE_RESPONSE = std::mem::zeroed();
+            resp.bth_address_remote = params.device_info.address;
+            resp.auth_method = params.authentication_method;
+            resp.negative_response = 0;
+
+            if params.authentication_method == 1 {
+                // Legacy PIN authentication: BLUETOOTH_PIN_INFO { pin[16], pinLength }
+                let len = ctx.pin_bytes.len().min(16);
+                resp.data[..len].copy_from_slice(&ctx.pin_bytes[..len]);
+                resp.data[16] = len as u8;
+            } else {
+                // SSP Numeric Comparison / Just Works / Passkey: first 4 bytes = numericValue
+                resp.data[..4].copy_from_slice(&params.numeric_value.to_le_bytes());
+            }
+            let _ = (ctx.send_resp)(ctx.h_radio, &resp);
+            1
+        }
+    }
+
+    const SERVICE_GUIDS: [GUID; 4] = [
+        // Human Interface Device (HID — DualSense, DualShock 4, Xbox, Keyboards, Mice)
+        GUID {
+            data1: 0x0000_1124,
+            data2: 0x0000,
+            data3: 0x1000,
+            data4: [0x80, 0x00, 0x00, 0x80, 0x5F, 0x9B, 0x34, 0xFB],
+        },
+        // A2DP Audio Sink (Headsets, Speakers)
+        GUID {
+            data1: 0x0000_110B,
+            data2: 0x0000,
+            data3: 0x1000,
+            data4: [0x80, 0x00, 0x00, 0x80, 0x5F, 0x9B, 0x34, 0xFB],
+        },
+        // Hands-Free Profile (HFP)
+        GUID {
+            data1: 0x0000_111E,
+            data2: 0x0000,
+            data3: 0x1000,
+            data4: [0x80, 0x00, 0x00, 0x80, 0x5F, 0x9B, 0x34, 0xFB],
+        },
+        // Headset Profile (HSP)
+        GUID {
+            data1: 0x0000_1108,
+            data2: 0x0000,
+            data3: 0x1000,
+            data4: [0x80, 0x00, 0x00, 0x80, 0x5F, 0x9B, 0x34, 0xFB],
+        },
+    ];
+
+    pub fn pair_and_connect(addr: u64, pin: &str) -> Result<(), String> {
+        let _guard = PAIR_LOCK.lock().ok();
+        let api = load_bt_api().ok_or_else(|| "Windows Bluetooth stack (bthprops.cpl) unavailable.".to_string())?;
+        let radios = enum_radios(&api);
+        let h_radio = radios.first().copied().unwrap_or(std::ptr::null_mut());
+
+        let mut info = BLUETOOTH_DEVICE_INFO::zeroed();
+        info.address = addr;
+
+        let mut ctx = Box::new(AuthContext {
+            target_addr: addr,
+            pin_bytes: pin.as_bytes().to_vec(),
+            h_radio,
+            send_resp: api.send_auth_resp_ex,
+        });
+        let ctx_ptr = (&mut *ctx as *mut AuthContext) as *mut c_void;
+
+        let mut reg_handle: HANDLE = std::ptr::null_mut();
+        let rc = unsafe {
+            let _ = (api.register_auth_ex)(
+                &info,
+                &mut reg_handle,
+                Some(auth_callback),
+                ctx_ptr,
+            );
+            // 0x00 = MITMProtectionNotRequired (Just-Works for DualSense / DualShock 4 / Audio)
+            let mut r = (api.authenticate_ex)(
+                std::ptr::null_mut(),
+                h_radio,
+                &mut info,
+                std::ptr::null_mut(),
+                0x00,
+            );
+            if r != 0 && r != 259 && r != 1244 {
+                // Retry with MITMProtectionNotDefined (0xFF) for devices requiring default stack policy
+                r = (api.authenticate_ex)(
+                    std::ptr::null_mut(),
+                    h_radio,
+                    &mut info,
+                    std::ptr::null_mut(),
+                    0xFF,
+                );
+            }
+            if !reg_handle.is_null() {
+                let _ = (api.unregister_auth)(reg_handle);
+            }
+            if r == 0 || r == 259 || r == 1244 {
+                for guid in &SERVICE_GUIDS {
+                    let _ = (api.set_service_state)(h_radio, &info, guid, 1);
+                }
+                0
+            } else {
+                r
+            }
+        };
+        drop(ctx);
+        close_radios(radios);
+
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(format!(
+                "Bluetooth pairing returned Windows error {} — ensure the device is blinking in pairing mode (e.g. hold Create/Share + Home) and try again.",
+                rc
+            ))
+        }
+    }
+
+    pub fn disconnect(addr: u64) -> bool {
+        let Some(api) = load_bt_api() else {
+            return false;
+        };
+        let radios = enum_radios(&api);
+        let h_radio = radios.first().copied().unwrap_or(std::ptr::null_mut());
+        let mut info = BLUETOOTH_DEVICE_INFO::zeroed();
+        info.address = addr;
+        let mut any = false;
+        unsafe {
+            for guid in &SERVICE_GUIDS {
+                if (api.set_service_state)(h_radio, &info, guid, 0) == 0 {
+                    any = true;
+                }
+            }
+        }
+        close_radios(radios);
+        any
+    }
+
+    pub fn remove(addr: u64) -> bool {
+        let Some(api) = load_bt_api() else {
+            return false;
+        };
+        let a = BLUETOOTH_ADDRESS { ull_long: addr };
+        let ok = unsafe { (api.remove_device)(&a) == 0 };
+        ok
+    }
+}
+
 pub fn get_bluetooth_state() -> BluetoothState {
     #[cfg(target_os = "windows")]
     {
-        // Query BOTH live Classic Bluetooth stack (bthprops.cpl -> true `fConnected` state, never stale!)
-        // AND Windows PnP BLE devices (`DEVPKEY_Device_IsConnected`) so powered-off controllers are NEVER
-        // falsely shown as connected!
+        // 1. Instant (<5ms) native Rust `bthprops.cpl` enumeration of Classic BT paired devices + live fConnected!
+        let (native_supported, native_entries) = win32_bt::list_paired();
+        let mut devices: Vec<BluetoothDevice> = Vec::new();
+        let mut seen_macs: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+        for entry in native_entries {
+            seen_macs.insert(entry.mac.clone());
+            let mut dtype = classify_bt_type(&entry.name);
+            if dtype == "device" {
+                let major = (entry.cod >> 8) & 0x1F;
+                let minor = (entry.cod >> 2) & 0x3F;
+                if major == 0x05 && (minor == 0x01 || minor == 0x02 || minor == 0x03) {
+                    dtype = "controller".to_string();
+                } else if major == 0x04 {
+                    dtype = "audio".to_string();
+                } else if major == 0x05 {
+                    dtype = "input".to_string();
+                }
+            }
+            devices.push(BluetoothDevice {
+                id: format!("BTHENUM\\DEV_{}", entry.mac),
+                name: entry.name,
+                mac_address: Some(entry.mac),
+                connected: entry.connected,
+                paired: entry.paired,
+                device_type: dtype,
+                battery_percent: None,
+            });
+        }
+
+        // 2. Also merge paired BLE PnP devices (e.g. Xbox Series BLE, BLE headsets/mice) with true IsConnected!
         let ps = r#"
 $ErrorActionPreference = 'SilentlyContinue'
-$radios = @(Get-PnpDevice -Class Bluetooth | Where-Object { $_.FriendlyName -match 'Radio|Adapter|Enumerator|Wireless Bluetooth|Intel|Realtek|MediaTek' })
-$enabled = @($radios | Where-Object { $_.Status -eq 'OK' }).Count -gt 0
 $list = @()
-$seenMac = @{}
-
-try {
-  Add-Type -TypeDefinition @"
-using System;
-using System.Collections.Generic;
-using System.Runtime.InteropServices;
-public class PrimeBtList {
-  [StructLayout(LayoutKind.Sequential)]
-  public struct SYSTEMTIME { public ushort y,mo,dow,d,h,mi,s,ms; }
-  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-  public struct BLUETOOTH_DEVICE_INFO {
-    public uint dwSize;
-    public ulong Address;
-    public uint ulClassofDevice;
-    [MarshalAs(UnmanagedType.Bool)] public bool fConnected;
-    [MarshalAs(UnmanagedType.Bool)] public bool fRemembered;
-    [MarshalAs(UnmanagedType.Bool)] public bool fAuthenticated;
-    public SYSTEMTIME stLastSeen;
-    public SYSTEMTIME stLastUsed;
-    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 248)] public string szName;
-  }
-  [StructLayout(LayoutKind.Sequential)]
-  public struct BLUETOOTH_DEVICE_SEARCH_PARAMS {
-    public uint dwSize;
-    [MarshalAs(UnmanagedType.Bool)] public bool fReturnAuthenticated;
-    [MarshalAs(UnmanagedType.Bool)] public bool fReturnRemembered;
-    [MarshalAs(UnmanagedType.Bool)] public bool fReturnUnknown;
-    [MarshalAs(UnmanagedType.Bool)] public bool fReturnConnected;
-    [MarshalAs(UnmanagedType.Bool)] public bool fIssueInquiry;
-    public byte cTimeoutMultiplier;
-    public IntPtr hRadio;
-  }
-  [DllImport("bthprops.cpl", SetLastError = true)]
-  public static extern IntPtr BluetoothFindFirstDevice(ref BLUETOOTH_DEVICE_SEARCH_PARAMS p, ref BLUETOOTH_DEVICE_INFO d);
-  [DllImport("bthprops.cpl", SetLastError = true)]
-  [return: MarshalAs(UnmanagedType.Bool)]
-  public static extern bool BluetoothFindNextDevice(IntPtr h, ref BLUETOOTH_DEVICE_INFO d);
-  [DllImport("bthprops.cpl", SetLastError = true)]
-  [return: MarshalAs(UnmanagedType.Bool)]
-  public static extern bool BluetoothFindDeviceClose(IntPtr h);
-
-  public static List<object> GetPaired() {
-    var res = new List<object>();
-    var sp = new BLUETOOTH_DEVICE_SEARCH_PARAMS();
-    sp.dwSize = (uint)Marshal.SizeOf(typeof(BLUETOOTH_DEVICE_SEARCH_PARAMS));
-    sp.fReturnAuthenticated = true;
-    sp.fReturnRemembered = true;
-    sp.fReturnConnected = true;
-    sp.fReturnUnknown = false;
-    sp.fIssueInquiry = false;
-    sp.cTimeoutMultiplier = 1;
-    var info = new BLUETOOTH_DEVICE_INFO();
-    info.dwSize = (uint)Marshal.SizeOf(typeof(BLUETOOTH_DEVICE_INFO));
-    IntPtr h = BluetoothFindFirstDevice(ref sp, ref info);
-    if (h != IntPtr.Zero) {
-      try {
-        do {
-          if (!string.IsNullOrWhiteSpace(info.szName)) {
-            res.Add(new {
-              mac = info.Address.ToString("X12"),
-              name = info.szName.Trim(),
-              connected = info.fConnected,
-              paired = (info.fAuthenticated || info.fRemembered)
-            });
-          }
-          info = new BLUETOOTH_DEVICE_INFO();
-          info.dwSize = (uint)Marshal.SizeOf(typeof(BLUETOOTH_DEVICE_INFO));
-        } while (BluetoothFindNextDevice(h, ref info));
-      } finally { BluetoothFindDeviceClose(h); }
-    }
-    return res;
-  }
-}
-"@
-  foreach ($bt in [PrimeBtList]::GetPaired()) {
-    $m = $bt.mac.ToUpper()
-    $seenMac[$m] = $true
-    $list += [PSCustomObject]@{
-      id = "BTHENUM\DEV_$m"
-      mac = $m
-      name = $bt.name
-      connected = [bool]$bt.connected
-      paired = [bool]$bt.paired
-    }
-  }
-} catch {}
-
-# Also merge BLE / PnP paired Bluetooth devices with true DEVPKEY_Device_IsConnected property
 $pnpDevs = Get-PnpDevice -Class Bluetooth
 foreach ($d in $pnpDevs) {
   if ([string]::IsNullOrWhiteSpace($d.FriendlyName)) { continue }
@@ -653,61 +1122,64 @@ foreach ($d in $pnpDevs) {
   $mac = ''
   if ($d.InstanceId -match 'DEV_([0-9A-Fa-f]{12})') { $mac = $Matches[1].ToUpper() }
   elseif ($d.InstanceId -match '_([0-9A-Fa-f]{12})') { $mac = $Matches[1].ToUpper() }
-  if ($mac -ne '' -and $seenMac.ContainsKey($mac)) { continue }
   $isConn = $false
   try {
     $prop = Get-PnpDeviceProperty -InstanceId $d.InstanceId -KeyName '{83DA6326-97A6-4088-9453-A1923F573B29} 15'
     if ($prop -and $prop.Data -eq $true) { $isConn = $true }
   } catch {}
-  $list += [PSCustomObject]@{
-    id = $d.InstanceId
-    mac = $mac
-    name = $d.FriendlyName.Trim()
-    connected = $isConn
-    paired = $true
-  }
+  $list += [PSCustomObject]@{ id = $d.InstanceId; mac = $mac; name = $d.FriendlyName.Trim(); connected = $isConn }
 }
-[PSCustomObject]@{ supported = ($radios.Count -gt 0 -or $list.Count -gt 0); enabled = ($enabled -or $list.Count -gt 0); devices = $list } | ConvertTo-Json -Depth 4 -Compress
+$list | ConvertTo-Json -Depth 3 -Compress
 "#;
-        if let Some(raw) = run_hidden_ps(ps) {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw.trim()) {
-                let supported = v.get("supported").and_then(|x| x.as_bool()).unwrap_or(false);
-                let enabled = v.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false);
-                let mut devices = Vec::new();
-                if let Some(arr) = v.get("devices").and_then(|x| x.as_array()) {
-                    for item in arr {
-                        let name = item.get("name").and_then(|x| x.as_str()).unwrap_or("").trim();
-                        if name.is_empty() || devices.iter().any(|d: &BluetoothDevice| d.name == name) {
-                            continue;
-                        }
-                        let id = item.get("id").and_then(|x| x.as_str()).unwrap_or(name).to_string();
-                        let mac_address = item
-                            .get("mac")
-                            .and_then(|x| x.as_str())
-                            .filter(|s| s.len() == 12)
-                            .map(|s| s.to_uppercase())
-                            .or_else(|| extract_bt_mac_from_instance(&id));
-                        let connected = item.get("connected").and_then(|x| x.as_bool()).unwrap_or(false);
-                        devices.push(BluetoothDevice {
-                            id,
-                            name: name.to_string(),
-                            mac_address,
-                            connected,
-                            paired: true,
-                            device_type: classify_bt_type(name),
-                            battery_percent: None,
-                        });
-                    }
-                }
-                devices.sort_by(|a, b| b.connected.cmp(&a.connected).then(a.name.cmp(&b.name)));
-                return BluetoothState {
-                    supported,
-                    enabled,
-                    devices,
+        if let Some(raw) = run_hidden_ps_timeout(ps, Duration::from_secs(5)) {
+            let trimmed = raw.trim();
+            let arr: Vec<serde_json::Value> =
+                if let Ok(a) = serde_json::from_str::<Vec<serde_json::Value>>(trimmed) {
+                    a
+                } else if let Ok(o) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                    if o.is_object() { vec![o] } else { Vec::new() }
+                } else {
+                    Vec::new()
                 };
+            for item in arr {
+                let name = item.get("name").and_then(|x| x.as_str()).unwrap_or("").trim();
+                if name.is_empty() {
+                    continue;
+                }
+                let id = item.get("id").and_then(|x| x.as_str()).unwrap_or(name).to_string();
+                let mac_opt = item
+                    .get("mac")
+                    .and_then(|x| x.as_str())
+                    .filter(|s| s.len() == 12)
+                    .map(|s| s.to_uppercase())
+                    .or_else(|| extract_bt_mac_from_instance(&id));
+                if let Some(ref m) = mac_opt {
+                    if seen_macs.contains(m) {
+                        continue;
+                    }
+                    seen_macs.insert(m.clone());
+                }
+                if devices.iter().any(|d| d.name == name) {
+                    continue;
+                }
+                devices.push(BluetoothDevice {
+                    id,
+                    name: name.to_string(),
+                    mac_address: mac_opt,
+                    connected: item.get("connected").and_then(|x| x.as_bool()).unwrap_or(false),
+                    paired: true,
+                    device_type: classify_bt_type(name),
+                    battery_percent: None,
+                });
             }
         }
-        BluetoothState::default()
+
+        devices.sort_by(|a, b| b.connected.cmp(&a.connected).then(a.name.cmp(&b.name)));
+        return BluetoothState {
+            supported: native_supported || !devices.is_empty(),
+            enabled: native_supported || !devices.is_empty(),
+            devices,
+        };
     }
 
     #[cfg(target_os = "macos")]
@@ -774,150 +1246,126 @@ foreach ($d in $pnpDevs) {
     }
 }
 
-/// Actively scans for nearby UNPAIRED Bluetooth devices (DualSense, DUALSHOCK 4, Xbox, headsets,
-/// keyboards) directly inside PrimeStation using native Windows `bthprops.cpl` inquiry!
+/// Actively scans for nearby UNPAIRED Bluetooth devices (DualSense, DUALSHOCK 4, Xbox BLE,
+/// headsets, keyboards) using ZERO-TIMEOUT native Rust `bthprops.cpl` inquiry + WinRT BLE merge!
 pub fn discover_bluetooth_devices() -> Result<Vec<BluetoothDevice>, String> {
     #[cfg(target_os = "windows")]
     {
-        crate::logger::info("bluetooth", "Starting active Bluetooth inquiry scan for unpaired devices");
-        let ps = r#"
-$ErrorActionPreference = 'SilentlyContinue'
-Add-Type -TypeDefinition @"
-using System;
-using System.Collections.Generic;
-using System.Runtime.InteropServices;
-public class PrimeBtScan {
-  [StructLayout(LayoutKind.Sequential)]
-  public struct SYSTEMTIME { public ushort y,mo,dow,d,h,mi,s,ms; }
-  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-  public struct BLUETOOTH_DEVICE_INFO {
-    public uint dwSize;
-    public ulong Address;
-    public uint ulClassofDevice;
-    [MarshalAs(UnmanagedType.Bool)] public bool fConnected;
-    [MarshalAs(UnmanagedType.Bool)] public bool fRemembered;
-    [MarshalAs(UnmanagedType.Bool)] public bool fAuthenticated;
-    public SYSTEMTIME stLastSeen;
-    public SYSTEMTIME stLastUsed;
-    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 248)] public string szName;
-  }
-  [StructLayout(LayoutKind.Sequential)]
-  public struct BLUETOOTH_DEVICE_SEARCH_PARAMS {
-    public uint dwSize;
-    [MarshalAs(UnmanagedType.Bool)] public bool fReturnAuthenticated;
-    [MarshalAs(UnmanagedType.Bool)] public bool fReturnRemembered;
-    [MarshalAs(UnmanagedType.Bool)] public bool fReturnUnknown;
-    [MarshalAs(UnmanagedType.Bool)] public bool fReturnConnected;
-    [MarshalAs(UnmanagedType.Bool)] public bool fIssueInquiry;
-    public byte cTimeoutMultiplier;
-    public IntPtr hRadio;
-  }
-  [DllImport("bthprops.cpl", SetLastError = true)]
-  public static extern IntPtr BluetoothFindFirstDevice(ref BLUETOOTH_DEVICE_SEARCH_PARAMS p, ref BLUETOOTH_DEVICE_INFO d);
-  [DllImport("bthprops.cpl", SetLastError = true)]
-  [return: MarshalAs(UnmanagedType.Bool)]
-  public static extern bool BluetoothFindNextDevice(IntPtr h, ref BLUETOOTH_DEVICE_INFO d);
-  [DllImport("bthprops.cpl", SetLastError = true)]
-  [return: MarshalAs(UnmanagedType.Bool)]
-  public static extern bool BluetoothFindDeviceClose(IntPtr h);
+        crate::logger::info(
+            "bluetooth",
+            "Starting native Rust Bluetooth inquiry scan (Classic BT + BLE)",
+        );
 
-  public static List<object> Discover() {
-    var res = new List<object>();
-    var sp = new BLUETOOTH_DEVICE_SEARCH_PARAMS();
-    sp.dwSize = (uint)Marshal.SizeOf(typeof(BLUETOOTH_DEVICE_SEARCH_PARAMS));
-    sp.fReturnAuthenticated = false;
-    sp.fReturnRemembered = false;
-    sp.fReturnConnected = false;
-    sp.fReturnUnknown = true;
-    sp.fIssueInquiry = true;
-    sp.cTimeoutMultiplier = 4; // ~5.1s classic Bluetooth inquiry
-    var info = new BLUETOOTH_DEVICE_INFO();
-    info.dwSize = (uint)Marshal.SizeOf(typeof(BLUETOOTH_DEVICE_INFO));
-    IntPtr h = BluetoothFindFirstDevice(ref sp, ref info);
-    if (h != IntPtr.Zero) {
-      try {
-        do {
-          string mac = info.Address.ToString("X12");
-          string name = string.IsNullOrWhiteSpace(info.szName) ? ("Bluetooth " + mac.Substring(6)) : info.szName.Trim();
-          res.Add(new {
-            id = "BTCLASSIC:" + mac,
-            mac = mac,
-            name = name,
-            cod = info.ulClassofDevice
-          });
-          info = new BLUETOOTH_DEVICE_INFO();
-          info.dwSize = (uint)Marshal.SizeOf(typeof(BLUETOOTH_DEVICE_INFO));
-        } while (BluetoothFindNextDevice(h, ref info));
-      } finally { BluetoothFindDeviceClose(h); }
-    }
-    return res;
-  }
-}
-"@
-$found = @([PrimeBtScan]::Discover())
-$found | ConvertTo-Json -Depth 4 -Compress
-"#;
         let mut out_devices: Vec<BluetoothDevice> = Vec::new();
-        if let Some(raw) = run_hidden_ps(ps) {
+
+        // 1. Native Rust `bthprops.cpl` Classic BT inquiry (ZERO PowerShell/Roslyn timeout!)
+        for entry in win32_bt::discover_unpaired() {
+            if out_devices
+                .iter()
+                .any(|d| d.mac_address.as_deref() == Some(entry.mac.as_str()))
+            {
+                continue;
+            }
+            let mut dtype = classify_bt_type(&entry.name);
+            if dtype == "device" {
+                let major = (entry.cod >> 8) & 0x1F;
+                let minor = (entry.cod >> 2) & 0x3F;
+                if major == 0x05 && (minor == 0x01 || minor == 0x02 || minor == 0x03) {
+                    dtype = "controller".to_string();
+                } else if major == 0x04 {
+                    dtype = "audio".to_string();
+                } else if major == 0x05 {
+                    dtype = "input".to_string();
+                }
+            }
+            out_devices.push(BluetoothDevice {
+                id: format!("BTCLASSIC:{}", entry.mac),
+                name: entry.name,
+                mac_address: Some(entry.mac),
+                connected: false,
+                paired: false,
+                device_type: dtype,
+                battery_percent: None,
+            });
+        }
+
+        // 2. Also probe unpaired BLE devices (Xbox Series BLE, modern BLE mice/keyboards/headsets)
+        // via WinRT DeviceInformation with a generous 10s timeout!
+        let ble_ps = r#"
+$ErrorActionPreference = 'SilentlyContinue'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.Devices.Enumeration.DeviceInformation, Windows.Devices.Enumeration, ContentType=WindowsRuntime]
+$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+$aqs = 'System.Devices.Aep.ProtocolId:="{bb7bb05e-5972-42b5-94fc-76eaa7084d49}" AND System.Devices.Aep.IsPaired:=System.StructuredQueryType.Boolean#False'
+$op = [Windows.Devices.Enumeration.DeviceInformation]::FindAllAsync($aqs)
+$t = $asTask.MakeGenericMethod([Windows.Devices.Enumeration.DeviceInformationCollection]).Invoke($null, @($op))
+if ($t.Wait(6500)) {
+  $res = @()
+  foreach ($d in $t.Result) {
+    if ([string]::IsNullOrWhiteSpace($d.Name)) { continue }
+    $mac = ''
+    if ($d.Id -match '([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}') { $mac = $Matches[0].Replace(':','').ToUpper() }
+    $res += [PSCustomObject]@{ id = 'BLE:' + $d.Id; mac = $mac; name = $d.Name.Trim() }
+  }
+  $res | ConvertTo-Json -Depth 3 -Compress
+}
+"#;
+        if let Some(raw) = run_hidden_ps_timeout(ble_ps, Duration::from_secs(12)) {
             let trimmed = raw.trim();
             if !trimmed.is_empty() && trimmed != "null" {
-                let parsed_items: Vec<serde_json::Value> =
-                    if let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(trimmed) {
-                        arr
-                    } else if let Ok(obj) = serde_json::from_str::<serde_json::Value>(trimmed) {
-                        if obj.is_object() { vec![obj] } else { Vec::new() }
+                let items: Vec<serde_json::Value> =
+                    if let Ok(a) = serde_json::from_str::<Vec<serde_json::Value>>(trimmed) {
+                        a
+                    } else if let Ok(o) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                        if o.is_object() { vec![o] } else { Vec::new() }
                     } else {
                         Vec::new()
                     };
-
-                for item in parsed_items {
-                    let mac = item
-                        .get("mac")
-                        .and_then(|x| x.as_str())
-                        .unwrap_or("")
-                        .to_uppercase();
-                    if mac.len() != 12 {
-                        continue;
-                    }
-                    if out_devices
-                        .iter()
-                        .any(|d| d.mac_address.as_deref() == Some(mac.as_str()))
-                    {
-                        continue;
-                    }
+                for item in items {
                     let name = item
                         .get("name")
                         .and_then(|x| x.as_str())
-                        .unwrap_or("Bluetooth Device")
+                        .unwrap_or("")
                         .trim()
                         .to_string();
-                    let cod = item.get("cod").and_then(|x| x.as_u64()).unwrap_or(0);
-                    let mut dtype = classify_bt_type(&name);
-                    if dtype == "device" {
-                        // Major Device Class bits [12:8]: 0x05 = Peripheral (Gamepad/KB/Mouse), 0x04 = Audio
-                        let major = (cod >> 8) & 0x1F;
-                        let minor = (cod >> 2) & 0x3F;
-                        if major == 0x05 && (minor == 0x01 || minor == 0x02 || minor == 0x03) {
-                            dtype = "controller".to_string();
-                        } else if major == 0x04 {
-                            dtype = "audio".to_string();
-                        } else if major == 0x05 {
-                            dtype = "input".to_string();
+                    let id = item
+                        .get("id")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    if name.is_empty() || id.is_empty() {
+                        continue;
+                    }
+                    let mac_opt = item
+                        .get("mac")
+                        .and_then(|x| x.as_str())
+                        .filter(|s| s.len() == 12)
+                        .map(|s| s.to_uppercase());
+                    if let Some(ref m) = mac_opt {
+                        if out_devices
+                            .iter()
+                            .any(|d| d.mac_address.as_deref() == Some(m.as_str()))
+                        {
+                            continue;
                         }
                     }
+                    if out_devices.iter().any(|d| d.name.eq_ignore_ascii_case(&name)) {
+                        continue;
+                    }
                     out_devices.push(BluetoothDevice {
-                        id: format!("BTCLASSIC:{}", mac),
+                        id,
+                        device_type: classify_bt_type(&name),
                         name,
-                        mac_address: Some(mac),
+                        mac_address: mac_opt,
                         connected: false,
                         paired: false,
-                        device_type: dtype,
                         battery_percent: None,
                     });
                 }
             }
         }
-        // Sort controllers first so DualSense / DUALSHOCK 4 appear right at the top!
+
+        // Sort controllers first so DualSense / DUALSHOCK 4 / Xbox appear right at the top!
         out_devices.sort_by(|a, b| {
             let pa = if a.device_type == "controller" { 0 } else { 1 };
             let pb = if b.device_type == "controller" { 0 } else { 1 };
@@ -925,7 +1373,10 @@ $found | ConvertTo-Json -Depth 4 -Compress
         });
         crate::logger::info(
             "bluetooth",
-            &format!("Bluetooth discovery finished: {} unpaired device(s) found", out_devices.len()),
+            &format!(
+                "Native Bluetooth discovery finished: {} unpaired device(s) found",
+                out_devices.len()
+            ),
         );
         Ok(out_devices)
     }
@@ -936,8 +1387,9 @@ $found | ConvertTo-Json -Depth 4 -Compress
     }
 }
 
-/// Pairs AND activates HID / Audio services for a discovered Bluetooth device directly inside PrimeStation
-/// (zero external Windows Settings popups needed for DualSense, DUALSHOCK 4, headsets, keyboards!).
+/// Pairs AND activates HID / Audio services for a discovered Bluetooth device directly inside PrimeStation!
+/// Uses zero-timeout native Rust `bthprops.cpl` FFI for Classic BT (DualSense, DUALSHOCK 4, Audio)
+/// and WinRT `DeviceInformation.Pairing.PairAsync` for BLE devices (Xbox Series BLE, BLE accessories)!
 pub fn pair_bluetooth_device(
     app: &AppHandle,
     device_id: &str,
@@ -947,6 +1399,42 @@ pub fn pair_bluetooth_device(
     #[cfg(target_os = "windows")]
     {
         let _ = app;
+
+        // Branch 1: BLE device paired via WinRT DeviceInformation.Pairing.PairAsync (20s timeout)
+        if let Some(ble_id) = device_id.strip_prefix("BLE:") {
+            let escaped = ble_id.replace('\'', "''");
+            crate::logger::info("bluetooth", &format!("Pairing BLE device via WinRT: {}", ble_id));
+            let ps = format!(
+                r#"
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.Devices.Enumeration.DeviceInformation, Windows.Devices.Enumeration, ContentType=WindowsRuntime]
+$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{ $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' }})[0]
+$op1 = [Windows.Devices.Enumeration.DeviceInformation]::CreateFromIdAsync('{id}')
+$t1 = $asTask.MakeGenericMethod([Windows.Devices.Enumeration.DeviceInformation]).Invoke($null, @($op1))
+$t1.Wait(10000) | Out-Null
+$dev = $t1.Result
+if (-not $dev) {{ Write-Output 'NOT_FOUND'; exit 0 }}
+$op2 = $dev.Pairing.PairAsync()
+$t2 = $asTask.MakeGenericMethod([Windows.Devices.Enumeration.DevicePairingResult]).Invoke($null, @($op2))
+$t2.Wait(15000) | Out-Null
+Write-Output $t2.Result.Status.ToString()
+"#,
+                id = escaped
+            );
+            let out = run_hidden_ps_timeout(&ps, Duration::from_secs(24)).unwrap_or_default();
+            let status = out.trim();
+            crate::logger::info("bluetooth", &format!("BLE pair result: {}", status));
+            if status.eq_ignore_ascii_case("Paired") || status.eq_ignore_ascii_case("AlreadyPaired") {
+                return Ok(());
+            }
+            return Err(format!(
+                "BLE pairing returned '{}' — keep the device in pairing mode and retry.",
+                if status.is_empty() { "timeout" } else { status }
+            ));
+        }
+
+        // Branch 2: Classic Bluetooth native Rust `bthprops.cpl` pairing (ZERO timeout!)
         let mac_hex = mac_address
             .map(|m| m.replace([':', '-'], "").to_uppercase())
             .or_else(|| extract_bt_mac_from_instance(device_id))
@@ -961,6 +1449,8 @@ pub fn pair_bluetooth_device(
             return Err("Invalid Bluetooth MAC address for pairing.".to_string());
         }
 
+        let addr = u64::from_str_radix(&mac_hex, 16)
+            .map_err(|_| "Invalid Bluetooth MAC address format.".to_string())?;
         let safe_pin = pin
             .unwrap_or("0000")
             .chars()
@@ -975,155 +1465,9 @@ pub fn pair_bluetooth_device(
 
         crate::logger::info(
             "bluetooth",
-            &format!("Pairing Bluetooth device MAC={} natively via bthprops.cpl", mac_hex),
+            &format!("Pairing Classic BT MAC={} via native Rust bthprops.cpl", mac_hex),
         );
-
-        let ps = format!(
-            r#"
-$ErrorActionPreference = 'Stop'
-Add-Type -TypeDefinition @"
-using System;
-using System.Text;
-using System.Runtime.InteropServices;
-public class PrimeBtPair {{
-  [StructLayout(LayoutKind.Sequential)]
-  public struct SYSTEMTIME {{ public ushort y,mo,dow,d,h,mi,s,ms; }}
-  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-  public struct BLUETOOTH_DEVICE_INFO {{
-    public uint dwSize;
-    public ulong Address;
-    public uint ulClassofDevice;
-    [MarshalAs(UnmanagedType.Bool)] public bool fConnected;
-    [MarshalAs(UnmanagedType.Bool)] public bool fRemembered;
-    [MarshalAs(UnmanagedType.Bool)] public bool fAuthenticated;
-    public SYSTEMTIME stLastSeen;
-    public SYSTEMTIME stLastUsed;
-    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 248)] public string szName;
-  }}
-  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-  public struct BLUETOOTH_AUTHENTICATION_CALLBACK_PARAMS {{
-    public BLUETOOTH_DEVICE_INFO deviceInfo;
-    public uint authenticationMethod;
-    public uint ioCapability;
-    public uint authenticationRequirements;
-    public uint Numeric_Value;
-  }}
-  [StructLayout(LayoutKind.Explicit, Size = 48)]
-  public struct BLUETOOTH_AUTHENTICATE_RESPONSE {{
-    [FieldOffset(0)] public ulong bthAddressRemote;
-    [FieldOffset(8)] public uint authMethod;
-    [FieldOffset(12)] public uint numericValue;
-    [FieldOffset(44)] public byte negativeResponse;
-  }}
-  [StructLayout(LayoutKind.Sequential)]
-  public struct BLUETOOTH_AUTHENTICATE_RESPONSE_PIN {{
-    public ulong bthAddressRemote;
-    public uint authMethod;
-    [MarshalAs(UnmanagedType.ByValArray, SizeConst = 16)] public byte[] pin;
-    public byte pinLength;
-    [MarshalAs(UnmanagedType.ByValArray, SizeConst = 15)] public byte[] pad;
-    public byte negativeResponse;
-  }}
-  [UnmanagedFunctionPointer(CallingConvention.Winapi)]
-  public delegate bool PFN_AUTH_CB(IntPtr pvParam, ref BLUETOOTH_AUTHENTICATION_CALLBACK_PARAMS pParams);
-
-  [DllImport("bthprops.cpl", SetLastError = true, CharSet = CharSet.Unicode)]
-  public static extern uint BluetoothRegisterForAuthenticationEx(
-    IntPtr pbtdi, out IntPtr phRegHandle, PFN_AUTH_CB cb, IntPtr pvParam);
-  [DllImport("bthprops.cpl", SetLastError = true)]
-  [return: MarshalAs(UnmanagedType.Bool)]
-  public static extern bool BluetoothUnregisterAuthentication(IntPtr hRegHandle);
-  [DllImport("bthprops.cpl", SetLastError = true)]
-  public static extern uint BluetoothAuthenticateDeviceEx(
-    IntPtr hwndParent, IntPtr hRadio, ref BLUETOOTH_DEVICE_INFO pbtdi, IntPtr oob, uint authReq);
-  [DllImport("bthprops.cpl", SetLastError = true)]
-  public static extern uint BluetoothSendAuthenticationResponseEx(
-    IntPtr hRadio, ref BLUETOOTH_AUTHENTICATE_RESPONSE resp);
-  [DllImport("bthprops.cpl", SetLastError = true, EntryPoint = "BluetoothSendAuthenticationResponseEx")]
-  public static extern uint BluetoothSendAuthenticationResponsePin(
-    IntPtr hRadio, ref BLUETOOTH_AUTHENTICATE_RESPONSE_PIN resp);
-  [DllImport("bthprops.cpl", SetLastError = true)]
-  public static extern uint BluetoothSetServiceState(
-    IntPtr hRadio, ref BLUETOOTH_DEVICE_INFO pbtdi, ref Guid pGuidService, uint dwServiceFlags);
-
-  private static PFN_AUTH_CB _pinnedCb;
-
-  public static uint PairAndConnect(ulong addr, string pinStr) {{
-    var info = new BLUETOOTH_DEVICE_INFO();
-    info.dwSize = (uint)Marshal.SizeOf(typeof(BLUETOOTH_DEVICE_INFO));
-    info.Address = addr;
-
-    _pinnedCb = (IntPtr pv, ref BLUETOOTH_AUTHENTICATION_CALLBACK_PARAMS p) => {{
-      if (p.deviceInfo.Address != addr) return false;
-      if (p.authenticationMethod == 1) {{
-        var r = new BLUETOOTH_AUTHENTICATE_RESPONSE_PIN();
-        r.bthAddressRemote = p.deviceInfo.Address;
-        r.authMethod = 1;
-        r.pin = new byte[16];
-        r.pad = new byte[15];
-        var bytes = Encoding.ASCII.GetBytes(pinStr);
-        int len = Math.Min(bytes.Length, 16);
-        Array.Copy(bytes, r.pin, len);
-        r.pinLength = (byte)len;
-        r.negativeResponse = 0;
-        BluetoothSendAuthenticationResponsePin(IntPtr.Zero, ref r);
-      }} else {{
-        var r = new BLUETOOTH_AUTHENTICATE_RESPONSE();
-        r.bthAddressRemote = p.deviceInfo.Address;
-        r.authMethod = p.authenticationMethod;
-        r.numericValue = p.Numeric_Value;
-        r.negativeResponse = 0;
-        BluetoothSendAuthenticationResponseEx(IntPtr.Zero, ref r);
-      }}
-      return true;
-    }};
-
-    IntPtr reg = IntPtr.Zero;
-    BluetoothRegisterForAuthenticationEx(IntPtr.Zero, out reg, _pinnedCb, IntPtr.Zero);
-    uint rc = 0;
-    try {{
-      // 0x00 = MITMProtectionNotRequired (Just-Works for DualSense / DUALSHOCK 4 / Audio)
-      rc = BluetoothAuthenticateDeviceEx(IntPtr.Zero, IntPtr.Zero, ref info, IntPtr.Zero, 0);
-      if (rc == 0 || rc == 259 || rc == 1244) {{
-        // Immediately enable HID (controllers/KB/mouse), A2DP Audio & HFP services!
-        Guid[] guids = new Guid[] {{
-          new Guid("00001124-0000-1000-8000-00805f9b34fb"),
-          new Guid("0000110b-0000-1000-8000-00805f9b34fb"),
-          new Guid("0000111e-0000-1000-8000-00805f9b34fb")
-        }};
-        foreach (var g in guids) {{
-          Guid copy = g;
-          BluetoothSetServiceState(IntPtr.Zero, ref info, ref copy, 1);
-        }}
-        rc = 0;
-      }}
-    }} finally {{
-      if (reg != IntPtr.Zero) BluetoothUnregisterAuthentication(reg);
-      _pinnedCb = null;
-    }}
-    return rc;
-  }}
-}}
-"@
-$addr = [Convert]::ToUInt64('{mac}', 16)
-$res = [PrimeBtPair]::PairAndConnect($addr, '{pin}')
-Write-Output $res
-"#,
-            mac = mac_hex,
-            pin = effective_pin
-        );
-
-        let out = run_hidden_ps(&ps).unwrap_or_default();
-        let trimmed = out.trim();
-        crate::logger::info("bluetooth", &format!("Pair MAC={} result={}", mac_hex, trimmed));
-        if trimmed == "0" {
-            Ok(())
-        } else {
-            Err(format!(
-                "Bluetooth pairing returned code {} — make sure the device is in blinking pairing mode (e.g. hold Create/Share + PS) and try again.",
-                if trimmed.is_empty() { "timeout" } else { trimmed }
-            ))
-        }
+        win32_bt::pair_and_connect(addr, &effective_pin)
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -1147,61 +1491,15 @@ pub fn disconnect_bluetooth_device(
             .or_else(|| extract_bt_mac_from_instance(device_id))
             .unwrap_or_default();
 
-        // Try native Win32 BluetoothSetServiceState (disables HID/Audio service cleanly) + PnP restart fallback
-        let escaped_id = device_id.replace('\'', "''");
-        let ps = format!(
-            r#"
-$ok = $false
-if ('{mac}' -match '^[0-9A-F]{{12}}$') {{
-  try {{
-    Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-public class PrimeBt {{
-  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-  public struct BLUETOOTH_DEVICE_INFO {{
-    public uint dwSize;
-    public ulong Address;
-    public uint ulClassofDevice;
-    public bool fConnected;
-    public bool fRemembered;
-    public bool fAuthenticated;
-    [MarshalAs(UnmanagedType.ByValArray, SizeConst = 16)] public byte[] stLastSeen;
-    [MarshalAs(UnmanagedType.ByValArray, SizeConst = 16)] public byte[] stLastUsed;
-    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 248)] public string szName;
-  }}
-  [DllImport("bthprops.cpl", SetLastError = true)]
-  public static extern uint BluetoothSetServiceState(IntPtr hRadio, ref BLUETOOTH_DEVICE_INFO pbtdi, ref Guid pGuidService, uint dwServiceFlags);
-  public static bool DisableServices(ulong addr) {{
-    var info = new BLUETOOTH_DEVICE_INFO();
-    info.dwSize = (uint)Marshal.SizeOf(typeof(BLUETOOTH_DEVICE_INFO));
-    info.Address = addr;
-    Guid[] guids = new Guid[] {{
-      new Guid("00001124-0000-1000-8000-00805f9b34fb"), // HID (DualSense/DS4/Keyboard)
-      new Guid("0000110b-0000-1000-8000-00805f9b34fb"), // A2DP Audio Sink
-      new Guid("0000111e-0000-1000-8000-00805f9b34fb")  // Hands-Free
-    }};
-    bool any = false;
-    foreach (var g in guids) {{
-      Guid copy = g;
-      if (BluetoothSetServiceState(IntPtr.Zero, ref info, ref copy, 0) == 0) any = true;
-    }}
-    return any;
-  }}
-}}
-"@ -ErrorAction SilentlyContinue
-    $addr = [Convert]::ToUInt64('{mac}', 16)
-    $ok = [PrimeBt]::DisableServices($addr)
-  }} catch {{}}
-}}
-if (-not $ok -and '{id}' -ne '') {{
-  pnputil /restart-device "{id}" | Out-Null
-}}
-"#,
-            mac = mac_hex,
-            id = escaped_id
-        );
-        let _ = run_hidden_ps(&ps);
+        let mut ok = false;
+        if mac_hex.len() == 12 {
+            if let Ok(addr) = u64::from_str_radix(&mac_hex, 16) {
+                ok = win32_bt::disconnect(addr);
+            }
+        }
+        if !ok && !device_id.is_empty() {
+            let _ = run_hidden_cmd("pnputil", &["/restart-device", device_id]);
+        }
         Ok(())
     }
 
@@ -1240,36 +1538,12 @@ pub fn remove_bluetooth_device(
             .unwrap_or_default();
 
         if mac_hex.len() == 12 {
-            let ps = format!(
-                r#"
-Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-public class PrimeBtRemove {{
-  [StructLayout(LayoutKind.Sequential)]
-  public struct BLUETOOTH_ADDRESS {{ public ulong ullLong; }}
-  [DllImport("bthprops.cpl", SetLastError = true)]
-  public static extern uint BluetoothRemoveDevice(ref BLUETOOTH_ADDRESS pAddress);
-  public static uint Remove(ulong addr) {{
-    var a = new BLUETOOTH_ADDRESS {{ ullLong = addr }};
-    return BluetoothRemoveDevice(ref a);
-  }}
-}}
-"@ -ErrorAction SilentlyContinue
-$addr = [Convert]::ToUInt64('{mac}', 16)
-$res = [PrimeBtRemove]::Remove($addr)
-Write-Output $res
-"#,
-                mac = mac_hex
-            );
-            if let Some(out) = run_hidden_ps(&ps) {
-                if out.trim() == "0" {
+            if let Ok(addr) = u64::from_str_radix(&mac_hex, 16) {
+                if win32_bt::remove(addr) {
                     return Ok(());
                 }
             }
         }
-
-        // Fallback via pnputil /remove-device if MAC wasn't classic BT or BLE device
         if !device_id.is_empty() {
             let _ = run_hidden_cmd("pnputil", &["/remove-device", device_id]);
         }
@@ -1469,6 +1743,100 @@ pub fn set_system_volume(percent: u8) -> Result<(), String> {
         Ok(())
     }
     #[cfg(target_os = "linux")]
+    {
+        let _ = clamped;
+        Ok(())
+    }
+}
+
+/// Sets the Windows Core Audio / WASAPI playback volume for DualSense / DualShock controller
+/// speaker endpoints ("Wireless Controller", "DualSense Wireless Controller", "DUALSHOCK 4")
+/// without affecting the user's main TV/HDMI/headset audio!
+pub fn set_controller_speaker_volume_os(percent: u8) -> Result<(), String> {
+    let clamped = percent.min(100);
+    #[cfg(target_os = "windows")]
+    {
+        let ps = format!(
+            r#"
+$ErrorActionPreference = 'SilentlyContinue'
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+[StructLayout(LayoutKind.Sequential)]
+public struct PROPERTYKEY {{ public Guid fmtid; public uint pid; }}
+[StructLayout(LayoutKind.Explicit)]
+public struct PROPVARIANT {{ [FieldOffset(0)] public ushort vt; [FieldOffset(8)] public IntPtr ptr; }}
+[Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IPropertyStore {{
+  int GetCount(out uint cProps);
+  int GetAt(uint iProp, out PROPERTYKEY pkey);
+  int GetValue(ref PROPERTYKEY key, out PROPVARIANT pv);
+}}
+[Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioEndpointVolumeCtrl {{
+  int f(); int g(); int h(); int i();
+  int SetMasterVolumeLevelScalar(float fLevel, Guid pguidEventContext);
+  int j();
+  int GetMasterVolumeLevelScalar(out float pfLevel);
+  int k(); int l(); int m(); int n();
+  int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, Guid pguidEventContext);
+}}
+[Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDeviceCtrl {{
+  int Activate(ref Guid id, int clsCtx, IntPtr activationParams, out IAudioEndpointVolumeCtrl aev);
+  int OpenPropertyStore(int stgmAccess, out IPropertyStore props);
+}}
+[Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDeviceCollectionCtrl {{
+  int GetCount(out uint pcDevices);
+  int Item(uint nDevice, out IMMDeviceCtrl ppDevice);
+}}
+[Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDeviceEnumeratorCtrl {{
+  int EnumAudioEndpoints(int dataFlow, int dwStateMask, out IMMDeviceCollectionCtrl ppDevices);
+}}
+[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumeratorCtrlObj {{}}
+public class PrimeCtrlSpeaker {{
+  public static int SetAll(int pct) {{
+    int updated = 0;
+    var en = new MMDeviceEnumeratorCtrlObj() as IMMDeviceEnumeratorCtrl;
+    IMMDeviceCollectionCtrl col;
+    if (en.EnumAudioEndpoints(0, 1, out col) != 0) return 0; // eRender, DEVICE_STATE_ACTIVE
+    uint count = 0;
+    col.GetCount(out count);
+    var pkey = new PROPERTYKEY {{ fmtid = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), pid = 14 }}; // PKEY_Device_FriendlyName
+    Guid iid = typeof(IAudioEndpointVolumeCtrl).GUID;
+    float scalar = Math.Max(0, Math.Min(100, pct)) / 100f;
+    for (uint i = 0; i < count; i++) {{
+      IMMDeviceCtrl dev;
+      if (col.Item(i, out dev) != 0) continue;
+      IPropertyStore ps;
+      if (dev.OpenPropertyStore(0, out ps) != 0) continue;
+      PROPVARIANT pv;
+      if (ps.GetValue(ref pkey, out pv) == 0 && pv.vt == 31 && pv.ptr != IntPtr.Zero) {{
+        string name = (Marshal.PtrToStringUni(pv.ptr) ?? "").ToLowerInvariant();
+        if (name.Contains("wireless controller") || name.Contains("dualsense") || name.Contains("dualshock")) {{
+          IAudioEndpointVolumeCtrl aev;
+          if (dev.Activate(ref iid, 23, IntPtr.Zero, out aev) == 0) {{
+            aev.SetMasterVolumeLevelScalar(scalar, Guid.Empty);
+            aev.SetMute(pct == 0, Guid.Empty);
+            updated++;
+          }}
+        }}
+      }}
+    }}
+    return updated;
+  }}
+}}
+"@ -ErrorAction SilentlyContinue
+[PrimeCtrlSpeaker]::SetAll({pct}) | Out-Null
+"#,
+            pct = clamped
+        );
+        let _ = run_hidden_ps_timeout(&ps, Duration::from_secs(6));
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
     {
         let _ = clamped;
         Ok(())

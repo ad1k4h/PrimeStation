@@ -242,6 +242,7 @@ export const HomeScreen: React.FC = () => {
   const [bmAccent, setBmAccent] = useState("#0070d1");
 
   const topBarRef = useRef<HTMLDivElement | null>(null);
+  const stageViewportRef = useRef<HTMLDivElement | null>(null);
   const dashboardScrollRef = useRef<HTMLDivElement | null>(null);
   const hubScrollRef = useRef<HTMLDivElement | null>(null);
   const bookmarkModalRef = useRef<HTMLDivElement | null>(null);
@@ -388,21 +389,33 @@ export const HomeScreen: React.FC = () => {
   }, []);
 
   // Keep spatial focus synchronized when entering/leaving TopBar, Dashboard, Game Hub, or Bookmark Modal
+  // CRITICAL SCROLL-UP FIX: Always keep the outer viewport scrollTop pinned to 0 and reset Game Hub
+  // scroll cleanly when returning to Ribbon/TopBar so the Top Ribbon tiles NEVER stay clipped off-screen!
   useEffect(() => {
+    if (stageViewportRef.current && stageViewportRef.current.scrollTop !== 0) {
+      stageViewportRef.current.scrollTop = 0;
+    }
     if (focusZone === "topbar") {
       clearSpatialFocus(dashboardScrollRef.current);
       clearSpatialFocus(hubScrollRef.current);
+      if (hubScrollRef.current) hubScrollRef.current.scrollTop = 0;
       focusFirstIn(topBarRef.current);
     } else if (focusZone === "dashboard") {
       clearSpatialFocus(topBarRef.current);
       focusFirstIn(dashboardScrollRef.current);
     } else if (focusZone === "hub") {
       clearSpatialFocus(topBarRef.current);
-      window.setTimeout(() => focusFirstIn(hubScrollRef.current), 120);
+      window.setTimeout(() => {
+        if (stageViewportRef.current) stageViewportRef.current.scrollTop = 0;
+        focusFirstIn(hubScrollRef.current);
+      }, 140);
     } else {
       clearSpatialFocus(topBarRef.current);
       clearSpatialFocus(dashboardScrollRef.current);
       clearSpatialFocus(hubScrollRef.current);
+      if (focusZone === "ribbon" && hubScrollRef.current) {
+        hubScrollRef.current.scrollTop = 0;
+      }
     }
   }, [focusZone]);
 
@@ -754,11 +767,41 @@ export const HomeScreen: React.FC = () => {
         ? "w-[7.5rem] h-[7.5rem]"
         : "w-[6.75rem] h-[6.75rem]";
 
+  const formatDiskSize = (bytes: number | null | undefined) => {
+    if (!bytes || bytes <= 0) return null;
+    const gb = bytes / (1024 * 1024 * 1024);
+    if (gb >= 1) return `${gb.toFixed(gb >= 100 ? 0 : 1)} GB`;
+    const mb = bytes / (1024 * 1024);
+    return `${Math.round(mb)} MB`;
+  };
+
+  const formatLastPlayed = (iso: string | null | undefined) => {
+    if (!iso) return null;
+    try {
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return null;
+      return d.toLocaleDateString(settings.language === "hu" ? "hu-HU" : "en-US", {
+        month: "short",
+        day: "numeric",
+      });
+    } catch {
+      return null;
+    }
+  };
+
   return (
     <div className="relative z-10 flex flex-col h-full w-full overflow-hidden">
       <TopBar topBarRef={topBarRef} />
 
-      <div className="flex-1 relative overflow-hidden">
+      <div
+        ref={stageViewportRef}
+        onScroll={(e) => {
+          if (e.currentTarget.scrollTop !== 0) {
+            e.currentTarget.scrollTop = 0;
+          }
+        }}
+        className="flex-1 relative overflow-hidden"
+      >
         <motion.div
           animate={{ y: focusZone === "hub" && activeGame ? "-76vh" : "0vh" }}
           transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
@@ -875,7 +918,11 @@ export const HomeScreen: React.FC = () => {
                       }
 
                       const g = item.game;
-                      const coverUrl = resolveAssetUrl(g.coverPath) || resolveAssetUrl(g.heroPath);
+                      // Prefer monitor-matched HiDPI Lanczos3 square tile PNG (`g.tilePath`) for razor-sharp 4K/1440p clarity!
+                      const coverUrl =
+                        resolveAssetUrl(g.tilePath) ||
+                        resolveAssetUrl(g.coverPath) ||
+                        resolveAssetUrl(g.heroPath);
                       const isRunningThis = runningGame?.gameId === g.id;
                       const glowAccent = g.accentColor || "#0070d1";
 
@@ -1189,6 +1236,17 @@ export const HomeScreen: React.FC = () => {
                           MC {activeGame.metacritic}
                         </span>
                       )}
+                      {formatDiskSize(activeGame.installSizeBytes) && (
+                        <span className="px-2 py-0.5 rounded-md bg-white/10 border border-white/18 text-white/85 text-xs font-semibold tabular-nums">
+                          {formatDiskSize(activeGame.installSizeBytes)}
+                        </span>
+                      )}
+                      {formatLastPlayed(activeGame.lastPlayed) && (
+                        <span className="px-2 py-0.5 rounded-md bg-white/8 border border-white/12 text-white/70 text-xs">
+                          {settings.language === "hu" ? "Utoljára:" : "Last:"}{" "}
+                          {formatLastPlayed(activeGame.lastPlayed)}
+                        </span>
+                      )}
                       {activeGame.videos?.length > 0 && (
                         <span className="px-2 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/35 text-sky-200 text-xs font-medium flex items-center gap-1">
                           <Film className="w-3 h-3" />
@@ -1243,7 +1301,7 @@ export const HomeScreen: React.FC = () => {
                       </h2>
                     )}
 
-                    <p className="mt-4 text-[15px] text-white/82 leading-relaxed line-clamp-2 max-w-xl">
+                    <p className="mt-3.5 text-[15px] text-white/84 leading-relaxed line-clamp-3 max-w-2xl">
                       {localizedShortDesc(activeGame)}
                     </p>
 
@@ -1329,12 +1387,81 @@ export const HomeScreen: React.FC = () => {
                           ps5Audio.playTab();
                           setFocusZone("hub");
                         }}
-                        className="ml-2 flex items-center gap-1.5 text-xs text-white/60 hover:text-white transition cursor-pointer"
+                        className="ml-2 flex items-center gap-1.5 text-xs text-white/65 hover:text-white transition cursor-pointer"
                       >
                         <ChevronDown className="w-4 h-4 animate-bounce" />
                         <span>{t.home.hubPrompt}</span>
                       </button>
                     </div>
+
+                    {/* RICH GAME HERO MEDIA & ACTIVITY PREVIEW STRIP (Trailers + Crisp Screenshots right on the main page!) */}
+                    {((activeGame.videos && activeGame.videos.length > 0) ||
+                      (activeGame.screenshots && activeGame.screenshots.length > 0)) && (
+                      <div className="mt-5 flex items-center gap-3 overflow-x-auto no-scrollbar pb-1 max-w-[740px]">
+                        {activeGame.videos && activeGame.videos.length > 0 && (
+                          <button
+                            onClick={() => {
+                              ps5Audio.playSelect();
+                              openGameTrailersInPlayer(activeGame, 0);
+                            }}
+                            className="group relative w-44 aspect-video rounded-2xl overflow-hidden border border-sky-400/40 hover:border-white bg-black/50 shrink-0 transition cursor-pointer shadow-lg"
+                          >
+                            {activeGame.videos[0].thumbnail ? (
+                              <img
+                                src={activeGame.videos[0].thumbnail}
+                                alt={activeGame.videos[0].title}
+                                className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
+                                draggable={false}
+                              />
+                            ) : (
+                              <div className="w-full h-full bg-slate-900" />
+                            )}
+                            <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent flex items-center justify-center">
+                              <span className="w-9 h-9 rounded-full bg-white/92 text-slate-950 flex items-center justify-center shadow-xl group-hover:scale-110 transition">
+                                <Play className="w-4 h-4 fill-current ml-0.5" />
+                              </span>
+                            </div>
+                            <span className="absolute bottom-1.5 left-2 right-2 text-[10px] font-bold text-white truncate drop-shadow flex items-center gap-1">
+                              <Film className="w-3 h-3 text-sky-300 shrink-0" />
+                              <span className="truncate">
+                                {settings.language === "hu" ? "Előzetes" : "Trailer"}
+                              </span>
+                            </span>
+                          </button>
+                        )}
+                        {(activeGame.screenshots ?? []).slice(0, 3).map((shot, si) => {
+                          const sUrl = resolveAssetUrl(shot);
+                          if (!sUrl) return null;
+                          return (
+                            <button
+                              key={`${shot}-${si}`}
+                              onClick={() => {
+                                ps5Audio.playSelect();
+                                setLightboxUrl(sUrl);
+                              }}
+                              className="group relative w-40 aspect-video rounded-2xl overflow-hidden border border-white/18 hover:border-white/80 bg-black/45 shrink-0 transition cursor-pointer shadow-lg"
+                            >
+                              <img
+                                src={sUrl}
+                                alt={`${activeGame.title} screenshot ${si + 1}`}
+                                className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
+                                draggable={false}
+                              />
+                            </button>
+                          );
+                        })}
+                        <button
+                          onClick={() => {
+                            ps5Audio.playTab();
+                            setFocusZone("hub");
+                          }}
+                          className="h-[90px] px-4 rounded-2xl bg-white/[0.08] hover:bg-white/[0.16] border border-white/15 text-xs font-semibold text-white/85 flex flex-col items-center justify-center gap-1 shrink-0 transition cursor-pointer"
+                        >
+                          <ChevronDown className="w-4 h-4 text-sky-300" />
+                          <span>{settings.language === "hu" ? "Részletek" : "More"}</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   {/* Right: Iconic PS5 Floating Activity, Deep Gamer Telemetry & Hardware Gain Card */}

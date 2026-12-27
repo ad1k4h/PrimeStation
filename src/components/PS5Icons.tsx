@@ -215,12 +215,24 @@ export const PSButtonGlyph: React.FC<{
     );
   }
 
+  if (button === "ps") {
+    return (
+      <span
+        className="inline-flex items-center justify-center px-1.5 h-5 min-w-[26px] rounded-md bg-sky-500/20 border border-sky-400/45 text-[9.5px] font-bold tracking-wider text-sky-100 gap-1"
+      >
+        <svg viewBox="0 0 16 16" className="w-3 h-3 text-sky-300" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M2.5 7.5L8 2.8L13.5 7.5" />
+          <path d="M4.2 6.8V13H11.8V6.8" />
+        </svg>
+      </span>
+    );
+  }
+
   const pillMap: Record<string, string> = {
     l1: "L1",
     r1: "R1",
     l2: "L2",
     r2: "R2",
-    ps: "PS",
     options: "≡",
     dpad: "✛",
   };

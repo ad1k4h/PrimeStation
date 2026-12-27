@@ -193,6 +193,8 @@ pub fn make_game_entry(
         cover_path: None,
         hero_path: None,
         logo_path: None,
+        tile_path: None,
+        install_size_bytes: None,
         screenshots: Vec::new(),
         videos: Vec::new(),
         description_en: String::new(),
@@ -975,6 +977,51 @@ fn pick_primary_executable(game_dir: &Path) -> Option<PathBuf> {
     candidates.sort_by(|a, b| b.0.cmp(&a.0));
     candidates.into_iter().next().map(|(_, p)| p)
 }
+
+    /// Optional helper for tests & artwork converter
+    #[cfg(test)]
+    pub fn build_manual_game_stub(id: &str, title: &str, exe: Option<String>) -> Game {
+        Game {
+            id: id.to_string(),
+            title: title.to_string(),
+            sort_title: title.to_lowercase(),
+            source: GameSource::Standalone,
+            external_id: None,
+            executable_path: exe,
+            install_dir: None,
+            launch_uri: None,
+            launch_args: String::new(),
+            run_as_admin: false,
+            cover_path: None,
+            hero_path: None,
+            logo_path: None,
+            tile_path: None,
+            install_size_bytes: None,
+            screenshots: Vec::new(),
+            videos: Vec::new(),
+            description_en: String::new(),
+            description_hu: String::new(),
+            short_description_en: String::new(),
+            short_description_hu: String::new(),
+            developer: String::new(),
+            publisher: String::new(),
+            release_date: String::new(),
+            genres: Vec::new(),
+            metacritic: None,
+            accent_color: "#0070d1".to_string(),
+            playtime_minutes: 0,
+            last_played: None,
+            added_at: String::new(),
+            favorite: false,
+            hidden: false,
+            metadata_fetched: false,
+            metadata_uncertain: false,
+            controller_support: "both".to_string(),
+            perf_history: Vec::new(),
+            detected_tech: Vec::new(),
+            graphics_api: None,
+        }
+    }
 
 #[cfg(test)]
 mod tests {
