@@ -1437,12 +1437,15 @@ export const DashboardHub: React.FC<{
             ) : (
               <div className="grid grid-cols-4 md:grid-cols-6 xl:grid-cols-8 gap-2.5">
                 {recentGames.map((g) => {
-                  const cover = resolveAssetUrl(g.coverPath) || resolveAssetUrl(g.heroPath);
+                  const cover =
+                    resolveAssetUrl(g.tilePath) ||
+                    resolveAssetUrl(g.coverPath) ||
+                    resolveAssetUrl(g.heroPath);
                   return (
                     <button
                       key={g.id}
                       onClick={() => void launchGame(g.id)}
-                      className="group relative aspect-[4/5] max-h-[9.5rem] w-full rounded-xl overflow-hidden border border-white/14 hover:border-white/80 hover:-translate-y-0.5 transition-all duration-200 cursor-pointer text-left shadow-lg"
+                      className="group relative aspect-square w-full rounded-2xl overflow-hidden border border-white/14 hover:border-white/80 hover:-translate-y-0.5 transition-all duration-200 cursor-pointer text-left shadow-lg"
                       style={{
                         background: `linear-gradient(145deg, ${g.accentColor}88, #080d1a)`,
                       }}
@@ -1451,7 +1454,7 @@ export const DashboardHub: React.FC<{
                         <img
                           src={cover}
                           alt={g.title}
-                          className="w-full h-full object-cover"
+                          className="w-full h-full object-cover object-center"
                           draggable={false}
                         />
                       ) : (

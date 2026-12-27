@@ -1454,6 +1454,68 @@ fn dualsense_player_led_mask(slot_num: u8) -> u8 {
     }
 }
 
+fn dualsense_speaker_hw_gain(vol_pct: u8) -> u8 {
+    let v = vol_pct.min(100);
+    if v == 0 {
+        0x00 // Hardware mute
+    } else {
+        // Real DualSense internal speaker amplifier curve (0x28..0x64):
+        // 25% -> 0x37 (quiet), 50% -> 0x46 (comfortable), 100% -> 0x64 (max)
+        (0x28u16 + ((v as u16) * 60) / 100).min(0x64) as u8
+    }
+}
+
+/// Lightweight speaker-volume-only HID report (`valid_flag0 = 0x20`, zero rumble/trigger/LED
+/// writes!) so PrimeStation can keep DualSense / DUALSHOCK 4 speakers quieted or muted even while
+/// games like GTA V / FiveM try to blast the controller speaker back to 100%!
+fn send_speaker_volume_only(dev: &HidDevice, kind: ControllerKind, is_bt: bool, speaker_volume: u8) {
+    let vol_pct = speaker_volume.min(100);
+    if kind.is_dualsense() {
+        let mut payload = [0u8; 47];
+        payload[0] = if !is_bt || vol_pct == 0 { 0x20 | 0x80 } else { 0x20 };
+        payload[5] = dualsense_speaker_hw_gain(vol_pct);
+        payload[7] = if vol_pct == 0 { 0x00 } else { 0x20 };
+        if !is_bt {
+            let mut usb_report = [0u8; 48];
+            usb_report[0] = 0x02;
+            usb_report[1..48].copy_from_slice(&payload);
+            let _ = dev.write(&usb_report);
+        } else {
+            let mut bt_report = [0u8; 78];
+            bt_report[0] = 0x31;
+            bt_report[1] = 0x02;
+            bt_report[2..49].copy_from_slice(&payload);
+            let mut hasher = crc32fast::Hasher::new();
+            hasher.update(&[0xA2]);
+            hasher.update(&bt_report[0..74]);
+            let crc = hasher.finalize();
+            bt_report[74..78].copy_from_slice(&crc.to_le_bytes());
+            let _ = dev.write(&bt_report);
+        }
+    } else {
+        let ds4_vol = ((vol_pct as u16 * 255) / 100).min(255) as u8;
+        if !is_bt {
+            let mut usb = [0u8; 32];
+            usb[0] = 0x05;
+            usb[1] = 0x40; // volume_speaker flag only (does not disturb game rumble/LED!)
+            usb[21] = ds4_vol;
+            let _ = dev.write(&usb);
+        } else {
+            let mut bt = [0u8; 78];
+            bt[0] = 0x11;
+            bt[1] = 0xC0;
+            bt[3] = 0x40; // volume_speaker flag only
+            bt[23] = ds4_vol;
+            let mut hasher = crc32fast::Hasher::new();
+            hasher.update(&[0xA2]);
+            hasher.update(&bt[0..74]);
+            let crc = hasher.finalize();
+            bt[74..78].copy_from_slice(&crc.to_le_bytes());
+            let _ = dev.write(&bt);
+        }
+    }
+}
+
 fn send_dualsense_output(
     dev: &HidDevice,
     is_bt: bool,
@@ -1464,20 +1526,16 @@ fn send_dualsense_output(
     player_slot: u8,
 ) {
     let mut payload = [0u8; 47];
-    // On USB (!is_bt), include 0x20 (speaker vol) & 0x80 (audio path routing -> internal speaker 0x20).
-    // On Bluetooth (is_bt), keep standard BT HID flags (0x03 | 0x04 | 0x08) so DualSense BT never rejects the report!
-    if !is_bt {
-        payload[0] = 0x03 | 0x04 | 0x08 | 0x20 | 0x80;
-        let vol_pct = speaker_volume.min(100);
-        payload[5] = if vol_pct == 0 {
-            0x00
-        } else {
-            (0x3Du16 + ((vol_pct as u16) * 39) / 100).min(0x64) as u8
-        };
-        payload[7] = if vol_pct == 0 { 0x00 } else { 0x20 };
+    let vol_pct = speaker_volume.min(100);
+    // Apply hardware speaker amplifier gain (0x20 + payload[5]) on BOTH USB and Bluetooth!
+    // Also apply audio-path routing/mute (0x80 + payload[7]) on USB and whenever muted (0%).
+    payload[0] = if !is_bt || vol_pct == 0 {
+        0x03 | 0x04 | 0x08 | 0x20 | 0x80
     } else {
-        payload[0] = 0x03 | 0x04 | 0x08;
-    }
+        0x03 | 0x04 | 0x08 | 0x20
+    };
+    payload[5] = dualsense_speaker_hw_gain(vol_pct);
+    payload[7] = if vol_pct == 0 { 0x00 } else { 0x20 };
     payload[1] = 0x04 | 0x10 | 0x20;
     payload[2] = rumble.1;
     payload[3] = rumble.0;
@@ -1524,27 +1582,36 @@ fn send_dualsense_output(
     }
 }
 
-fn send_ds4_output(dev: &HidDevice, is_bt: bool, rgb: (u8, u8, u8), rumble: (u8, u8)) {
+fn send_ds4_output(
+    dev: &HidDevice,
+    is_bt: bool,
+    rgb: (u8, u8, u8),
+    rumble: (u8, u8),
+    speaker_volume: u8,
+) {
+    let ds4_vol = ((speaker_volume.min(100) as u16 * 255) / 100).min(255) as u8;
     if !is_bt {
         let mut usb = [0u8; 32];
         usb[0] = 0x05;
-        usb[1] = 0x07; // enable rumble (0x01) + lightbar LED (0x02) + flash (0x04)
+        usb[1] = 0x07 | 0x40; // rumble + LED + flash + hardware speaker volume
         usb[4] = rumble.1; // weak/right motor
         usb[5] = rumble.0; // strong/left motor
         usb[6] = rgb.0;
         usb[7] = rgb.1;
         usb[8] = rgb.2;
+        usb[21] = ds4_vol;
         let _ = dev.write(&usb);
     } else {
         let mut bt = [0u8; 78];
         bt[0] = 0x11;
         bt[1] = 0xC0;
-        bt[3] = 0x07;
+        bt[3] = 0x07 | 0x40; // rumble + LED + flash + hardware speaker volume
         bt[6] = rumble.1;
         bt[7] = rumble.0;
         bt[8] = rgb.0;
         bt[9] = rgb.1;
         bt[10] = rgb.2;
+        bt[23] = ds4_vol;
 
         let mut hasher = crc32fast::Hasher::new();
         hasher.update(&[0xA2]);
@@ -1576,7 +1643,7 @@ fn send_output(
             player_slot,
         );
     } else {
-        send_ds4_output(dev, is_bt, rgb, rumble);
+        send_ds4_output(dev, is_bt, rgb, rumble, speaker_volume);
     }
 }
 
@@ -1597,21 +1664,22 @@ fn classify_sony_pid(pid: u16) -> Option<ControllerKind> {
 /// 2. Acts as an over-the-air Bluetooth radio liveness probe on Windows: paired-but-powered-off controllers
 ///    fail `HidD_GetFeature` immediately so ghost controllers are NEVER shown on the Dashboard!
 fn probe_sony_bt_feature(dev: &HidDevice, kind: ControllerKind) -> bool {
-    if kind.is_dualsense() {
-        let mut feat = [0u8; 41];
-        feat[0] = 0x05;
+    // CRITICAL WINDOWS HID FIX: Windows `HidD_GetFeature` requires buffer length >=
+    // `Capabilities.FeatureReportByteLength` (64–78 bytes on DualSense/DS4 Bluetooth!).
+    // Using `[0u8; 78]` prevents `ERROR_INSUFFICIENT_BUFFER (122)` on Intel/Realtek BT stacks!
+    let report_ids: &[u8] = if kind.is_dualsense() {
+        &[0x05, 0x09, 0x20]
+    } else {
+        &[0x02, 0x04]
+    };
+    for &rid in report_ids {
+        let mut feat = [0u8; 78];
+        feat[0] = rid;
         if dev.get_feature_report(&mut feat).is_ok() {
             return true;
         }
-        // Fallback: DualSense Bluetooth MAC/pairing Feature Report 0x09 (supported even when another app locked 0x05)
-        let mut mac_feat = [0u8; 20];
-        mac_feat[0] = 0x09;
-        dev.get_feature_report(&mut mac_feat).is_ok()
-    } else {
-        let mut feat = [0u8; 37];
-        feat[0] = 0x02;
-        dev.get_feature_report(&mut feat).is_ok()
     }
+    false
 }
 
 struct ControllerSlot {
@@ -1682,8 +1750,19 @@ fn discover_new_sony_controllers(
         if info.vendor_id() != SONY_VID {
             continue;
         }
-        let Some(kind) = classify_sony_pid(info.product_id()) else {
-            continue;
+        let kind = match classify_sony_pid(info.product_id()) {
+            Some(k) => k,
+            None => {
+                // Forward-compatible fallback for newer Sony DualSense/DS4 hardware revisions
+                let prod = info.product_string().unwrap_or_default().to_lowercase();
+                if prod.contains("dualsense") {
+                    ControllerKind::DualSense
+                } else if prod.contains("dualshock") || prod.contains("wireless controller") {
+                    ControllerKind::DualShock4
+                } else {
+                    continue;
+                }
+            }
         };
         let path_lower = info.path().to_string_lossy().to_lowercase();
         let is_bt = info.interface_number() == -1
@@ -1722,24 +1801,30 @@ fn discover_new_sony_controllers(
         if open_keys.len() + newly_opened.len() >= MAX_SONY_SLOTS {
             break;
         }
-        if !seen_this_pass.insert(device_key.clone()) {
+        if seen_this_pass.contains(&device_key) {
             continue;
         }
         let Ok(dev) = info.open_device(api) else {
             continue;
         };
-        // CRITICAL FOR WINDOWS BLUETOOTH REALTIME LATENCY:
-        // Non-blocking mode keeps ONE overlapped ReadFile armed in the Windows HID kernel
-        // WITHOUT ever calling CancelIo() (unlike hid_read_timeout(0)), delivering <2ms realtime reads!
-        let _ = dev.set_blocking_mode(false);
+        // Mark key seen ONLY AFTER `open_device` succeeds so secondary HID collections are tried if #1 fails!
+        seen_this_pass.insert(device_key.clone());
 
         let (verified_alive, bt_full_mode) = if is_bt {
             let feat_ok = probe_sony_bt_feature(&dev, kind);
-            // If Bluetooth Feature Report 0x05/0x02 answered over the air, the controller is genuinely
-            // powered on AND now streaming full 0x31/0x11 battery reports! Otherwise keep invisible until
-            // a real input packet arrives (or drop after 1.2s so powered-off BT pads NEVER appear!).
-            (feat_ok, feat_ok)
+            if feat_ok {
+                let _ = dev.set_blocking_mode(false);
+                (true, true)
+            } else {
+                // Aggressive BT probe: do a quick 14ms blocking read before switching non-blocking —
+                // any powered-on DualSense/DS4 streaming 0x01/0x31/0x11 packets verifies immediately!
+                let mut quick_buf = [0u8; 128];
+                let got_pkt = dev.read_timeout(&mut quick_buf, 14).unwrap_or(0) >= 10;
+                let _ = dev.set_blocking_mode(false);
+                (got_pkt, false)
+            }
         } else {
+            let _ = dev.set_blocking_mode(false);
             (true, true)
         };
 
@@ -2743,14 +2828,14 @@ fn run_controller_loop(
             continue;
         }
 
-        // Periodic multi-controller Sony HID hot-plug discovery
+        // Aggressive multi-controller Sony HID hot-plug discovery (350ms when empty!)
         let any_connected_now = !slots.is_empty() || xinput_slots.iter().any(|s| s.is_some());
         let discovery_interval = if !any_connected_now {
-            Duration::from_millis(750)
+            Duration::from_millis(350)
         } else if in_game_low_power || game_locked {
-            Duration::from_millis(5000)
+            Duration::from_millis(4000)
         } else {
-            Duration::from_millis(1200)
+            Duration::from_millis(900)
         };
         if slots.len() < MAX_SONY_SLOTS && last_discovery.elapsed() >= discovery_interval {
             last_discovery = Instant::now();
@@ -3263,7 +3348,7 @@ fn run_controller_loop(
 
             let desktop_mouse_mode = forced_mouse_mode || installer_mouse_mode;
 
-            // 3. Zero-stall per-player LED & haptic output write (distinct P1 Blue / P2 Red LEDs!)
+            // 3. Zero-stall per-player LED, haptic & hardware speaker volume write
             if slots[idx].verified_alive && slots[idx].pending_output && slots[idx].bt_full_mode {
                 let output_ready = if slots[idx].urgent_haptic {
                     slots[idx].last_output_write.elapsed() >= Duration::from_millis(80)
@@ -3295,6 +3380,22 @@ fn run_controller_loop(
                     slots[idx].urgent_haptic = false;
                     slots[idx].last_output_write = Instant::now();
                 }
+            } else if slots[idx].verified_alive
+                && game_locked
+                && speaker_volume < 100
+                && slots[idx].last_output_write.elapsed() >= Duration::from_millis(2400)
+            {
+                // IN-GAME HARDWARE SPEAKER VOLUME ENFORCER:
+                // Games like GTA V / FiveM / PlayStation PC ports aggressively reset the controller
+                // speaker back to 100% (0x64) mid-game. Sending a speaker-only HID report every 2.4s
+                // keeps your DualSense/DS4 quieted or muted WITHOUT touching gameplay rumble/triggers!
+                send_speaker_volume_only(
+                    &slots[idx].dev,
+                    slots[idx].kind,
+                    slots[idx].is_bt,
+                    speaker_volume,
+                );
+                slots[idx].last_output_write = Instant::now();
             }
 
             // 4. Realtime non-blocking HID packet drain (<2ms overlapped I/O, zero queued drift!)
@@ -3761,7 +3862,7 @@ fn run_controller_loop(
 
                 // STRICT ZERO-GHOST LIVENESS CHECK (never drops a live idle BT controller!)
                 if !slots[idx].verified_alive
-                    && slots[idx].opened_at.elapsed() >= Duration::from_millis(3000)
+                    && slots[idx].opened_at.elapsed() >= Duration::from_millis(4500)
                 {
                     dead_indices.push(idx);
                     continue;
@@ -3769,16 +3870,18 @@ fn run_controller_loop(
 
                 if slots[idx].verified_alive
                     && slots[idx].is_bt
-                    && slots[idx].last_packet_at.elapsed() >= Duration::from_millis(3000)
-                    && slots[idx].last_probe_at.elapsed() >= Duration::from_millis(2000)
+                    && slots[idx].last_packet_at.elapsed() >= Duration::from_millis(3500)
+                    && slots[idx].last_probe_at.elapsed() >= Duration::from_millis(2200)
                 {
                     slots[idx].last_probe_at = Instant::now();
                     let radio_alive = probe_sony_bt_feature(&slots[idx].dev, slots[idx].kind);
-                    // Only drop a Bluetooth controller if the over-the-air BT radio probe ACTUALLY failed!
-                    // Idle powered-on DualSense/DS4 pads on Windows BT can pause input packets while remaining live!
                     if !radio_alive {
-                        dead_indices.push(idx);
-                        continue;
+                        // Retry once briefly before declaring BT powered-off
+                        let retry_ok = probe_sony_bt_feature(&slots[idx].dev, slots[idx].kind);
+                        if !retry_ok {
+                            dead_indices.push(idx);
+                            continue;
+                        }
                     }
                 }
 
@@ -4451,7 +4554,7 @@ fn run_controller_loop(
                 let removed = slots.remove(idx);
                 if removed.is_bt {
                     probe_backoff
-                        .insert(removed.device_key.clone(), now + Duration::from_millis(2500));
+                        .insert(removed.device_key.clone(), now + Duration::from_millis(700));
                 }
                 if removed.verified_alive {
                     crate::logger::info(

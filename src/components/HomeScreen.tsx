@@ -977,7 +977,7 @@ export const HomeScreen: React.FC = () => {
                               alt={g.title}
                               loading="eager"
                               decoding="async"
-                              className={`w-full h-full object-cover object-top transition-[filter] duration-200 ${
+                              className={`w-full h-full object-cover object-center transition-[filter] duration-200 ${
                                 isSelected ? "brightness-105 contrast-[1.04]" : "brightness-90"
                               }`}
                               draggable={false}
