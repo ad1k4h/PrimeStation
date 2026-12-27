@@ -218,11 +218,16 @@ pub fn summon_in_game_overlay(app: &AppHandle) {
         })
         .unwrap_or(true);
 
+    // Capture the LIVE visible foreground game frame RIGHT BEFORE PrimeStation lifts on top
+    // so the In-Game Overlay ALWAYS floats over a gorgeous frosted blur of the actual paused game!
+    let live_snapshot = launcher::capture_foreground_game_backdrop_data_url();
+
     if auto_pause {
         dualsense::tap_escape_to_pause_game();
     }
 
-    // Tell React to switch root to `bg-transparent` & mount the Control Center BEFORE lifting the window!
+    // Deliver the live blurred game frame + summon Control Center BEFORE lifting PrimeStation!
+    let _ = app.emit("in-game-overlay-backdrop", live_snapshot);
     let _ = app.emit("ps-long-overlay", true);
 
     let app_clone = app.clone();
@@ -1258,8 +1263,9 @@ fn set_in_game_overlay_active(app: AppHandle, state: State<AppState>, active: bo
         launcher::bring_primestation_over_game_overlay(&app, &state.launcher);
         hide_and_park_cursor_if_controller_mode(&app);
     } else {
-        // User returned to the game: drop PrimeStation behind the game (NEVER minimized!),
+        // User returned to the game: clear snapshot, drop PrimeStation behind the game (NEVER minimized!),
         // re-force the game Always-on-Top, hide & corner-park Windows cursor, lock input & engage zero-resource mode!
+        let _ = app.emit("in-game-overlay-backdrop", Option::<String>::None);
         launcher::focus_running_game_window(&app, &state.launcher);
         hide_and_park_cursor_with_settle(&app);
         state.dualsense.send(DualSenseCommand::SetGameLocked(true));

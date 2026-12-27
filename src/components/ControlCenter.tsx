@@ -123,6 +123,16 @@ export const ControlCenter: React.FC = () => {
   const fileBrowser = usePrimeStore((s) => s.fileBrowser);
   const addGameModalOpen = usePrimeStore((s) => s.addGameModalOpen);
   const pendingTorrentImport = usePrimeStore((s) => s.pendingTorrentImport);
+  const inGameOverlayBackdrop = usePrimeStore((s) => s.inGameOverlayBackdrop);
+
+  const activeRunningGameObj = useMemo(
+    () => (runningGame ? games.find((g) => g.id === runningGame.gameId) ?? null : null),
+    [runningGame, games],
+  );
+  const overlayGameBackdropUrl =
+    inGameOverlayBackdrop ||
+    resolveAssetUrl(activeRunningGameObj?.heroPath) ||
+    resolveAssetUrl(activeRunningGameObj?.coverPath);
 
   const t = getTranslations(settings.language);
   const [dockIdx, setDockIdx] = useState(0);
@@ -462,12 +472,24 @@ export const ControlCenter: React.FC = () => {
           exit={{ opacity: 0 }}
           transition={{ duration: 0.16 }}
           onClick={handleDismissOverlay}
-          className={`fixed inset-0 z-[100] flex flex-col justify-end items-center pb-7 px-8 ${
+          className={`fixed inset-0 z-[100] flex flex-col justify-end items-center pb-7 px-8 overflow-hidden ${
             summonedInGame && runningGame
-              ? "bg-gradient-to-t from-black/82 via-black/28 to-transparent"
+              ? "bg-gradient-to-t from-black/82 via-black/30 to-black/22"
               : "bg-gradient-to-t from-black/88 via-black/60 to-black/28 backdrop-blur-xl"
           }`}
         >
+          {/* Blurred Live Game Frame Backdrop (with automatic blurred game hero fallback — ZERO solid black screen!) */}
+          {summonedInGame && runningGame && overlayGameBackdropUrl && (
+            <div className="pointer-events-none fixed inset-0 -z-10 overflow-hidden bg-[#040710]">
+              <img
+                src={overlayGameBackdropUrl}
+                alt={runningGame.title}
+                className="w-full h-full object-cover scale-[1.06] blur-[18px] brightness-[0.56] saturate-[1.14]"
+                draggable={false}
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-black/84 via-black/32 to-black/24" />
+            </div>
+          )}
           {/* Floating Live-Game Status Badge when Overlay floats directly over the paused game! */}
           {summonedInGame && runningGame && (
             <div

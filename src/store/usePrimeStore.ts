@@ -255,6 +255,7 @@ interface PrimeStore {
   browserCurrentUrl: string;
   controlCenterOpen: boolean;
   controlCenterSummonedInGame: boolean;
+  inGameOverlayBackdrop: string | null;
   inGameUiUnlocked: boolean;
   controlCenterInitialPanel: "power" | null;
   donateModalOpen: boolean;
@@ -296,6 +297,7 @@ interface PrimeStore {
   openPowerMenu: () => void;
   clearControlCenterInitialPanel: () => void;
   openInGameOverlay: () => void;
+  setInGameOverlayBackdrop: (url: string | null) => void;
   unlockPrimeStationInGame: () => void;
   setDonateModalOpen: (open: boolean) => void;
   setOnboardingOpen: (open: boolean) => void;
@@ -432,6 +434,7 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   browserCurrentUrl: "",
   controlCenterOpen: false,
   controlCenterSummonedInGame: false,
+  inGameOverlayBackdrop: null,
   inGameUiUnlocked: false,
   controlCenterInitialPanel: null,
   donateModalOpen: false,
@@ -700,7 +703,13 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     }
     set({
       controlCenterOpen: open,
-      ...(open ? {} : { controlCenterSummonedInGame: false, controlCenterInitialPanel: null }),
+      ...(open
+        ? {}
+        : {
+            controlCenterSummonedInGame: false,
+            controlCenterInitialPanel: null,
+            inGameOverlayBackdrop: null,
+          }),
     });
   },
 
@@ -728,12 +737,15 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     });
   },
 
+  setInGameOverlayBackdrop: (url) => set({ inGameOverlayBackdrop: url }),
+
   unlockPrimeStationInGame: () => {
     ps5Audio.playSelect();
     set({
       inGameUiUnlocked: true,
       controlCenterOpen: false,
       controlCenterSummonedInGame: false,
+      inGameOverlayBackdrop: null,
     });
   },
 

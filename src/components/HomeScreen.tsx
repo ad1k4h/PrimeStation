@@ -759,14 +759,19 @@ export const HomeScreen: React.FC = () => {
   const isDashboardActive = homeTab === "games" && activeRibbonItem.kind === "dashboard";
   const tileSize = settings.appearance?.tileSize || "standard";
   const ribbonAnim = settings.appearance?.ribbonAnimation || "ps5_bounce";
-  // Render ONLY the focused tile at TRUE 1:1 native size (`scale(1)`) while ALL unfocused tiles stay uniform (`scale(0.84)`)!
-  // Bigger living-room default tile footprint (`7.75rem` standard) so crisp zero-crop logos pop at 4K/1440p/1080p!
+  // Keep uniform living-room tile height while letting EVERY game tile keep its EXACT true cover aspect ratio!
   const tileBoxClass =
     tileSize === "compact"
-      ? "w-[6.75rem] h-[6.75rem]"
+      ? "w-[7.25rem] h-[7.25rem]"
       : tileSize === "large"
-        ? "w-[8.75rem] h-[8.75rem]"
-        : "w-[7.75rem] h-[7.75rem]";
+        ? "w-[9.25rem] h-[9.25rem]"
+        : "w-[8.25rem] h-[8.25rem]";
+  const gameTileHeightClass =
+    tileSize === "compact"
+      ? "h-[7.25rem]"
+      : tileSize === "large"
+        ? "h-[9.25rem]"
+        : "h-[8.25rem]";
 
   const formatDiskSize = (bytes: number | null | undefined) => {
     if (!bytes || bytes <= 0) return null;
@@ -948,7 +953,9 @@ export const HomeScreen: React.FC = () => {
                               }
                             })
                           }
-                          className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.35rem] overflow-hidden cursor-pointer ${
+                          className={`ps5-ribbon-tile relative shrink-0 ${
+                            coverUrl ? `${gameTileHeightClass} w-auto max-w-[12.5rem]` : tileBoxClass
+                          } rounded-[1.35rem] overflow-hidden cursor-pointer ${
                             isSelected
                               ? "ps5-ribbon-active z-20 opacity-100"
                               : "z-10 opacity-84 hover:opacity-100 border border-white/16"
@@ -971,7 +978,7 @@ export const HomeScreen: React.FC = () => {
                               alt={g.title}
                               loading="eager"
                               decoding="async"
-                              className={`w-full h-full object-cover transition-[filter] duration-200 ${
+                              className={`block h-full w-auto max-w-[12.5rem] object-cover transition-[filter] duration-200 ${
                                 isSelected ? "brightness-105 contrast-[1.04]" : "brightness-90"
                               }`}
                               draggable={false}

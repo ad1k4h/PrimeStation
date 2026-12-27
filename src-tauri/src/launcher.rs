@@ -1420,6 +1420,185 @@ pub fn minimize_primestation_to_taskbar(app: &AppHandle) -> Result<(), String> {
     win.minimize().map_err(|e| e.to_string())
 }
 
+/// Encodes a captured top-down BGRA screen buffer into a compact blurred-ready JPEG data URL
+/// (max 960px wide). Returns `None` if the frame is completely black (e.g., DRM/protected exclusive
+/// fullscreen), letting the frontend fall back gracefully to the game's blurred Hero artwork!
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn encode_bgra_backdrop_to_jpeg_data_url(bgra: &[u8], src_w: u32, src_h: u32) -> Option<String> {
+    if src_w < 64 || src_h < 64 || bgra.len() < (src_w as usize) * (src_h as usize) * 4 {
+        return None;
+    }
+    let out_w = src_w.min(960);
+    let out_h = (((src_h as f64) * (out_w as f64) / (src_w as f64)).round() as u32).max(1);
+    let mut rgb = Vec::with_capacity((out_w as usize) * (out_h as usize) * 3);
+    let mut luma_sum: u64 = 0;
+
+    for oy in 0..out_h {
+        let sy = ((oy as u64) * (src_h as u64) / (out_h as u64)) as usize;
+        let row_off = sy * (src_w as usize) * 4;
+        for ox in 0..out_w {
+            let sx = ((ox as u64) * (src_w as u64) / (out_w as u64)) as usize;
+            let idx = row_off + sx * 4;
+            let b = bgra[idx];
+            let g = bgra[idx + 1];
+            let r = bgra[idx + 2];
+            luma_sum += ((r as u64) * 77 + (g as u64) * 150 + (b as u64) * 29) >> 8;
+            rgb.push(r);
+            rgb.push(g);
+            rgb.push(b);
+        }
+    }
+
+    let avg_luma = luma_sum / ((out_w as u64) * (out_h as u64)).max(1);
+    if avg_luma < 4 {
+        return None;
+    }
+
+    let mut jpeg = Vec::with_capacity(48 * 1024);
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 78);
+    enc.encode(&rgb, out_w, out_h, image::ExtendedColorType::Rgb8)
+        .ok()?;
+    let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &jpeg);
+    Some(format!("data:image/jpeg;base64,{}", b64))
+}
+
+/// Captures a fast (<10ms) live screenshot of the currently visible foreground game frame right
+/// BEFORE lifting PrimeStation's In-Game Overlay on top — enabling a true frosted blurred view of
+/// the paused game behind the Control Center on BOTH Borderless and Fullscreen games!
+#[cfg(target_os = "windows")]
+pub fn capture_foreground_game_backdrop_data_url() -> Option<String> {
+    use std::ffi::c_void;
+
+    const SM_CXSCREEN: i32 = 0;
+    const SM_CYSCREEN: i32 = 1;
+    const SRCCOPY: u32 = 0x00CC_0020;
+    const DIB_RGB_COLORS: u32 = 0;
+    const BI_RGB: u32 = 0;
+
+    #[repr(C)]
+    struct BITMAPINFOHEADER {
+        bi_size: u32,
+        bi_width: i32,
+        bi_height: i32,
+        bi_planes: u16,
+        bi_bit_count: u16,
+        bi_compression: u32,
+        bi_size_image: u32,
+        bi_x_pels_per_meter: i32,
+        bi_y_pels_per_meter: i32,
+        bi_clr_used: u32,
+        bi_clr_important: u32,
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetSystemMetrics(nIndex: i32) -> i32;
+        fn GetDC(hWnd: *mut c_void) -> *mut c_void;
+        fn ReleaseDC(hWnd: *mut c_void, hDC: *mut c_void) -> i32;
+    }
+
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateCompatibleDC(hdc: *mut c_void) -> *mut c_void;
+        fn CreateCompatibleBitmap(hdc: *mut c_void, cx: i32, cy: i32) -> *mut c_void;
+        fn SelectObject(hdc: *mut c_void, h: *mut c_void) -> *mut c_void;
+        fn BitBlt(
+            hdc: *mut c_void,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            hdcSrc: *mut c_void,
+            x1: i32,
+            y1: i32,
+            rop: u32,
+        ) -> i32;
+        fn GetDIBits(
+            hdc: *mut c_void,
+            hbm: *mut c_void,
+            start: u32,
+            cLines: u32,
+            lpvBits: *mut c_void,
+            lpbmi: *mut c_void,
+            usage: u32,
+        ) -> i32;
+        fn DeleteObject(ho: *mut c_void) -> i32;
+        fn DeleteDC(hdc: *mut c_void) -> i32;
+    }
+
+    unsafe {
+        let w = GetSystemMetrics(SM_CXSCREEN);
+        let h = GetSystemMetrics(SM_CYSCREEN);
+        if w < 64 || h < 64 || w > 7680 || h > 4320 {
+            return None;
+        }
+        let screen_dc = GetDC(std::ptr::null_mut());
+        if screen_dc.is_null() {
+            return None;
+        }
+        let mem_dc = CreateCompatibleDC(screen_dc);
+        if mem_dc.is_null() {
+            ReleaseDC(std::ptr::null_mut(), screen_dc);
+            return None;
+        }
+        let bmp = CreateCompatibleBitmap(screen_dc, w, h);
+        if bmp.is_null() {
+            DeleteDC(mem_dc);
+            ReleaseDC(std::ptr::null_mut(), screen_dc);
+            return None;
+        }
+        let old_obj = SelectObject(mem_dc, bmp);
+        let blt_ok = BitBlt(mem_dc, 0, 0, w, h, screen_dc, 0, 0, SRCCOPY) != 0;
+
+        let mut bgra = if blt_ok {
+            vec![0u8; (w as usize) * (h as usize) * 4]
+        } else {
+            Vec::new()
+        };
+
+        let mut ok = false;
+        if blt_ok {
+            let mut bmi = BITMAPINFOHEADER {
+                bi_size: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                bi_width: w,
+                bi_height: -h, // top-down DIB
+                bi_planes: 1,
+                bi_bit_count: 32,
+                bi_compression: BI_RGB,
+                bi_size_image: 0,
+                bi_x_pels_per_meter: 0,
+                bi_y_pels_per_meter: 0,
+                bi_clr_used: 0,
+                bi_clr_important: 0,
+            };
+            ok = GetDIBits(
+                mem_dc,
+                bmp,
+                0,
+                h as u32,
+                bgra.as_mut_ptr() as *mut c_void,
+                &mut bmi as *mut BITMAPINFOHEADER as *mut c_void,
+                DIB_RGB_COLORS,
+            ) != 0;
+        }
+
+        SelectObject(mem_dc, old_obj);
+        DeleteObject(bmp);
+        DeleteDC(mem_dc);
+        ReleaseDC(std::ptr::null_mut(), screen_dc);
+
+        if !ok {
+            return None;
+        }
+        encode_bgra_backdrop_to_jpeg_data_url(&bgra, w as u32, h as u32)
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn capture_foreground_game_backdrop_data_url() -> Option<String> {
+    None
+}
+
 /// Lifts PrimeStation Overlay / UI cleanly ABOVE a running game (dropping the game's Always-on-Top
 /// first, then bringing PrimeStation to `HWND_TOPMOST` foreground so the overlay & UI stay crisp
 /// on top of the game and no stray popup can appear in front!).

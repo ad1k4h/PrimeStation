@@ -649,6 +649,10 @@ export function App() {
       });
     }).then((u) => unlisteners.push(u));
 
+    void safeListen<string | null>("in-game-overlay-backdrop", (url) => {
+      usePrimeStore.getState().setInGameOverlayBackdrop(url ?? null);
+    }).then((u) => unlisteners.push(u));
+
     void safeListen<boolean>("ps-long-overlay", () => {
       usePrimeStore.getState().openInGameOverlay();
     }).then((u) => unlisteners.push(u));
