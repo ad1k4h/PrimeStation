@@ -2,7 +2,7 @@
 
 PrimeStation is a native fullscreen console shell for Windows x64 PCs. It turns a gaming PC connected to a TV or monitor into a controller-first living-room console—no keyboard or mouse needed.
 
-Website: [primestation.ad1k4h.hu](https://primestation.ad1k4h.hu)  
+Website: [primestation.ad1k4h.com](https://primestation.ad1k4h.com)  
 Discord: [discord.gg/g3F4bQ6pRJ](https://discord.gg/g3F4bQ6pRJ)
 
 ## What it does
@@ -16,7 +16,7 @@ Discord: [discord.gg/g3F4bQ6pRJ](https://discord.gg/g3F4bQ6pRJ)
 
 ## Installation (Windows x64)
 
-1. Download the latest `PrimeStation_1.0.0_x64-setup.exe` from [GitHub Releases](https://github.com/ad1k4h/PrimeStation/releases/latest) or [primestation.ad1k4h.hu](https://primestation.ad1k4h.hu).
+1. Download the latest `PrimeStation_1.0.0_x64-setup.exe` from [GitHub Releases](https://github.com/ad1k4h/PrimeStation/releases/latest) or [primestation.ad1k4h.com](https://primestation.ad1k4h.com).
 2. Run the installer and launch PrimeStation.
 3. Future updates are detected and installed automatically inside the app.
 
