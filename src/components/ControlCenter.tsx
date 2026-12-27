@@ -13,7 +13,6 @@ import {
   Gauge,
   Globe,
   HardDriveDownload,
-  Heart,
   Home,
   Info,
   LayoutDashboard,
@@ -61,7 +60,6 @@ type DockId =
   | "notifications"
   | "sound"
   | "controller"
-  | "donate"
   | "settings"
   | "power";
 
@@ -98,7 +96,6 @@ export const ControlCenter: React.FC = () => {
   const setActiveScreen = usePrimeStore((s) => s.setActiveScreen);
   const openSettingsCategory = usePrimeStore((s) => s.openSettingsCategory);
   const openBrowserWithUrl = usePrimeStore((s) => s.openBrowserWithUrl);
-  const setDonateModalOpen = usePrimeStore((s) => s.setDonateModalOpen);
   const games = usePrimeStore((s) => s.games);
   const bookmarks = usePrimeStore((s) => s.bookmarks);
   const controller = usePrimeStore((s) => s.controller);
@@ -247,7 +244,6 @@ export const ControlCenter: React.FC = () => {
     { id: "notifications", label: t.controlCenter.notifications, icon: Bell, badge: notifications.length || undefined },
     { id: "sound", label: t.controlCenter.sound, icon: Volume2 },
     { id: "controller", label: t.controlCenter.controller, icon: Gamepad2 },
-    { id: "donate", label: t.controlCenter.donate, icon: Heart },
     { id: "settings", label: t.common.settings, icon: Settings },
     { id: "power", label: t.controlCenter.power, icon: Power },
   ];
@@ -324,12 +320,6 @@ export const ControlCenter: React.FC = () => {
         setActiveScreen("torrents");
         return;
       }
-      if (id === "donate") {
-        setExpandedPanel(null);
-        if (runningGame) unlockPrimeStationInGame();
-        setDonateModalOpen(true);
-        return;
-      }
       if (id === "settings") {
         setExpandedPanel(null);
         if (runningGame) unlockPrimeStationInGame();
@@ -343,7 +333,7 @@ export const ControlCenter: React.FC = () => {
         return next;
       });
     },
-    [setOpen, setActiveScreen, setDonateModalOpen],
+    [setOpen, setActiveScreen, runningGame, unlockPrimeStationInGame],
   );
 
   useConsoleInput(
@@ -894,7 +884,8 @@ export const ControlCenter: React.FC = () => {
                       value={settings.dualsense.speakerVolume ?? 50}
                       onChange={(e) => {
                         const v = Number(e.target.value);
-                        if (isTauriRuntime()) void api.setControllerSpeakerVolume(v);
+                        if (isTauriRuntime()) void api.setControllerSpeakerVolume(v, true);
+                        ps5Audio.playMove();
                         void updateSettings({
                           dualsense: { ...settings.dualsense, speakerVolume: v },
                         });
@@ -1123,7 +1114,8 @@ export const ControlCenter: React.FC = () => {
                       value={settings.dualsense.speakerVolume ?? 50}
                       onChange={(e) => {
                         const v = Number(e.target.value);
-                        if (isTauriRuntime()) void api.setControllerSpeakerVolume(v);
+                        if (isTauriRuntime()) void api.setControllerSpeakerVolume(v, true);
+                        ps5Audio.playMove();
                         void updateSettings({
                           dualsense: { ...settings.dualsense, speakerVolume: v },
                         });
@@ -1587,9 +1579,7 @@ export const ControlCenter: React.FC = () => {
                         ? "bg-sky-500/25 text-sky-200 border border-sky-400/40"
                         : item.id === "power"
                           ? "text-rose-300 hover:bg-rose-500/25"
-                          : item.id === "donate"
-                            ? "text-rose-300 hover:bg-rose-500/20"
-                            : "text-white/80 hover:bg-white/12 hover:text-white"
+                          : "text-white/80 hover:bg-white/12 hover:text-white"
                   }`}
                 >
                   <Icon className="w-5 h-5" />

@@ -16,7 +16,7 @@ use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewBu
 const BROWSER_LABEL: &str = "prime-browser";
 const BRIDGE_HOST: &str = "__primestation_bridge__.invalid";
 
-/// Modern desktop Chrome User-Agent so websites (YouTube, Twitch, nCore, Google, etc.)
+/// Modern desktop Chrome User-Agent so websites (YouTube, Twitch, Google, etc.)
 /// render full desktop layouts and never reject or downgrade the embedded WebView2 browser.
 const DESKTOP_USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -367,7 +367,7 @@ const CONTROLLER_BRIDGE_SCRIPT: &str = r#"
       }
       var aria = el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title');
       if (aria && aria.trim()) return aria.trim().slice(0, 60);
-      // Check preceding sibling/table cell label (very common on classic login forms like nCore!)
+      // Check preceding sibling/table cell label (common on classic HTML login forms!)
       var td = el.closest ? el.closest('td') : null;
       if (td && td.previousElementSibling && td.previousElementSibling.textContent) {
         var prevTxt = td.previousElementSibling.textContent.trim().replace(/[:*]\s*$/, '');
@@ -1218,7 +1218,7 @@ pub fn open_or_navigate(
     })?;
 
     // Dedicated persistent browser profile & silent downloads directory
-    // (cookies/logins like nCore persist cleanly & .torrent downloads bypass WebView2's Allow/Block prompt!)
+    // (cookies/logins persist cleanly & .torrent downloads bypass WebView2's Allow/Block prompt!)
     let profile_dir = base_dir.join("browser_profile");
     let downloads_dir = base_dir.join("cache").join("downloads");
     let _ = std::fs::create_dir_all(&profile_dir);
@@ -1695,18 +1695,18 @@ mod tests {
             }))
         );
 
-        let real_url = url::Url::parse("https://ncore.pro/login.php").unwrap();
+        let real_url = url::Url::parse("https://example.com/login.php").unwrap();
         assert_eq!(parse_bridge_url(&real_url), None);
 
         let cred_url = url::Url::parse(
-            "https://__primestation_bridge__.invalid/save_cred?host=www.ncore.pro&username=ad1k4h&password=MySecret123!",
+            "https://__primestation_bridge__.invalid/save_cred?host=www.example.com&username=player1&password=MySecret123!",
         )
         .unwrap();
         assert_eq!(
             parse_bridge_url(&cred_url),
             Some(ParsedBridgeRequest::SaveCredential {
-                host: "www.ncore.pro".into(),
-                username: "ad1k4h".into(),
+                host: "www.example.com".into(),
+                username: "player1".into(),
                 password: "MySecret123!".into(),
             })
         );
@@ -1718,13 +1718,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        save_credential(&dir, "www.ncore.pro", "ad1k4h", "S3cr3tP@ss!");
-        let loaded = load_credential_for_host(&dir, "ncore.pro").expect("should load saved creds");
-        assert_eq!(loaded, ("ad1k4h".to_string(), "S3cr3tP@ss!".to_string()));
+        save_credential(&dir, "www.example.com", "player1", "S3cr3tP@ss!");
+        let loaded = load_credential_for_host(&dir, "example.com").expect("should load saved creds");
+        assert_eq!(loaded, ("player1".to_string(), "S3cr3tP@ss!".to_string()));
         assert_eq!(list_saved_logins(&dir).len(), 1);
 
-        delete_saved_login(&dir, "ncore.pro").unwrap();
-        assert!(load_credential_for_host(&dir, "ncore.pro").is_none());
+        delete_saved_login(&dir, "example.com").unwrap();
+        assert!(load_credential_for_host(&dir, "example.com").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

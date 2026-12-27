@@ -1749,6 +1749,151 @@ pub fn set_system_volume(percent: u8) -> Result<(), String> {
     }
 }
 
+/// Synthesizes a short, pleasant 95ms dual-tone console feedback chime (16-bit mono 44.1kHz PCM)
+/// scaled gently so adjusting the controller speaker volume gives immediate acoustic feedback!
+#[cfg(target_os = "windows")]
+fn synthesize_controller_chime_pcm(volume_pct: u8) -> Vec<i16> {
+    let sr = 44_100usize;
+    let total_samples = (sr * 95) / 1000; // 95ms crisp chime
+    let gain = ((volume_pct.min(100) as f32) / 100.0) * 0.42;
+    let mut pcm = Vec::with_capacity(total_samples);
+    for i in 0..total_samples {
+        let t = i as f32 / sr as f32;
+        let progress = i as f32 / total_samples as f32;
+        // Soft attack (8ms) + exponential smooth decay — zero click/pop!
+        let attack = (t / 0.008).min(1.0);
+        let decay = (1.0 - progress).powf(1.65);
+        let freq = if progress < 0.42 { 784.0 } else { 1046.5 }; // G5 -> C6 clean console blip
+        let s = (2.0 * std::f32::consts::PI * freq * t).sin() * attack * decay * gain;
+        pcm.push((s * 32_767.0).clamp(-32_767.0, 32_767.0) as i16);
+    }
+    pcm
+}
+
+/// Plays a crisp, low-latency (<5ms) test chime directly through the connected DualSense / DualShock
+/// Windows audio endpoint (`winmm.dll` `waveOutOpen`) when the user adjusts controller speaker volume!
+pub fn play_controller_speaker_test_chime(percent: u8) {
+    if percent == 0 {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::c_void;
+
+        #[repr(C)]
+        struct WAVEOUTCAPSW {
+            w_mid: u16,
+            w_pid: u16,
+            v_driver_version: u32,
+            sz_pname: [u16; 32],
+            dw_formats: u32,
+            w_channels: u16,
+            w_reserved1: u16,
+            dw_support: u32,
+        }
+
+        #[repr(C)]
+        struct WAVEFORMATEX {
+            w_format_tag: u16,
+            n_channels: u16,
+            n_samples_per_sec: u32,
+            n_avg_bytes_per_sec: u32,
+            n_block_align: u16,
+            w_bits_per_sample: u16,
+            cb_size: u16,
+        }
+
+        #[repr(C)]
+        struct WAVEHDR {
+            lp_data: *mut u8,
+            dw_buffer_length: u32,
+            dw_bytes_recorded: u32,
+            dw_user: usize,
+            dw_flags: u32,
+            dw_loops: u32,
+            lp_next: *mut WAVEHDR,
+            reserved: usize,
+        }
+
+        #[link(name = "winmm")]
+        extern "system" {
+            fn waveOutGetNumDevs() -> u32;
+            fn waveOutGetDevCapsW(uDeviceID: usize, pwoc: *mut WAVEOUTCAPSW, cbwoc: u32) -> u32;
+            fn waveOutOpen(
+                phwo: *mut *mut c_void,
+                uDeviceID: u32,
+                pwfx: *const WAVEFORMATEX,
+                dwCallback: usize,
+                dwInstance: usize,
+                fdwOpen: u32,
+            ) -> u32;
+            fn waveOutPrepareHeader(hwo: *mut c_void, pwh: *mut WAVEHDR, cbwh: u32) -> u32;
+            fn waveOutWrite(hwo: *mut c_void, pwh: *mut WAVEHDR, cbwh: u32) -> u32;
+            fn waveOutUnprepareHeader(hwo: *mut c_void, pwh: *mut WAVEHDR, cbwh: u32) -> u32;
+            fn waveOutClose(hwo: *mut c_void) -> u32;
+        }
+
+        unsafe {
+            let num = waveOutGetNumDevs();
+            let mut target_dev: Option<u32> = None;
+            for i in 0..num {
+                let mut caps: WAVEOUTCAPSW = std::mem::zeroed();
+                if waveOutGetDevCapsW(
+                    i as usize,
+                    &mut caps,
+                    std::mem::size_of::<WAVEOUTCAPSW>() as u32,
+                ) == 0
+                {
+                    let len = caps
+                        .sz_pname
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(caps.sz_pname.len());
+                    let name = String::from_utf16_lossy(&caps.sz_pname[..len]).to_lowercase();
+                    if name.contains("wireless controller")
+                        || name.contains("dualsense")
+                        || name.contains("dualshock")
+                    {
+                        target_dev = Some(i);
+                        break;
+                    }
+                }
+            }
+            let Some(dev_id) = target_dev else {
+                return;
+            };
+
+            let mut pcm = synthesize_controller_chime_pcm(percent);
+            let fmt = WAVEFORMATEX {
+                w_format_tag: 1, // WAVE_FORMAT_PCM
+                n_channels: 1,
+                n_samples_per_sec: 44_100,
+                n_avg_bytes_per_sec: 44_100 * 2,
+                n_block_align: 2,
+                w_bits_per_sample: 16,
+                cb_size: 0,
+            };
+            let mut hwo: *mut c_void = std::ptr::null_mut();
+            if waveOutOpen(&mut hwo, dev_id, &fmt, 0, 0, 0) != 0 || hwo.is_null() {
+                return;
+            }
+            let mut hdr: WAVEHDR = std::mem::zeroed();
+            hdr.lp_data = pcm.as_mut_ptr() as *mut u8;
+            hdr.dw_buffer_length = (pcm.len() * 2) as u32;
+            if waveOutPrepareHeader(hwo, &mut hdr, std::mem::size_of::<WAVEHDR>() as u32) == 0 {
+                let _ = waveOutWrite(hwo, &mut hdr, std::mem::size_of::<WAVEHDR>() as u32);
+                std::thread::sleep(Duration::from_millis(120));
+                let _ = waveOutUnprepareHeader(hwo, &mut hdr, std::mem::size_of::<WAVEHDR>() as u32);
+            }
+            let _ = waveOutClose(hwo);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = percent;
+    }
+}
+
 /// Sets the Windows Core Audio / WASAPI playback volume for DualSense / DualShock controller
 /// speaker endpoints ("Wireless Controller", "DualSense Wireless Controller", "DUALSHOCK 4")
 /// without affecting the user's main TV/HDMI/headset audio!

@@ -4607,7 +4607,8 @@ export const SettingsScreen: React.FC = () => {
                   value={settings.dualsense.speakerVolume ?? 50}
                   onChange={(e) => {
                     const v = Number(e.target.value);
-                    if (isTauriRuntime()) void api.setControllerSpeakerVolume(v);
+                    if (isTauriRuntime()) void api.setControllerSpeakerVolume(v, true);
+                    ps5Audio.playMove();
                     void updateSettings({
                       dualsense: { ...settings.dualsense, speakerVolume: v },
                     });
@@ -4622,7 +4623,7 @@ export const SettingsScreen: React.FC = () => {
                         key={pct}
                         onClick={() => {
                           ps5Audio.playSelect();
-                          if (isTauriRuntime()) void api.setControllerSpeakerVolume(pct);
+                          if (isTauriRuntime()) void api.setControllerSpeakerVolume(pct, true);
                           void updateSettings({
                             dualsense: { ...settings.dualsense, speakerVolume: pct },
                           });
@@ -5669,7 +5670,8 @@ export const SettingsScreen: React.FC = () => {
                   value={settings.dualsense.speakerVolume ?? 50}
                   onChange={(e) => {
                     const v = Number(e.target.value);
-                    if (isTauriRuntime()) void api.setControllerSpeakerVolume(v);
+                    if (isTauriRuntime()) void api.setControllerSpeakerVolume(v, true);
+                    ps5Audio.playMove();
                     void updateSettings({
                       dualsense: { ...settings.dualsense, speakerVolume: v },
                     });
@@ -5684,7 +5686,7 @@ export const SettingsScreen: React.FC = () => {
                         key={pct}
                         onClick={() => {
                           ps5Audio.playSelect();
-                          if (isTauriRuntime()) void api.setControllerSpeakerVolume(pct);
+                          if (isTauriRuntime()) void api.setControllerSpeakerVolume(pct, true);
                           void updateSettings({
                             dualsense: { ...settings.dualsense, speakerVolume: pct },
                           });
@@ -6839,8 +6841,8 @@ export const SettingsScreen: React.FC = () => {
                     </p>
                     <p className="text-xs text-white/55 mt-0.5">
                       {settings.language === "hu"
-                        ? "A bejelentkezési adatok automatikusan mentődnek és kitöltődnek (pl. nCore)."
-                        : "Logins are automatically saved and auto-filled on revisit (e.g. nCore)."}
+                        ? "A bejelentkezési adatok automatikusan mentődnek és kitöltődnek a meglátogatott oldalakon."
+                        : "Logins are automatically saved and auto-filled when you revisit websites."}
                     </p>
                   </div>
                 </div>

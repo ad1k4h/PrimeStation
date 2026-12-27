@@ -139,9 +139,9 @@ export const en = {
     transmissionTitle: "PrimeTorrent",
     transmissionDesc: "Built-in native BitTorrent client with queue control, ISO mounting & installation, full connection settings, and automatic game import.",
     addBookmarkTile: "Add Bookmark",
-    addBookmarkDesc: "Pin any website (e.g. ncore.pro) directly to your Media ribbon with its real site Favicon.",
+    addBookmarkDesc: "Pin any website directly to your Media ribbon with its real site Favicon.",
     addBookmarkModalTitle: "Add Media Bookmark",
-    bookmarkUrlLabel: "Website URL (e.g. ncore.pro)",
+    bookmarkUrlLabel: "Website URL (e.g. youtube.com)",
     bookmarkTitleLabel: "Display Name (Optional)",
     bookmarkAccentLabel: "Tile Accent Color",
     saveBookmark: "Add to Media",
@@ -473,9 +473,9 @@ export const en = {
     wallhavenApiKey: "Wallhaven API Key (Optional for Full 18+)",
     wallhavenApiKeyDesc:
       "Optional free key from wallhaven.cc/settings/account — unlocks full NSFW (001) results; without a key, Sketchy (110) works automatically.",
-    githubTokenGuideTitle: "Required GitHub Fine-Grained Token Permissions (Private Repo)",
+    githubTokenGuideTitle: "GitHub Token (Optional — Public Updates Need No Token)",
     githubTokenGuideDesc:
-      "GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Only select repositories: ad1k4h/PrimeStation → Repository permissions: Contents = Read-only (+ Metadata Read-only).",
+      "Updates from ad1k4h/PrimeStation work automatically without any token. Only add a Fine-Grained Token (Contents: Read-only) if you want higher GitHub API rate limits or use a private fork.",
     testNotificationBtn: "Preview Slide-In Notification",
     gameLockedBanner: "Game Running — PrimeStation Locked",
     gameLockedHint:
@@ -550,7 +550,7 @@ export const en = {
     updateAvailable: "New version available",
     downloadInstall: "Download & Install Update",
     downloadingUpdate: "Downloading update...",
-    githubToken: "GitHub Token (Optional, Private Repo)",
+    githubToken: "GitHub Token (Optional)",
   },
 
   search: {

@@ -146,7 +146,7 @@ pub async fn download_and_cache_image(
     Some(target.to_string_lossy().to_string())
 }
 
-/// Downloads and permanently caches a website favicon (e.g. `ncore.pro`) with multi-source fallback.
+/// Downloads and permanently caches a website favicon (e.g. `youtube.com`) with multi-source fallback.
 pub async fn get_or_cache_favicon(base_cache_dir: &Path, raw_url: &str) -> Option<String> {
     let normalized = if raw_url.starts_with("http://") || raw_url.starts_with("https://") {
         raw_url.to_string()
@@ -256,7 +256,7 @@ mod tests {
         write_json_cache(&p, &data);
         let loaded: Vec<String> = read_json_cache(&p, 3600).expect("should hit cache");
         assert_eq!(loaded, data);
-        assert_eq!(url_hash("https://ncore.pro").len(), 16);
+        assert_eq!(url_hash("https://example.com").len(), 16);
         let _ = fs::remove_dir_all(&dir);
     }
 }

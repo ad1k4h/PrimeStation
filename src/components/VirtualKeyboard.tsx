@@ -62,7 +62,7 @@ export const VirtualKeyboard: React.FC = () => {
 
   const quickChips = useMemo(() => {
     if (req?.mode === "url")
-      return ["https://", "www.", "ncore.pro", ".com", ".hu", ".pro", "youtube.com", "google.com"];
+      return ["https://", "www.", "google.com", "youtube.com", "twitch.tv", ".com", ".hu", ".org"];
     if (req?.mode === "magnet") return ["magnet:?xt=urn:btih:"];
     return [];
   }, [req?.mode]);

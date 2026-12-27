@@ -16,7 +16,6 @@ import {
   Gamepad2,
   Gauge,
   HardDrive,
-  Heart,
   MemoryStick,
   Network,
   Newspaper,
@@ -171,7 +170,6 @@ export const DashboardHub: React.FC<{
   const setActiveScreen = usePrimeStore((s) => s.setActiveScreen);
   const openSettingsCategory = usePrimeStore((s) => s.openSettingsCategory);
   const openBrowserWithUrl = usePrimeStore((s) => s.openBrowserWithUrl);
-  const setDonateModalOpen = usePrimeStore((s) => s.setDonateModalOpen);
   const runningGame = usePrimeStore((s) => s.runningGame);
   const controlCenterOpen = usePrimeStore((s) => s.controlCenterOpen);
   const returnToGame = usePrimeStore((s) => s.returnToGame);
@@ -596,17 +594,6 @@ export const DashboardHub: React.FC<{
                 {networkStatus.ipAddress}
               </span>
             )}
-          </button>
-
-          <button
-            onClick={() => {
-              ps5Audio.playSelect();
-              setDonateModalOpen(true);
-            }}
-            className="h-9 px-3.5 rounded-full bg-white/[0.08] hover:bg-white/[0.16] border border-white/12 text-xs font-semibold text-white/90 flex items-center gap-2 transition cursor-pointer"
-          >
-            <Heart className="w-3.5 h-3.5 text-rose-400 fill-rose-400" />
-            <span>{t.donate.buttonShort}</span>
           </button>
 
           <button

@@ -454,12 +454,9 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
         initialized: true,
         bootComplete: true,
         bookmarks: [
-          { id: "ncore", title: "nCore", url: "https://ncore.pro", category: "media", accent: "#10b981" },
           { id: "yt-tv", title: "YouTube", url: "https://www.youtube.com", category: "media", accent: "#ff0033" },
           { id: "twitch", title: "Twitch", url: "https://www.twitch.tv", category: "media", accent: "#9146ff" },
           { id: "netflix", title: "Netflix", url: "https://www.netflix.com", category: "media", accent: "#e50914" },
-          { id: "spotify", title: "Spotify", url: "https://open.spotify.com", category: "media", accent: "#1db954" },
-          { id: "steam-store", title: "Steam Store", url: "https://store.steampowered.com", category: "gaming", accent: "#1b9bf0" },
           { id: "google", title: "Google", url: "https://www.google.com", category: "web", accent: "#4285f4" },
         ],
       });

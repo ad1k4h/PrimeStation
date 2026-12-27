@@ -2000,7 +2000,11 @@ fn system_power_cmd(app: AppHandle, state: State<AppState>, action: String) -> R
 }
 
 #[tauri::command]
-fn set_controller_speaker_volume_cmd(state: State<AppState>, volume: u8) -> Result<(), String> {
+fn set_controller_speaker_volume_cmd(
+    state: State<AppState>,
+    volume: u8,
+    play_test: Option<bool>,
+) -> Result<(), String> {
     let clamped = volume.min(100);
     if let Ok(mut s) = state.settings.lock() {
         s.dualsense.speaker_volume = clamped;
@@ -2008,6 +2012,17 @@ fn set_controller_speaker_volume_cmd(state: State<AppState>, volume: u8) -> Resu
     state
         .dualsense
         .send(DualSenseCommand::SetSpeakerVolume(clamped));
+    if play_test.unwrap_or(false) {
+        // Tactile micro-blip + direct controller speaker acoustic test chime!
+        state.dualsense.send(DualSenseCommand::TriggerHaptic {
+            left: 38,
+            right: 45,
+            duration_ms: 40,
+        });
+        std::thread::spawn(move || {
+            connectivity::play_controller_speaker_test_chime(clamped);
+        });
+    }
     Ok(())
 }
 
@@ -2531,7 +2546,20 @@ pub fn run() {
                 });
             }
 
-            let hardware_history = Arc::new(Mutex::new(storage.load_hardware_history()));
+            let mut loaded_hw_hist = storage.load_hardware_history();
+            // Auto-clean any stale false-positive placeholder GPU change alert (e.g. Microsoft Basic Display Adapter)
+            if let Some(ref lc) = loaded_hw_hist.latest_change {
+                if lc.gpu_changed
+                    && !lc.cpu_changed
+                    && !lc.ram_changed
+                    && (storage::is_placeholder_gpu(&lc.new_gpu)
+                        || storage::is_placeholder_gpu(&lc.previous_gpu))
+                {
+                    loaded_hw_hist.latest_change = None;
+                    let _ = storage.save_hardware_history(&loaded_hw_hist);
+                }
+            }
+            let hardware_history = Arc::new(Mutex::new(loaded_hw_hist));
 
             // Background monitor-matched HiDPI Lanczos3 tile builder + install size calculator!
             {

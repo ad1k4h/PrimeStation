@@ -190,7 +190,7 @@ export const HomeScreen: React.FC = () => {
     return items;
   }, [visibleGames]);
 
-  // Media Ribbon: PrimeBrowser -> PrimeTorrent -> Bookmarks (all, incl. ncore.pro) -> + Add Bookmark
+  // Media Ribbon: PrimeBrowser -> PrimeTorrent -> Bookmarks -> + Add Bookmark
   const mediaTiles = useMemo<MediaTile[]>(() => {
     const base: MediaTile[] = [
       {
@@ -760,12 +760,13 @@ export const HomeScreen: React.FC = () => {
   const tileSize = settings.appearance?.tileSize || "standard";
   const ribbonAnim = settings.appearance?.ribbonAnimation || "ps5_bounce";
   // Render ONLY the focused tile at TRUE 1:1 native size (`scale(1)`) while ALL unfocused tiles stay uniform (`scale(0.84)`)!
+  // Bigger living-room default tile footprint (`7.75rem` standard) so crisp zero-crop logos pop at 4K/1440p/1080p!
   const tileBoxClass =
     tileSize === "compact"
-      ? "w-[5.9rem] h-[5.9rem]"
+      ? "w-[6.75rem] h-[6.75rem]"
       : tileSize === "large"
-        ? "w-[7.5rem] h-[7.5rem]"
-        : "w-[6.75rem] h-[6.75rem]";
+        ? "w-[8.75rem] h-[8.75rem]"
+        : "w-[7.75rem] h-[7.75rem]";
 
   const formatDiskSize = (bytes: number | null | undefined) => {
     if (!bytes || bytes <= 0) return null;
@@ -2128,7 +2129,7 @@ export const HomeScreen: React.FC = () => {
         )}
       </AnimatePresence>
 
-      {/* Add Custom Media Bookmark Modal (with live Favicon preview, e.g. ncore.pro!) */}
+      {/* Add Custom Media Bookmark Modal (with live Favicon preview) */}
       <AnimatePresence>
         {bookmarkModalOpen && (
           <motion.div
@@ -2168,7 +2169,7 @@ export const HomeScreen: React.FC = () => {
                       type="text"
                       value={bmUrl}
                       onChange={(e) => setBmUrl(e.target.value)}
-                      placeholder="ncore.pro"
+                      placeholder="example.com"
                       className="flex-1 h-12 px-4 rounded-2xl bg-black/50 border border-white/20 text-sm text-white focus:outline-none focus:border-sky-400"
                     />
                     <button
@@ -2176,7 +2177,7 @@ export const HomeScreen: React.FC = () => {
                         openVirtualKeyboard({
                           title: t.media.bookmarkUrlLabel,
                           initialValue: bmUrl,
-                          placeholder: "ncore.pro",
+                          placeholder: "example.com",
                           mode: "url",
                           onSubmit: (v) => setBmUrl(v.trim()),
                         })
@@ -2197,7 +2198,7 @@ export const HomeScreen: React.FC = () => {
                       type="text"
                       value={bmTitle}
                       onChange={(e) => setBmTitle(e.target.value)}
-                      placeholder="nCore"
+                      placeholder="My Site"
                       className="flex-1 h-12 px-4 rounded-2xl bg-black/50 border border-white/20 text-sm text-white focus:outline-none focus:border-sky-400"
                     />
                     <button
@@ -2205,7 +2206,7 @@ export const HomeScreen: React.FC = () => {
                         openVirtualKeyboard({
                           title: t.media.bookmarkTitleLabel,
                           initialValue: bmTitle,
-                          placeholder: "nCore",
+                          placeholder: "My Site",
                           onSubmit: (v) => setBmTitle(v.trim()),
                         })
                       }

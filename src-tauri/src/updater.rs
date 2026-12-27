@@ -122,7 +122,7 @@ pub async fn check_github_update(github_token: &str) -> Result<UpdateInfo, Strin
     let release_json: Value = if status == 200 {
         resp.json().await.map_err(|e| e.to_string())?
     } else if status == 404 {
-        // Check /releases list (also handles private repos where token is missing -> clear guidance!)
+        // Fallback to /releases list
         let list_url = format!(
             "https://api.github.com/repos/{}/{}/releases?per_page=5",
             REPO_OWNER, REPO_NAME
@@ -135,13 +135,13 @@ pub async fn check_github_update(github_token: &str) -> Result<UpdateInfo, Strin
             lreq = lreq.bearer_auth(token);
         }
         let lresp = lreq.send().await.map_err(|e| format!("Network error: {}", e))?;
-        if lresp.status().as_u16() == 404 && token.is_empty() {
-            return Err(
-                "Repository is private or has no public releases. Add a GitHub Fine-Grained Token (Contents: Read-only) in Settings → System."
-                    .to_string(),
-            );
-        }
         if !lresp.status().is_success() {
+            // Try tokenless HTML release page fallback before giving up
+            if let Some(html_info) =
+                check_public_release_html_fallback(&client, &current_ver_str, current_build_number, &current_build).await
+            {
+                return Ok(html_info);
+            }
             return Ok(UpdateInfo {
                 current_version: current_ver_str.clone(),
                 latest_version: current_ver_str,
@@ -181,9 +181,25 @@ pub async fn check_github_update(github_token: &str) -> Result<UpdateInfo, Strin
             });
         };
         first
+    } else if status == 403 && token.is_empty() {
+        // Public repo unauthenticated GitHub API rate-limit hit -> seamless zero-rate-limit HTML release fallback!
+        if let Some(html_info) =
+            check_public_release_html_fallback(&client, &current_ver_str, current_build_number, &current_build).await
+        {
+            return Ok(html_info);
+        }
+        return Err("GitHub API rate limit reached. Try again shortly.".to_string());
     } else if status == 401 || status == 403 {
+        // Invalid user-supplied token on a public repo -> retry completely tokenless!
+        if !token.is_empty() {
+            if let Some(html_info) =
+                check_public_release_html_fallback(&client, &current_ver_str, current_build_number, &current_build).await
+            {
+                return Ok(html_info);
+            }
+        }
         return Err(
-            "GitHub authentication failed (HTTP 401/403). Check your Fine-Grained PAT has 'Contents: Read-only' permission on ad1k4h/PrimeStation."
+            "GitHub authentication failed (HTTP 401/403). Leave the GitHub token empty for public updates, or verify your token."
                 .to_string(),
         );
     } else {
@@ -355,7 +371,7 @@ pub async fn download_and_install_update(
     let resp = req.send().await.map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
         return Err(format!(
-            "Download failed with HTTP {} (verify token has Contents: Read-only)",
+            "Download failed with HTTP {} while fetching update package.",
             resp.status()
         ));
     }
@@ -475,4 +491,86 @@ Remove-Item -LiteralPath '{inst}' -Force
     }
 
     Ok(temp_path.to_string_lossy().to_string())
+}
+
+/// Tokenless, zero-API-rate-limit fallback for public GitHub releases:
+/// Reads `https://github.com/ad1k4h/PrimeStation/releases/latest` HTML directly when the
+/// unauthenticated GitHub REST API hits its 60 req/hr IP cap, so public patching NEVER fails!
+async fn check_public_release_html_fallback(
+    client: &Client,
+    current_ver_str: &str,
+    current_build_number: u64,
+    current_build: &str,
+) -> Option<UpdateInfo> {
+    let page_url = format!(
+        "https://github.com/{}/{}/releases/latest",
+        REPO_OWNER, REPO_NAME
+    );
+    let resp = client
+        .get(&page_url)
+        .header("Accept", "text/html")
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let final_url = resp.url().to_string();
+    let html = resp.text().await.ok()?;
+
+    // Extract tag from redirected URL `/releases/tag/v1.0.0`
+    let tag = final_url
+        .split("/releases/tag/")
+        .nth(1)
+        .map(|s| s.split(['?', '#', '/']).next().unwrap_or("v1.0.0"))
+        .unwrap_or("v1.0.0")
+        .to_string();
+    let latest_ver = tag.trim_start_matches('v').to_string();
+
+    // Extract `Build #NN` from release title / body
+    let latest_build_number = html
+        .find("Build #")
+        .map(|pos| {
+            html[pos + 7..]
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>()
+                .parse::<u64>()
+                .unwrap_or(0)
+        })
+        .unwrap_or(0);
+
+    let asset_name = format!("PrimeStation_{}_x64-setup.exe", latest_ver);
+    let download_url = format!(
+        "https://github.com/{}/{}/releases/download/{}/{}",
+        REPO_OWNER, REPO_NAME, tag, asset_name
+    );
+
+    let current_semver = Version::parse(current_ver_str).unwrap_or_else(|_| Version::new(1, 0, 0));
+    let latest_semver = Version::parse(&latest_ver).unwrap_or_else(|_| current_semver.clone());
+    let update_available = latest_semver > current_semver
+        || (latest_semver == current_semver
+            && latest_build_number > 0
+            && latest_build_number > current_build_number);
+
+    Some(UpdateInfo {
+        current_version: current_ver_str.to_string(),
+        latest_version: latest_ver.clone(),
+        current_build_number,
+        latest_build_number,
+        current_build: current_build.to_string(),
+        latest_build: String::new(),
+        update_available,
+        release_name: if latest_build_number > 0 {
+            format!("PrimeStation v{} (Build #{})", latest_ver, latest_build_number)
+        } else {
+            format!("PrimeStation v{}", latest_ver)
+        },
+        release_notes: String::new(),
+        published_at: String::new(),
+        download_url: Some(download_url),
+        asset_name: Some(asset_name),
+        asset_size: 0,
+        html_url: final_url,
+    })
 }

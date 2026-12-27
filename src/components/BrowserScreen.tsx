@@ -359,7 +359,7 @@ export const BrowserScreen: React.FC = () => {
     openVirtualKeyboard({
       title: t.browser.addressPlaceholder,
       initialValue: urlInput,
-      placeholder: "https://ncore.pro",
+      placeholder: "https://www.google.com",
       mode: "url",
       onSubmit: (val) => {
         void navigateTo(val);

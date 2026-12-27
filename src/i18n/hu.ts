@@ -141,9 +141,9 @@ export const hu: TranslationDict = {
     transmissionTitle: "PrimeTorrent",
     transmissionDesc: "Beépített natív BitTorrent kliens sorrendkezeléssel, ISO mountolással és telepítéssel, teljes kapcsolati beállításokkal és automatikus játékimporttal.",
     addBookmarkTile: "Új könyvjelző",
-    addBookmarkDesc: "Tűzz ki bármilyen weboldalt (pl. ncore.pro) a Média sávra a valódi weboldal Favicon ikonjával.",
+    addBookmarkDesc: "Tűzz ki bármilyen weboldalt a Média sávra a valódi weboldal Favicon ikonjával.",
     addBookmarkModalTitle: "Új Média könyvjelző",
-    bookmarkUrlLabel: "Weboldal címe (pl. ncore.pro)",
+    bookmarkUrlLabel: "Weboldal címe (pl. youtube.com)",
     bookmarkTitleLabel: "Megjelenített név (Opcionális)",
     bookmarkAccentLabel: "Csempe háttérszíne",
     saveBookmark: "Hozzáadás a Médiához",
@@ -475,9 +475,9 @@ export const hu: TranslationDict = {
     wallhavenApiKey: "Wallhaven API kulcs (Opcionális teljes 18+ módhoz)",
     wallhavenApiKeyDesc:
       "Ingyenes kulcs a wallhaven.cc/settings/account oldalról — teljes NSFW (001) találatokhoz; kulcs nélkül a Sketchy (110) mód azonnal működik.",
-    githubTokenGuideTitle: "Szükséges GitHub Fine-Grained Token jogosultság (privát repóhoz)",
+    githubTokenGuideTitle: "GitHub Token (Opcionális — frissítéshez nem szükséges)",
     githubTokenGuideDesc:
-      "GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Only select repositories: ad1k4h/PrimeStation → Repository permissions: Contents = Read-only (Metadata automatikusan Read-only).",
+      "Az ad1k4h/PrimeStation frissítései token nélkül, automatikusan működnek. Fine-Grained Tokent (Contents: Read-only) csak akkor kell megadni, ha magasabb GitHub API limitet vagy privát forkot használsz.",
     testNotificationBtn: "Értesítés becsúszás előnézete",
     gameLockedBanner: "Játék fut — A PrimeStation zárolva van",
     gameLockedHint:
@@ -552,7 +552,7 @@ export const hu: TranslationDict = {
     updateAvailable: "Új verzió érhető el",
     downloadInstall: "Frissítés letöltése és telepítése",
     downloadingUpdate: "Frissítés letöltése...",
-    githubToken: "GitHub Token (Opcionális, privát repóhoz)",
+    githubToken: "GitHub Token (Opcionális)",
   },
 
   search: {

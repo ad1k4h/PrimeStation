@@ -66,7 +66,7 @@ export const TorrentDestModal: React.FC = () => {
   const [inspectLoading, setInspectLoading] = useState(false);
   const [selectedFiles, setSelectedFiles] = useState<Set<number>>(new Set());
 
-  // Inspect .torrent metadata immediately when a .torrent file arrives (from nCore/Browser or + .torrent!)
+  // Inspect .torrent metadata immediately when a .torrent file arrives (from Browser or + .torrent!)
   useEffect(() => {
     if (!pending) {
       setInspectInfo(null);

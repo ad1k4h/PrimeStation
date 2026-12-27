@@ -243,8 +243,8 @@ export const api = {
   getSystemAudio: () => invoke<SystemAudioState>("get_system_audio_cmd"),
   setSystemVolume: (percent: number) => invoke<void>("set_system_volume_cmd", { percent }),
   setSystemMuted: (muted: boolean) => invoke<void>("set_system_muted_cmd", { muted }),
-  setControllerSpeakerVolume: (volume: number) =>
-    invoke<void>("set_controller_speaker_volume_cmd", { volume }),
+  setControllerSpeakerVolume: (volume: number, playTest = false) =>
+    invoke<void>("set_controller_speaker_volume_cmd", { volume, playTest }),
   getDisplayModes: () => invoke<DisplaySettingsInfo>("get_display_modes_cmd"),
   applyDisplayMode: (width: number, height: number, refreshHz: number) =>
     invoke<DisplayModeSnapshot>("apply_display_mode_cmd", { width, height, refreshHz }),

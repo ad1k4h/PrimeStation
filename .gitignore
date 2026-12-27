@@ -16,3 +16,6 @@ Thumbs.db
 .env.local
 .vscode/
 .idea/
+
+# Standalone website for primestation.ad1k4h.hu (kept out of public git repo)
+website/

@@ -25,7 +25,7 @@ function extractDomain(raw: string): string | null {
 
 /**
  * Crisp custom SVG brand logos for built-in services, PLUS automatic high-res
- * website Favicon fetching (e.g. ncore.pro) with clean fallback for any custom bookmark!
+ * website Favicon fetching with clean fallback for any custom bookmark!
  */
 export const BrandIcon: React.FC<BrandIconProps> = ({ idOrUrl, className = "w-10 h-10" }) => {
   const key = idOrUrl.toLowerCase();
@@ -204,7 +204,7 @@ export const BrandIcon: React.FC<BrandIconProps> = ({ idOrUrl, className = "w-10
     );
   }
 
-  // Real high-res website Favicon for bookmarks (e.g. ncore.pro) — served from permanent local disk cache!
+  // Real high-res website Favicon for custom bookmarks — served from permanent local disk cache!
   if (domain && (cachedSrc || faviconStep < 2)) {
     const src =
       cachedSrc ||

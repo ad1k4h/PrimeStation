@@ -126,26 +126,9 @@ impl Storage {
     pub fn load_bookmarks(&self) -> Vec<BrowserBookmark> {
         let path = self.bookmarks_path();
         if let Ok(raw) = fs::read_to_string(&path) {
-            if let Ok(mut bookmarks) = serde_json::from_str::<Vec<BrowserBookmark>>(&raw) {
+            if let Ok(bookmarks) = serde_json::from_str::<Vec<BrowserBookmark>>(&raw) {
                 if !bookmarks.is_empty() {
-                    // Ensure nCore.pro is always included cleanly in the user's bookmarks
-                    let has_ncore = bookmarks
-                        .iter()
-                        .any(|b| b.id == "ncore" || b.url.to_lowercase().contains("ncore.pro"));
-                    if !has_ncore {
-                        bookmarks.insert(
-                            0,
-                            BrowserBookmark {
-                                id: "ncore".into(),
-                                title: "nCore".into(),
-                                url: "https://ncore.pro".into(),
-                                category: "media".into(),
-                                accent: "#10b981".into(),
-                                custom: false,
-                            },
-                        );
-                        let _ = self.save_bookmarks(&bookmarks);
-                    }
+                    // Preserve existing user bookmarks verbatim without injecting extra items!
                     return bookmarks;
                 }
             }
@@ -163,14 +146,6 @@ impl Storage {
 
 pub fn default_bookmarks() -> Vec<BrowserBookmark> {
     vec![
-        BrowserBookmark {
-            id: "ncore".into(),
-            title: "nCore".into(),
-            url: "https://ncore.pro".into(),
-            category: "media".into(),
-            accent: "#10b981".into(),
-            custom: false,
-        },
         BrowserBookmark {
             id: "yt-tv".into(),
             title: "YouTube".into(),
@@ -196,43 +171,11 @@ pub fn default_bookmarks() -> Vec<BrowserBookmark> {
             custom: false,
         },
         BrowserBookmark {
-            id: "spotify".into(),
-            title: "Spotify".into(),
-            url: "https://open.spotify.com".into(),
-            category: "media".into(),
-            accent: "#1db954".into(),
-            custom: false,
-        },
-        BrowserBookmark {
-            id: "steam-store".into(),
-            title: "Steam Store".into(),
-            url: "https://store.steampowered.com".into(),
-            category: "gaming".into(),
-            accent: "#1b9bf0".into(),
-            custom: false,
-        },
-        BrowserBookmark {
             id: "google".into(),
             title: "Google".into(),
             url: "https://www.google.com".into(),
             category: "web".into(),
             accent: "#4285f4".into(),
-            custom: false,
-        },
-        BrowserBookmark {
-            id: "protondb".into(),
-            title: "PCGamingWiki".into(),
-            url: "https://www.pcgamingwiki.com".into(),
-            category: "gaming".into(),
-            accent: "#00b4d8".into(),
-            custom: false,
-        },
-        BrowserBookmark {
-            id: "github".into(),
-            title: "PrimeStation GitHub".into(),
-            url: "https://github.com/ad1k4h/PrimeStation".into(),
-            category: "web".into(),
-            accent: "#6e7681".into(),
             custom: false,
         },
     ]
@@ -246,9 +189,16 @@ pub fn is_placeholder_gpu(gpu_name: &str) -> bool {
     let l = gpu_name.trim().to_lowercase();
     l.is_empty()
         || l == "unknown"
-        || l.contains("microsoft basic display")
-        || l.contains("microsoft basic render")
+        || l.contains("microsoft basic")
+        || l.contains("basic display")
+        || l.contains("basic render")
         || l.contains("standard vga")
+        || l.contains("generic pnp")
+        || l.contains("remote display")
+        || l.contains("virtual display")
+        || l.contains("parsec virtual")
+        || l.contains("iddsample")
+        || l.contains("luminoncore")
 }
 
 pub fn make_hardware_profile_id(cpu_name: &str, gpu_name: &str) -> String {
@@ -298,40 +248,10 @@ pub fn reconcile_hardware_profile(
         return None;
     };
 
-    // If GPU is temporarily placeholder (e.g. brand-new GPU installed before NVIDIA/AMD driver!),
-    // trigger a Hardware Changed / Driver Missing alert WITHOUT overwriting the previous real GPU baseline!
-    if is_placeholder_gpu(&gpu) && !is_placeholder_gpu(&prev.gpu_name) {
-        let already_flagged = history
-            .latest_change
-            .as_ref()
-            .map(|c| c.gpu_changed && is_placeholder_gpu(&c.new_gpu))
-            .unwrap_or(false);
-        if !already_flagged {
-            let ev = HardwareChangeEvent {
-                id: format!("hwchg-{}", Utc::now().timestamp_millis()),
-                detected_at: now,
-                cpu_changed: false,
-                gpu_changed: true,
-                ram_changed: false,
-                previous_cpu: prev.cpu_name.clone(),
-                new_cpu: cpu,
-                previous_gpu: prev.gpu_name.clone(),
-                new_gpu: if gpu.is_empty() {
-                    "Microsoft Basic Display Adapter (Driver Needed)".into()
-                } else {
-                    gpu
-                },
-                previous_gpu_vendor: prev.gpu_vendor.clone(),
-                new_gpu_vendor: "unknown".into(),
-                previous_ram_gb: prev.ram_gb,
-                new_ram_gb: ram_gb,
-                previous_profile_id: prev.id.clone(),
-                new_profile_id: new_id,
-                dismissed: false,
-            };
-            history.latest_change = Some(ev.clone());
-            return Some(ev);
-        }
+    // Transient fallback / virtual / display-switch GPU readings (e.g. "Microsoft Basic Display Adapter"
+    // or "Microsoft Basic Render Driver" during monitor mode change or HDMI handshake) must NEVER
+    // trigger a false-positive "Hardware Changed" alert or overwrite the real GPU baseline!
+    if is_placeholder_gpu(&gpu) {
         return None;
     }
 
@@ -646,7 +566,7 @@ mod tests {
         assert!(ev0.is_none());
         let p3070 = hist.current_profile.clone().unwrap();
 
-        // 2. Temporary Microsoft Basic Display Adapter after swapping card before driver install
+        // 2. Transient Microsoft Basic Display Adapter during monitor mode switch -> MUST NOT trigger false alert!
         let ev_basic = reconcile_hardware_profile(
             &mut hist,
             "AMD Ryzen 7 5800X3D 8-Core Processor",
@@ -655,8 +575,7 @@ mod tests {
             0.0,
             32.0,
         );
-        assert!(ev_basic.is_some());
-        assert!(ev_basic.unwrap().gpu_changed);
+        assert!(ev_basic.is_none());
         // Must NOT overwrite RTX 3070 Ti baseline!
         assert_eq!(hist.current_profile.as_ref().unwrap().gpu_name, "NVIDIA GeForce RTX 3070 Ti");
 
