@@ -162,6 +162,11 @@ export const HomeScreen: React.FC = () => {
   const activeScreen = usePrimeStore((s) => s.activeScreen);
   const controlCenterOpen = usePrimeStore((s) => s.controlCenterOpen);
   const donateModalOpen = usePrimeStore((s) => s.donateModalOpen);
+  const onboardingOpen = usePrimeStore((s) => s.onboardingOpen);
+  const initialized = usePrimeStore((s) => s.initialized);
+  const bootComplete = usePrimeStore((s) => s.bootComplete);
+  const isOnboardingActive =
+    onboardingOpen || (initialized && bootComplete && !settings.onboardingCompleted && !runningGame);
   const telemetryHistoryOpen = usePrimeStore((s) => s.telemetryHistoryOpen);
   const addGameModalOpen = usePrimeStore((s) => s.addGameModalOpen);
   const gameOptionsGameId = usePrimeStore((s) => s.gameOptionsGameId);
@@ -428,7 +433,7 @@ export const HomeScreen: React.FC = () => {
   // Right Analog Stick smooth scrolling inside Dashboard & Game Hub
   useEffect(() => {
     return controllerBus.subscribeSticks((st) => {
-      if (activeScreen !== "home" || controlCenterOpen || donateModalOpen || telemetryHistoryOpen || addGameModalOpen || gameOptionsGameId || virtualKeyboard || fileBrowser || videoPlayer) {
+      if (activeScreen !== "home" || controlCenterOpen || donateModalOpen || isOnboardingActive || telemetryHistoryOpen || addGameModalOpen || gameOptionsGameId || virtualKeyboard || fileBrowser || videoPlayer) {
         return;
       }
       if (Math.abs(st.ry) > 0.36 && Math.abs(st.ry) > Math.abs(st.rx) * 1.15) {
@@ -443,6 +448,7 @@ export const HomeScreen: React.FC = () => {
     activeScreen,
     controlCenterOpen,
     donateModalOpen,
+    isOnboardingActive,
     telemetryHistoryOpen,
     addGameModalOpen,
     gameOptionsGameId,
@@ -539,6 +545,7 @@ export const HomeScreen: React.FC = () => {
     activeScreen === "home" &&
     !controlCenterOpen &&
     !donateModalOpen &&
+    !isOnboardingActive &&
     !telemetryHistoryOpen &&
     !addGameModalOpen &&
     !gameOptionsGameId &&

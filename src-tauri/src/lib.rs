@@ -133,6 +133,10 @@ async fn save_settings(
         settings.keep_console_foreground_guard,
     );
     CURSOR_AUTO_HIDE_ENABLED.store(settings.cursor_auto_hide, std::sync::atomic::Ordering::SeqCst);
+    CURSOR_AUTO_HIDE_SECONDS.store(
+        settings.cursor_auto_hide_seconds.max(1) as u64,
+        std::sync::atomic::Ordering::SeqCst,
+    );
     if !settings.force_game_on_top {
         launcher::release_active_game_topmost(&state.launcher);
     }
@@ -194,8 +198,23 @@ static MAIN_CURSOR_VISIBLE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(true);
 static CURSOR_AUTO_HIDE_ENABLED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(true);
+static CURSOR_AUTO_HIDE_SECONDS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(3);
+static PHYSICAL_MOUSE_VISIBLE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static LAST_SYNTHETIC_CURSOR_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 static WAS_FULLSCREEN_BEFORE_MINIMIZE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+
+fn now_mono_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
+
+fn stamp_synthetic_cursor_move() {
+    LAST_SYNTHETIC_CURSOR_MS.store(now_mono_ms(), std::sync::atomic::Ordering::SeqCst);
+}
 
 /// Zero-flash In-Game Overlay summons:
 /// 1. Optionally taps `Escape` while the game STILL owns foreground focus so single-player games
@@ -326,6 +345,10 @@ fn return_to_running_game(app: AppHandle, state: State<AppState>) -> Result<(), 
 ///    Win32 `SetCursor(0)` / `ShowCursor(0)` unconditionally (never skipping when `prev == false`,
 ///    because exiting games & Windows DWM reset the OS cursor visibility behind our back!).
 pub fn set_main_cursor_visible(app: &AppHandle, visible: bool) {
+    set_main_cursor_visible_inner(app, visible, true);
+}
+
+fn set_main_cursor_visible_inner(app: &AppHandle, visible: bool, send_nudge: bool) {
     if !visible && dualsense::is_desktop_mouse_active() {
         return;
     }
@@ -357,7 +380,10 @@ pub fn set_main_cursor_visible(app: &AppHandle, visible: bool) {
                 });
             }
         }
-        dualsense::wake_desktop_cursor();
+        if send_nudge {
+            stamp_synthetic_cursor_move();
+            dualsense::wake_desktop_cursor();
+        }
     } else if let Some(win) = app.get_webview_window("main") {
         let _ = win.set_cursor_visible(false);
         #[cfg(target_os = "windows")]
@@ -381,6 +407,110 @@ pub fn set_main_cursor_visible(app: &AppHandle, visible: bool) {
     }
 }
 
+/// Native Win32 physical-mouse watcher (40ms `GetCursorPos` poll, ~0% CPU):
+/// Moving a REAL physical mouse anywhere on screen immediately reveals the OS & WebView cursor
+/// (even from a parked screen corner or when a modal/wizard is open!), and cleanly hides it in
+/// place after `cursor_auto_hide_seconds` (default 3s) of stillness!
+fn start_physical_mouse_watcher(app: AppHandle) {
+    #[cfg(target_os = "windows")]
+    {
+        #[repr(C)]
+        #[derive(Copy, Clone, Default)]
+        struct POINT {
+            x: i32,
+            y: i32,
+        }
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetCursorPos(lpPoint: *mut POINT) -> i32;
+        }
+
+        std::thread::spawn(move || {
+            let mut last_pt = POINT::default();
+            unsafe {
+                let _ = GetCursorPos(&mut last_pt);
+            }
+            let mut last_physical_move = std::time::Instant::now();
+            let mut shown_by_physical = false;
+
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(40));
+
+                if !CURSOR_AUTO_HIDE_ENABLED.load(std::sync::atomic::Ordering::SeqCst) {
+                    if !MAIN_CURSOR_VISIBLE.load(std::sync::atomic::Ordering::SeqCst) {
+                        set_main_cursor_visible_inner(&app, true, false);
+                        let _ = app.emit("physical-mouse-visible", true);
+                    }
+                    shown_by_physical = false;
+                    PHYSICAL_MOUSE_VISIBLE.store(false, std::sync::atomic::Ordering::SeqCst);
+                    continue;
+                }
+
+                // Never interfere while Controller Mouse Mode is steering the cursor or while a game owns foreground!
+                if dualsense::is_desktop_mouse_active() {
+                    shown_by_physical = false;
+                    PHYSICAL_MOUSE_VISIBLE.store(false, std::sync::atomic::Ordering::SeqCst);
+                    unsafe {
+                        let _ = GetCursorPos(&mut last_pt);
+                    }
+                    continue;
+                }
+                if let Some(st) = app.try_state::<AppState>() {
+                    if st.launcher.get_running().is_some() && !st.launcher.is_overlay_active() {
+                        shown_by_physical = false;
+                        PHYSICAL_MOUSE_VISIBLE.store(false, std::sync::atomic::Ordering::SeqCst);
+                        unsafe {
+                            let _ = GetCursorPos(&mut last_pt);
+                        }
+                        continue;
+                    }
+                }
+
+                let mut pt = POINT::default();
+                if unsafe { GetCursorPos(&mut pt) } == 0 {
+                    continue;
+                }
+
+                let dx = (pt.x - last_pt.x).abs();
+                let dy = (pt.y - last_pt.y).abs();
+                let synthetic_recent =
+                    now_mono_ms().saturating_sub(LAST_SYNTHETIC_CURSOR_MS.load(std::sync::atomic::Ordering::SeqCst))
+                        < 360;
+
+                if synthetic_recent {
+                    last_pt = pt;
+                    continue;
+                }
+
+                if dx + dy >= 5 {
+                    last_pt = pt;
+                    last_physical_move = std::time::Instant::now();
+                    if !shown_by_physical {
+                        shown_by_physical = true;
+                        PHYSICAL_MOUSE_VISIBLE.store(true, std::sync::atomic::Ordering::SeqCst);
+                        set_main_cursor_visible_inner(&app, true, false);
+                        let _ = app.emit("physical-mouse-visible", true);
+                    }
+                } else if shown_by_physical {
+                    let hide_secs = CURSOR_AUTO_HIDE_SECONDS
+                        .load(std::sync::atomic::Ordering::SeqCst)
+                        .max(1);
+                    if last_physical_move.elapsed() >= std::time::Duration::from_secs(hide_secs) {
+                        shown_by_physical = false;
+                        PHYSICAL_MOUSE_VISIBLE.store(false, std::sync::atomic::Ordering::SeqCst);
+                        set_main_cursor_visible_inner(&app, false, false);
+                        let _ = app.emit("physical-mouse-visible", false);
+                    }
+                }
+            }
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app;
+    }
+}
+
 /// Strictly hides AND corner-parks the Windows OS cursor whenever PrimeStation is in Controller Mode
 /// AND `cursorAutoHide` is enabled in Settings — doing NOTHING if Mouse Mode is active or if the
 /// user disabled Cursor Auto-Hide!
@@ -390,8 +520,10 @@ pub fn hide_and_park_cursor_if_controller_mode(app: &AppHandle) {
     {
         return;
     }
+    PHYSICAL_MOUSE_VISIBLE.store(false, std::sync::atomic::Ordering::SeqCst);
     overlay_hud::set_cursor_overlay(false);
-    set_main_cursor_visible(app, false);
+    set_main_cursor_visible_inner(app, false, false);
+    stamp_synthetic_cursor_move();
     dualsense::park_desktop_cursor_corner();
 }
 
@@ -2019,14 +2151,16 @@ fn set_controller_speaker_volume_cmd(
         .dualsense
         .send(DualSenseCommand::SetSpeakerVolume(clamped));
     if play_test.unwrap_or(false) {
-        // Tactile micro-blip + direct controller speaker acoustic test chime!
+        // Tactile micro-blip + 48kHz Stereo DualSense/DualShock speaker test chime!
         state.dualsense.send(DualSenseCommand::TriggerHaptic {
             left: 38,
             right: 45,
             duration_ms: 40,
         });
         std::thread::spawn(move || {
-            connectivity::play_controller_speaker_test_chime(clamped);
+            // Brief 30ms settle so DualSense HID audio routing register (0x20) applies before PCM plays
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            let _ = connectivity::play_controller_speaker_test_chime(clamped);
         });
     }
     Ok(())
@@ -2813,6 +2947,18 @@ pub fn run() {
             // appear in front of PrimeStation while in console fullscreen mode!
             launcher::start_console_zorder_guardian(app.handle().clone());
 
+            // Start native Win32 Physical Mouse Watcher (shows cursor immediately on real mouse
+            // movement anywhere on screen, auto-hides cleanly in place after 3s of stillness)!
+            CURSOR_AUTO_HIDE_SECONDS.store(
+                app.state::<AppState>()
+                    .settings
+                    .lock()
+                    .map(|s| s.cursor_auto_hide_seconds.max(1) as u64)
+                    .unwrap_or(3),
+                std::sync::atomic::Ordering::SeqCst,
+            );
+            start_physical_mouse_watcher(app.handle().clone());
+
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -2821,7 +2967,9 @@ pub fn run() {
             }
             match event {
                 tauri::WindowEvent::Focused(true) => {
-                    hide_and_park_cursor_if_controller_mode(window.app_handle());
+                    if !PHYSICAL_MOUSE_VISIBLE.load(std::sync::atomic::Ordering::SeqCst) {
+                        hide_and_park_cursor_if_controller_mode(window.app_handle());
+                    }
                     if let Some(state) = window.try_state::<AppState>() {
                         if !window.is_minimized().unwrap_or(false) {
                             state.launcher.set_user_minimized(false);

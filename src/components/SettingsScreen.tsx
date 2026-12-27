@@ -195,6 +195,7 @@ export const SettingsScreen: React.FC = () => {
   const clearSettingsInitialCategory = usePrimeStore((s) => s.clearSettingsInitialCategory);
   const controlCenterOpen = usePrimeStore((s) => s.controlCenterOpen);
   const donateModalOpen = usePrimeStore((s) => s.donateModalOpen);
+  const onboardingOpen = usePrimeStore((s) => s.onboardingOpen);
   const telemetryHistoryOpen = usePrimeStore((s) => s.telemetryHistoryOpen);
   const addGameModalOpen = usePrimeStore((s) => s.addGameModalOpen);
   const virtualKeyboard = usePrimeStore((s) => s.virtualKeyboard);
@@ -678,6 +679,7 @@ export const SettingsScreen: React.FC = () => {
     activeScreen === "settings" &&
       !controlCenterOpen &&
       !donateModalOpen &&
+      !onboardingOpen &&
       !telemetryHistoryOpen &&
       !addGameModalOpen &&
       !virtualKeyboard &&
@@ -4640,8 +4642,10 @@ export const SettingsScreen: React.FC = () => {
                   value={settings.dualsense.speakerVolume ?? 50}
                   onChange={(e) => {
                     const v = Number(e.target.value);
+                    if (controller.connectionType !== "usb" || !isTauriRuntime()) {
+                      ps5Audio.playSpeakerTestChime(v / 100);
+                    }
                     if (isTauriRuntime()) void api.setControllerSpeakerVolume(v, true);
-                    ps5Audio.playMove();
                     void updateSettings({
                       dualsense: { ...settings.dualsense, speakerVolume: v },
                     });
@@ -4655,7 +4659,9 @@ export const SettingsScreen: React.FC = () => {
                       <button
                         key={pct}
                         onClick={() => {
-                          ps5Audio.playSelect();
+                          if (controller.connectionType !== "usb" || !isTauriRuntime()) {
+                            ps5Audio.playSpeakerTestChime(pct / 100);
+                          }
                           if (isTauriRuntime()) void api.setControllerSpeakerVolume(pct, true);
                           void updateSettings({
                             dualsense: { ...settings.dualsense, speakerVolume: pct },
@@ -5703,8 +5709,10 @@ export const SettingsScreen: React.FC = () => {
                   value={settings.dualsense.speakerVolume ?? 50}
                   onChange={(e) => {
                     const v = Number(e.target.value);
+                    if (controller.connectionType !== "usb" || !isTauriRuntime()) {
+                      ps5Audio.playSpeakerTestChime(v / 100);
+                    }
                     if (isTauriRuntime()) void api.setControllerSpeakerVolume(v, true);
-                    ps5Audio.playMove();
                     void updateSettings({
                       dualsense: { ...settings.dualsense, speakerVolume: v },
                     });
@@ -5718,7 +5726,9 @@ export const SettingsScreen: React.FC = () => {
                       <button
                         key={pct}
                         onClick={() => {
-                          ps5Audio.playSelect();
+                          if (controller.connectionType !== "usb" || !isTauriRuntime()) {
+                            ps5Audio.playSpeakerTestChime(pct / 100);
+                          }
                           if (isTauriRuntime()) void api.setControllerSpeakerVolume(pct, true);
                           void updateSettings({
                             dualsense: { ...settings.dualsense, speakerVolume: pct },

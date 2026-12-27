@@ -31,6 +31,14 @@ import {
   formatMouseModeCombo,
   useConsoleInput,
 } from "../input/controllerEngine";
+import {
+  activateSpatialFocus,
+  clearSpatialFocus,
+  focusFirstIn,
+  getCurrentSpatialFocus,
+  moveSpatialFocus as spatialMove,
+  resetSpatialMemory,
+} from "../input/spatialNav";
 import { api, isTauriRuntime } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import { PSButtonGlyph, PrimeLogo } from "./PS5Icons";
@@ -239,18 +247,14 @@ export const OnboardingWizard: React.FC = () => {
     bumpers: false,
   });
   const [lastPressedKey, setLastPressedKey] = useState<LiveTestKey | null>(null);
-  const [focusIdx, setFocusIdx] = useState(0);
   const [scanTriggered, setScanTriggered] = useState(false);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const focusIdxRef = useRef(0);
-  focusIdxRef.current = focusIdx;
 
   // Reset wizard cleanly whenever it opens
   useEffect(() => {
     if (isOpen) {
       setStep(0);
-      setFocusIdx(0);
       setScanTriggered(false);
     }
   }, [isOpen]);
@@ -270,29 +274,27 @@ export const OnboardingWizard: React.FC = () => {
     }
   }, [controller.connected, controller.controllerType]);
 
-  // Keep focus within available interactive elements on step change
-  const getFocusableButtons = useCallback((): HTMLButtonElement[] => {
-    const root = containerRef.current;
-    if (!root) return [];
-    return Array.from(root.querySelectorAll<HTMLButtonElement>("button[data-wizard-focus='1']")).filter(
-      (btn) => !btn.disabled && btn.offsetParent !== null,
-    );
-  }, []);
-
+  // Apply unmistakable console `.ps5-ctrl-focus` ring whenever the wizard opens or changes step
+  // (runs immediately AND after Framer Motion's `mode="wait"` swap completes!)
   useEffect(() => {
-    if (!isOpen) return;
-    // Slight delay after Framer Motion mounts the new step panel
-    const id = window.setTimeout(() => {
-      const items = getFocusableButtons();
-      if (items.length > 0) {
-        // Focus first content button (skip header skip button at index 0 if there are body items)
-        const targetIdx = items.length > 1 ? 1 : 0;
-        setFocusIdx(targetIdx);
-        items[targetIdx]?.focus({ preventScroll: true });
-      }
+    if (!isOpen) {
+      clearSpatialFocus(containerRef.current);
+      return;
+    }
+    resetSpatialMemory(containerRef.current);
+    const t1 = window.setTimeout(() => {
+      focusFirstIn(containerRef.current, false);
     }, 60);
-    return () => window.clearTimeout(id);
-  }, [isOpen, step, getFocusableButtons]);
+    const t2 = window.setTimeout(() => {
+      if (!getCurrentSpatialFocus(containerRef.current)) {
+        focusFirstIn(containerRef.current, false);
+      }
+    }, 280);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
+  }, [isOpen, step]);
 
   const finishWizard = useCallback(
     async (skipped: boolean) => {
@@ -342,15 +344,18 @@ export const OnboardingWizard: React.FC = () => {
   const handleSpeakerVolume = useCallback(
     (vol: number) => {
       const clamped = Math.max(0, Math.min(100, Math.round(vol)));
-      ps5Audio.playSelect();
       void updateSettings({
         dualsense: { ...settings.dualsense, speakerVolume: clamped },
       });
+      // Always give crisp audible test feedback (USB DualSense also rings on the physical controller speaker!)
+      if (controller.connectionType !== "usb" || !isTauriRuntime()) {
+        ps5Audio.playSpeakerTestChime(clamped / 100);
+      }
       if (isTauriRuntime()) {
         void api.setControllerSpeakerVolume(clamped, true);
       }
     },
-    [settings.dualsense, updateSettings],
+    [controller.connectionType, settings.dualsense, updateSettings],
   );
 
   const handleTestRumble = useCallback(() => {
@@ -360,74 +365,33 @@ export const OnboardingWizard: React.FC = () => {
     }
   }, []);
 
-  const moveSpatialFocus = useCallback(
-    (dir: "up" | "down" | "left" | "right") => {
-      const items = getFocusableButtons();
-      if (items.length === 0) return;
-      const curIdx = Math.max(0, Math.min(focusIdxRef.current, items.length - 1));
-      const curEl = items[curIdx];
-      const curRect = curEl.getBoundingClientRect();
-      const cx = curRect.left + curRect.width / 2;
-      const cy = curRect.top + curRect.height / 2;
-
-      let bestIdx = -1;
-      let bestScore = Number.POSITIVE_INFINITY;
-
-      for (let i = 0; i < items.length; i++) {
-        if (i === curIdx) continue;
-        const r = items[i].getBoundingClientRect();
-        const tx = r.left + r.width / 2;
-        const ty = r.top + r.height / 2;
-        const dx = tx - cx;
-        const dy = ty - cy;
-
-        if (dir === "left" && dx >= -6) continue;
-        if (dir === "right" && dx <= 6) continue;
-        if (dir === "up" && dy >= -6) continue;
-        if (dir === "down" && dy <= 6) continue;
-
-        const primary = dir === "left" || dir === "right" ? Math.abs(dx) : Math.abs(dy);
-        const secondary = dir === "left" || dir === "right" ? Math.abs(dy) : Math.abs(dx);
-        const score = primary + secondary * 2.4;
-        if (score < bestScore) {
-          bestScore = score;
-          bestIdx = i;
-        }
-      }
-
-      if (bestIdx === -1) {
-        if (dir === "right" || dir === "down") {
-          bestIdx = (curIdx + 1) % items.length;
-        } else {
-          bestIdx = (curIdx - 1 + items.length) % items.length;
-        }
-      }
-
-      ps5Audio.playMove();
-      setFocusIdx(bestIdx);
-      items[bestIdx]?.focus({ preventScroll: true });
-      items[bestIdx]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    },
-    [getFocusableButtons],
-  );
-
-  // Full 100% console controller input handler (Priority 96: above all screens/modals, below VirtualKeyboard)
+  // Full 100% console controller input handler using PrimeStation's spatialNav engine!
+  // Priority 108 sits above every screen/modal (HomeScreen=10, Settings=10, ControlCenter=60, UpdateModal=95,
+  // HardwareModal=96, GameError=98) and automatically yields when VirtualKeyboard or FileBrowser opens!
   useConsoleInput(
-    96,
+    108,
     isOpen && !virtualKeyboard && !fileBrowser,
     useCallback(
       (action) => {
+        const root = containerRef.current;
         if (action === "left" || action === "right" || action === "up" || action === "down") {
           if (step === 2) markTested("dpad");
-          moveSpatialFocus(action);
+          if (root) {
+            const moved = spatialMove(root, action);
+            if (!moved && !getCurrentSpatialFocus(root)) {
+              focusFirstIn(root, false);
+            }
+          }
           return true;
         }
         if (action === "cross") {
           if (step === 2) markTested("cross");
-          const items = getFocusableButtons();
-          const target = items[Math.max(0, Math.min(focusIdxRef.current, items.length - 1))];
-          if (target) {
-            target.click();
+          if (root) {
+            if (!getCurrentSpatialFocus(root)) {
+              focusFirstIn(root, false);
+            }
+            const ok = activateSpatialFocus(root);
+            if (!ok) goNext();
           } else {
             goNext();
           }
@@ -485,8 +449,6 @@ export const OnboardingWizard: React.FC = () => {
         testedKeys.circle,
         settings.dualsense.speakerVolume,
         markTested,
-        moveSpatialFocus,
-        getFocusableButtons,
         goNext,
         goPrev,
         handleSpeakerVolume,
@@ -660,6 +622,7 @@ export const OnboardingWizard: React.FC = () => {
                           <button
                             key={lang.code}
                             data-wizard-focus="1"
+                            data-default-focus={active ? "true" : undefined}
                             onClick={() => {
                               ps5Audio.playSelect();
                               void updateSettings({ language: lang.code });
@@ -1584,6 +1547,7 @@ export const OnboardingWizard: React.FC = () => {
 
             {/* Close X icon fallback for mouse users */}
             <button
+              data-ctrl-skip="true"
               onClick={() => void finishWizard(true)}
               aria-label="Close setup wizard"
               className="sr-only"

@@ -1464,13 +1464,21 @@ fn send_dualsense_output(
     player_slot: u8,
 ) {
     let mut payload = [0u8; 47];
-    // valid_flag0: 0x03 (rumble/haptics) | 0x04 (R2) | 0x08 (L2) | 0x20 (built-in speaker gain!)
-    payload[0] = 0x03 | 0x04 | 0x08 | 0x20;
+    // valid_flag0: 0x03 (rumble/haptics) | 0x04 (R2) | 0x08 (L2) | 0x20 (speaker vol) | 0x80 (audio routing!)
+    payload[0] = 0x03 | 0x04 | 0x08 | 0x20 | 0x80;
     payload[1] = 0x04 | 0x10 | 0x20;
     payload[2] = rumble.1;
     payload[3] = rumble.0;
-    // DualSense hardware internal speaker volume register (0x00 = silent, 0x32 = 50% default, 0x64 = 100%)
-    payload[5] = speaker_volume.min(100);
+    // DualSense hardware internal speaker volume register: 0x00 = mute, 0x3D..0x64 = audible hardware gain curve
+    let vol_pct = speaker_volume.min(100);
+    payload[5] = if vol_pct == 0 {
+        0x00
+    } else {
+        (0x3Du16 + ((vol_pct as u16) * 39) / 100).min(0x64) as u8
+    };
+    // Audio output path control: route USB controller audio directly to the built-in internal speaker (0x20)
+    // instead of muted/headphones-only!
+    payload[7] = if vol_pct == 0 { 0x00 } else { 0x20 };
 
     if adaptive_triggers {
         payload[10] = 0x02;

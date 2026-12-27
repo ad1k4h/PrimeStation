@@ -243,6 +243,33 @@ class PrimeAudioEngine {
     this.playStartupAct1();
   }
 
+  /**
+   * Volume-scaled DualSense/Controller speaker test chime (G5 -> C6) — always audible even if
+   * menu clicks are disabled, so testing speaker volume over Bluetooth or Desktop gives instant feedback.
+   */
+  public playSpeakerTestChime(volume01: number) {
+    const level = Math.max(0, Math.min(1, volume01));
+    if (level <= 0.01) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const peak = 0.06 + level * 0.28;
+    [783.99, 1046.5].forEach((freq, i) => {
+      const t0 = now + i * 0.065;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, t0);
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.exponentialRampToValueAtTime(peak, t0 + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.14);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + 0.15);
+    });
+  }
+
   public playMove() {
     if (!this.sfxEnabled || this.sfxVolume <= 0.01) return;
     const ctx = this.ensureContext();

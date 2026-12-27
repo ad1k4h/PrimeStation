@@ -1749,36 +1749,41 @@ pub fn set_system_volume(percent: u8) -> Result<(), String> {
     }
 }
 
-/// Synthesizes a short, pleasant 95ms dual-tone console feedback chime (16-bit mono 44.1kHz PCM)
-/// scaled gently so adjusting the controller speaker volume gives immediate acoustic feedback!
+/// Synthesizes a crisp 140ms dual-tone console feedback chime (16-bit STEREO 48kHz PCM) —
+/// 48kHz Stereo is the exact native format required by DualSense & DUALSHOCK 4 USB audio endpoints!
 #[cfg(target_os = "windows")]
-fn synthesize_controller_chime_pcm(volume_pct: u8) -> Vec<i16> {
-    let sr = 44_100usize;
-    let total_samples = (sr * 95) / 1000; // 95ms crisp chime
-    let gain = ((volume_pct.min(100) as f32) / 100.0) * 0.42;
-    let mut pcm = Vec::with_capacity(total_samples);
+fn synthesize_controller_chime_pcm_48k_stereo(volume_pct: u8) -> Vec<i16> {
+    let sr = 48_000usize;
+    let total_samples = (sr * 140) / 1000;
+    let gain = ((volume_pct.min(100) as f32) / 100.0) * 0.72;
+    let mut pcm = Vec::with_capacity(total_samples * 2);
     for i in 0..total_samples {
         let t = i as f32 / sr as f32;
         let progress = i as f32 / total_samples as f32;
-        // Soft attack (8ms) + exponential smooth decay — zero click/pop!
         let attack = (t / 0.008).min(1.0);
-        let decay = (1.0 - progress).powf(1.65);
-        let freq = if progress < 0.42 { 784.0 } else { 1046.5 }; // G5 -> C6 clean console blip
+        let decay = (1.0 - progress).powf(1.45);
+        let freq = if progress < 0.44 { 784.0 } else { 1046.5 }; // G5 -> C6 clean chime
         let s = (2.0 * std::f32::consts::PI * freq * t).sin() * attack * decay * gain;
-        pcm.push((s * 32_767.0).clamp(-32_767.0, 32_767.0) as i16);
+        let sample = (s * 32_767.0).clamp(-32_767.0, 32_767.0) as i16;
+        pcm.push(sample); // L
+        pcm.push(sample); // R
     }
     pcm
 }
 
-/// Plays a crisp, low-latency (<5ms) test chime directly through the connected DualSense / DualShock
-/// Windows audio endpoint (`winmm.dll` `waveOutOpen`) when the user adjusts controller speaker volume!
-pub fn play_controller_speaker_test_chime(percent: u8) {
+/// Plays a crisp 48kHz Stereo test chime directly through the connected DualSense / DualShock
+/// Windows USB audio endpoint (`winmm.dll` `waveOutOpen`) when the user adjusts controller speaker
+/// volume. Returns `true` if a physical controller speaker endpoint played the sound, or `false`
+/// (e.g. Bluetooth / Xbox where Windows exposes no controller audio endpoint) — in which case we
+/// also fall back to `WAVE_MAPPER` so the user always gets clear volume-scaled acoustic feedback!
+pub fn play_controller_speaker_test_chime(percent: u8) -> bool {
     if percent == 0 {
-        return;
+        return false;
     }
     #[cfg(target_os = "windows")]
     {
         use std::ffi::c_void;
+        const WAVE_MAPPER: u32 = 0xFFFF_FFFF;
 
         #[repr(C)]
         struct WAVEOUTCAPSW {
@@ -1850,7 +1855,9 @@ pub fn play_controller_speaker_test_chime(percent: u8) {
                         .position(|&c| c == 0)
                         .unwrap_or(caps.sz_pname.len());
                     let name = String::from_utf16_lossy(&caps.sz_pname[..len]).to_lowercase();
-                    if name.contains("wireless controller")
+                    // sz_pname is truncated to 31 UTF-16 chars ("Speakers (DualSense Wireless Co",
+                    // "Speakers (Wireless Controller)", "Headset Earphone (Wireless Cont")!
+                    if name.contains("wireless cont")
                         || name.contains("dualsense")
                         || name.contains("dualshock")
                     {
@@ -1859,38 +1866,39 @@ pub fn play_controller_speaker_test_chime(percent: u8) {
                     }
                 }
             }
-            let Some(dev_id) = target_dev else {
-                return;
-            };
+            let played_on_controller = target_dev.is_some();
+            let dev_id = target_dev.unwrap_or(WAVE_MAPPER);
 
-            let mut pcm = synthesize_controller_chime_pcm(percent);
+            let mut pcm = synthesize_controller_chime_pcm_48k_stereo(percent);
             let fmt = WAVEFORMATEX {
                 w_format_tag: 1, // WAVE_FORMAT_PCM
-                n_channels: 1,
-                n_samples_per_sec: 44_100,
-                n_avg_bytes_per_sec: 44_100 * 2,
-                n_block_align: 2,
+                n_channels: 2,   // Stereo 48kHz (required by DualSense/DS4 USB audio!)
+                n_samples_per_sec: 48_000,
+                n_avg_bytes_per_sec: 48_000 * 4,
+                n_block_align: 4,
                 w_bits_per_sample: 16,
                 cb_size: 0,
             };
             let mut hwo: *mut c_void = std::ptr::null_mut();
             if waveOutOpen(&mut hwo, dev_id, &fmt, 0, 0, 0) != 0 || hwo.is_null() {
-                return;
+                return false;
             }
             let mut hdr: WAVEHDR = std::mem::zeroed();
             hdr.lp_data = pcm.as_mut_ptr() as *mut u8;
             hdr.dw_buffer_length = (pcm.len() * 2) as u32;
             if waveOutPrepareHeader(hwo, &mut hdr, std::mem::size_of::<WAVEHDR>() as u32) == 0 {
                 let _ = waveOutWrite(hwo, &mut hdr, std::mem::size_of::<WAVEHDR>() as u32);
-                std::thread::sleep(Duration::from_millis(120));
+                std::thread::sleep(Duration::from_millis(165));
                 let _ = waveOutUnprepareHeader(hwo, &mut hdr, std::mem::size_of::<WAVEHDR>() as u32);
             }
             let _ = waveOutClose(hwo);
+            played_on_controller
         }
     }
     #[cfg(not(target_os = "windows"))]
     {
         let _ = percent;
+        false
     }
 }
 

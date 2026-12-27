@@ -267,23 +267,16 @@ export function App() {
       const anchor = mouseAnchorRef.current;
       if (!anchor) {
         mouseAnchorRef.current = { x: e.clientX, y: e.clientY };
-        // Ignore right-edge parking sliver on first synthetic move
-        if (!physicalMouseVisibleRef.current && e.clientX >= window.innerWidth - 12) {
-          return;
-        }
         wakePhysicalMouse();
         return;
       }
       const dist = Math.hypot(e.clientX - anchor.x, e.clientY - anchor.y);
-      const threshold = physicalMouseVisibleRef.current ? 3 : 6;
+      const threshold = physicalMouseVisibleRef.current ? 3 : 5;
       if (dist < threshold) {
         return;
       }
-      // Update anchor ONLY once real travel exceeds threshold (handles 1000Hz mice & ignores ±1px nudges!)
+      // Update anchor ONLY once real travel exceeds threshold (handles 1000Hz mice smoothly!)
       mouseAnchorRef.current = { x: e.clientX, y: e.clientY };
-      if (!physicalMouseVisibleRef.current && e.clientX >= window.innerWidth - 10 && dist < 14) {
-        return;
-      }
       wakePhysicalMouse();
     };
 
@@ -647,6 +640,13 @@ export function App() {
         subtitle: err,
         kind: "warning",
       });
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<boolean>("physical-mouse-visible", (visible) => {
+      physicalAutoHidRef.current = !visible;
+      physicalMouseVisibleRef.current = visible;
+      setPhysicalMouseVisible(visible);
+      document.documentElement.classList.toggle("ps5-cursor-hidden", !visible);
     }).then((u) => unlisteners.push(u));
 
     void safeListen<string | null>("in-game-overlay-backdrop", (url) => {
