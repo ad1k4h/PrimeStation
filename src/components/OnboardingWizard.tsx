@@ -1104,6 +1104,13 @@ export const OnboardingWizard: React.FC = () => {
                               <span>{isHu ? "Rezgés teszt" : "Test Rumble"}</span>
                             </button>
                           </div>
+                          {controller.connected && controller.connectionType === "bluetooth" && (
+                            <p className="text-[11px] text-amber-200/85 leading-snug">
+                              {isHu
+                                ? "Bluetoothon a Windows nem továbbít hangot a DualSense hangszórójára — a beépített kontroller-hangszóró USB-C kábellel szólal meg."
+                                : "Windows only streams DualSense built-in speaker audio over USB-C (Bluetooth plays the volume preview on system audio)."}
+                            </p>
+                          )}
                         </div>
                       </div>
                     </div>

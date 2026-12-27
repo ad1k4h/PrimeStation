@@ -1464,21 +1464,23 @@ fn send_dualsense_output(
     player_slot: u8,
 ) {
     let mut payload = [0u8; 47];
-    // valid_flag0: 0x03 (rumble/haptics) | 0x04 (R2) | 0x08 (L2) | 0x20 (speaker vol) | 0x80 (audio routing!)
-    payload[0] = 0x03 | 0x04 | 0x08 | 0x20 | 0x80;
+    // On USB (!is_bt), include 0x20 (speaker vol) & 0x80 (audio path routing -> internal speaker 0x20).
+    // On Bluetooth (is_bt), keep standard BT HID flags (0x03 | 0x04 | 0x08) so DualSense BT never rejects the report!
+    if !is_bt {
+        payload[0] = 0x03 | 0x04 | 0x08 | 0x20 | 0x80;
+        let vol_pct = speaker_volume.min(100);
+        payload[5] = if vol_pct == 0 {
+            0x00
+        } else {
+            (0x3Du16 + ((vol_pct as u16) * 39) / 100).min(0x64) as u8
+        };
+        payload[7] = if vol_pct == 0 { 0x00 } else { 0x20 };
+    } else {
+        payload[0] = 0x03 | 0x04 | 0x08;
+    }
     payload[1] = 0x04 | 0x10 | 0x20;
     payload[2] = rumble.1;
     payload[3] = rumble.0;
-    // DualSense hardware internal speaker volume register: 0x00 = mute, 0x3D..0x64 = audible hardware gain curve
-    let vol_pct = speaker_volume.min(100);
-    payload[5] = if vol_pct == 0 {
-        0x00
-    } else {
-        (0x3Du16 + ((vol_pct as u16) * 39) / 100).min(0x64) as u8
-    };
-    // Audio output path control: route USB controller audio directly to the built-in internal speaker (0x20)
-    // instead of muted/headphones-only!
-    payload[7] = if vol_pct == 0 { 0x00 } else { 0x20 };
 
     if adaptive_triggers {
         payload[10] = 0x02;
@@ -1598,7 +1600,13 @@ fn probe_sony_bt_feature(dev: &HidDevice, kind: ControllerKind) -> bool {
     if kind.is_dualsense() {
         let mut feat = [0u8; 41];
         feat[0] = 0x05;
-        dev.get_feature_report(&mut feat).is_ok()
+        if dev.get_feature_report(&mut feat).is_ok() {
+            return true;
+        }
+        // Fallback: DualSense Bluetooth MAC/pairing Feature Report 0x09 (supported even when another app locked 0x05)
+        let mut mac_feat = [0u8; 20];
+        mac_feat[0] = 0x09;
+        dev.get_feature_report(&mut mac_feat).is_ok()
     } else {
         let mut feat = [0u8; 37];
         feat[0] = 0x02;
@@ -3751,9 +3759,9 @@ fn run_controller_loop(
                     }
                 }
 
-                // STRICT ZERO-GHOST LIVENESS CHECK
+                // STRICT ZERO-GHOST LIVENESS CHECK (never drops a live idle BT controller!)
                 if !slots[idx].verified_alive
-                    && slots[idx].opened_at.elapsed() >= Duration::from_millis(1200)
+                    && slots[idx].opened_at.elapsed() >= Duration::from_millis(3000)
                 {
                     dead_indices.push(idx);
                     continue;
@@ -3761,14 +3769,14 @@ fn run_controller_loop(
 
                 if slots[idx].verified_alive
                     && slots[idx].is_bt
-                    && slots[idx].last_packet_at.elapsed() >= Duration::from_millis(2500)
-                    && slots[idx].last_probe_at.elapsed() >= Duration::from_millis(1500)
+                    && slots[idx].last_packet_at.elapsed() >= Duration::from_millis(3000)
+                    && slots[idx].last_probe_at.elapsed() >= Duration::from_millis(2000)
                 {
                     slots[idx].last_probe_at = Instant::now();
                     let radio_alive = probe_sony_bt_feature(&slots[idx].dev, slots[idx].kind);
-                    let silent_too_long = slots[idx].bt_full_mode
-                        && slots[idx].last_packet_at.elapsed() >= Duration::from_millis(4500);
-                    if !radio_alive || silent_too_long {
+                    // Only drop a Bluetooth controller if the over-the-air BT radio probe ACTUALLY failed!
+                    // Idle powered-on DualSense/DS4 pads on Windows BT can pause input packets while remaining live!
+                    if !radio_alive {
                         dead_indices.push(idx);
                         continue;
                     }

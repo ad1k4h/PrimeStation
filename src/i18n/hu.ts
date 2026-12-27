@@ -103,7 +103,7 @@ export const hu: TranslationDict = {
     cpuClockAvg: "Átlag",
     cpuClockBoost: "Boost",
     cpuClockBase: "Alap",
-    connectControllerHint: "Csatlakoztass DualSense vagy DUALSHOCK 4 kontrollert USB-n vagy Bluetoothon az élő akku- és fénysávkijelzéshez.",
+    connectControllerHint: "Csatlakoztass DualSense, DUALSHOCK 4 vagy Xbox kontrollert USB-n, Bluetoothon vagy Wireless Adapterrel az élő akku- és állapotkijelzéshez.",
     noGamesYet: "Még nincs felvett játék",
     noGamesHint: "Nyomd meg a PC szkennelése gombot a Steam, Epic, GOG, Xbox és önálló .exe játékok felismeréséhez.",
     newsEmpty: "Nyomj Frissítés gombot a legfrissebb játék hírek betöltéséhez.",

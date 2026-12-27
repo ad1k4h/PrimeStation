@@ -1832,6 +1832,7 @@ pub fn play_controller_speaker_test_chime(percent: u8) -> bool {
                 dwInstance: usize,
                 fdwOpen: u32,
             ) -> u32;
+            fn waveOutSetVolume(hwo: *mut c_void, dwVolume: u32) -> u32;
             fn waveOutPrepareHeader(hwo: *mut c_void, pwh: *mut WAVEHDR, cbwh: u32) -> u32;
             fn waveOutWrite(hwo: *mut c_void, pwh: *mut WAVEHDR, cbwh: u32) -> u32;
             fn waveOutUnprepareHeader(hwo: *mut c_void, pwh: *mut WAVEHDR, cbwh: u32) -> u32;
@@ -1855,8 +1856,6 @@ pub fn play_controller_speaker_test_chime(percent: u8) -> bool {
                         .position(|&c| c == 0)
                         .unwrap_or(caps.sz_pname.len());
                     let name = String::from_utf16_lossy(&caps.sz_pname[..len]).to_lowercase();
-                    // sz_pname is truncated to 31 UTF-16 chars ("Speakers (DualSense Wireless Co",
-                    // "Speakers (Wireless Controller)", "Headset Earphone (Wireless Cont")!
                     if name.contains("wireless cont")
                         || name.contains("dualsense")
                         || name.contains("dualshock")
@@ -1869,23 +1868,57 @@ pub fn play_controller_speaker_test_chime(percent: u8) -> bool {
             let played_on_controller = target_dev.is_some();
             let dev_id = target_dev.unwrap_or(WAVE_MAPPER);
 
-            let mut pcm = synthesize_controller_chime_pcm_48k_stereo(percent);
-            let fmt = WAVEFORMATEX {
-                w_format_tag: 1, // WAVE_FORMAT_PCM
-                n_channels: 2,   // Stereo 48kHz (required by DualSense/DS4 USB audio!)
-                n_samples_per_sec: 48_000,
-                n_avg_bytes_per_sec: 48_000 * 4,
-                n_block_align: 4,
-                w_bits_per_sample: 16,
-                cb_size: 0,
-            };
+            // Try 4-channel 48kHz FIRST on DualSense USB (ch 0-1 = headphone/speaker, ch 2-3 = speaker/haptics)
+            // so audio ALWAYS hits the built-in DualSense speaker regardless of Windows speaker config,
+            // falling back seamlessly to standard 2-channel 48kHz Stereo!
+            let stereo_pcm = synthesize_controller_chime_pcm_48k_stereo(percent);
             let mut hwo: *mut c_void = std::ptr::null_mut();
-            if waveOutOpen(&mut hwo, dev_id, &fmt, 0, 0, 0) != 0 || hwo.is_null() {
-                return false;
+            let mut pcm_bytes: Vec<i16> = Vec::new();
+
+            if played_on_controller {
+                let fmt4 = WAVEFORMATEX {
+                    w_format_tag: 1,
+                    n_channels: 4,
+                    n_samples_per_sec: 48_000,
+                    n_avg_bytes_per_sec: 48_000 * 8,
+                    n_block_align: 8,
+                    w_bits_per_sample: 16,
+                    cb_size: 0,
+                };
+                if waveOutOpen(&mut hwo, dev_id, &fmt4, 0, 0, 0) == 0 && !hwo.is_null() {
+                    pcm_bytes = Vec::with_capacity(stereo_pcm.len() * 2);
+                    for pair in stereo_pcm.chunks_exact(2) {
+                        pcm_bytes.push(pair[0]); // FL
+                        pcm_bytes.push(pair[1]); // FR
+                        pcm_bytes.push(pair[0]); // DualSense haptic/speaker ch3
+                        pcm_bytes.push(pair[1]); // DualSense haptic/speaker ch4
+                    }
+                }
             }
+
+            if hwo.is_null() {
+                let fmt2 = WAVEFORMATEX {
+                    w_format_tag: 1,
+                    n_channels: 2,
+                    n_samples_per_sec: 48_000,
+                    n_avg_bytes_per_sec: 48_000 * 4,
+                    n_block_align: 4,
+                    w_bits_per_sample: 16,
+                    cb_size: 0,
+                };
+                if waveOutOpen(&mut hwo, dev_id, &fmt2, 0, 0, 0) != 0 || hwo.is_null() {
+                    return false;
+                }
+                pcm_bytes = stereo_pcm;
+            }
+
+            // Ensure channel gain is unmuted and matches requested percentage
+            let ch_vol = ((percent.min(100) as u32) * 0xFFFF) / 100;
+            let _ = waveOutSetVolume(hwo, (ch_vol << 16) | ch_vol);
+
             let mut hdr: WAVEHDR = std::mem::zeroed();
-            hdr.lp_data = pcm.as_mut_ptr() as *mut u8;
-            hdr.dw_buffer_length = (pcm.len() * 2) as u32;
+            hdr.lp_data = pcm_bytes.as_mut_ptr() as *mut u8;
+            hdr.dw_buffer_length = (pcm_bytes.len() * 2) as u32;
             if waveOutPrepareHeader(hwo, &mut hdr, std::mem::size_of::<WAVEHDR>() as u32) == 0 {
                 let _ = waveOutWrite(hwo, &mut hdr, std::mem::size_of::<WAVEHDR>() as u32);
                 std::thread::sleep(Duration::from_millis(165));

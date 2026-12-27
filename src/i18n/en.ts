@@ -101,7 +101,7 @@ export const en = {
     cpuClockAvg: "Avg",
     cpuClockBoost: "Boost",
     cpuClockBase: "Base",
-    connectControllerHint: "Connect a DualSense or DUALSHOCK 4 via USB or Bluetooth for live battery & lightbar.",
+    connectControllerHint: "Connect a DualSense, DUALSHOCK 4, or Xbox controller via USB, Bluetooth, or Wireless Adapter for live battery & status.",
     noGamesYet: "No games scanned yet",
     noGamesHint: "Press Scan PC to detect Steam, Epic, GOG, Xbox, and standalone .exe games automatically.",
     newsEmpty: "Press Refresh to load the latest gaming news.",
