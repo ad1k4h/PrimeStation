@@ -189,6 +189,8 @@ export const DashboardHub: React.FC<{
   const [installingSensor, setInstallingSensor] = useState(false);
   const [storagePage, setStoragePage] = useState(0);
   const [storageHover, setStorageHover] = useState(false);
+  const [ctrlPage, setCtrlPage] = useState(0);
+  const [ctrlHover, setCtrlHover] = useState(false);
 
   const handleActivateCpuSensor = async () => {
     if (!isTauriRuntime() || installingSensor) return;
@@ -405,6 +407,22 @@ export const DashboardHub: React.FC<{
     }, 7000);
     return () => clearInterval(id);
   }, [totalStoragePages, storageHover, isSuspendedForGame]);
+
+  // Auto-fade to next Controller page every 5.5s whenever 3+ controllers are connected (P1/P2 -> P3/P4...)!
+  const ctrlsPerPage = 2;
+  const totalCtrlPages = Math.max(1, Math.ceil(connectedControllers.length / ctrlsPerPage));
+  const safeCtrlPage = ctrlPage % totalCtrlPages;
+  const pagedControllers = connectedControllers.slice(
+    safeCtrlPage * ctrlsPerPage,
+    safeCtrlPage * ctrlsPerPage + ctrlsPerPage,
+  );
+  useEffect(() => {
+    if (totalCtrlPages <= 1 || ctrlHover || isSuspendedForGame) return;
+    const id = window.setInterval(() => {
+      setCtrlPage((p) => (p + 1) % totalCtrlPages);
+    }, 5500);
+    return () => clearInterval(id);
+  }, [totalCtrlPages, ctrlHover, isSuspendedForGame]);
   const gpuStyle = gpuVendorStyle(telemetry?.gpuVendor);
   const vramPct =
     telemetry?.gpuVramTotalMb && telemetry?.gpuVramUsedMb != null
@@ -1090,6 +1108,8 @@ export const DashboardHub: React.FC<{
                 initial={{ opacity: 0, y: 10 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.25, delay: 0.08 }}
+                onMouseEnter={() => setCtrlHover(true)}
+                onMouseLeave={() => setCtrlHover(false)}
                 className="ps5-glass ps5-card-sheen rounded-[22px] p-3.5 flex flex-col justify-start gap-2.5"
               >
                 <div className="flex items-center justify-between gap-2">
@@ -1103,22 +1123,44 @@ export const DashboardHub: React.FC<{
                       {t.dashboard.controllerTile}
                     </h3>
                   </div>
-                  <span className="px-2 py-0.5 rounded-full bg-white/10 text-[10px] font-semibold text-sky-200 tabular-nums shrink-0">
-                    {connectedControllers.length}
-                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {totalCtrlPages > 1 && (
+                      <button
+                        onClick={() => {
+                          ps5Audio.playMove();
+                          setCtrlPage((p) => (p + 1) % totalCtrlPages);
+                        }}
+                        className="px-2 py-0.5 rounded-full bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/35 text-[10px] font-bold text-sky-100 tabular-nums cursor-pointer transition"
+                        title={settings.language === "hu" ? "Következő oldal" : "Next page"}
+                      >
+                        {safeCtrlPage + 1}/{totalCtrlPages}
+                      </button>
+                    )}
+                    <span className="px-2 py-0.5 rounded-full bg-white/10 text-[10px] font-semibold text-sky-200 tabular-nums">
+                      {connectedControllers.length}
+                    </span>
+                  </div>
                 </div>
 
                 {connectedControllers.length > 0 ? (
                   <>
-                    <div className="flex flex-col gap-2">
-                      {connectedControllers.slice(0, 2).map((ctrl, idx) => {
-                        const slotNum = idx + 1;
-                        const primaryMode = settings.dualsense.primaryControllerMode ?? "both";
-                        const controlsUi =
-                          primaryMode === "both" ||
-                          (primaryMode === "p1" && slotNum === 1) ||
-                          (primaryMode === "p2" &&
-                            (connectedControllers.length >= 2 ? slotNum === 2 : slotNum === 1));
+                    <div className="relative min-h-[5.5rem]">
+                      <AnimatePresence mode="wait">
+                        <motion.div
+                          key={`ctrl-page-${safeCtrlPage}`}
+                          initial={{ opacity: 0, y: 4 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -4 }}
+                          transition={{ duration: 0.24 }}
+                          className="flex flex-col gap-2"
+                        >
+                          {pagedControllers.map((ctrl, idx) => {
+                            const slotNum = ctrl.slot || safeCtrlPage * ctrlsPerPage + idx + 1;
+                            const primaryMode = settings.dualsense.primaryControllerMode ?? "both";
+                            const controlsUi =
+                              primaryMode === "both" ||
+                              primaryMode === `p${slotNum}` ||
+                              (primaryMode === "p2" && connectedControllers.length < 2 && slotNum === 1);
                         const connLabel =
                           ctrl.connectionType === "wireless_adapter"
                             ? "ADAPTER"
@@ -1211,6 +1253,8 @@ export const DashboardHub: React.FC<{
                           </div>
                         );
                       })}
+                        </motion.div>
+                      </AnimatePresence>
                     </div>
 
                     {/* True Live Native vs ViGEmBus Status Pill */}

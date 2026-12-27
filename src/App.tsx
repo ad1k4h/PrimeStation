@@ -365,6 +365,9 @@ export function App() {
   // Global DualSense HID + Web Gamepad API + Keyboard listeners + Tauri backend event streams
   useEffect(() => {
     const stopControllers = startGlobalControllerListeners((connected, name) => {
+      // In native Tauri mode, Rust's HID + XInput daemon is the single source of truth — never let
+      // Web Gamepad API overwrite `connectedControllers` or wipe DualSense/DS4/Xbox entries!
+      if (isTauriRuntime()) return;
       const store = usePrimeStore.getState();
       if (!store.controller.isDualsense) {
         store.setController({
@@ -446,7 +449,20 @@ export function App() {
         subtitle: ev.controllerName,
         kind: "controller",
       });
-    }).then((u) => unlisteners.push(u));
+    }).then((u) => {
+      unlisteners.push(u);
+      // Immediately pull live Rust controller snapshot AFTER listener registration so we NEVER
+      // miss a controller that connected during the ~50-400ms WebView2 startup race!
+      if (isTauriRuntime()) {
+        void api
+          .getControllerStatus()
+          .then((st) => {
+            controllerBus.setNativeDualSenseActive(st.connected);
+            usePrimeStore.getState().setController(st);
+          })
+          .catch(() => {});
+      }
+    });
 
     void safeListen<ControllerBatteryAlertPayload>("dualsense-battery-alert", (alert) => {
       const st = usePrimeStore.getState();

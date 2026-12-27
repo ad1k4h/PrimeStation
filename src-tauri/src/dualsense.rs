@@ -2326,6 +2326,7 @@ fn run_controller_loop(
     let mut probe_backoff: HashMap<String, Instant> = HashMap::new();
     let mut last_discovery = Instant::now() - Duration::from_secs(5);
     let mut last_xinput_scan = Instant::now() - Duration::from_secs(5);
+    let mut last_status_heartbeat = Instant::now();
     let mut buf = [0u8; 128];
     let mut drain_buf = [0u8; 128];
 
@@ -4577,7 +4578,8 @@ fn run_controller_loop(
             }
         }
 
-        if status_dirty {
+        if status_dirty || (total_verified > 0 && last_status_heartbeat.elapsed() >= Duration::from_secs(3)) {
+            last_status_heartbeat = Instant::now();
             publish_controller_status(
                 &app,
                 &status_arc,
