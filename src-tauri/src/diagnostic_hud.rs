@@ -715,17 +715,162 @@ pub fn build_hud_document(
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct SessionHardwareSummary {
+    pub avg_gpu_temp_c: Option<f32>,
+    pub max_gpu_temp_c: Option<f32>,
+    pub avg_cpu_temp_c: Option<f32>,
+    pub max_cpu_temp_c: Option<f32>,
+    pub avg_gpu_usage_pct: Option<f32>,
+    pub avg_cpu_usage_pct: Option<f32>,
+    pub peak_vram_mb: Option<u64>,
+    pub avg_gpu_power_w: Option<f32>,
+    pub graphics_api: Option<String>,
+    pub detected_tech: Vec<String>,
+}
+
+#[derive(Default)]
+struct LiveSessionHwAccumulator {
+    samples: u32,
+    gpu_temp_sum: f64,
+    gpu_temp_n: u32,
+    gpu_temp_max: f32,
+    cpu_temp_sum: f64,
+    cpu_temp_n: u32,
+    cpu_temp_max: f32,
+    gpu_load_sum: f64,
+    gpu_load_n: u32,
+    cpu_load_sum: f64,
+    cpu_load_n: u32,
+    peak_vram_mb: u64,
+    gpu_power_sum: f64,
+    gpu_power_n: u32,
+    graphics_api: Option<String>,
+    detected_tech: Vec<String>,
+    tech_probed: bool,
+}
+
+impl LiveSessionHwAccumulator {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn record_sample(&mut self, tel: &HardwareTelemetry) {
+        self.samples += 1;
+        if let Some(gt) = tel.gpu_temp_c {
+            if gt > 10.0 && gt < 130.0 {
+                self.gpu_temp_sum += gt as f64;
+                self.gpu_temp_n += 1;
+                if gt > self.gpu_temp_max {
+                    self.gpu_temp_max = gt;
+                }
+            }
+        }
+        if let Some(ct) = tel.cpu_temp_c {
+            if ct > 10.0 && ct < 130.0 {
+                self.cpu_temp_sum += ct as f64;
+                self.cpu_temp_n += 1;
+                if ct > self.cpu_temp_max {
+                    self.cpu_temp_max = ct;
+                }
+            }
+        }
+        if let Some(gu) = tel.gpu_usage_percent {
+            self.gpu_load_sum += gu as f64;
+            self.gpu_load_n += 1;
+        }
+        self.cpu_load_sum += tel.cpu_usage_percent as f64;
+        self.cpu_load_n += 1;
+        if let Some(vram) = tel.gpu_vram_used_mb {
+            if vram > self.peak_vram_mb {
+                self.peak_vram_mb = vram;
+            }
+        }
+        if let Some(pw) = tel.gpu_power_w {
+            if pw > 1.0 {
+                self.gpu_power_sum += pw as f64;
+                self.gpu_power_n += 1;
+            }
+        }
+    }
+
+    fn finish(&mut self) -> SessionHardwareSummary {
+        let out = SessionHardwareSummary {
+            avg_gpu_temp_c: (self.gpu_temp_n > 0)
+                .then(|| ((self.gpu_temp_sum / self.gpu_temp_n as f64) * 10.0).round() as f32 / 10.0),
+            max_gpu_temp_c: (self.gpu_temp_n > 0).then(|| self.gpu_temp_max.round()),
+            avg_cpu_temp_c: (self.cpu_temp_n > 0)
+                .then(|| ((self.cpu_temp_sum / self.cpu_temp_n as f64) * 10.0).round() as f32 / 10.0),
+            max_cpu_temp_c: (self.cpu_temp_n > 0).then(|| self.cpu_temp_max.round()),
+            avg_gpu_usage_pct: (self.gpu_load_n > 0)
+                .then(|| (self.gpu_load_sum / self.gpu_load_n as f64).round() as f32),
+            avg_cpu_usage_pct: (self.cpu_load_n > 0)
+                .then(|| (self.cpu_load_sum / self.cpu_load_n as f64).round() as f32),
+            peak_vram_mb: (self.peak_vram_mb > 0).then_some(self.peak_vram_mb),
+            avg_gpu_power_w: (self.gpu_power_n > 0)
+                .then(|| (self.gpu_power_sum / self.gpu_power_n as f64).round() as f32),
+            graphics_api: self.graphics_api.clone(),
+            detected_tech: self.detected_tech.clone(),
+        };
+        self.reset();
+        out
+    }
+}
+
 pub struct DiagnosticHudManager {
     settings: Arc<Mutex<DiagnosticOverlaySettings>>,
     game_running: Arc<AtomicBool>,
+    active_game_pid: Arc<std::sync::atomic::AtomicU32>,
     fps_tracker: Arc<FpsTracker>,
+    session_hw: Arc<Mutex<LiveSessionHwAccumulator>>,
 }
 
 impl DiagnosticHudManager {
     pub fn start(telemetry: Arc<TelemetryMonitor>) -> Self {
         let settings = Arc::new(Mutex::new(DiagnosticOverlaySettings::default()));
         let game_running = Arc::new(AtomicBool::new(false));
+        let active_game_pid = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let fps_tracker = Arc::new(FpsTracker::new());
+        let session_hw = Arc::new(Mutex::new(LiveSessionHwAccumulator::default()));
+
+        // Lightweight in-game hardware + DLSS/FSR/DX12 module sampler (sleeps completely when no game runs!)
+        {
+            let game_s = Arc::clone(&game_running);
+            let pid_s = Arc::clone(&active_game_pid);
+            let tel_s = Arc::clone(&telemetry);
+            let acc_s = Arc::clone(&session_hw);
+            std::thread::Builder::new()
+                .name("primestation-session-bench".into())
+                .spawn(move || loop {
+                    if !game_s.load(Ordering::Relaxed) {
+                        std::thread::sleep(std::time::Duration::from_millis(900));
+                        continue;
+                    }
+                    let snap = tel_s.snapshot();
+                    let cur_pid = pid_s.load(Ordering::Relaxed);
+                    let need_tech = acc_s
+                        .lock()
+                        .map(|mut a| {
+                            a.record_sample(&snap);
+                            !a.tech_probed && a.samples >= 3 && cur_pid > 0
+                        })
+                        .unwrap_or(false);
+                    if need_tech {
+                        let tech = crate::game_tech::inspect_running_process_tech(cur_pid);
+                        if let Ok(mut a) = acc_s.lock() {
+                            a.tech_probed = true;
+                            if tech.graphics_api.is_some() {
+                                a.graphics_api = tech.graphics_api;
+                            }
+                            if !tech.tech_tags.is_empty() {
+                                a.detected_tech = tech.tech_tags;
+                            }
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                })
+                .ok();
+        }
 
         #[cfg(target_os = "windows")]
         {
@@ -748,7 +893,9 @@ impl DiagnosticHudManager {
         Self {
             settings,
             game_running,
+            active_game_pid,
             fps_tracker,
+            session_hw,
         }
     }
 
@@ -775,8 +922,13 @@ impl DiagnosticHudManager {
         telemetry: &TelemetryMonitor,
     ) {
         self.game_running.store(running, Ordering::SeqCst);
-        self.fps_tracker.set_target_pid(if running { pid.unwrap_or(0) } else { 0 });
+        let p = if running { pid.unwrap_or(0) } else { 0 };
+        self.active_game_pid.store(p, Ordering::Relaxed);
+        self.fps_tracker.set_target_pid(p);
         if running {
+            if let Ok(mut a) = self.session_hw.lock() {
+                a.reset();
+            }
             self.fps_tracker.begin_game_session();
         }
         if let Ok(cfg) = self.settings.lock() {
@@ -787,8 +939,19 @@ impl DiagnosticHudManager {
         }
     }
 
-    pub fn finish_game_benchmark(&self) -> Option<crate::fps_tracker::SessionBenchmarkResult> {
-        self.fps_tracker.finish_game_session()
+    pub fn finish_game_benchmark(
+        &self,
+    ) -> (
+        Option<crate::fps_tracker::SessionBenchmarkResult>,
+        SessionHardwareSummary,
+    ) {
+        let fps = self.fps_tracker.finish_game_session();
+        let hw = self
+            .session_hw
+            .lock()
+            .map(|mut a| a.finish())
+            .unwrap_or_default();
+        (fps, hw)
     }
 
     #[allow(dead_code)]

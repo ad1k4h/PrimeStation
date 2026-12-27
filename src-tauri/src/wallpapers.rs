@@ -170,22 +170,26 @@ async fn fetch_reddit_wallpapers(
 
     for (sub_idx, (sub, search_q)) in sources.iter().enumerate() {
         let url = if let Some(q) = search_q {
-            let sort = if page % 2 == 0 { "relevance" } else { "top" };
+            let sort = match page % 3 {
+                0 => "new",
+                1 => "top",
+                _ => "relevance",
+            };
             format!(
-                "https://www.reddit.com/r/{}/search.json?q={}&restrict_sr=1&sort={}&t=year&limit=30&raw_json=1",
+                "https://www.reddit.com/r/{}/search.json?q={}&restrict_sr=1&sort={}&t=all&limit=50&raw_json=1",
                 sub,
                 urlencoding_minimal(q),
                 sort
             )
         } else {
-            let sort = if (page + sub_idx as u32) % 2 == 0 {
-                "hot"
-            } else {
-                "top"
+            let (sort, t_param) = match (page + sub_idx as u32) % 3 {
+                0 => ("top", "all"),
+                1 => ("hot", "month"),
+                _ => ("top", "year"),
             };
             format!(
-                "https://www.reddit.com/r/{}/{}.json?t=year&limit=35&raw_json=1",
-                sub, sort
+                "https://www.reddit.com/r/{}/{}.json?t={}&limit=50&raw_json=1",
+                sub, sort, t_param
             )
         };
 
@@ -267,24 +271,94 @@ async fn fetch_reddit_wallpapers(
                     resolution: format!("{}x{}", w, h),
                     accent: category_accent(category).to_string(),
                     category: category.to_string(),
-                    source: "Reddit 4K".to_string(),
+                    source: format!("Reddit r/{}", sub),
                 },
             ));
         }
 
-        if candidates.len() >= 18 {
+        if candidates.len() >= 48 {
             break;
         }
     }
 
     candidates.sort_by(|a, b| b.0.cmp(&a.0));
-    let skip = ((page.saturating_sub(1)) as usize * 6) % candidates.len().max(1);
+    let page_size = 12usize;
+    let skip = ((page.saturating_sub(1)) as usize * page_size) % candidates.len().max(1);
     let ordered: Vec<OnlineWallpaper> = candidates.into_iter().map(|(_, wp)| wp).collect();
     if ordered.len() > skip {
-        ordered.into_iter().skip(skip).take(6).collect()
+        ordered.into_iter().skip(skip).take(page_size).collect()
     } else {
-        ordered.into_iter().take(6).collect()
+        ordered.into_iter().take(page_size).collect()
     }
+}
+
+/// Official Steam 4K / UHD Game Hero Backdrop Gallery (for gaming / esports / fantasy / cyberpunk!)
+fn steam_4k_game_wallpapers(category: &str, page: u32) -> Vec<OnlineWallpaper> {
+    let entries: &[(&str, &str)] = match category {
+        "gaming" | "esports" => &[
+            ("1091500", "Cyberpunk 2077"),
+            ("1245620", "ELDEN RING"),
+            ("1174180", "Red Dead Redemption 2"),
+            ("292030", "The Witcher 3"),
+            ("2358720", "Black Myth: Wukong"),
+            ("2215430", "Ghost of Tsushima"),
+            ("1888930", "The Last of Us Part I"),
+            ("1551360", "Forza Horizon 5"),
+            ("2246340", "Monster Hunter Wilds"),
+            ("1771300", "Kingdom Come: Deliverance II"),
+            ("2694490", "Path of Exile 2"),
+            ("1593500", "God of War"),
+        ],
+        "cyberpunk" => &[
+            ("1091500", "Cyberpunk 2077"),
+            ("1332010", "Stray"),
+            ("1139900", "Ghostrunner"),
+            ("2144740", "Ghostrunner 2"),
+            ("337000", "Deus Ex: Mankind Divided"),
+            ("1293830", "Forza Horizon 4"),
+        ],
+        "fantasy" => &[
+            ("1245620", "ELDEN RING"),
+            ("1086940", "Baldur's Gate 3"),
+            ("292030", "The Witcher 3"),
+            ("2358720", "Black Myth: Wukong"),
+            ("1771300", "Kingdom Come: Deliverance II"),
+            ("1593500", "God of War"),
+        ],
+        "cars_supercars" => &[
+            ("1551360", "Forza Horizon 5"),
+            ("1293830", "Forza Horizon 4"),
+            ("2440510", "Forza Motorsport"),
+            ("1846380", "Need for Speed Unbound"),
+            ("805550", "Assetto Corsa Competizione"),
+            ("2108330", "F1 23"),
+        ],
+        _ => return Vec::new(),
+    };
+
+    let rot = ((page.saturating_sub(1)) as usize * 3) % entries.len();
+    let accent = category_accent(category);
+    let mut out = Vec::new();
+    for i in 0..entries.len().min(6) {
+        let (appid, _name) = entries[(i + rot) % entries.len()];
+        let hero_url = format!(
+            "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{}/library_hero_2x.jpg",
+            appid
+        );
+        out.push(OnlineWallpaper {
+            id: format!("stm_{}_{}", category, appid),
+            thumb_url: format!(
+                "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{}/library_hero.jpg",
+                appid
+            ),
+            full_url: hero_url,
+            resolution: "3840x1240".to_string(),
+            accent: accent.to_string(),
+            category: category.to_string(),
+            source: "Steam 4K Art".to_string(),
+        });
+    }
+    out
 }
 
 fn category_accent(category: &str) -> &'static str {
@@ -452,7 +526,7 @@ fn cache_json_path(
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
         .collect();
-    dir.join(format!("{}_{}_{}_p{}.json", safe_cat, purity, res_key, page))
+    dir.join(format!("v2_{}_{}_{}_p{}.json", safe_cat, purity, res_key, page))
 }
 
 fn thumb_cache_path(artwork_dir: &Path, id: &str) -> PathBuf {
@@ -495,7 +569,7 @@ fn spawn_gentle_thumb_prefetch(artwork_dir: PathBuf, items: Vec<(String, String)
     tauri::async_runtime::spawn(async move {
         let _lock = THUMB_WORKER.lock().await;
         let client = build_client();
-        for (id, url) in items.into_iter().take(6) {
+        for (id, url) in items.into_iter().take(18) {
             if !url.starts_with("http") {
                 continue;
             }
@@ -503,7 +577,7 @@ fn spawn_gentle_thumb_prefetch(artwork_dir: PathBuf, items: Vec<(String, String)
             if target.exists() && fs::metadata(&target).map(|m| m.len() > 2_000).unwrap_or(false) {
                 continue;
             }
-            tokio::time::sleep(Duration::from_millis(400)).await;
+            tokio::time::sleep(Duration::from_millis(180)).await;
             match client.get(&url).send().await {
                 Ok(resp) if resp.status().is_success() => {
                     if let Ok(bytes) = resp.bytes().await {
@@ -696,19 +770,19 @@ pub async fn fetch_dynamic_wallpapers(
                                 resolution: resolution.to_string(),
                                 accent: accent.to_string(),
                                 category: category.to_string(),
-                                source: "Wallhaven".to_string(),
+                                source: "Wallhaven.cc".to_string(),
                             },
                         ));
                     }
                     scored.sort_by(|a, b| b.0.cmp(&a.0));
-                    out = scored.into_iter().take(6).map(|(_, w)| w).collect();
+                    out = scored.into_iter().take(12).map(|(_, w)| w).collect();
                 }
             }
         }
     }
 
-    // 3. Provider #2: Live Category-Specific Reddit 4K UHD Galleries (fills missing slots or replaces 429!)
-    if out.len() < 4 && !is_mature_cat {
+    // 3. Provider #2: Live Category-Specific Reddit 4K UHD Galleries (always blended for multi-source variety!)
+    if out.len() < 18 && !is_mature_cat {
         let reddit = fetch_reddit_wallpapers(
             category,
             allow_nsfw,
@@ -719,7 +793,7 @@ pub async fn fetch_dynamic_wallpapers(
         )
         .await;
         for wp in reddit {
-            if out.len() >= 6 {
+            if out.len() >= 18 {
                 break;
             }
             if !out.iter().any(|x| x.id == wp.id) {
@@ -728,10 +802,29 @@ pub async fn fetch_dynamic_wallpapers(
         }
     }
 
-    // 4. Provider #3: Strictly Category-Specific Native-Resolution Unsplash 4K Curated Collection!
-    // NEVER falls back to another category's cache — eSport & RGB and Cute & Pink are ALWAYS 100% distinct!
-    if out.is_empty() && !is_mature_cat {
-        out = curated_category_wallpapers(category, target_w, target_h, page_num);
+    // 4. Provider #3: Official Steam 4K Game Artworks (for gaming/esports/cyberpunk/fantasy/cars!)
+    if out.len() < 18 && !is_mature_cat {
+        for wp in steam_4k_game_wallpapers(category, page_num) {
+            if out.len() >= 18 {
+                break;
+            }
+            if !out.iter().any(|x| x.id == wp.id) {
+                out.push(wp);
+            }
+        }
+    }
+
+    // 5. Provider #4: Strictly Category-Specific Native-Resolution Unsplash 4K Curated Collection!
+    // Fills up to 18 crisp 4K wallpapers per page with ZERO cross-category collision!
+    if out.len() < 12 && !is_mature_cat {
+        for wp in curated_category_wallpapers(category, target_w, target_h, page_num) {
+            if out.len() >= 18 {
+                break;
+            }
+            if !out.iter().any(|x| x.id == wp.id) {
+                out.push(wp);
+            }
+        }
     }
 
     // 5. Same-category stale offline cache fallback (ONLY for the exact requested category!)

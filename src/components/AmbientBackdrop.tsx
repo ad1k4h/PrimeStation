@@ -25,7 +25,15 @@ export interface WallpaperPresetDef {
     | "esports_rgb"
     | "cosmic_warp"
     | "ocean_glow"
-    | "ember_forge";
+    | "ember_forge"
+    | "synthwave_sun"
+    | "matrix_code"
+    | "solar_corona"
+    | "glacial_frost"
+    | "blood_eclipse"
+    | "vapor_dream"
+    | "nebula_prism"
+    | "starlight_gold";
   accentDefault?: string;
   gradient: string;
   ribbonColors: [string, string, string];
@@ -146,6 +154,118 @@ export const LIVE_WALLPAPER_PRESETS: WallpaperPresetDef[] = [
     particleWarm: "253, 186, 116",
     particleCool: "251, 113, 133",
     preview: "linear-gradient(135deg, #f97316 0%, #991b1b 54%, #090303 100%)",
+  },
+  {
+    id: "live_synthwave_sun",
+    nameEn: "Synthwave Sunset Grid (Live)",
+    nameHu: "Synthwave Naplemente (Mozgó)",
+    tag: "Live",
+    liveScene: "synthwave_sun",
+    accentDefault: "#f43f5e",
+    gradient:
+      "radial-gradient(ellipse 80% 60% at 50% 42%, rgba(244,63,94,0.42) 0%, transparent 62%), radial-gradient(ellipse 85% 58% at 50% 88%, rgba(168,85,247,0.44) 0%, transparent 60%), linear-gradient(180deg, #0b041c 0%, #24083a 52%, #080416 100%)",
+    ribbonColors: ["rgba(244,63,94,0.18)", "rgba(251,146,60,0.14)", "rgba(168,85,247,0.14)"],
+    particleWarm: "253, 186, 116",
+    particleCool: "232, 121, 249",
+    preview: "linear-gradient(135deg, #fb923c 0%, #e11d48 46%, #3b0764 100%)",
+  },
+  {
+    id: "live_matrix_code",
+    nameEn: "Matrix Digital Rain (Live)",
+    nameHu: "Matrix Digitális Eső (Mozgó)",
+    tag: "Live",
+    liveScene: "matrix_code",
+    accentDefault: "#10b981",
+    gradient:
+      "radial-gradient(ellipse 86% 65% at 50% 25%, rgba(16,185,129,0.28) 0%, transparent 62%), linear-gradient(180deg, #020a05 0%, #05180d 55%, #010603 100%)",
+    ribbonColors: ["rgba(16,185,129,0.16)", "rgba(52,211,153,0.11)", "rgba(34,197,94,0.09)"],
+    particleWarm: "110, 231, 183",
+    particleCool: "16, 185, 129",
+    preview: "linear-gradient(135deg, #10b981 0%, #064e3b 52%, #020804 100%)",
+  },
+  {
+    id: "live_solar_corona",
+    nameEn: "Solar Flare Corona (Live)",
+    nameHu: "Napkitörés Korona (Mozgó)",
+    tag: "Live",
+    liveScene: "solar_corona",
+    accentDefault: "#f59e0b",
+    gradient:
+      "radial-gradient(ellipse 75% 65% at 72% 32%, rgba(245,158,11,0.45) 0%, transparent 62%), radial-gradient(ellipse 75% 60% at 22% 78%, rgba(234,88,12,0.34) 0%, transparent 60%), linear-gradient(155deg, #100802 0%, #241304 50%, #080402 100%)",
+    ribbonColors: ["rgba(251,191,36,0.17)", "rgba(249,115,22,0.13)", "rgba(254,240,138,0.10)"],
+    particleWarm: "254, 240, 138",
+    particleCool: "251, 146, 60",
+    preview: "linear-gradient(135deg, #facc15 0%, #ea580c 52%, #1c0b03 100%)",
+  },
+  {
+    id: "live_glacial_frost",
+    nameEn: "Glacial Crystal Frost (Live)",
+    nameHu: "Jégkristály Zúzmara (Mozgó)",
+    tag: "Live",
+    liveScene: "glacial_frost",
+    accentDefault: "#38bdf8",
+    gradient:
+      "radial-gradient(ellipse 90% 68% at 72% 18%, rgba(125,211,252,0.40) 0%, transparent 62%), radial-gradient(ellipse 80% 64% at 22% 84%, rgba(56,189,248,0.34) 0%, transparent 60%), linear-gradient(155deg, #040d18 0%, #0b2238 50%, #030912 100%)",
+    ribbonColors: ["rgba(186,230,253,0.16)", "rgba(56,189,248,0.13)", "rgba(224,242,254,0.10)"],
+    particleWarm: "240, 249, 255",
+    particleCool: "125, 211, 252",
+    preview: "linear-gradient(135deg, #bae6fd 0%, #0284c7 52%, #082f49 100%)",
+  },
+  {
+    id: "live_blood_eclipse",
+    nameEn: "Crimson Eclipse (Live)",
+    nameHu: "Vörös Napfogyatkozás (Mozgó)",
+    tag: "Live",
+    liveScene: "blood_eclipse",
+    accentDefault: "#e11d48",
+    gradient:
+      "radial-gradient(ellipse 75% 65% at 50% 42%, rgba(225,29,72,0.40) 0%, transparent 62%), linear-gradient(155deg, #0c0206 0%, #1f060e 52%, #050103 100%)",
+    ribbonColors: ["rgba(244,63,94,0.18)", "rgba(190,18,60,0.13)", "rgba(251,113,133,0.10)"],
+    particleWarm: "253, 164, 175",
+    particleCool: "225, 29, 72",
+    preview: "linear-gradient(135deg, #f43f5e 0%, #881337 52%, #090205 100%)",
+  },
+  {
+    id: "live_vapor_dream",
+    nameEn: "Vaporwave Dream Orbs (Live)",
+    nameHu: "Vaporwave Pasztell Gömbök (Mozgó)",
+    tag: "Live",
+    liveScene: "vapor_dream",
+    accentDefault: "#e879f9",
+    gradient:
+      "radial-gradient(ellipse 88% 66% at 74% 22%, rgba(232,121,249,0.42) 0%, transparent 60%), radial-gradient(ellipse 82% 62% at 22% 80%, rgba(56,189,248,0.40) 0%, transparent 60%), linear-gradient(155deg, #120822 0%, #241042 50%, #080d1e 100%)",
+    ribbonColors: ["rgba(232,121,249,0.16)", "rgba(56,189,248,0.14)", "rgba(249,168,212,0.12)"],
+    particleWarm: "245, 208, 254",
+    particleCool: "125, 211, 252",
+    preview: "linear-gradient(135deg, #f0abfc 0%, #8b5cf6 48%, #0ea5e9 100%)",
+  },
+  {
+    id: "live_nebula_prism",
+    nameEn: "Prismatic Deep Nebula (Live)",
+    nameHu: "Prizma Ködfelhő 4K (Mozgó)",
+    tag: "Live",
+    liveScene: "nebula_prism",
+    accentDefault: "#8b5cf6",
+    gradient:
+      "radial-gradient(ellipse 85% 65% at 68% 26%, rgba(139,92,246,0.44) 0%, transparent 62%), radial-gradient(ellipse 80% 62% at 28% 76%, rgba(14,165,233,0.38) 0%, transparent 60%), linear-gradient(155deg, #060412 0%, #130b2c 50%, #030612 100%)",
+    ribbonColors: ["rgba(167,139,250,0.16)", "rgba(56,189,248,0.13)", "rgba(244,114,182,0.11)"],
+    particleWarm: "221, 214, 254",
+    particleCool: "125, 211, 252",
+    preview: "linear-gradient(135deg, #8b5cf6 0%, #0ea5e9 52%, #ec4899 100%)",
+  },
+  {
+    id: "live_starlight_gold",
+    nameEn: "Luxury Gold Starlight (Live)",
+    nameHu: "Arany Csillagpor 4K (Mozgó)",
+    tag: "Live",
+    liveScene: "starlight_gold",
+    accentDefault: "#fbbf24",
+    gradient:
+      "radial-gradient(ellipse 88% 68% at 72% 22%, rgba(251,191,36,0.40) 0%, transparent 62%), radial-gradient(ellipse 78% 62% at 22% 84%, rgba(161,98,7,0.40) 0%, transparent 60%), linear-gradient(155deg, #0c0904 0%, #1e1608 50%, #060402 100%)",
+    ribbonColors: ["rgba(251,191,36,0.16)", "rgba(254,240,138,0.11)", "rgba(217,119,6,0.10)"],
+    particleWarm: "254, 240, 138",
+    particleCool: "251, 191, 36",
+    preview: "linear-gradient(135deg, #fde047 0%, #b45309 54%, #120c04 100%)",
   },
 ];
 
@@ -653,6 +773,121 @@ export const AmbientBackdrop: React.FC<AmbientBackdropProps> = ({
             ctx.lineTo(0, height);
             ctx.closePath();
             ctx.fillStyle = preset.ribbonColors[r];
+            ctx.fill();
+          }
+        } else if (liveScene === "synthwave_sun") {
+          // Retro Synthwave Horizon Sun with glowing scanlines + perspective laser floor
+          const cx = width * 0.5;
+          const sunY = height * 0.44;
+          const sunR = Math.min(width, height) * 0.22;
+          const sunGrad = ctx.createLinearGradient(cx, sunY - sunR, cx, sunY + sunR);
+          sunGrad.addColorStop(0, "rgba(253,224,71,0.72)");
+          sunGrad.addColorStop(0.55, "rgba(244,63,94,0.68)");
+          sunGrad.addColorStop(1, "rgba(168,85,247,0.52)");
+          ctx.fillStyle = sunGrad;
+          ctx.beginPath();
+          ctx.arc(cx, sunY, sunR, 0, Math.PI * 2);
+          ctx.fill();
+          // Horizontal scanline slices across lower sun
+          ctx.fillStyle = "#160626";
+          for (let s = 0; s < 6; s++) {
+            const sy = sunY + s * (sunR * 0.15) + ((t * 0.015) % (sunR * 0.15));
+            ctx.fillRect(cx - sunR - 4, sy, sunR * 2 + 8, 2.2 + s * 0.9);
+          }
+          const horizonY = height * 0.56;
+          const scroll = ((t * 0.045) % 60) / 60;
+          ctx.strokeStyle = "rgba(232,121,249,0.28)";
+          ctx.lineWidth = 1.2;
+          for (let i = 0; i < 12; i++) {
+            const p = (i + scroll) / 12;
+            const y = horizonY + Math.pow(p, 2.15) * (height - horizonY);
+            ctx.beginPath();
+            ctx.moveTo(0, y);
+            ctx.lineTo(width, y);
+            ctx.stroke();
+          }
+          for (let i = -9; i <= 9; i++) {
+            ctx.beginPath();
+            ctx.moveTo(cx + i * 16, horizonY);
+            ctx.lineTo(cx + i * 115, height);
+            ctx.stroke();
+          }
+        } else if (liveScene === "matrix_code") {
+          // Crisp falling emerald Matrix streams
+          ctx.font = "bold 11px monospace";
+          const cols = Math.floor(width / 18);
+          for (let c = 0; c < cols; c++) {
+            const speed = 0.075 + ((c * 37) % 10) * 0.014;
+            const headY = ((t * speed + c * 93) % (height + 160)) - 80;
+            for (let k = 0; k < 7; k++) {
+              const y = headY - k * 14;
+              if (y < -14 || y > height + 14) continue;
+              const ch = String.fromCharCode(0x30a0 + ((c * 13 + k * 7 + Math.floor(t / 120)) % 90));
+              ctx.fillStyle =
+                k === 0
+                  ? "rgba(209,250,229,0.82)"
+                  : `rgba(16,185,129,${Math.max(0.06, 0.55 - k * 0.075)})`;
+              ctx.fillText(ch, c * 18 + 4, y);
+            }
+          }
+        } else if (liveScene === "solar_corona" || liveScene === "blood_eclipse") {
+          // Radiant Eclipse / Solar Corona glowing ring with animated plasma tendrils
+          const cx = liveScene === "solar_corona" ? width * 0.68 : width * 0.5;
+          const cy = height * 0.44;
+          const r = Math.min(width, height) * 0.21;
+          for (let k = 0; k < 5; k++) {
+            const ang = t * (0.00035 + k * 0.00008) * (k % 2 === 0 ? 1 : -1) + k * 1.3;
+            ctx.strokeStyle = preset.ribbonColors[k % 3];
+            ctx.lineWidth = 10 + k * 5;
+            ctx.beginPath();
+            ctx.arc(
+              cx + Math.cos(ang) * 8,
+              cy + Math.sin(ang) * 6,
+              r + 12 + k * 9 + Math.sin(t * 0.001 + k) * 5,
+              ang,
+              ang + Math.PI * 1.25,
+            );
+            ctx.stroke();
+          }
+          ctx.fillStyle = liveScene === "blood_eclipse" ? "rgba(6,1,3,0.92)" : "rgba(254,240,138,0.22)";
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (liveScene === "glacial_frost") {
+          // Shimmering crystalline ice facets + diagonal arctic light shafts
+          for (let b = 0; b < 4; b++) {
+            const bx = width * (0.15 + b * 0.24) + Math.sin(t * 0.0003 + b) * 45;
+            ctx.fillStyle = preset.ribbonColors[b % 3];
+            ctx.beginPath();
+            ctx.moveTo(bx, 0);
+            ctx.lineTo(bx + 70, 0);
+            ctx.lineTo(bx - 40, height);
+            ctx.lineTo(bx - 110, height);
+            ctx.closePath();
+            ctx.fill();
+          }
+          for (let d = 0; d < 18; d++) {
+            const dx = ((d * 83.7 + t * 0.015) % (width + 40)) - 20;
+            const dy = ((d * 57.3 + t * 0.025) % (height + 40)) - 20;
+            const sz = 4 + (d % 4) * 2.5;
+            ctx.strokeStyle = `rgba(224,242,254,${0.25 + 0.25 * Math.sin(t * 0.002 + d)})`;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(dx, dy - sz);
+            ctx.lineTo(dx + sz, dy);
+            ctx.lineTo(dx, dy + sz);
+            ctx.lineTo(dx - sz, dy);
+            ctx.closePath();
+            ctx.stroke();
+          }
+        } else if (liveScene === "vapor_dream" || liveScene === "nebula_prism" || liveScene === "starlight_gold") {
+          // Multi-layered floating holographic orbs + flowing silk nebula clouds
+          for (let b = 0; b < 5; b++) {
+            const ox = width * (0.16 + b * 0.18) + Math.sin(t * (0.00035 + b * 0.00006) + b * 1.7) * 65;
+            const oy = height * (0.34 + (b % 3) * 0.18) + Math.cos(t * 0.00042 + b * 1.2) * 38;
+            ctx.fillStyle = preset.ribbonColors[b % 3];
+            ctx.beginPath();
+            ctx.ellipse(ox, oy, 115 + b * 22, 85 + b * 14, t * 0.0002 + b, 0, Math.PI * 2);
             ctx.fill();
           }
         } else if (liveScene === "esports_rgb" || animStyle === "grid_pulse") {

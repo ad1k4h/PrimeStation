@@ -389,18 +389,53 @@ pub fn reconcile_hardware_profile(
     Some(ev)
 }
 
-/// Merges a newly completed game session's FPS benchmark (`Avg`, `1% Low`, `0.1% Low`) into
+/// Merges a newly completed game session's deep FPS + Hardware Telemetry benchmark into
 /// `game.perf_history` weighted by sample duration for the active hardware profile!
 pub fn merge_game_session_benchmark(
     game: &mut Game,
     profile: &HardwareProfile,
-    avg_fps: f32,
-    low_1_fps: f32,
-    low_01_fps: f32,
-    sample_seconds: u64,
+    bench: &crate::fps_tracker::SessionBenchmarkResult,
+    hw: &crate::diagnostic_hud::SessionHardwareSummary,
 ) {
     let now = Utc::now().to_rfc3339();
-    let secs = sample_seconds.max(1);
+    let secs = bench.sample_seconds.max(1);
+
+    // Also keep the game's top-level graphics API & detected tech tags enriched!
+    if hw.graphics_api.is_some() {
+        game.graphics_api = hw.graphics_api.clone();
+    }
+    if !hw.detected_tech.is_empty() {
+        for tag in &hw.detected_tech {
+            if !game.detected_tech.iter().any(|t| t == tag) {
+                game.detected_tech.push(tag.clone());
+            }
+        }
+    }
+
+    let blend_opt = |prev: Option<f32>, next: Option<f32>, pw: f64, nw: f64| -> Option<f32> {
+        match (prev, next) {
+            (Some(a), Some(b)) => Some((((a as f64 * pw + b as f64 * nw) / (pw + nw)) * 10.0).round() as f32 / 10.0),
+            (None, Some(b)) => Some(b),
+            (Some(a), None) => Some(a),
+            (None, None) => None,
+        }
+    };
+    let max_opt = |prev: Option<f32>, next: Option<f32>| -> Option<f32> {
+        match (prev, next) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (None, Some(b)) => Some(b),
+            (Some(a), None) => Some(a),
+            (None, None) => None,
+        }
+    };
+
+    let merged_tech = if !hw.detected_tech.is_empty() {
+        hw.detected_tech.clone()
+    } else {
+        game.detected_tech.clone()
+    };
+    let merged_api = hw.graphics_api.clone().or_else(|| game.graphics_api.clone());
+
     if let Some(entry) = game
         .perf_history
         .iter_mut()
@@ -409,17 +444,54 @@ pub fn merge_game_session_benchmark(
         let prev_w = entry.total_seconds.max(1) as f64;
         let new_w = secs as f64;
         let tot_w = prev_w + new_w;
-        entry.avg_fps = (((entry.avg_fps as f64 * prev_w + avg_fps as f64 * new_w) / tot_w) * 10.0)
+        entry.avg_fps = (((entry.avg_fps as f64 * prev_w + bench.avg_fps as f64 * new_w) / tot_w) * 10.0)
             .round() as f32
             / 10.0;
         entry.low_1_fps =
-            (((entry.low_1_fps as f64 * prev_w + low_1_fps as f64 * new_w) / tot_w) * 10.0).round()
+            (((entry.low_1_fps as f64 * prev_w + bench.low_1_fps as f64 * new_w) / tot_w) * 10.0).round()
                 as f32
                 / 10.0;
         entry.low_01_fps =
-            (((entry.low_01_fps as f64 * prev_w + low_01_fps as f64 * new_w) / tot_w) * 10.0)
+            (((entry.low_01_fps as f64 * prev_w + bench.low_01_fps as f64 * new_w) / tot_w) * 10.0)
                 .round() as f32
                 / 10.0;
+        entry.max_fps = max_opt(entry.max_fps, Some(bench.max_fps));
+        entry.avg_frametime_ms = blend_opt(entry.avg_frametime_ms, Some(bench.avg_frametime_ms), prev_w, new_w);
+        entry.p99_frametime_ms = blend_opt(entry.p99_frametime_ms, Some(bench.p99_frametime_ms), prev_w, new_w);
+        entry.smoothness_score = Some(match entry.smoothness_score {
+            Some(prev_s) => ((prev_s as f64 * prev_w + bench.smoothness_score as f64 * new_w) / tot_w).round() as u8,
+            None => bench.smoothness_score,
+        });
+        if entry.fps_buckets.len() == 5 {
+            for i in 0..5 {
+                entry.fps_buckets[i] =
+                    ((entry.fps_buckets[i] as f64 * prev_w + bench.fps_buckets[i] as f64 * new_w) / tot_w)
+                        .round() as u8;
+            }
+        } else {
+            entry.fps_buckets = bench.fps_buckets.to_vec();
+        }
+        entry.avg_gpu_temp_c = blend_opt(entry.avg_gpu_temp_c, hw.avg_gpu_temp_c, prev_w, new_w);
+        entry.max_gpu_temp_c = max_opt(entry.max_gpu_temp_c, hw.max_gpu_temp_c);
+        entry.avg_cpu_temp_c = blend_opt(entry.avg_cpu_temp_c, hw.avg_cpu_temp_c, prev_w, new_w);
+        entry.max_cpu_temp_c = max_opt(entry.max_cpu_temp_c, hw.max_cpu_temp_c);
+        entry.avg_gpu_usage_pct = blend_opt(entry.avg_gpu_usage_pct, hw.avg_gpu_usage_pct, prev_w, new_w);
+        entry.avg_cpu_usage_pct = blend_opt(entry.avg_cpu_usage_pct, hw.avg_cpu_usage_pct, prev_w, new_w);
+        entry.peak_vram_mb = match (entry.peak_vram_mb, hw.peak_vram_mb) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (None, Some(b)) => Some(b),
+            (Some(a), None) => Some(a),
+            (None, None) => None,
+        };
+        entry.avg_gpu_power_w = blend_opt(entry.avg_gpu_power_w, hw.avg_gpu_power_w, prev_w, new_w);
+        if merged_api.is_some() {
+            entry.graphics_api = merged_api;
+        }
+        for tag in merged_tech {
+            if !entry.detected_tech.iter().any(|t| t == &tag) {
+                entry.detected_tech.push(tag);
+            }
+        }
         entry.sessions += 1;
         entry.total_seconds += secs;
         entry.updated_at = now;
@@ -432,9 +504,24 @@ pub fn merge_game_session_benchmark(
                 gpu_name: profile.gpu_name.clone(),
                 sessions: 1,
                 total_seconds: secs,
-                avg_fps: (avg_fps * 10.0).round() / 10.0,
-                low_1_fps: (low_1_fps * 10.0).round() / 10.0,
-                low_01_fps: (low_01_fps * 10.0).round() / 10.0,
+                avg_fps: (bench.avg_fps * 10.0).round() / 10.0,
+                low_1_fps: (bench.low_1_fps * 10.0).round() / 10.0,
+                low_01_fps: (bench.low_01_fps * 10.0).round() / 10.0,
+                max_fps: Some(bench.max_fps),
+                avg_frametime_ms: Some(bench.avg_frametime_ms),
+                p99_frametime_ms: Some(bench.p99_frametime_ms),
+                smoothness_score: Some(bench.smoothness_score),
+                fps_buckets: bench.fps_buckets.to_vec(),
+                avg_gpu_temp_c: hw.avg_gpu_temp_c,
+                max_gpu_temp_c: hw.max_gpu_temp_c,
+                avg_cpu_temp_c: hw.avg_cpu_temp_c,
+                max_cpu_temp_c: hw.max_cpu_temp_c,
+                avg_gpu_usage_pct: hw.avg_gpu_usage_pct,
+                avg_cpu_usage_pct: hw.avg_cpu_usage_pct,
+                peak_vram_mb: hw.peak_vram_mb,
+                avg_gpu_power_w: hw.avg_gpu_power_w,
+                graphics_api: merged_api,
+                detected_tech: merged_tech,
                 updated_at: now,
             },
         );
@@ -627,14 +714,73 @@ mod tests {
             metadata_uncertain: false,
             controller_support: "both".into(),
             perf_history: vec![],
+            detected_tech: vec![],
+            graphics_api: None,
         };
-        merge_game_session_benchmark(&mut game, &p3070, 80.0, 60.0, 48.0, 600);
-        merge_game_session_benchmark(&mut game, &p3080, 110.0, 86.0, 70.0, 300);
-        merge_game_session_benchmark(&mut game, &p3080, 120.0, 92.0, 76.0, 300);
+        let mk_bench = |avg: f32, l1: f32, l01: f32, secs: u64| crate::fps_tracker::SessionBenchmarkResult {
+            avg_fps: avg,
+            low_1_fps: l1,
+            low_01_fps: l01,
+            max_fps: avg + 25.0,
+            avg_frametime_ms: 1000.0 / avg,
+            p99_frametime_ms: 1000.0 / l1,
+            smoothness_score: 92,
+            fps_buckets: [0, 5, 25, 45, 25],
+            total_frames: (avg as u64) * secs,
+            sample_seconds: secs,
+        };
+        let hw_sum = crate::diagnostic_hud::SessionHardwareSummary {
+            avg_gpu_temp_c: Some(66.0),
+            max_gpu_temp_c: Some(71.0),
+            avg_cpu_temp_c: Some(62.0),
+            max_cpu_temp_c: Some(68.0),
+            avg_gpu_usage_pct: Some(97.0),
+            avg_cpu_usage_pct: Some(36.0),
+            peak_vram_mb: Some(7420),
+            avg_gpu_power_w: Some(265.0),
+            graphics_api: Some("DX12".into()),
+            detected_tech: vec!["DLSS".into(), "DLSS Frame Gen".into()],
+        };
+        merge_game_session_benchmark(&mut game, &p3070, &mk_bench(80.0, 60.0, 48.0, 600), &hw_sum);
+        merge_game_session_benchmark(&mut game, &p3080, &mk_bench(110.0, 86.0, 70.0, 300), &hw_sum);
+        merge_game_session_benchmark(&mut game, &p3080, &mk_bench(120.0, 92.0, 76.0, 300), &hw_sum);
         assert_eq!(game.perf_history.len(), 2);
         let cur = game.perf_history.iter().find(|p| p.profile_id == p3080.id).unwrap();
         assert_eq!(cur.sessions, 2);
         assert!((cur.avg_fps - 115.0).abs() < 0.2);
         assert!((cur.low_1_fps - 89.0).abs() < 0.2);
+        assert_eq!(cur.graphics_api.as_deref(), Some("DX12"));
+        assert!(cur.detected_tech.contains(&"DLSS".to_string()));
+        assert_eq!(cur.peak_vram_mb, Some(7420));
+    }
+
+    #[test]
+    fn preserves_window_cursor_and_ribbon_settings_with_legacy_defaults() {
+        // Legacy settings JSON missing Build #51 fields must seamlessly receive safe defaults
+        let legacy: AppSettings = serde_json::from_str(r#"{"language":"hu","startFullscreen":true}"#)
+            .expect("deserialize legacy settings");
+        assert!(legacy.always_on_top);
+        assert!(legacy.force_game_on_top);
+        assert!(legacy.keep_console_foreground_guard);
+        assert!(legacy.cursor_auto_hide);
+        assert_eq!(legacy.cursor_auto_hide_seconds, 3);
+        assert_eq!(legacy.appearance.ribbon_animation, "ps5_bounce");
+
+        // Custom overrides must serialize & deserialize verbatim
+        let mut custom = AppSettings::default();
+        custom.always_on_top = false;
+        custom.force_game_on_top = false;
+        custom.keep_console_foreground_guard = false;
+        custom.cursor_auto_hide = true;
+        custom.cursor_auto_hide_seconds = 5;
+        custom.appearance.ribbon_animation = "elastic_pop".into();
+        let json = serde_json::to_string(&custom).expect("serialize custom settings");
+        let parsed: AppSettings = serde_json::from_str(&json).expect("deserialize custom settings");
+        assert!(!parsed.always_on_top);
+        assert!(!parsed.force_game_on_top);
+        assert!(!parsed.keep_console_foreground_guard);
+        assert!(parsed.cursor_auto_hide);
+        assert_eq!(parsed.cursor_auto_hide_seconds, 5);
+        assert_eq!(parsed.appearance.ribbon_animation, "elastic_pop");
     }
 }

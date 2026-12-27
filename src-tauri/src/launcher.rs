@@ -12,6 +12,47 @@ use std::time::{Duration, Instant};
 use sysinfo::{ProcessesToUpdate, System};
 use tauri::{AppHandle, Emitter, Manager};
 
+/// User-configurable window & Always-on-Top runtime policy (live-updated from Settings!).
+static ALWAYS_ON_TOP_ENABLED: AtomicBool = AtomicBool::new(true);
+static FORCE_GAME_ON_TOP_ENABLED: AtomicBool = AtomicBool::new(true);
+static CONSOLE_GUARD_ENABLED: AtomicBool = AtomicBool::new(true);
+
+pub fn set_window_policy(always_on_top: bool, force_game_on_top: bool, console_guard: bool) {
+    ALWAYS_ON_TOP_ENABLED.store(always_on_top, Ordering::SeqCst);
+    FORCE_GAME_ON_TOP_ENABLED.store(force_game_on_top, Ordering::SeqCst);
+    CONSOLE_GUARD_ENABLED.store(console_guard, Ordering::SeqCst);
+}
+
+pub fn is_always_on_top_enabled() -> bool {
+    ALWAYS_ON_TOP_ENABLED.load(Ordering::SeqCst)
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn is_force_game_on_top_enabled() -> bool {
+    FORCE_GAME_ON_TOP_ENABLED.load(Ordering::SeqCst)
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn is_console_guard_enabled() -> bool {
+    CONSOLE_GUARD_ENABLED.load(Ordering::SeqCst)
+}
+
+/// Immediately drops `WS_EX_TOPMOST` from any currently running game window if the user disables
+/// `forceGameOnTop` live in Settings!
+pub fn release_active_game_topmost(launcher: &LauncherState) {
+    #[cfg(target_os = "windows")]
+    {
+        let hwnd = launcher.get_active_game_hwnd();
+        if hwnd != 0 {
+            win32_focus::release_game_topmost(hwnd);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = launcher;
+    }
+}
+
 pub struct LauncherState {
     pub running: Arc<Mutex<Option<RunningGameInfo>>>,
     pub active_install_dir: Arc<Mutex<Option<String>>>,
@@ -113,6 +154,7 @@ pub mod win32_focus {
     const SW_MINIMIZE: i32 = 6;
     const SW_RESTORE: i32 = 9;
     const SW_FORCEMINIMIZE: i32 = 11;
+    const HWND_TOP: HWND = 0 as HWND;
     const HWND_BOTTOM: HWND = 1 as HWND;
     const HWND_TOPMOST: HWND = -1isize as HWND;
     const HWND_NOTOPMOST: HWND = -2isize as HWND;
@@ -381,10 +423,13 @@ pub mod win32_focus {
         }
     }
 
-    /// Forces a running game window into **Always-on-Top (`HWND_TOPMOST`)** + active foreground,
-    /// while keeping PrimeStation strictly non-topmost at `HWND_BOTTOM` directly behind it (NEVER
-    /// auto-minimized to the Windows taskbar!).
-    pub fn force_window_topmost_and_foreground(target_hwnd: usize) -> bool {
+    /// Brings a running game window into active foreground, optionally forcing Always-on-Top
+    /// (`HWND_TOPMOST`) when `force_topmost == true`, or normal non-topmost foreground (`HWND_TOP`)
+    /// when `force_topmost == false`!
+    pub fn force_window_topmost_and_foreground_mode(
+        target_hwnd: usize,
+        force_topmost: bool,
+    ) -> bool {
         if target_hwnd == 0 {
             return false;
         }
@@ -418,9 +463,10 @@ pub mod win32_focus {
                 let _ = ShowWindow(hwnd, SW_SHOW);
             }
 
+            let z_band = if force_topmost { HWND_TOPMOST } else { HWND_TOP };
             let _ = SetWindowPos(
                 hwnd,
-                HWND_TOPMOST,
+                z_band,
                 0,
                 0,
                 0,
@@ -440,6 +486,10 @@ pub mod win32_focus {
 
             GetForegroundWindow() == hwnd
         }
+    }
+
+    pub fn force_window_topmost_and_foreground(target_hwnd: usize) -> bool {
+        force_window_topmost_and_foreground_mode(target_hwnd, true)
     }
 
     pub fn release_game_topmost(game_hwnd: usize) {
@@ -476,13 +526,17 @@ pub mod win32_focus {
         }
     }
 
-    pub fn bring_game_above_primestation(game_hwnd: usize, prime_hwnd_opt: Option<isize>) -> bool {
+    pub fn bring_game_above_primestation(
+        game_hwnd: usize,
+        prime_hwnd_opt: Option<isize>,
+        force_topmost: bool,
+    ) -> bool {
         if let Some(prime_raw) = prime_hwnd_opt {
             if prime_raw != 0 {
                 set_window_topmost_sync(prime_raw, false, true);
             }
         }
-        let ok = force_window_topmost_and_foreground(game_hwnd);
+        let ok = force_window_topmost_and_foreground_mode(game_hwnd, force_topmost);
         if let Some(prime_raw) = prime_hwnd_opt {
             if prime_raw != 0 {
                 // Ensure PrimeStation stayed strictly non-topmost & directly behind the game at HWND_BOTTOM
@@ -492,13 +546,14 @@ pub mod win32_focus {
         ok
     }
 
-    /// Lifts PrimeStation Overlay / UI cleanly ABOVE a forced-topmost running game:
+    /// Lifts PrimeStation Overlay / UI cleanly ABOVE a running game:
     /// 1. Strips `WS_EX_TOPMOST` from the running game so the game cannot cover the Overlay.
-    /// 2. Forces PrimeStation `HWND_TOPMOST` + foreground so no background popup can intrude!
+    /// 2. Brings PrimeStation cleanly to foreground (using `HWND_TOPMOST` when `topmost == true`).
     pub fn lift_primestation_overlay_above_game(
         prime_hwnd_raw: isize,
         game_hwnd: usize,
         is_fullscreen: bool,
+        topmost: bool,
     ) {
         if game_hwnd != 0 {
             release_game_topmost(game_hwnd);
@@ -507,9 +562,9 @@ pub mod win32_focus {
             return;
         }
         if is_fullscreen {
-            enforce_fullscreen_above_taskbar_and_start_menu(prime_hwnd_raw);
+            enforce_fullscreen_above_taskbar_and_start_menu_mode(prime_hwnd_raw, topmost);
         } else {
-            let _ = force_window_topmost_and_foreground(prime_hwnd_raw as usize);
+            let _ = force_window_topmost_and_foreground_mode(prime_hwnd_raw as usize, topmost);
         }
     }
 
@@ -533,10 +588,12 @@ pub mod win32_focus {
         enforce_fullscreen_above_taskbar_and_start_menu(prime_hwnd_raw);
     }
 
-    /// Forces PrimeStation cleanly into true edge-to-edge console fullscreen ON TOP of the Windows
-    /// Taskbar (`Shell_TrayWnd`) AND explicitly claims foreground focus via `AttachThreadInput` so
-    /// an open Windows Start Menu / Search overlay (`StartMenuExperienceHost`) immediately closes!
-    pub fn enforce_fullscreen_above_taskbar_and_start_menu(prime_hwnd_raw: isize) {
+    /// Enforces edge-to-edge console fullscreen & foreground focus (with `HWND_TOPMOST` when
+    /// `topmost == true`, or normal `HWND_NOTOPMOST` fullscreen when the user disabled Always-on-Top).
+    pub fn enforce_fullscreen_above_taskbar_and_start_menu_mode(
+        prime_hwnd_raw: isize,
+        topmost: bool,
+    ) {
         if prime_hwnd_raw == 0 {
             return;
         }
@@ -563,7 +620,7 @@ pub mod win32_focus {
                 let _ = ShowWindow(hwnd, SW_SHOW);
             }
 
-            // Cover exact full monitor bounds (including taskbar area) synchronously with HWND_TOPMOST
+            let z_band = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
             let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
             let mut mi = MONITORINFO {
                 cb_size: std::mem::size_of::<MONITORINFO>() as u32,
@@ -574,7 +631,7 @@ pub mod win32_focus {
                 let h = (mi.rc_monitor.bottom - mi.rc_monitor.top).max(480);
                 let _ = SetWindowPos(
                     hwnd,
-                    HWND_TOPMOST,
+                    z_band,
                     mi.rc_monitor.left,
                     mi.rc_monitor.top,
                     w,
@@ -584,7 +641,7 @@ pub mod win32_focus {
             } else {
                 let _ = SetWindowPos(
                     hwnd,
-                    HWND_TOPMOST,
+                    z_band,
                     0,
                     0,
                     0,
@@ -602,6 +659,10 @@ pub mod win32_focus {
                 let _ = AttachThreadInput(cur_tid, fg_tid, 0);
             }
         }
+    }
+
+    pub fn enforce_fullscreen_above_taskbar_and_start_menu(prime_hwnd_raw: isize) {
+        enforce_fullscreen_above_taskbar_and_start_menu_mode(prime_hwnd_raw, true);
     }
 
     /// Reliably minimizes a borderless/undecorated PrimeStation window straight to the Windows
@@ -1280,14 +1341,15 @@ fn get_main_hwnd(app: &AppHandle) -> Option<isize> {
 ///    AFTER `tao`'s own `execute_in_thread`, eliminating `tao`'s `SWP_ASYNCWINDOWPOS` + fullscreen
 ///    re-activation race that previously left `WS_EX_TOPMOST` stuck over games and Alt+Tab!
 pub fn set_primestation_topmost(app: &AppHandle, on_top: bool, send_to_bottom_if_off: bool) {
+    let effective_on_top = on_top && is_always_on_top_enabled();
     if let Some(win) = app.get_webview_window("main") {
-        let _ = win.set_always_on_top(on_top);
+        let _ = win.set_always_on_top(effective_on_top);
         #[cfg(target_os = "windows")]
         {
             if let Ok(hwnd) = win.hwnd() {
                 let raw = hwnd.0 as isize;
                 let _ = app.run_on_main_thread(move || {
-                    win32_focus::set_window_topmost_sync(raw, on_top, send_to_bottom_if_off);
+                    win32_focus::set_window_topmost_sync(raw, effective_on_top, send_to_bottom_if_off);
                 });
             }
         }
@@ -1298,21 +1360,24 @@ pub fn set_primestation_topmost(app: &AppHandle, on_top: bool, send_to_bottom_if
     }
 }
 
-/// Enforces true console fullscreen ON TOP of the Windows Taskbar & dismisses any open Start Menu
-/// (must ONLY be called when no game is running and the user wants fullscreen!).
+/// Enforces true console fullscreen (respecting the user's Always-on-Top setting in Settings!).
 pub fn enforce_console_fullscreen_foreground(app: &AppHandle) {
+    let want_topmost = is_always_on_top_enabled();
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_fullscreen(true);
-        let _ = win.set_always_on_top(true);
+        let _ = win.set_always_on_top(want_topmost);
         let _ = win.set_focus();
         #[cfg(target_os = "windows")]
         {
             if let Ok(hwnd) = win.hwnd() {
                 let raw = hwnd.0 as isize;
                 let _ = app.run_on_main_thread(move || {
-                    win32_focus::enforce_fullscreen_above_taskbar_and_start_menu(raw);
+                    win32_focus::enforce_fullscreen_above_taskbar_and_start_menu_mode(
+                        raw,
+                        want_topmost,
+                    );
                 });
             }
         }
@@ -1361,18 +1426,24 @@ pub fn minimize_primestation_to_taskbar(app: &AppHandle) -> Result<(), String> {
 pub fn bring_primestation_over_game_overlay(app: &AppHandle, launcher: &LauncherState) {
     launcher.set_user_minimized(false);
     launcher.set_external_handoff(false);
+    let want_topmost = is_always_on_top_enabled();
     if let Some(win) = app.get_webview_window("main") {
         let is_fs = win.is_fullscreen().unwrap_or(false);
         let _ = win.unminimize();
         let _ = win.show();
-        let _ = win.set_always_on_top(true);
+        let _ = win.set_always_on_top(want_topmost);
         #[cfg(target_os = "windows")]
         {
             let game_hwnd = launcher.get_active_game_hwnd();
             if let Ok(hwnd) = win.hwnd() {
                 let raw = hwnd.0 as isize;
                 let _ = app.run_on_main_thread(move || {
-                    win32_focus::lift_primestation_overlay_above_game(raw, game_hwnd, is_fs);
+                    win32_focus::lift_primestation_overlay_above_game(
+                        raw,
+                        game_hwnd,
+                        is_fs,
+                        want_topmost,
+                    );
                 });
             }
         }
@@ -1405,6 +1476,9 @@ pub fn start_console_zorder_guardian(app: AppHandle) {
                     thread::sleep(Duration::from_millis(900));
 
                     if crate::dualsense::is_desktop_mouse_active() {
+                        continue;
+                    }
+                    if !is_always_on_top_enabled() || !is_console_guard_enabled() {
                         continue;
                     }
                     let Some(st) = app.try_state::<crate::AppState>() else {
@@ -1459,9 +1533,11 @@ fn dispatch_game_handoff_on_ui_thread(app: &AppHandle, game_hwnd: usize, game_pi
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.set_always_on_top(false);
     }
+    let force_topmost = is_force_game_on_top_enabled();
     let prime_hwnd = get_main_hwnd(app);
     let _ = app.run_on_main_thread(move || {
-        let fg_ok = win32_focus::bring_game_above_primestation(game_hwnd, prime_hwnd);
+        let fg_ok =
+            win32_focus::bring_game_above_primestation(game_hwnd, prime_hwnd, force_topmost);
         let game_top = win32_focus::is_window_topmost(game_hwnd as isize);
         let still_topmost = prime_hwnd
             .map(win32_focus::is_window_topmost)
@@ -1469,8 +1545,8 @@ fn dispatch_game_handoff_on_ui_thread(app: &AppHandle, game_hwnd: usize, game_pi
         crate::logger::info(
             "launcher",
             &format!(
-                "Win32 forced game Always-on-Top HWND=0x{:x} PID={} fg_ok={} game_topmost={} prime_topmost={}",
-                game_hwnd, game_pid, fg_ok, game_top, still_topmost
+                "Win32 game handoff HWND=0x{:x} PID={} force_topmost={} fg_ok={} game_topmost={} prime_topmost={}",
+                game_hwnd, game_pid, force_topmost, fg_ok, game_top, still_topmost
             ),
         );
     });
@@ -2064,8 +2140,10 @@ pub fn launch_game(
                             last_focused_pid = win_pid;
                             active_hwnd_clone.store(game_hwnd, Ordering::SeqCst);
 
+                            let enforce_game_top = is_force_game_on_top_enabled();
                             let needs_enforce = !window_ready
-                                || (!overlay_open
+                                || (enforce_game_top
+                                    && !overlay_open
                                     && !crate::dualsense::is_desktop_mouse_active()
                                     && last_enforce_at.elapsed() >= Duration::from_millis(750)
                                     && (!win32_focus::is_window_topmost(game_hwnd as isize)

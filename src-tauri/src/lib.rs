@@ -5,6 +5,7 @@ mod diagnostic_hud;
 mod drivers;
 mod dualsense;
 mod fps_tracker;
+mod game_tech;
 mod iso;
 mod launcher;
 mod logger;
@@ -117,12 +118,30 @@ async fn save_settings(
         state.dualsense.send(DualSenseCommand::SetLightbar(r, g, b));
     }
 
+    // Apply live Always-on-Top, Force-Game-on-Top, Z-Order Guardian & Cursor Auto-Hide policies!
+    launcher::set_window_policy(
+        settings.always_on_top,
+        settings.force_game_on_top,
+        settings.keep_console_foreground_guard,
+    );
+    CURSOR_AUTO_HIDE_ENABLED.store(settings.cursor_auto_hide, std::sync::atomic::Ordering::SeqCst);
+    if !settings.force_game_on_top {
+        launcher::release_active_game_topmost(&state.launcher);
+    }
+    if !settings.cursor_auto_hide {
+        set_main_cursor_visible(&app, true);
+    }
+
     // CRITICAL FIX: Never unexpectedly force fullscreen on unrelated settings saves!
-    // Only sync Always-on-Top with the window's ACTUAL current fullscreen state (respecting Windowed mode & running games).
+    // Sync Always-on-Top live with both the user's `alwaysOnTop` toggle AND actual fullscreen/game state.
     if let Some(win) = app.get_webview_window("main") {
         let game_active = state.launcher.get_running().is_some();
         let currently_fs = win.is_fullscreen().unwrap_or(false);
-        launcher::set_primestation_topmost(&app, currently_fs && !game_active, false);
+        launcher::set_primestation_topmost(
+            &app,
+            currently_fs && !game_active && settings.always_on_top,
+            false,
+        );
     }
 
     if let Ok(mut lock) = state.settings.lock() {
@@ -164,6 +183,8 @@ fn set_fullscreen(app: AppHandle, state: State<AppState>, fullscreen: bool) -> R
 }
 
 static MAIN_CURSOR_VISIBLE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+static CURSOR_AUTO_HIDE_ENABLED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(true);
 static WAS_FULLSCREEN_BEFORE_MINIMIZE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -308,10 +329,12 @@ pub fn set_main_cursor_visible(app: &AppHandle, visible: bool) {
 }
 
 /// Strictly hides AND corner-parks the Windows OS cursor whenever PrimeStation is in Controller Mode
-/// (e.g., on startup, after exiting a game, closing the Overlay, or regaining focus), while doing
-/// NOTHING if Mouse Mode is active!
+/// AND `cursorAutoHide` is enabled in Settings — doing NOTHING if Mouse Mode is active or if the
+/// user disabled Cursor Auto-Hide!
 pub fn hide_and_park_cursor_if_controller_mode(app: &AppHandle) {
-    if dualsense::is_desktop_mouse_active() {
+    if dualsense::is_desktop_mouse_active()
+        || !CURSOR_AUTO_HIDE_ENABLED.load(std::sync::atomic::Ordering::SeqCst)
+    {
         return;
     }
     overlay_hud::set_cursor_overlay(false);
@@ -322,12 +345,17 @@ pub fn hide_and_park_cursor_if_controller_mode(app: &AppHandle) {
 /// Immediately hides & corner-parks the OS cursor AND runs 180ms / 450ms follow-up passes so
 /// Windows DWM / DirectX `WM_ACTIVATE` can never resurrect an unwanted arrow after closing Overlay!
 pub fn hide_and_park_cursor_with_settle(app: &AppHandle) {
+    if !CURSOR_AUTO_HIDE_ENABLED.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     hide_and_park_cursor_if_controller_mode(app);
     let app_clone = app.clone();
     std::thread::spawn(move || {
         for delay_ms in [180u64, 270u64] {
             std::thread::sleep(std::time::Duration::from_millis(delay_ms));
-            if dualsense::is_desktop_mouse_active() {
+            if dualsense::is_desktop_mouse_active()
+                || !CURSOR_AUTO_HIDE_ENABLED.load(std::sync::atomic::Ordering::SeqCst)
+            {
                 return;
             }
             hide_and_park_cursor_if_controller_mode(&app_clone);
@@ -336,9 +364,19 @@ pub fn hide_and_park_cursor_with_settle(app: &AppHandle) {
 }
 
 #[tauri::command]
-fn set_cursor_visible_cmd(app: AppHandle, visible: bool) {
+fn set_cursor_visible_cmd(app: AppHandle, visible: bool, park: Option<bool>) {
     if !visible {
-        hide_and_park_cursor_with_settle(&app);
+        if !CURSOR_AUTO_HIDE_ENABLED.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        if park.unwrap_or(true) {
+            hide_and_park_cursor_with_settle(&app);
+        } else {
+            // Physical-mouse 3-second idle auto-hide: hide cleanly in place WITHOUT jumping the cursor!
+            if !dualsense::is_desktop_mouse_active() {
+                set_main_cursor_visible(&app, false);
+            }
+        }
     } else {
         set_main_cursor_visible(&app, true);
     }
@@ -988,12 +1026,15 @@ fn launch_game_cmd(
             }
         }),
         Box::new(move |gid, elapsed_mins| {
-            // Restore full performance, capture completed session FPS benchmark, unplug virtual controller & unlock PrimeStation
+            // Restore full performance, capture completed session FPS + HW telemetry benchmark, unplug virtual controller & unlock PrimeStation
             system::set_process_low_priority(false);
             let mut session_bench: Option<crate::fps_tracker::SessionBenchmarkResult> = None;
+            let mut session_hw = crate::diagnostic_hud::SessionHardwareSummary::default();
             let mut active_hw_profile: Option<crate::models::HardwareProfile> = None;
             if let Some(st) = app_for_save.try_state::<AppState>() {
-                session_bench = st.diagnostic_hud.finish_game_benchmark();
+                let (b, hw) = st.diagnostic_hud.finish_game_benchmark();
+                session_bench = b;
+                session_hw = hw;
                 st.diagnostic_hud.set_game_state(false, None, &st.telemetry);
                 st.dualsense.send(DualSenseCommand::SetGameLocked(false));
                 st.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
@@ -1025,22 +1066,15 @@ fn launch_game_cmd(
                 if let Some(g) = list.iter_mut().find(|item| item.id == gid) {
                     g.playtime_minutes += elapsed_mins;
                     g.last_played = Some(Utc::now().to_rfc3339());
-                    if let (Some(bench), Some(prof)) = (session_bench, active_hw_profile.as_ref()) {
+                    if let (Some(bench), Some(prof)) = (session_bench.as_ref(), active_hw_profile.as_ref()) {
                         logger::info(
                             "fps",
                             &format!(
-                                "Recorded session benchmark for '{}': Avg {:.1} FPS, 1% Low {:.1} FPS, 0.1% Low {:.1} FPS ({}s on {})",
-                                g.title, bench.avg_fps, bench.low_1_fps, bench.low_01_fps, bench.sample_seconds, prof.gpu_name
+                                "Recorded deep benchmark for '{}': Avg {:.1} FPS, 1% Low {:.1}, 0.1% Low {:.1}, Smooth {}%, API {:?}, Tech {:?} ({}s on {})",
+                                g.title, bench.avg_fps, bench.low_1_fps, bench.low_01_fps, bench.smoothness_score, session_hw.graphics_api, session_hw.detected_tech, bench.sample_seconds, prof.gpu_name
                             ),
                         );
-                        storage::merge_game_session_benchmark(
-                            g,
-                            prof,
-                            bench.avg_fps,
-                            bench.low_1_fps,
-                            bench.low_01_fps,
-                            bench.sample_seconds,
-                        );
+                        storage::merge_game_session_benchmark(g, prof, bench, &session_hw);
                     }
                 }
                 let games_total_mins: u64 = list.iter().map(|g| g.playtime_minutes).sum();
@@ -1101,7 +1135,7 @@ fn stop_running_game_cmd(app: AppHandle, state: State<AppState>) -> Result<(), S
 
 fn stop_running_game_inner(app: &AppHandle, state: &AppState) -> Result<(), String> {
     let running_gid = state.launcher.get_running().map(|r| r.game_id);
-    let session_bench = state.diagnostic_hud.finish_game_benchmark();
+    let (session_bench, session_hw) = state.diagnostic_hud.finish_game_benchmark();
     let res = launcher::stop_running_game(app, &state.launcher);
     system::set_process_low_priority(false);
     state.diagnostic_hud.set_game_state(false, None, &state.telemetry);
@@ -1114,14 +1148,7 @@ fn stop_running_game_inner(app: &AppHandle, state: &AppState) -> Result<(), Stri
         if let Some(prof) = prof_opt {
             if let Ok(mut list) = state.games.lock() {
                 if let Some(g) = list.iter_mut().find(|item| item.id == gid) {
-                    storage::merge_game_session_benchmark(
-                        g,
-                        &prof,
-                        bench.avg_fps,
-                        bench.low_1_fps,
-                        bench.low_01_fps,
-                        bench.sample_seconds,
-                    );
+                    storage::merge_game_session_benchmark(g, &prof, &bench, &session_hw);
                 }
                 let _ = state.storage.save_games(&list);
                 let _ = app.emit("games-updated", list.clone());
@@ -2074,6 +2101,15 @@ pub fn run() {
                 dualsense.send(DualSenseCommand::SetLightbar(r, g, b));
             }
 
+            // Sync persisted Always-on-Top, Force-Game-on-Top, Z-Order Guardian & Cursor Auto-Hide policies!
+            launcher::set_window_policy(
+                settings.always_on_top,
+                settings.force_game_on_top,
+                settings.keep_console_foreground_guard,
+            );
+            CURSOR_AUTO_HIDE_ENABLED
+                .store(settings.cursor_auto_hide, std::sync::atomic::Ordering::SeqCst);
+
             let force_windowed = std::env::var("PRIMESTATION_WINDOWED").is_ok();
             let start_fs = settings.start_fullscreen && !force_windowed;
             if start_fs {
@@ -2113,10 +2149,14 @@ pub fn run() {
             }
 
             // Strict Controller-First Startup: hide & park the OS mouse cursor immediately on boot
-            // so no idle arrow sits in the middle of the console UI until Mouse Mode is activated!
+            // (when Cursor Auto-Hide is enabled) so no idle arrow sits in the middle of the console UI!
             overlay_hud::set_cursor_overlay(false);
-            set_main_cursor_visible(app.handle(), false);
-            dualsense::park_desktop_cursor_corner();
+            if settings.cursor_auto_hide {
+                set_main_cursor_visible(app.handle(), false);
+                dualsense::park_desktop_cursor_corner();
+            } else {
+                set_main_cursor_visible(app.handle(), true);
+            }
 
             let games_arc = Arc::new(Mutex::new(games));
             let settings_arc = Arc::new(Mutex::new(settings));
@@ -2180,6 +2220,66 @@ pub fn run() {
             }
 
             let hardware_history = Arc::new(Mutex::new(storage.load_hardware_history()));
+
+            // Background static DLL scan for installed games (`DLSS`, `Frame Gen`, `FSR 3`, `XeSS`, `Reflex`, `DirectStorage`, `DX12`/`Vulkan`)
+            {
+                let tech_games = Arc::clone(&games_arc);
+                let tech_base = storage.base_dir.clone();
+                let tech_app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    let snapshot: Vec<(String, Option<String>, Option<String>)> = tech_games
+                        .lock()
+                        .map(|list| {
+                            list.iter()
+                                .filter(|g| !g.hidden && g.detected_tech.is_empty() && g.graphics_api.is_none())
+                                .map(|g| (g.id.clone(), g.executable_path.clone(), g.install_dir.clone()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if snapshot.is_empty() {
+                        return;
+                    }
+                    let scanned = tauri::async_runtime::spawn_blocking(move || {
+                        snapshot
+                            .into_iter()
+                            .map(|(id, exe, dir)| {
+                                let res = game_tech::scan_game_folder_tech(exe.as_deref(), dir.as_deref());
+                                (id, res)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .await
+                    .unwrap_or_default();
+                    let mut changed = false;
+                    if let Ok(mut list) = tech_games.lock() {
+                        for (gid, res) in scanned {
+                            if res.tech_tags.is_empty() && res.graphics_api.is_none() {
+                                continue;
+                            }
+                            if let Some(slot) = list.iter_mut().find(|g| g.id == gid) {
+                                if slot.graphics_api.is_none() && res.graphics_api.is_some() {
+                                    slot.graphics_api = res.graphics_api;
+                                    changed = true;
+                                }
+                                if !res.tech_tags.is_empty() {
+                                    for tag in res.tech_tags {
+                                        if !slot.detected_tech.iter().any(|t| t == &tag) {
+                                            slot.detected_tech.push(tag);
+                                            changed = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if changed {
+                            let st = Storage::new(tech_base);
+                            let _ = st.save_games(&list);
+                            let _ = tech_app.emit("games-updated", list.clone());
+                        }
+                    }
+                });
+            }
 
             // Background backfill of official Steam HD trailers (hls_h264) for any existing library
             // games whose `videos` array was empty prior to Build #49!
@@ -2319,8 +2419,9 @@ pub fn run() {
                             }
                         } else if !dualsense::is_desktop_mouse_active()
                             && window.is_fullscreen().unwrap_or(false)
+                            && launcher::is_always_on_top_enabled()
                         {
-                            // Re-assert Always-on-Top when returning focus to console fullscreen!
+                            // Re-assert Always-on-Top when returning focus to console fullscreen (if enabled)!
                             launcher::set_primestation_topmost(window.app_handle(), true, false);
                         }
                     }

@@ -64,7 +64,17 @@ export function App() {
     active: false,
     forced: false,
   });
+  const [physicalMouseVisible, setPhysicalMouseVisible] = useState(false);
   const desktopMouseActiveRef = useRef(false);
+  const physicalMouseVisibleRef = useRef(false);
+  const physicalAutoHidRef = useRef(false);
+  const runningInstallerRef = useRef(false);
+  const inGameLockedRef = useRef(false);
+  const cursorAutoHideRef = useRef(true);
+  const cursorAutoHideMsRef = useRef(3000);
+  const mouseAnchorRef = useRef<{ x: number; y: number } | null>(null);
+  const mouseHideTimerRef = useRef<number | null>(null);
+  const suppressPhysicalMouseUntilRef = useRef<number>(Date.now() + 1400);
   const returnToGame = usePrimeStore((s) => s.returnToGame);
   const openInGameOverlay = usePrimeStore((s) => s.openInGameOverlay);
   const controlCenterOpen = usePrimeStore((s) => s.controlCenterOpen);
@@ -138,27 +148,174 @@ export function App() {
     void initialize();
   }, [initialize]);
 
-  // Strict Controller-First Cursor Policy:
-  // PrimeStation is a living-room console — the mouse cursor stays 100% HIDDEN at startup, during
-  // navigation, AND immediately whenever closing the Control Center Overlay or returning to a game,
-  // and ONLY appears when the user explicitly activates Mouse Mode or an installer is running!
+  const cursorAutoHide = settings.cursorAutoHide ?? true;
+  const cursorAutoHideMs = Math.max(1, settings.cursorAutoHideSeconds ?? 3) * 1000;
+
   useEffect(() => {
+    cursorAutoHideRef.current = cursorAutoHide;
+    cursorAutoHideMsRef.current = cursorAutoHideMs;
+    runningInstallerRef.current = Boolean(runningInstaller);
+    inGameLockedRef.current = inGameLocked;
+    if (!cursorAutoHide && mouseHideTimerRef.current !== null) {
+      window.clearTimeout(mouseHideTimerRef.current);
+      mouseHideTimerRef.current = null;
+    }
+  }, [cursorAutoHide, cursorAutoHideMs, runningInstaller, inGameLocked]);
+
+  // Physical Mouse Auto-Show on Move + Configurable Idle Auto-Hide (Default 3 Seconds):
+  // Moving the REAL physical mouse reveals the cursor immediately (independently of Controller
+  // Mouse Mode!); after `cursorAutoHideSeconds` (default 3s) of stillness, it cleanly fades away
+  // in place without jumping the pointer! Uses an anchor-distance check so both 1000Hz gaming mice
+  // (tiny 1px frames accumulating) work smoothly AND synthetic ±1px wake nudges never reset the timer!
+  useEffect(() => {
+    const clearTimer = () => {
+      if (mouseHideTimerRef.current !== null) {
+        window.clearTimeout(mouseHideTimerRef.current);
+        mouseHideTimerRef.current = null;
+      }
+    };
+
+    const scheduleAutoHide = () => {
+      clearTimer();
+      mouseHideTimerRef.current = window.setTimeout(() => {
+        mouseHideTimerRef.current = null;
+        if (
+          !cursorAutoHideRef.current ||
+          desktopMouseActiveRef.current ||
+          runningInstallerRef.current
+        ) {
+          return;
+        }
+        suppressPhysicalMouseUntilRef.current = Date.now() + 450;
+        physicalAutoHidRef.current = true;
+        physicalMouseVisibleRef.current = false;
+        setPhysicalMouseVisible(false);
+        document.documentElement.classList.add("ps5-cursor-hidden");
+        if (isTauriRuntime()) {
+          // park = false -> hide invisibly right where the pointer rests (zero jump on next move!)
+          void api.setCursorVisible(false, false);
+        }
+      }, cursorAutoHideMsRef.current);
+    };
+
+    const wakePhysicalMouse = () => {
+      if (
+        !cursorAutoHideRef.current ||
+        desktopMouseActiveRef.current ||
+        runningInstallerRef.current ||
+        inGameLockedRef.current
+      ) {
+        return;
+      }
+      physicalAutoHidRef.current = false;
+      if (!physicalMouseVisibleRef.current) {
+        physicalMouseVisibleRef.current = true;
+        setPhysicalMouseVisible(true);
+        document.documentElement.classList.remove("ps5-cursor-hidden");
+        if (isTauriRuntime()) {
+          void api.setCursorVisible(true, false);
+        }
+      }
+      scheduleAutoHide();
+    };
+
+    const onMouseMove = (e: MouseEvent) => {
+      if (
+        !cursorAutoHideRef.current ||
+        desktopMouseActiveRef.current ||
+        runningInstallerRef.current ||
+        inGameLockedRef.current
+      ) {
+        return;
+      }
+      const now = Date.now();
+      if (now < suppressPhysicalMouseUntilRef.current) {
+        mouseAnchorRef.current = { x: e.clientX, y: e.clientY };
+        return;
+      }
+      const anchor = mouseAnchorRef.current;
+      if (!anchor) {
+        mouseAnchorRef.current = { x: e.clientX, y: e.clientY };
+        // Ignore right-edge parking sliver on first synthetic move
+        if (!physicalMouseVisibleRef.current && e.clientX >= window.innerWidth - 12) {
+          return;
+        }
+        wakePhysicalMouse();
+        return;
+      }
+      const dist = Math.hypot(e.clientX - anchor.x, e.clientY - anchor.y);
+      const threshold = physicalMouseVisibleRef.current ? 3 : 6;
+      if (dist < threshold) {
+        return;
+      }
+      // Update anchor ONLY once real travel exceeds threshold (handles 1000Hz mice & ignores ±1px nudges!)
+      mouseAnchorRef.current = { x: e.clientX, y: e.clientY };
+      if (!physicalMouseVisibleRef.current && e.clientX >= window.innerWidth - 10 && dist < 14) {
+        return;
+      }
+      wakePhysicalMouse();
+    };
+
+    const onMouseInteract = () => {
+      if (Date.now() < suppressPhysicalMouseUntilRef.current) return;
+      wakePhysicalMouse();
+    };
+
+    window.addEventListener("mousemove", onMouseMove, { passive: true });
+    window.addEventListener("mousedown", onMouseInteract, { passive: true });
+    window.addEventListener("wheel", onMouseInteract, { passive: true });
+    return () => {
+      clearTimer();
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mousedown", onMouseInteract);
+      window.removeEventListener("wheel", onMouseInteract);
+    };
+  }, []);
+
+  // Unified Cursor Policy:
+  // - Always visible if user disabled Cursor Auto-Hide, OR Controller Mouse Mode is active,
+  //   OR an ISO installer is running, OR the physical mouse was moved within the last N seconds.
+  // - Otherwise cleanly hidden (in-place on physical mouse 3s idle, corner-parked on startup /
+  //   Control Center close / Controller Mouse Mode exit / game exit!).
+  useEffect(() => {
+    const prevDesktopMouse = desktopMouseActiveRef.current;
     desktopMouseActiveRef.current = desktopMouse.active;
-    const showCursor = Boolean(runningInstaller || desktopMouse.active);
+    if (prevDesktopMouse && !desktopMouse.active) {
+      // Just exited Controller Mouse Mode -> suppress synthetic park mousemove & hide immediately
+      suppressPhysicalMouseUntilRef.current = Date.now() + 700;
+      physicalAutoHidRef.current = false;
+      physicalMouseVisibleRef.current = false;
+      setPhysicalMouseVisible(false);
+    }
+    const showCursor =
+      !cursorAutoHide ||
+      Boolean(runningInstaller || desktopMouse.active || physicalMouseVisible);
     document.documentElement.classList.toggle("ps5-cursor-hidden", !showCursor);
     if (isTauriRuntime()) {
-      void api.setCursorVisible(showCursor);
-      if (!showCursor && !controlCenterOpen) {
-        // Delayed follow-up hide after Control Center exit animation finishes
-        const tId = window.setTimeout(() => {
-          if (!desktopMouseActiveRef.current) {
-            void api.setCursorVisible(false);
-          }
-        }, 220);
-        return () => window.clearTimeout(tId);
+      if (showCursor) {
+        void api.setCursorVisible(true, false);
+      } else {
+        const shouldPark = !physicalAutoHidRef.current;
+        if (shouldPark) {
+          suppressPhysicalMouseUntilRef.current = Date.now() + 650;
+        }
+        void api.setCursorVisible(false, shouldPark);
+        if (shouldPark && !controlCenterOpen) {
+          const tId = window.setTimeout(() => {
+            if (
+              !desktopMouseActiveRef.current &&
+              !physicalMouseVisibleRef.current &&
+              cursorAutoHideRef.current
+            ) {
+              suppressPhysicalMouseUntilRef.current = Date.now() + 450;
+              void api.setCursorVisible(false, true);
+            }
+          }, 220);
+          return () => window.clearTimeout(tId);
+        }
       }
     }
-  }, [runningInstaller, desktopMouse.active, controlCenterOpen]);
+  }, [runningInstaller, desktopMouse.active, controlCenterOpen, cursorAutoHide, physicalMouseVisible]);
 
   // Forward uncaught frontend errors & promise rejections into local diagnostic log (`primestation.log`)
   useEffect(() => {
@@ -308,9 +465,13 @@ export function App() {
     void safeListen<string>("game-exited", () => {
       const st = usePrimeStore.getState();
       st.setRunningGame(null);
-      if (!desktopMouseActiveRef.current) {
+      if (!desktopMouseActiveRef.current && (st.settings.cursorAutoHide ?? true)) {
+        suppressPhysicalMouseUntilRef.current = Date.now() + 700;
+        physicalAutoHidRef.current = false;
+        physicalMouseVisibleRef.current = false;
+        setPhysicalMouseVisible(false);
         document.documentElement.classList.add("ps5-cursor-hidden");
-        if (isTauriRuntime()) void api.setCursorVisible(false);
+        if (isTauriRuntime()) void api.setCursorVisible(false, true);
       }
       if (st.settings.autoCheckUpdates) {
         window.setTimeout(() => void usePrimeStore.getState().checkForUpdates(true, false), 2500);
@@ -550,8 +711,14 @@ export function App() {
       st.setRunningInstaller(null);
       desktopMouseActiveRef.current = false;
       setDesktopMouse({ active: false, forced: false });
-      document.documentElement.classList.add("ps5-cursor-hidden");
-      if (isTauriRuntime()) void api.setCursorVisible(false);
+      if (st.settings.cursorAutoHide ?? true) {
+        suppressPhysicalMouseUntilRef.current = Date.now() + 700;
+        physicalAutoHidRef.current = false;
+        physicalMouseVisibleRef.current = false;
+        setPhysicalMouseVisible(false);
+        document.documentElement.classList.add("ps5-cursor-hidden");
+        if (isTauriRuntime()) void api.setCursorVisible(false, true);
+      }
       if (isoPath) {
         const t = getTranslations(st.settings.language);
         st.pushToast({

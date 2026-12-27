@@ -27,11 +27,16 @@ pub struct FpsSnapshot {
 }
 
 /// Completed full-session gameplay benchmark computed from ETW frame intervals on game exit.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct SessionBenchmarkResult {
     pub avg_fps: f32,
     pub low_1_fps: f32,
     pub low_01_fps: f32,
+    pub max_fps: f32,
+    pub avg_frametime_ms: f32,
+    pub p99_frametime_ms: f32,
+    pub smoothness_score: u8,
+    pub fps_buckets: [u8; 5],
     pub total_frames: u64,
     pub sample_seconds: u64,
 }
@@ -223,10 +228,63 @@ impl FpsRingBuffer {
             .unwrap_or(low_1)
             .min(low_1);
 
+        // Compute Peak FPS (98th percentile fastest steady frames), Frametimes, Smoothness & Distribution!
+        let mut asc = self.session_intervals_us.clone();
+        asc.sort_unstable();
+        let fast_idx = ((asc.len() as f64) * 0.02).floor() as usize;
+        let fast_us = asc.get(fast_idx).copied().unwrap_or(16_667).max(1_000);
+        let max_fps = (((1_000_000.0 / fast_us as f64).clamp(avg_fps as f64, 9999.0) * 10.0)
+            .round() as f32)
+            / 10.0;
+
+        let avg_frametime_ms = ((1000.0 / avg_fps.max(1.0)) * 10.0).round() / 10.0;
+        let p99_frametime_ms = ((1000.0 / low_1.max(1.0)) * 10.0).round() / 10.0;
+
+        let median_us = asc.get(asc.len() / 2).copied().unwrap_or(16_667).max(1_000);
+        let stutter_thresh = (median_us as u64).saturating_mul(2).max(25_000);
+        let smooth_frames = asc
+            .iter()
+            .filter(|&&us| (us as u64) <= stutter_thresh)
+            .count();
+        let pacing_ratio = (smooth_frames as f64) / (asc.len().max(1) as f64);
+        let low_ratio = (low_1 as f64 / avg_fps.max(1.0) as f64).clamp(0.0, 1.0);
+        let smoothness_score = ((pacing_ratio * 0.55 + low_ratio * 0.45) * 100.0)
+            .round()
+            .clamp(1.0, 100.0) as u8;
+
+        let mut counts = [0u64; 5];
+        for &us in &asc {
+            let f = 1_000_000.0 / (us.max(1) as f64);
+            if f < 30.0 {
+                counts[0] += 1;
+            } else if f < 60.0 {
+                counts[1] += 1;
+            } else if f < 90.0 {
+                counts[2] += 1;
+            } else if f < 120.0 {
+                counts[3] += 1;
+            } else {
+                counts[4] += 1;
+            }
+        }
+        let n_tot = asc.len().max(1) as f64;
+        let fps_buckets = [
+            ((counts[0] as f64 / n_tot) * 100.0).round() as u8,
+            ((counts[1] as f64 / n_tot) * 100.0).round() as u8,
+            ((counts[2] as f64 / n_tot) * 100.0).round() as u8,
+            ((counts[3] as f64 / n_tot) * 100.0).round() as u8,
+            ((counts[4] as f64 / n_tot) * 100.0).round() as u8,
+        ];
+
         Some(SessionBenchmarkResult {
             avg_fps,
             low_1_fps: low_1,
             low_01_fps: low_01,
+            max_fps,
+            avg_frametime_ms,
+            p99_frametime_ms,
+            smoothness_score,
+            fps_buckets,
             total_frames: self.session_total_frames,
             sample_seconds,
         })

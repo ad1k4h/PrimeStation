@@ -31,6 +31,38 @@ pub struct GameHardwarePerf {
     pub avg_fps: f32,
     pub low_1_fps: f32,
     pub low_01_fps: f32,
+    #[serde(default)]
+    pub max_fps: Option<f32>,
+    #[serde(default)]
+    pub avg_frametime_ms: Option<f32>,
+    #[serde(default)]
+    pub p99_frametime_ms: Option<f32>,
+    /// 0..=100 frametime smoothness / pacing stability score
+    #[serde(default)]
+    pub smoothness_score: Option<u8>,
+    /// Percentage distribution across `[<30, 30-59, 60-89, 90-119, 120+]` FPS
+    #[serde(default)]
+    pub fps_buckets: Vec<u8>,
+    #[serde(default)]
+    pub avg_gpu_temp_c: Option<f32>,
+    #[serde(default)]
+    pub max_gpu_temp_c: Option<f32>,
+    #[serde(default)]
+    pub avg_cpu_temp_c: Option<f32>,
+    #[serde(default)]
+    pub max_cpu_temp_c: Option<f32>,
+    #[serde(default)]
+    pub avg_gpu_usage_pct: Option<f32>,
+    #[serde(default)]
+    pub avg_cpu_usage_pct: Option<f32>,
+    #[serde(default)]
+    pub peak_vram_mb: Option<u64>,
+    #[serde(default)]
+    pub avg_gpu_power_w: Option<f32>,
+    #[serde(default)]
+    pub graphics_api: Option<String>,
+    #[serde(default)]
+    pub detected_tech: Vec<String>,
     pub updated_at: String,
 }
 
@@ -138,9 +170,15 @@ pub struct Game {
     /// `"playstation"` (DualShock/DualSense only -> translates Xbox controller to virtual DUALSHOCK 4).
     #[serde(default = "default_controller_support")]
     pub controller_support: String,
-    /// Per-hardware-configuration recorded FPS benchmarks (`Avg FPS`, `1% Low`, `0.1% Low`)
+    /// Per-hardware-configuration recorded FPS benchmarks (`Avg FPS`, `1% Low`, `0.1% Low`, thermals, upscalers)
     #[serde(default)]
     pub perf_history: Vec<GameHardwarePerf>,
+    /// Detected rendering & upscaling technologies in the game install / runtime (`DLSS`, `Frame Gen`, `FSR 3`, `XeSS`, `Reflex`, `DirectStorage`)
+    #[serde(default)]
+    pub detected_tech: Vec<String>,
+    /// Detected graphics API (`DX12`, `Vulkan`, `DX11`, etc.)
+    #[serde(default)]
+    pub graphics_api: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -361,6 +399,7 @@ pub struct AppearanceSettings {
     pub wallpaper_preset: String, // "ps5_cobalt" | "ps5_gold" | "cyber_neon" | "aurora_emerald" | "crimson_eclipse" | "cosmic_nebula" | "obsidian_minimal" | "custom"
     pub custom_wallpaper_path: Option<String>,
     pub animation_style: String,  // "silk_waves" | "stardust" | "aurora" | "grid_pulse" | "none"
+    pub ribbon_animation: String, // "ps5_bounce" | "elastic_pop" | "jelly_squash" | "tilt_3d" | "float_levitate" | "neon_pulse" | "classic_smooth"
     pub animation_speed: String,  // "low" | "normal" | "high"
     pub particle_density: String, // "off" | "low" | "medium" | "high"
     pub glass_blur: String,       // "subtle" | "standard" | "frosted"
@@ -384,6 +423,7 @@ impl Default for AppearanceSettings {
             wallpaper_preset: "ps5_cobalt".to_string(),
             custom_wallpaper_path: None,
             animation_style: "silk_waves".to_string(),
+            ribbon_animation: "ps5_bounce".to_string(),
             animation_speed: "normal".to_string(),
             particle_density: "medium".to_string(),
             glass_blur: "standard".to_string(),
@@ -553,6 +593,11 @@ pub struct AppSettings {
     pub user_name: String,
     pub avatar_color: String,
     pub start_fullscreen: bool,
+    pub always_on_top: bool,
+    pub force_game_on_top: bool,
+    pub keep_console_foreground_guard: bool,
+    pub cursor_auto_hide: bool,
+    pub cursor_auto_hide_seconds: u32,
     pub launch_on_startup: bool,
     pub show_boot_splash: bool,
     pub ui_sounds_enabled: bool,
@@ -604,6 +649,11 @@ impl Default for AppSettings {
             user_name: "Player 1".to_string(),
             avatar_color: "#0070d1".to_string(),
             start_fullscreen: true,
+            always_on_top: true,
+            force_game_on_top: true,
+            keep_console_foreground_guard: true,
+            cursor_auto_hide: true,
+            cursor_auto_hide_seconds: 3,
             launch_on_startup: false,
             show_boot_splash: true,
             ui_sounds_enabled: true,

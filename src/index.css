@@ -86,17 +86,140 @@
   pointer-events: none;
 }
 
-/* Silky GPU-only Top Ribbon Tile — Single Focused Tile Pop + Native 1:1 4K sharpness (ZERO upscale blur!) */
+/* Silky GPU-only Top Ribbon Tile — Single Focused Tile with 7 Selectable Pop/Bounce Styles! */
 .ps5-ribbon-tile {
   transform-origin: center center;
   backface-visibility: hidden;
   -webkit-backface-visibility: hidden;
   will-change: transform, opacity;
   transition:
-    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
     opacity 200ms cubic-bezier(0.22, 1, 0.36, 1),
     box-shadow 260ms cubic-bezier(0.22, 1, 0.36, 1),
     border-color 200ms ease;
+}
+
+/* 1. Classic PS5 Spring Bounce (Default) */
+.ps5-ribbon-tile.ps5-ribbon-active[data-ribbon-anim="ps5_bounce"] {
+  transition-timing-function: cubic-bezier(0.34, 1.56, 0.64, 1);
+  animation: psRibbonSpringBounce 340ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+/* 2. Energetic Double-Rebound Elastic Jump */
+.ps5-ribbon-tile.ps5-ribbon-active[data-ribbon-anim="elastic_pop"] {
+  animation: psRibbonElasticPop 460ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* 3. Juicy Jelly Squash & Stretch */
+.ps5-ribbon-tile.ps5-ribbon-active[data-ribbon-anim="jelly_squash"] {
+  animation: psRibbonJellySquash 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* 4. 3D Perspective Living-Room Tilt */
+.ps5-ribbon-tile.ps5-ribbon-active[data-ribbon-anim="tilt_3d"] {
+  animation: psRibbonTilt3d 360ms cubic-bezier(0.34, 1.45, 0.64, 1) both;
+}
+
+/* 5. Smooth Pop + Gentle Floating Levitation */
+.ps5-ribbon-tile.ps5-ribbon-active[data-ribbon-anim="float_levitate"] {
+  animation:
+    psRibbonSpringBounce 320ms cubic-bezier(0.34, 1.45, 0.64, 1) both,
+    psRibbonLevitate 2.8s ease-in-out 320ms infinite;
+}
+
+/* 6. Kinetic Neon Impact Slam */
+.ps5-ribbon-tile.ps5-ribbon-active[data-ribbon-anim="neon_pulse"] {
+  animation: psRibbonNeonSlam 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* 7. Classic Smooth (zero overshoot) */
+.ps5-ribbon-tile.ps5-ribbon-active[data-ribbon-anim="classic_smooth"] {
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes psRibbonSpringBounce {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.84);
+  }
+  58% {
+    transform: translate3d(0, -10px, 0) scale(1.055);
+  }
+  100% {
+    transform: translate3d(0, -5px, 0) scale(1);
+  }
+}
+
+@keyframes psRibbonElasticPop {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.84);
+  }
+  38% {
+    transform: translate3d(0, -13px, 0) scale(1.08);
+  }
+  64% {
+    transform: translate3d(0, -2px, 0) scale(0.96);
+  }
+  84% {
+    transform: translate3d(0, -7px, 0) scale(1.025);
+  }
+  100% {
+    transform: translate3d(0, -5px, 0) scale(1);
+  }
+}
+
+@keyframes psRibbonJellySquash {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.84, 0.84);
+  }
+  32% {
+    transform: translate3d(0, -10px, 0) scale(1.07, 0.93);
+  }
+  62% {
+    transform: translate3d(0, -6px, 0) scale(0.96, 1.05);
+  }
+  84% {
+    transform: translate3d(0, -5px, 0) scale(1.02, 0.99);
+  }
+  100% {
+    transform: translate3d(0, -5px, 0) scale(1, 1);
+  }
+}
+
+@keyframes psRibbonTilt3d {
+  0% {
+    transform: perspective(680px) rotateX(10deg) translate3d(0, 0, 0) scale(0.84);
+  }
+  60% {
+    transform: perspective(680px) rotateX(-8deg) translate3d(0, -9px, 0) scale(1.04);
+  }
+  100% {
+    transform: perspective(680px) rotateX(-4deg) translate3d(0, -5px, 0) scale(1);
+  }
+}
+
+@keyframes psRibbonLevitate {
+  0%,
+  100% {
+    transform: translate3d(0, -5px, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(0, -10px, 0) scale(1.015);
+  }
+}
+
+@keyframes psRibbonNeonSlam {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.82);
+    filter: brightness(1.45);
+  }
+  45% {
+    transform: translate3d(0, -9px, 0) scale(1.06);
+    filter: brightness(1.18);
+  }
+  100% {
+    transform: translate3d(0, -5px, 0) scale(1);
+    filter: brightness(1);
+  }
 }
 
 .ps5-ribbon-tile img {

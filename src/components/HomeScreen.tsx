@@ -6,7 +6,9 @@ import {
   Clock,
   Cpu,
   Film,
+  Flame,
   Gamepad2,
+  Gauge,
   Grid2x2,
   LayoutDashboard,
   MoreHorizontal,
@@ -15,8 +17,10 @@ import {
   RefreshCw,
   Square,
   Star,
+  Thermometer,
   Trash2,
   TrendingUp,
+  Zap,
 } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
@@ -67,6 +71,65 @@ const BOOKMARK_ACCENTS = [
   "#06b6d4",
   "#6366f1",
 ];
+
+function techBadgeClass(tag: string): string {
+  const l = tag.toLowerCase();
+  if (l.includes("dlss") || l.includes("reflex") || l.includes("ray reconstruction")) {
+    return "bg-emerald-500/20 border-emerald-400/45 text-emerald-200";
+  }
+  if (l.includes("fsr")) {
+    return "bg-rose-500/20 border-rose-400/45 text-rose-200";
+  }
+  if (l.includes("xess")) {
+    return "bg-cyan-500/20 border-cyan-400/45 text-cyan-200";
+  }
+  if (l.includes("directstorage")) {
+    return "bg-indigo-500/20 border-indigo-400/45 text-indigo-200";
+  }
+  if (l.includes("dx12") || l.includes("vulkan") || l.includes("dx11") || l.includes("opengl")) {
+    return "bg-violet-500/22 border-violet-400/45 text-violet-200";
+  }
+  return "bg-sky-500/20 border-sky-400/40 text-sky-200";
+}
+
+function smoothnessColorClass(score: number): string {
+  if (score >= 85) return "text-emerald-300";
+  if (score >= 70) return "text-sky-300";
+  if (score >= 50) return "text-amber-300";
+  return "text-rose-300";
+}
+
+function classifyBottleneck(
+  gpuPct: number | null | undefined,
+  cpuPct: number | null | undefined,
+  lang: "en" | "hu",
+): { label: string; cls: string } | null {
+  if (gpuPct == null || cpuPct == null) return null;
+  if (gpuPct >= 90 && cpuPct < 82) {
+    return {
+      label: lang === "hu" ? "GPU limitált" : "GPU Bound",
+      cls: "bg-emerald-500/18 border-emerald-400/40 text-emerald-200",
+    };
+  }
+  if (cpuPct >= 85 && gpuPct < 85) {
+    return {
+      label: lang === "hu" ? "CPU limitált" : "CPU Bound",
+      cls: "bg-amber-500/18 border-amber-400/40 text-amber-200",
+    };
+  }
+  return {
+    label: lang === "hu" ? "Kiegyensúlyozott" : "Balanced",
+    cls: "bg-sky-500/18 border-sky-400/40 text-sky-200",
+  };
+}
+
+const FPS_BUCKET_META = [
+  { label: "<30", color: "bg-rose-500" },
+  { label: "30-59", color: "bg-amber-400" },
+  { label: "60-89", color: "bg-sky-400" },
+  { label: "90-119", color: "bg-emerald-400" },
+  { label: "120+", color: "bg-violet-400" },
+] as const;
 
 export const HomeScreen: React.FC = () => {
   const settings = usePrimeStore((s) => s.settings);
@@ -682,6 +745,7 @@ export const HomeScreen: React.FC = () => {
 
   const isDashboardActive = homeTab === "games" && activeRibbonItem.kind === "dashboard";
   const tileSize = settings.appearance?.tileSize || "standard";
+  const ribbonAnim = settings.appearance?.ribbonAnimation || "ps5_bounce";
   // Render ONLY the focused tile at TRUE 1:1 native size (`scale(1)`) while ALL unfocused tiles stay uniform (`scale(0.84)`)!
   const tileBoxClass =
     tileSize === "compact"
@@ -723,6 +787,7 @@ export const HomeScreen: React.FC = () => {
                         return (
                           <button
                             key="tile-dashboard"
+                            data-ribbon-anim={ribbonAnim}
                             onClick={() => {
                               ps5Audio.playMove();
                               setSelectedRibbonIndex(idx);
@@ -738,7 +803,7 @@ export const HomeScreen: React.FC = () => {
                             }
                             style={{
                               transform: isSelected
-                                ? "translate3d(0, -4px, 0) scale(1)"
+                                ? "translate3d(0, -5px, 0) scale(1)"
                                 : "translate3d(0, 0, 0) scale(0.84)",
                               boxShadow: isRing
                                 ? "0 0 0 2.5px rgba(255,255,255,0.98), 0 0 24px rgba(56,189,248,0.65), 0 16px 36px -6px rgba(0,112,209,0.85)"
@@ -747,7 +812,7 @@ export const HomeScreen: React.FC = () => {
                                   : "0 10px 22px -10px rgba(0,0,0,0.72)",
                             }}
                             className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.35rem] flex flex-col items-center justify-center gap-1.5 overflow-hidden cursor-pointer ${
-                              isSelected ? "z-20 opacity-100" : "z-10 opacity-78 hover:opacity-100"
+                              isSelected ? "ps5-ribbon-active z-20 opacity-100" : "z-10 opacity-78 hover:opacity-100"
                             } ${
                               isRing
                                 ? "bg-gradient-to-br from-[#0ea5e9] via-[#0070d1] to-indigo-950"
@@ -767,6 +832,7 @@ export const HomeScreen: React.FC = () => {
                         return (
                           <button
                             key="tile-library"
+                            data-ribbon-anim={ribbonAnim}
                             onClick={() => {
                               setSelectedRibbonIndex(idx);
                               setFocusZone("ribbon");
@@ -783,7 +849,7 @@ export const HomeScreen: React.FC = () => {
                             }
                             style={{
                               transform: isSelected
-                                ? "translate3d(0, -4px, 0) scale(1)"
+                                ? "translate3d(0, -5px, 0) scale(1)"
                                 : "translate3d(0, 0, 0) scale(0.84)",
                               boxShadow: isRing
                                 ? "0 0 0 2.5px rgba(255,255,255,0.98), 0 0 24px rgba(99,102,241,0.62), 0 16px 36px -6px rgba(56,189,248,0.78)"
@@ -792,7 +858,7 @@ export const HomeScreen: React.FC = () => {
                                   : "0 10px 22px -10px rgba(0,0,0,0.72)",
                             }}
                             className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.35rem] flex flex-col items-center justify-center gap-1.5 overflow-hidden cursor-pointer ${
-                              isSelected ? "z-20 opacity-100" : "z-10 opacity-78 hover:opacity-100"
+                              isSelected ? "ps5-ribbon-active z-20 opacity-100" : "z-10 opacity-78 hover:opacity-100"
                             } ${
                               isRing
                                 ? "bg-gradient-to-br from-sky-500/85 via-indigo-700/90 to-slate-950"
@@ -816,6 +882,7 @@ export const HomeScreen: React.FC = () => {
                       return (
                         <button
                           key={g.id}
+                          data-ribbon-anim={ribbonAnim}
                           onClick={() => {
                             if (idx === clampedGameIdx) {
                               void launchGame(g.id);
@@ -835,13 +902,13 @@ export const HomeScreen: React.FC = () => {
                           }
                           className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.35rem] overflow-hidden cursor-pointer ${
                             isSelected
-                              ? "z-20 opacity-100"
+                              ? "ps5-ribbon-active z-20 opacity-100"
                               : "z-10 opacity-84 hover:opacity-100 border border-white/16"
                           }`}
                           style={{
                             background: `linear-gradient(145deg, ${glowAccent}99, #090e1c)`,
                             transform: isSelected
-                              ? "translate3d(0, -4px, 0) scale(1)"
+                              ? "translate3d(0, -5px, 0) scale(1)"
                               : "translate3d(0, 0, 0) scale(0.84)",
                             boxShadow: isRing
                               ? `0 0 0 2.5px rgba(255,255,255,0.98), 0 0 24px ${glowAccent}85, 0 16px 36px -6px ${glowAccent}d5`
@@ -892,6 +959,7 @@ export const HomeScreen: React.FC = () => {
                         return (
                           <button
                             key={tile.id}
+                            data-ribbon-anim={ribbonAnim}
                             onClick={openAddBookmarkModal}
                             onMouseMove={(e) =>
                               handleRibbonMouseMove(e, () => {
@@ -903,14 +971,14 @@ export const HomeScreen: React.FC = () => {
                             }
                             style={{
                               transform: isSelected
-                                ? "translate3d(0, -4px, 0) scale(1)"
+                                ? "translate3d(0, -5px, 0) scale(1)"
                                 : "translate3d(0, 0, 0) scale(0.84)",
                               boxShadow: isRing
                                 ? "0 0 0 2.5px rgba(255,255,255,0.98), 0 0 24px rgba(56,189,248,0.65), 0 16px 36px -6px rgba(56,189,248,0.75)"
                                 : "0 10px 22px -10px rgba(0,0,0,0.7)",
                             }}
                             className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.35rem] flex flex-col items-center justify-center gap-1.5 px-2 overflow-hidden cursor-pointer ${
-                              isSelected ? "z-20 opacity-100" : "z-10 opacity-78 hover:opacity-100"
+                              isSelected ? "ps5-ribbon-active z-20 opacity-100" : "z-10 opacity-78 hover:opacity-100"
                             } ${
                               isRing
                                 ? "bg-gradient-to-br from-sky-500/60 to-indigo-900/90"
@@ -935,6 +1003,7 @@ export const HomeScreen: React.FC = () => {
                       return (
                         <button
                           key={tile.id}
+                          data-ribbon-anim={ribbonAnim}
                           onClick={() => {
                             setSelectedMediaIndex(idx);
                             if (tile.kind === "browser") setActiveScreen("browser");
@@ -951,13 +1020,13 @@ export const HomeScreen: React.FC = () => {
                           }
                           className={`ps5-ribbon-tile relative shrink-0 ${tileBoxClass} rounded-[1.35rem] flex flex-col items-center justify-center gap-2 px-2 overflow-hidden cursor-pointer ${
                             isSelected
-                              ? "z-20 opacity-100"
+                              ? "ps5-ribbon-active z-20 opacity-100"
                               : "z-10 opacity-84 hover:opacity-100 border border-white/16"
                           }`}
                           style={{
                             background: `linear-gradient(150deg, ${tile.accent}dd 0%, #091020 100%)`,
                             transform: isSelected
-                              ? "translate3d(0, -4px, 0) scale(1)"
+                              ? "translate3d(0, -5px, 0) scale(1)"
                               : "translate3d(0, 0, 0) scale(0.84)",
                             boxShadow: isRing
                               ? `0 0 0 2.5px rgba(255,255,255,0.98), 0 0 24px ${tile.accent}80, 0 16px 36px -6px ${tile.accent}d5`
@@ -1110,7 +1179,7 @@ export const HomeScreen: React.FC = () => {
                   className="flex items-end justify-between gap-10 pb-3"
                 >
                   <div className="max-w-2xl">
-                    <div className="flex items-center gap-3 mb-4">
+                    <div className="flex items-center gap-2.5 flex-wrap mb-4">
                       <SourceBadge source={activeGame.source} />
                       {activeGame.releaseDate && (
                         <span className="text-xs text-white/65">{activeGame.releaseDate}</span>
@@ -1138,6 +1207,27 @@ export const HomeScreen: React.FC = () => {
                           <span>{t.gameOptions.controllerSupportModes.playstation}</span>
                         </span>
                       )}
+                      {/* Detected Graphics API & Upscaler / Tech Stack Pills (DLSS, FSR, XeSS, Reflex, DX12, Vulkan, DirectStorage!) */}
+                      {(() => {
+                        const apiTag =
+                          activeGamePerf?.displayPerf?.graphicsApi || activeGame.graphicsApi;
+                        const techSet = new Set<string>();
+                        if (apiTag) techSet.add(apiTag);
+                        (activeGamePerf?.displayPerf?.detectedTech ?? []).forEach((tg) =>
+                          techSet.add(tg),
+                        );
+                        (activeGame.detectedTech ?? []).forEach((tg) => techSet.add(tg));
+                        return Array.from(techSet)
+                          .slice(0, 6)
+                          .map((tag) => (
+                            <span
+                              key={tag}
+                              className={`px-2 py-0.5 rounded-md border text-[11px] font-bold tracking-tight ${techBadgeClass(tag)}`}
+                            >
+                              {tag}
+                            </span>
+                          ));
+                      })()}
                     </div>
 
                     {resolveAssetUrl(activeGame.logoPath) ? (
@@ -1247,8 +1337,8 @@ export const HomeScreen: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Right: Iconic PS5 Floating Activity, Performance Benchmark & Hardware Gain Card */}
-                  <div className="ps5-glass rounded-3xl p-5 w-[355px] shrink-0 space-y-3.5">
+                  {/* Right: Iconic PS5 Floating Activity, Deep Gamer Telemetry & Hardware Gain Card */}
+                  <div className="ps5-glass rounded-3xl p-5 w-[390px] shrink-0 space-y-3">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2 text-xs uppercase tracking-widest text-white/55">
                         <Clock className="w-3.5 h-3.5 text-sky-300" />
@@ -1259,7 +1349,7 @@ export const HomeScreen: React.FC = () => {
                       </span>
                     </div>
 
-                    {/* Per-Game Recorded FPS Benchmark (Avg FPS / 1% Low / 0.1% Low + Hardware Gain!) */}
+                    {/* Per-Game Recorded Deep Telemetry (Avg / 1% / 0.1% / Peak FPS, Frametime, Smoothness, Thermals, FPS/W & Gain!) */}
                     {activeGamePerf?.displayPerf ? (
                       <div className="border-t border-white/10 pt-3 space-y-2.5">
                         <div className="flex items-center justify-between gap-2 text-[11px]">
@@ -1269,17 +1359,23 @@ export const HomeScreen: React.FC = () => {
                               {settings.language === "hu" ? "Teljesítmény" : "Performance"}
                             </span>
                           </span>
-                          <span className="text-[10px] text-white/55 tabular-nums truncate max-w-[170px]">
+                          <span className="text-[10px] text-white/55 tabular-nums truncate max-w-[195px]">
                             {shortGpuName(activeGamePerf.displayPerf.gpuName)} •{" "}
                             {activeGamePerf.displayPerf.sessions}{" "}
                             {settings.language === "hu" ? "mérés" : "runs"}
                           </span>
                         </div>
 
-                        <div className="grid grid-cols-3 gap-2 text-center">
-                          <div className="rounded-xl bg-white/[0.06] border border-white/10 py-2 px-1.5">
+                        <div
+                          className={`grid gap-1.5 text-center ${
+                            activeGamePerf.displayPerf.maxFps != null
+                              ? "grid-cols-4"
+                              : "grid-cols-3"
+                          }`}
+                        >
+                          <div className="rounded-xl bg-white/[0.06] border border-white/10 py-2 px-1">
                             <p className="text-[9px] uppercase tracking-wider text-white/50">
-                              Avg FPS
+                              Avg
                             </p>
                             <p
                               className={`text-base font-bold tabular-nums mt-0.5 ${fpsColorClass(activeGamePerf.displayPerf.avgFps)}`}
@@ -1287,7 +1383,7 @@ export const HomeScreen: React.FC = () => {
                               {Math.round(activeGamePerf.displayPerf.avgFps)}
                             </p>
                           </div>
-                          <div className="rounded-xl bg-white/[0.06] border border-white/10 py-2 px-1.5">
+                          <div className="rounded-xl bg-white/[0.06] border border-white/10 py-2 px-1">
                             <p className="text-[9px] uppercase tracking-wider text-white/50">
                               1% Low
                             </p>
@@ -1297,9 +1393,9 @@ export const HomeScreen: React.FC = () => {
                               {Math.round(activeGamePerf.displayPerf.low1Fps)}
                             </p>
                           </div>
-                          <div className="rounded-xl bg-white/[0.06] border border-white/10 py-2 px-1.5">
+                          <div className="rounded-xl bg-white/[0.06] border border-white/10 py-2 px-1">
                             <p className="text-[9px] uppercase tracking-wider text-white/50">
-                              0.1% Low
+                              0.1%
                             </p>
                             <p
                               className={`text-base font-bold tabular-nums mt-0.5 ${fpsColorClass(activeGamePerf.displayPerf.low01Fps)}`}
@@ -1307,7 +1403,105 @@ export const HomeScreen: React.FC = () => {
                               {Math.round(activeGamePerf.displayPerf.low01Fps)}
                             </p>
                           </div>
+                          {activeGamePerf.displayPerf.maxFps != null && (
+                            <div className="rounded-xl bg-white/[0.06] border border-white/10 py-2 px-1">
+                              <p className="text-[9px] uppercase tracking-wider text-white/50">
+                                Peak
+                              </p>
+                              <p className="text-base font-bold tabular-nums mt-0.5 text-violet-300">
+                                {Math.round(activeGamePerf.displayPerf.maxFps)}
+                              </p>
+                            </div>
+                          )}
                         </div>
+
+                        {/* Pro Frametime, Frame Pacing Smoothness & Bottleneck Row */}
+                        {(activeGamePerf.displayPerf.avgFrametimeMs != null ||
+                          activeGamePerf.displayPerf.smoothnessScore != null) && (
+                          <div className="flex items-center justify-between gap-2 flex-wrap text-[10px] tabular-nums bg-black/30 rounded-xl px-2.5 py-1.5 border border-white/8">
+                            {activeGamePerf.displayPerf.avgFrametimeMs != null && (
+                              <span className="text-white/75 flex items-center gap-1">
+                                <Gauge className="w-3 h-3 text-sky-300" />
+                                <span>
+                                  {activeGamePerf.displayPerf.avgFrametimeMs.toFixed(1)}ms
+                                  {activeGamePerf.displayPerf.p99FrametimeMs != null && (
+                                    <span className="text-white/45">
+                                      {" "}
+                                      (p99 {activeGamePerf.displayPerf.p99FrametimeMs.toFixed(1)}ms)
+                                    </span>
+                                  )}
+                                </span>
+                              </span>
+                            )}
+                            {activeGamePerf.displayPerf.smoothnessScore != null && (
+                              <span
+                                className={`font-bold ${smoothnessColorClass(activeGamePerf.displayPerf.smoothnessScore)}`}
+                              >
+                                {settings.language === "hu" ? "Simaság" : "Pacing"}{" "}
+                                {activeGamePerf.displayPerf.smoothnessScore}%
+                              </span>
+                            )}
+                            {(() => {
+                              const bn = classifyBottleneck(
+                                activeGamePerf.displayPerf.avgGpuUsagePct,
+                                activeGamePerf.displayPerf.avgCpuUsagePct,
+                                settings.language,
+                              );
+                              return bn ? (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded-md border text-[9px] font-bold ${bn.cls}`}
+                                >
+                                  {bn.label}
+                                </span>
+                              ) : null;
+                            })()}
+                          </div>
+                        )}
+
+                        {/* Hardware Thermals, Peak VRAM & Power Efficiency (FPS/W) Strip */}
+                        {(activeGamePerf.displayPerf.avgGpuTempC != null ||
+                          activeGamePerf.displayPerf.avgCpuTempC != null ||
+                          activeGamePerf.displayPerf.peakVramMb != null ||
+                          activeGamePerf.displayPerf.avgGpuPowerW != null) && (
+                          <div className="flex items-center justify-between gap-2 flex-wrap text-[10px] text-white/75 tabular-nums">
+                            {activeGamePerf.displayPerf.avgGpuTempC != null && (
+                              <span className="flex items-center gap-1">
+                                <Thermometer className="w-3 h-3 text-emerald-300" />
+                                <span>
+                                  GPU {Math.round(activeGamePerf.displayPerf.avgGpuTempC)}°C
+                                </span>
+                              </span>
+                            )}
+                            {activeGamePerf.displayPerf.avgCpuTempC != null && (
+                              <span className="flex items-center gap-1">
+                                <Flame className="w-3 h-3 text-amber-300" />
+                                <span>
+                                  CPU {Math.round(activeGamePerf.displayPerf.avgCpuTempC)}°C
+                                </span>
+                              </span>
+                            )}
+                            {activeGamePerf.displayPerf.peakVramMb != null &&
+                              activeGamePerf.displayPerf.peakVramMb > 0 && (
+                                <span className="text-sky-200">
+                                  VRAM {(activeGamePerf.displayPerf.peakVramMb / 1024).toFixed(1)}GB
+                                </span>
+                              )}
+                            {activeGamePerf.displayPerf.avgGpuPowerW != null &&
+                              activeGamePerf.displayPerf.avgGpuPowerW > 10 && (
+                                <span className="flex items-center gap-0.5 text-amber-200">
+                                  <Zap className="w-3 h-3" />
+                                  <span>
+                                    {Math.round(activeGamePerf.displayPerf.avgGpuPowerW)}W (
+                                    {(
+                                      activeGamePerf.displayPerf.avgFps /
+                                      activeGamePerf.displayPerf.avgGpuPowerW
+                                    ).toFixed(2)}{" "}
+                                    FPS/W)
+                                  </span>
+                                </span>
+                              )}
+                          </div>
+                        )}
 
                         {/* Hardware Upgrade % Gain Pill */}
                         {activeGamePerf.gain && (
@@ -1327,7 +1521,7 @@ export const HomeScreen: React.FC = () => {
                                 {activeGamePerf.gain.low1Pct}% 1%
                               </span>
                             </div>
-                            <span className="text-[10px] opacity-80 shrink-0 truncate max-w-[115px]">
+                            <span className="text-[10px] opacity-80 shrink-0 truncate max-w-[120px]">
                               vs {activeGamePerf.gain.previousGpu}
                               {!activeGamePerf.gain.confirmedMultiRun
                                 ? settings.language === "hu"
@@ -1358,7 +1552,7 @@ export const HomeScreen: React.FC = () => {
                       <div className="border-t border-white/10 pt-2.5 flex items-center justify-between text-[11px] text-white/45">
                         <span className="flex items-center gap-1.5">
                           <Activity className="w-3.5 h-3.5 text-sky-400/70" />
-                          <span>Avg / 1% / 0.1% FPS</span>
+                          <span>Avg / 1% / 0.1% / Frametime</span>
                         </span>
                         <span>
                           {settings.language === "hu"
@@ -1530,32 +1724,182 @@ export const HomeScreen: React.FC = () => {
                                     : "Previous"}
                               </span>
                             </div>
-                            <div className="grid grid-cols-4 gap-2 text-center text-xs tabular-nums">
+                            <div className="grid grid-cols-5 gap-1.5 text-center text-xs tabular-nums">
                               <div className="rounded-xl bg-black/35 py-2 px-1">
                                 <span className="text-[9px] text-white/50 block">AVG</span>
                                 <strong className={fpsColorClass(prof.avgFps)}>
-                                  {Math.round(prof.avgFps)} FPS
+                                  {Math.round(prof.avgFps)}
                                 </strong>
                               </div>
                               <div className="rounded-xl bg-black/35 py-2 px-1">
                                 <span className="text-[9px] text-white/50 block">1% LOW</span>
                                 <strong className={fpsColorClass(prof.low1Fps)}>
-                                  {Math.round(prof.low1Fps)} FPS
+                                  {Math.round(prof.low1Fps)}
                                 </strong>
                               </div>
                               <div className="rounded-xl bg-black/35 py-2 px-1">
-                                <span className="text-[9px] text-white/50 block">0.1% LOW</span>
+                                <span className="text-[9px] text-white/50 block">0.1%</span>
                                 <strong className={fpsColorClass(prof.low01Fps)}>
-                                  {Math.round(prof.low01Fps)} FPS
+                                  {Math.round(prof.low01Fps)}
+                                </strong>
+                              </div>
+                              <div className="rounded-xl bg-black/35 py-2 px-1">
+                                <span className="text-[9px] text-white/50 block">PEAK</span>
+                                <strong className="text-violet-300">
+                                  {prof.maxFps != null ? Math.round(prof.maxFps) : "—"}
                                 </strong>
                               </div>
                               <div className="rounded-xl bg-black/35 py-2 px-1">
                                 <span className="text-[9px] text-white/50 block">
-                                  {settings.language === "hu" ? "MÉRÉSEK" : "RUNS"}
+                                  {settings.language === "hu" ? "MÉRÉS" : "RUNS"}
                                 </span>
                                 <strong className="text-white">{prof.sessions}×</strong>
                               </div>
                             </div>
+
+                            {/* Deep Frametime, Smoothness, Thermals, VRAM, Power & Bottleneck Grid */}
+                            {(prof.avgFrametimeMs != null ||
+                              prof.avgGpuTempC != null ||
+                              prof.peakVramMb != null ||
+                              prof.avgGpuPowerW != null) && (
+                              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[10px] tabular-nums">
+                                {prof.avgFrametimeMs != null && (
+                                  <div className="rounded-lg bg-black/30 px-2 py-1.5 border border-white/8">
+                                    <span className="text-[9px] text-white/45 block">
+                                      Frametime
+                                    </span>
+                                    <span className="text-white font-semibold">
+                                      {prof.avgFrametimeMs.toFixed(1)}ms
+                                      {prof.p99FrametimeMs != null
+                                        ? ` / p99 ${prof.p99FrametimeMs.toFixed(1)}`
+                                        : ""}
+                                    </span>
+                                  </div>
+                                )}
+                                {prof.smoothnessScore != null && (
+                                  <div className="rounded-lg bg-black/30 px-2 py-1.5 border border-white/8">
+                                    <span className="text-[9px] text-white/45 block">
+                                      {settings.language === "hu" ? "Simaság" : "Frame Pacing"}
+                                    </span>
+                                    <span
+                                      className={`font-bold ${smoothnessColorClass(prof.smoothnessScore)}`}
+                                    >
+                                      {prof.smoothnessScore}%
+                                    </span>
+                                  </div>
+                                )}
+                                {(prof.avgGpuTempC != null || prof.avgCpuTempC != null) && (
+                                  <div className="rounded-lg bg-black/30 px-2 py-1.5 border border-white/8">
+                                    <span className="text-[9px] text-white/45 block">
+                                      {settings.language === "hu" ? "Hőfok (Átl/Max)" : "Temps (Avg/Max)"}
+                                    </span>
+                                    <span className="text-emerald-200 font-semibold">
+                                      {prof.avgGpuTempC != null
+                                        ? `G ${Math.round(prof.avgGpuTempC)}°`
+                                        : ""}
+                                      {prof.maxGpuTempC != null
+                                        ? `/${Math.round(prof.maxGpuTempC)}°`
+                                        : ""}
+                                      {prof.avgCpuTempC != null
+                                        ? ` · C ${Math.round(prof.avgCpuTempC)}°`
+                                        : ""}
+                                    </span>
+                                  </div>
+                                )}
+                                {(prof.peakVramMb != null || prof.avgGpuPowerW != null) && (
+                                  <div className="rounded-lg bg-black/30 px-2 py-1.5 border border-white/8">
+                                    <span className="text-[9px] text-white/45 block">
+                                      VRAM / {settings.language === "hu" ? "Hatékonyság" : "Power"}
+                                    </span>
+                                    <span className="text-amber-200 font-semibold">
+                                      {prof.peakVramMb != null && prof.peakVramMb > 0
+                                        ? `${(prof.peakVramMb / 1024).toFixed(1)}GB`
+                                        : "—"}
+                                      {prof.avgGpuPowerW != null && prof.avgGpuPowerW > 10
+                                        ? ` · ${Math.round(prof.avgGpuPowerW)}W (${(prof.avgFps / prof.avgGpuPowerW).toFixed(2)} FPS/W)`
+                                        : ""}
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            {/* 5-Bucket Color-Coded FPS Distribution Histogram */}
+                            {prof.fpsBuckets &&
+                              prof.fpsBuckets.length === 5 &&
+                              prof.fpsBuckets.some((v) => v > 0) && (
+                                <div className="space-y-1.5 pt-0.5">
+                                  <div className="flex items-center justify-between text-[10px]">
+                                    <span className="text-white/50">
+                                      {settings.language === "hu"
+                                        ? "FPS eloszlás (játékidő %)"
+                                        : "FPS Distribution (% of session)"}
+                                    </span>
+                                    {(() => {
+                                      const bn = classifyBottleneck(
+                                        prof.avgGpuUsagePct,
+                                        prof.avgCpuUsagePct,
+                                        settings.language,
+                                      );
+                                      return bn ? (
+                                        <span
+                                          className={`px-2 py-0.5 rounded-full border text-[9px] font-bold ${bn.cls}`}
+                                        >
+                                          {bn.label}
+                                          {prof.avgGpuUsagePct != null && prof.avgCpuUsagePct != null
+                                            ? ` (${Math.round(prof.avgGpuUsagePct)}% GPU / ${Math.round(prof.avgCpuUsagePct)}% CPU)`
+                                            : ""}
+                                        </span>
+                                      ) : null;
+                                    })()}
+                                  </div>
+                                  <div className="h-2.5 w-full rounded-full overflow-hidden flex bg-black/50 border border-white/10">
+                                    {prof.fpsBuckets.map((pct, bi) =>
+                                      pct > 0 ? (
+                                        <div
+                                          key={bi}
+                                          style={{ width: `${pct}%` }}
+                                          className={`${FPS_BUCKET_META[bi].color} h-full`}
+                                          title={`${FPS_BUCKET_META[bi].label} FPS: ${pct}%`}
+                                        />
+                                      ) : null,
+                                    )}
+                                  </div>
+                                  <div className="flex items-center justify-between gap-1 text-[9px] text-white/55 tabular-nums flex-wrap">
+                                    {prof.fpsBuckets.map((pct, bi) => (
+                                      <span key={bi} className="flex items-center gap-1">
+                                        <span
+                                          className={`w-1.5 h-1.5 rounded-full ${FPS_BUCKET_META[bi].color}`}
+                                        />
+                                        <span>
+                                          {FPS_BUCKET_META[bi].label}: {pct}%
+                                        </span>
+                                      </span>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+
+                            {/* Detected Upscalers & Graphics API Badges for this Hardware Run */}
+                            {(prof.graphicsApi || (prof.detectedTech && prof.detectedTech.length > 0)) && (
+                              <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                                {prof.graphicsApi && (
+                                  <span
+                                    className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${techBadgeClass(prof.graphicsApi)}`}
+                                  >
+                                    {prof.graphicsApi}
+                                  </span>
+                                )}
+                                {(prof.detectedTech ?? []).map((tag) => (
+                                  <span
+                                    key={tag}
+                                    className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${techBadgeClass(tag)}`}
+                                  >
+                                    {tag}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                           </div>
                         );
                       })}

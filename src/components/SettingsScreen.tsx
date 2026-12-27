@@ -403,6 +403,10 @@ export const SettingsScreen: React.FC = () => {
   const [logZoomOpen, setLogZoomOpen] = useState(false);
   const [logLevelFilter, setLogLevelFilter] = useState<"all" | "info" | "warn" | "error">("all");
   const [changelogModalOpen, setChangelogModalOpen] = useState(false);
+  const [wpSourceFilter, setWpSourceFilter] = useState<string>("all");
+  const [wpPreviewItem, setWpPreviewItem] = useState<OnlineWallpaper | null>(null);
+  const [wpBrokenIds, setWpBrokenIds] = useState<Record<string, boolean>>({});
+  const [liveWpPage, setLiveWpPage] = useState(0);
 
   // Native physical monitor resolution (prefers Rust EnumDisplaySettingsW true 3840x2160 over DPI-scaled CSS!)
   const detectedDisplayW =
@@ -575,6 +579,32 @@ export const SettingsScreen: React.FC = () => {
     [openVirtualKeyboard, t, pushToast, pollNetwork],
   );
 
+  const applyOnlineWallpaper = useCallback(
+    async (target: OnlineWallpaper) => {
+      if (!isTauriRuntime()) return;
+      setWpApplyingId(target.id);
+      try {
+        const localPath = await api.applyDynamicWallpaper(target.id, target.fullUrl);
+        await updateSettings({
+          appearance: {
+            ...settings.appearance,
+            wallpaperPreset: "custom",
+            customWallpaperPath: localPath,
+            accentColor: target.accent || settings.appearance.accentColor,
+          },
+        });
+        pushToast({
+          title: t.settings.dynamicWallpapersApplied,
+          subtitle: `${target.source || "4K"} • ${target.resolution}`,
+          kind: "success",
+        });
+      } finally {
+        setWpApplyingId(null);
+      }
+    },
+    [settings.appearance, updateSettings, pushToast, t.settings.dynamicWallpapersApplied],
+  );
+
   useConsoleInput(
     10,
     activeScreen === "settings" &&
@@ -632,6 +662,23 @@ export const SettingsScreen: React.FC = () => {
             if (isTauriRuntime()) {
               void api.clearDiagnosticLogs().then(() => loadDiagnosticLogs());
             }
+            return true;
+          }
+          return true;
+        }
+
+        // Fullscreen 4K Wallpaper Preview Modal — Circle closes, Cross applies immediately!
+        if (wpPreviewItem) {
+          if (action === "circle") {
+            ps5Audio.playBack();
+            setWpPreviewItem(null);
+            return true;
+          }
+          if (action === "cross") {
+            ps5Audio.playSelect();
+            const item = wpPreviewItem;
+            setWpPreviewItem(null);
+            void applyOnlineWallpaper(item);
             return true;
           }
           return true;
@@ -735,7 +782,15 @@ export const SettingsScreen: React.FC = () => {
         }
         return true;
       },
-      [paneFocus, setActiveScreen, logZoomOpen, changelogModalOpen, loadDiagnosticLogs],
+      [
+        paneFocus,
+        setActiveScreen,
+        logZoomOpen,
+        changelogModalOpen,
+        wpPreviewItem,
+        applyOnlineWallpaper,
+        loadDiagnosticLogs,
+      ],
     ),
   );
 
@@ -1070,7 +1125,125 @@ export const SettingsScreen: React.FC = () => {
                 </div>
               </div>
 
-              {/* LIVE DYNAMIC ANIMATED 4K WALLPAPERS (GPU 60 FPS — Auto-Pauses to 0% GPU in-game!) */}
+              {/* SELECTABLE TOP RIBBON POP / BOUNCE ANIMATIONS (7 Console Styles — Single Focused Tile!) */}
+              <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <p className="text-base font-semibold text-white">
+                      {settings.language === "hu"
+                        ? "Felső menüsáv csempe-animáció (Pattanó / Kiugrott effektek)"
+                        : "Top Ribbon Tile Focus Animation (Pop / Bounce Styles)"}
+                    </p>
+                    <p className="text-xs text-white/55 mt-0.5">
+                      {settings.language === "hu"
+                        ? "Kizárólag az aktív csempén fut, 100% GPU gyorsítással — válaszd ki a kedvenc konzolos pattanásod!"
+                        : "Runs strictly on the focused tile with 100% GPU acceleration — choose your favorite console pop feel!"}
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-full bg-sky-500/20 border border-sky-400/35 text-sky-200 text-[10px] font-bold">
+                    7 {settings.language === "hu" ? "stílus" : "styles"}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                  {[
+                    {
+                      id: "ps5_bounce",
+                      emoji: "⚡",
+                      hu: "PS5 Rugós Pattanás",
+                      en: "PS5 Spring Bounce",
+                      descHu: "Klasszikus pattanós kiugrás",
+                      descEn: "Classic crisp overshoot pop",
+                    },
+                    {
+                      id: "elastic_pop",
+                      emoji: "🏀",
+                      hu: "Elasztikus Dupla-Pattanás",
+                      en: "Elastic Double-Jump",
+                      descHu: "Energetikus ruganyos ugrás",
+                      descEn: "Lively double-rebound spring",
+                    },
+                    {
+                      id: "jelly_squash",
+                      emoji: "🫧",
+                      hu: "Zselés Pattanás",
+                      en: "Jelly Squash & Pop",
+                      descHu: "Játékos rugalmas nyúlás",
+                      descEn: "Playful squash & stretch pop",
+                    },
+                    {
+                      id: "tilt_3d",
+                      emoji: "🧊",
+                      hu: "3D Döntött Kiugrott",
+                      en: "3D Perspective Tilt",
+                      descHu: "Konzolos 3D perspektíva",
+                      descEn: "Sleek living-room 3D tilt",
+                    },
+                    {
+                      id: "float_levitate",
+                      emoji: "✨",
+                      hu: "Lebegő Kiugrott",
+                      en: "Levitate Float",
+                      descHu: "Pattanás + finom lebegés",
+                      descEn: "Pop-out + gentle float",
+                    },
+                    {
+                      id: "neon_pulse",
+                      emoji: "💥",
+                      hu: "Neon Ütés",
+                      en: "Neon Impact Flash",
+                      descHu: "Fényvillanásos kiemelés",
+                      descEn: "Kinetic brightness pop",
+                    },
+                    {
+                      id: "classic_smooth",
+                      emoji: "🌊",
+                      hu: "Sima Klasszikus",
+                      en: "Classic Smooth",
+                      descHu: "Letisztult, túllendülés nélkül",
+                      descEn: "Clean zero-overshoot glide",
+                    },
+                  ].map((anim) => {
+                    const active = (settings.appearance.ribbonAnimation || "ps5_bounce") === anim.id;
+                    return (
+                      <button
+                        key={anim.id}
+                        onClick={() => {
+                          ps5Audio.playSelect();
+                          void updateSettings({
+                            appearance: { ...settings.appearance, ribbonAnimation: anim.id },
+                          });
+                        }}
+                        className={`p-3 rounded-2xl border text-left transition cursor-pointer ${
+                          active
+                            ? "bg-white text-slate-950 border-white shadow-lg"
+                            : "bg-white/[0.06] hover:bg-white/[0.14] border-white/12 text-white"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-base">{anim.emoji}</span>
+                          {active && (
+                            <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-sky-500 text-white">
+                              ✓
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs font-bold mt-1.5 truncate">
+                          {settings.language === "hu" ? anim.hu : anim.en}
+                        </p>
+                        <p
+                          className={`text-[10px] mt-0.5 truncate ${
+                            active ? "text-slate-600" : "text-white/55"
+                          }`}
+                        >
+                          {settings.language === "hu" ? anim.descHu : anim.descEn}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* LIVE DYNAMIC ANIMATED 4K WALLPAPERS (16 Real-Time GPU Scenes — Paginated!) */}
               <div className="p-5 rounded-2xl bg-gradient-to-br from-sky-500/12 via-fuchsia-500/8 to-black/40 border border-sky-400/25 space-y-3.5">
                 <div className="flex items-center justify-between gap-3 flex-wrap">
                   <div>
@@ -1078,23 +1251,36 @@ export const SettingsScreen: React.FC = () => {
                       <Sparkles className="w-4 h-4 text-sky-400" />
                       <span>
                         {settings.language === "hu"
-                          ? "Dinamikus / Mozgó Háttérképek (GPU Live)"
-                          : "Dynamic Animated Live Wallpapers (GPU)"}
+                          ? `Dinamikus / Mozgó Háttérképek (${LIVE_WALLPAPER_PRESETS.length} élő 4K jelenet)`
+                          : `Dynamic Animated Live Wallpapers (${LIVE_WALLPAPER_PRESETS.length} Live 4K Scenes)`}
                       </span>
                     </p>
                     <p className="text-xs text-white/60 mt-0.5">
                       {settings.language === "hu"
-                        ? "Valós idejű GPU-animált 4K jelenetek (Cyberpunk eső, Sakura szirmok, Északi Fény, Kozmikus Warp, RGB Mátrix) — játék közben automatikusan 0% GPU-ra szünetelnek!"
-                        : "Real-time GPU-rendered live scenes (Cyberpunk Rain, Sakura Flow, Aurora, Cosmic Warp, RGB Matrix) — automatically pause to 0% GPU while gaming!"}
+                        ? "Valós idejű GPU-animált 4K jelenetek (Synthwave, Matrix, Cyberpunk eső, Sakura, Északi Fény, Napfogyatkozás, Warp) — Forrás: PrimeStation GPU Engine (0% GPU játék közben!)"
+                        : "Real-time GPU-rendered 4K scenes (Synthwave, Matrix, Cyberpunk Rain, Sakura, Aurora, Eclipse, Warp) — Source: PrimeStation GPU Engine (0% GPU in-game!)"}
                     </p>
                   </div>
-                  <span className="px-2.5 py-1 rounded-full bg-emerald-500/18 border border-emerald-400/35 text-emerald-200 text-[10px] font-bold uppercase tracking-wider shrink-0">
-                    LIVE 4K
-                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      onClick={() => {
+                        ps5Audio.playTab();
+                        setLiveWpPage((p) => (p === 0 ? 1 : 0));
+                      }}
+                      className="px-3 py-1 rounded-full bg-white/12 hover:bg-white hover:text-slate-950 text-[11px] font-bold transition cursor-pointer"
+                    >
+                      {settings.language === "hu"
+                        ? `Oldal ${liveWpPage + 1} / 2 ⇄`
+                        : `Page ${liveWpPage + 1} / 2 ⇄`}
+                    </button>
+                    <span className="px-2.5 py-1 rounded-full bg-emerald-500/18 border border-emerald-400/35 text-emerald-200 text-[10px] font-bold uppercase tracking-wider">
+                      LIVE 4K
+                    </span>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  {LIVE_WALLPAPER_PRESETS.map((lp) => {
+                  {LIVE_WALLPAPER_PRESETS.slice(liveWpPage * 8, liveWpPage * 8 + 8).map((lp) => {
                     const active = settings.appearance.wallpaperPreset === lp.id;
                     return (
                       <button
@@ -1118,7 +1304,7 @@ export const SettingsScreen: React.FC = () => {
                       >
                         <div className="h-20 w-full relative" style={{ background: lp.preview }}>
                           <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-black/65 backdrop-blur border border-white/15 text-[9px] font-bold text-sky-200 uppercase">
-                            LIVE
+                            LIVE GPU
                           </span>
                           {active && (
                             <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-emerald-400 text-slate-950 text-[9px] font-extrabold">
@@ -1126,9 +1312,12 @@ export const SettingsScreen: React.FC = () => {
                             </span>
                           )}
                         </div>
-                        <div className="p-2 bg-black/65">
+                        <div className="p-2 bg-black/65 space-y-0.5">
                           <p className="text-[11px] font-semibold text-white truncate">
                             {settings.language === "hu" ? lp.nameHu : lp.nameEn}
+                          </p>
+                          <p className="text-[9px] text-sky-300/75 truncate">
+                            PrimeStation GPU Engine
                           </p>
                         </div>
                       </button>
@@ -1137,21 +1326,28 @@ export const SettingsScreen: React.FC = () => {
                 </div>
               </div>
 
-              {/* Multi-Provider Live 4K Dynamic Online Wallpapers Gallery (Wallhaven + Reddit 4K + Unsplash 4K!) */}
+              {/* FULL PAGINATED MULTI-SOURCE 4K ONLINE WALLPAPER GALLERY (Wallhaven.cc + Reddit r/... + Steam 4K + Unsplash 4K!) */}
               <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-4">
                 <div className="flex items-start justify-between gap-3 flex-wrap">
                   <div className="max-w-xl">
                     <p className="text-base font-semibold text-white flex items-center gap-2 flex-wrap">
                       <Globe className="w-4 h-4 text-pink-400" />
-                      <span>{t.settings.dynamicWallpapersTitle}</span>
+                      <span>
+                        {settings.language === "hu"
+                          ? "4K Online Háttérkép Galéria"
+                          : "4K Online Wallpaper Gallery"}
+                      </span>
                       <span className="px-2 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/35 text-sky-200 text-[10px] font-mono font-bold">
                         {detectedDisplayW}×{detectedDisplayH}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-white/10 text-white/80 text-[10px] font-semibold">
+                        {settings.language === "hu" ? `Oldal ${wpPage}` : `Page ${wpPage}`}
                       </span>
                     </p>
                     <p className="text-xs text-white/60 mt-1 leading-relaxed">
                       {settings.language === "hu"
-                        ? "Több szolgáltatóból (Wallhaven 4K, Reddit UHD, Unsplash 4K) — minden kategória garantáltan külön gyűjtemény, a monitorod natív felbontására szűrve."
-                        : "Multi-provider 4K galleries (Wallhaven, Reddit UHD, Unsplash 4K) — strictly distinct per category and matched to your monitor's native resolution."}
+                        ? "Lapozható többforrásos 4K galéria (Wallhaven.cc, Reddit r/WidescreenWallpaper & több subreddit, Steam 4K Art, Unsplash 4K) — minden képen pontos forrás és felbontás jelöléssel!"
+                        : "Paginated multi-source 4K gallery (Wallhaven.cc, Reddit subreddits, Steam 4K Art, Unsplash 4K) — explicit source & resolution badges on every wallpaper!"}
                     </p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0 flex-wrap">
@@ -1159,24 +1355,13 @@ export const SettingsScreen: React.FC = () => {
                       disabled={wpLoading}
                       onClick={() => {
                         ps5Audio.playSelect();
+                        setWpBrokenIds({});
                         void loadOnlineWallpapers(wpCategory, wpPage, undefined, true);
                       }}
                       className="px-4 py-2 rounded-full bg-sky-500/25 hover:bg-sky-500/40 border border-sky-400/40 disabled:opacity-45 text-sky-100 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${wpLoading ? "animate-spin" : ""}`} />
-                      <span>{settings.language === "hu" ? "Erőltetett betöltés" : "Force Load"}</span>
-                    </button>
-                    <button
-                      disabled={wpLoading || wpCooldown}
-                      onClick={() => {
-                        ps5Audio.playSelect();
-                        const nextPage = wpPage + 1;
-                        setWpPage(nextPage);
-                        void loadOnlineWallpapers(wpCategory, nextPage, undefined, true);
-                      }}
-                      className="px-4 py-2 rounded-full bg-white/12 hover:bg-white/22 disabled:opacity-45 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition"
-                    >
-                      <span>{t.settings.dynamicWallpapersLoad}</span>
+                      <span>{settings.language === "hu" ? "Frissítés" : "Refresh"}</span>
                     </button>
                   </div>
                 </div>
@@ -1203,6 +1388,7 @@ export const SettingsScreen: React.FC = () => {
                       },
                     });
                     setWpPage(1);
+                    setWpSourceFilter("all");
                     void loadOnlineWallpapers(wpCategory, 1, undefined, true, next);
                   }}
                 />
@@ -1236,6 +1422,8 @@ export const SettingsScreen: React.FC = () => {
                         ps5Audio.playTab();
                         setWpCategory(cat.id);
                         setWpPage(1);
+                        setWpSourceFilter("all");
+                        setWpBrokenIds({});
                         void loadOnlineWallpapers(cat.id, 1);
                       }}
                       className={`px-3.5 py-1.5 rounded-full text-xs font-semibold cursor-pointer transition ${
@@ -1268,6 +1456,7 @@ export const SettingsScreen: React.FC = () => {
                       const nextCat = !next && wpCategory.startsWith("mature_") ? "gaming" : wpCategory;
                       setWpCategory(nextCat);
                       setWpPage(1);
+                      setWpSourceFilter("all");
                       void loadOnlineWallpapers(nextCat, 1, next);
                     }}
                   />
@@ -1307,74 +1496,272 @@ export const SettingsScreen: React.FC = () => {
                   )}
                 </div>
 
-                {/* 4K Thumbnail Grid (uses local cached thumbs when available; max 6 per page to prevent CDN 429!) */}
-                {wpError && (
-                  <p className="text-xs text-amber-200/90 bg-amber-500/12 border border-amber-400/25 rounded-xl px-4 py-2.5">
-                    {wpError}
-                  </p>
-                )}
-                {wpLoading ? (
-                  <p className="text-xs text-white/55 py-4 text-center">
-                    {t.settings.dynamicWallpapersLoading}
-                  </p>
-                ) : onlineWallpapers.length > 0 ? (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 p-1.5">
-                    {onlineWallpapers.slice(0, 6).map((wp) => {
-                      const applying = wpApplyingId === wp.id;
-                      const thumbSrc = resolveAssetUrl(wp.thumbUrl) || wp.thumbUrl;
-                      return (
-                        <button
-                          key={wp.id}
-                          onClick={async () => {
-                            if (!isTauriRuntime() || wpApplyingId) return;
-                            ps5Audio.playSelect();
-                            setWpApplyingId(wp.id);
-                            try {
-                              const localPath = await api.applyDynamicWallpaper(wp.id, wp.fullUrl);
-                              await updateSettings({
-                                appearance: {
-                                  ...settings.appearance,
-                                  wallpaperPreset: "custom",
-                                  customWallpaperPath: localPath,
-                                  accentColor: wp.accent || settings.appearance.accentColor,
-                                },
-                              });
-                              pushToast({
-                                title: t.settings.dynamicWallpapersApplied,
-                                subtitle: wp.resolution,
-                                kind: "success",
-                              });
-                            } catch (e) {
-                              pushToast({ title: "Wallpaper", subtitle: String(e), kind: "warning" });
-                            } finally {
-                              setWpApplyingId(null);
-                            }
-                          }}
-                          className="group relative aspect-video rounded-2xl overflow-hidden border border-white/15 hover:border-white transition cursor-pointer bg-black/40"
+                {/* Source Provider Filter + Top Pagination Controls */}
+                {(() => {
+                  const uniqueSources = Array.from(
+                    new Set(onlineWallpapers.map((w) => w.source || "Online 4K")),
+                  );
+                  const visibleWallpapers = onlineWallpapers.filter((w) => {
+                    if (wpBrokenIds[w.id]) return false;
+                    if (wpSourceFilter === "all") return true;
+                    return (w.source || "Online 4K") === wpSourceFilter;
+                  });
+                  const goToPage = (p: number) => {
+                    const targetP = Math.max(1, p);
+                    ps5Audio.playTab();
+                    setWpPage(targetP);
+                    setWpSourceFilter("all");
+                    setWpBrokenIds({});
+                    void loadOnlineWallpapers(wpCategory, targetP, undefined, false);
+                  };
+                  const pageWindowStart = Math.max(1, wpPage - 2);
+                  const pageNums = [0, 1, 2, 3, 4].map((d) => pageWindowStart + d);
+
+                  const PaginationBar = () => (
+                    <div
+                      data-spatial-row="true"
+                      className="flex items-center justify-between gap-2 flex-wrap pt-1"
+                    >
+                      <button
+                        disabled={wpLoading || wpPage <= 1}
+                        onClick={() => goToPage(wpPage - 1)}
+                        className="px-4 py-2 rounded-full bg-white/10 hover:bg-white hover:text-slate-950 disabled:opacity-35 text-xs font-semibold transition cursor-pointer"
+                      >
+                        ← {settings.language === "hu" ? "Előző oldal" : "Previous Page"}
+                      </button>
+
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {pageNums.map((num) => (
+                          <button
+                            key={num}
+                            disabled={wpLoading}
+                            onClick={() => goToPage(num)}
+                            className={`w-9 h-9 rounded-full text-xs font-bold tabular-nums transition cursor-pointer ${
+                              num === wpPage
+                                ? "bg-sky-500 text-white shadow-lg"
+                                : "bg-white/10 text-white/75 hover:bg-white/25 hover:text-white"
+                            }`}
+                          >
+                            {num}
+                          </button>
+                        ))}
+                      </div>
+
+                      <button
+                        disabled={wpLoading || wpCooldown}
+                        onClick={() => goToPage(wpPage + 1)}
+                        className="px-4 py-2 rounded-full bg-sky-500/25 hover:bg-sky-500 border border-sky-400/45 disabled:opacity-35 text-white text-xs font-semibold transition cursor-pointer"
+                      >
+                        {settings.language === "hu" ? "Következő oldal" : "Next Page"} →
+                      </button>
+                    </div>
+                  );
+
+                  return (
+                    <div className="space-y-3.5">
+                      {uniqueSources.length > 1 && (
+                        <div
+                          data-spatial-row="true"
+                          className="flex items-center gap-2 flex-wrap"
                         >
-                          <img
-                            src={thumbSrc}
-                            alt={wp.resolution}
-                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                            loading="lazy"
-                            draggable={false}
-                          />
-                          <div className="absolute inset-x-0 bottom-0 px-2.5 py-1.5 bg-gradient-to-t from-black/85 to-transparent flex items-center justify-between text-[10px] font-semibold text-white">
-                            <span>{wp.resolution}</span>
-                            <span className="flex items-center gap-1.5">
-                              {wp.source && (
-                                <span className="px-1.5 py-0.5 rounded bg-black/60 border border-white/15 text-[9px] text-sky-200">
-                                  {wp.source}
-                                </span>
-                              )}
-                              {applying && <RefreshCw className="w-3 h-3 animate-spin text-sky-300" />}
-                            </span>
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-white/50">
+                            {settings.language === "hu" ? "Forrás:" : "Source:"}
+                          </span>
+                          <button
+                            onClick={() => {
+                              ps5Audio.playTab();
+                              setWpSourceFilter("all");
+                            }}
+                            className={`px-3 py-1 rounded-full text-[11px] font-semibold cursor-pointer transition ${
+                              wpSourceFilter === "all"
+                                ? "bg-white text-slate-950"
+                                : "bg-white/10 text-white/75 hover:bg-white/20"
+                            }`}
+                          >
+                            {t.common.all} ({onlineWallpapers.length})
+                          </button>
+                          {uniqueSources.map((src) => (
+                            <button
+                              key={src}
+                              onClick={() => {
+                                ps5Audio.playTab();
+                                setWpSourceFilter(src);
+                              }}
+                              className={`px-3 py-1 rounded-full text-[11px] font-semibold cursor-pointer transition ${
+                                wpSourceFilter === src
+                                  ? "bg-sky-500 text-white"
+                                  : "bg-white/10 text-white/75 hover:bg-white/20"
+                              }`}
+                            >
+                              {src}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      <PaginationBar />
+
+                      {wpError && (
+                        <p className="text-xs text-amber-200/90 bg-amber-500/12 border border-amber-400/25 rounded-xl px-4 py-2.5">
+                          {wpError}
+                        </p>
+                      )}
+
+                      {wpLoading ? (
+                        <p className="text-xs text-white/55 py-8 text-center">
+                          {t.settings.dynamicWallpapersLoading}
+                        </p>
+                      ) : visibleWallpapers.length > 0 ? (
+                        <>
+                          <div className="grid grid-cols-2 md:grid-cols-3 gap-3.5 p-1">
+                            {visibleWallpapers.map((wp) => {
+                              const applying = wpApplyingId === wp.id;
+                              const thumbSrc = resolveAssetUrl(wp.thumbUrl) || wp.thumbUrl;
+                              return (
+                                <div
+                                  key={wp.id}
+                                  className="group relative aspect-video rounded-2xl overflow-hidden border border-white/15 hover:border-white transition bg-black/50 shadow-lg"
+                                >
+                                  <button
+                                    onClick={async () => {
+                                      if (!isTauriRuntime() || wpApplyingId) return;
+                                      ps5Audio.playSelect();
+                                      setWpApplyingId(wp.id);
+                                      try {
+                                        const localPath = await api.applyDynamicWallpaper(
+                                          wp.id,
+                                          wp.fullUrl,
+                                        );
+                                        await updateSettings({
+                                          appearance: {
+                                            ...settings.appearance,
+                                            wallpaperPreset: "custom",
+                                            customWallpaperPath: localPath,
+                                            accentColor:
+                                              wp.accent || settings.appearance.accentColor,
+                                          },
+                                        });
+                                        pushToast({
+                                          title: t.settings.dynamicWallpapersApplied,
+                                          subtitle: `${wp.source || "4K"} • ${wp.resolution}`,
+                                          kind: "success",
+                                        });
+                                      } catch (e) {
+                                        pushToast({
+                                          title: "Wallpaper",
+                                          subtitle: String(e),
+                                          kind: "warning",
+                                        });
+                                      } finally {
+                                        setWpApplyingId(null);
+                                      }
+                                    }}
+                                    className="w-full h-full cursor-pointer block text-left"
+                                  >
+                                    <img
+                                      src={thumbSrc}
+                                      alt={`${wp.source || "4K"} ${wp.resolution}`}
+                                      referrerPolicy="no-referrer"
+                                      onError={() =>
+                                        setWpBrokenIds((prev) => ({ ...prev, [wp.id]: true }))
+                                      }
+                                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                      loading="lazy"
+                                      draggable={false}
+                                    />
+                                    {/* Top Source Attribution Badge */}
+                                    <div className="absolute top-2 left-2 right-10 flex items-center gap-1.5">
+                                      <span className="px-2 py-0.5 rounded-md bg-black/75 backdrop-blur border border-white/18 text-[10px] font-bold text-sky-200 truncate">
+                                        {wp.source || "4K Online"}
+                                      </span>
+                                    </div>
+                                    {/* Bottom Resolution + Apply Status Bar */}
+                                    <div className="absolute inset-x-0 bottom-0 px-2.5 py-2 bg-gradient-to-t from-black/92 via-black/55 to-transparent flex items-center justify-between text-[10px] font-semibold text-white">
+                                      <span className="font-mono">{wp.resolution}</span>
+                                      <span className="flex items-center gap-1.5 text-emerald-300">
+                                        {applying ? (
+                                          <RefreshCw className="w-3.5 h-3.5 animate-spin text-sky-300" />
+                                        ) : (
+                                          <span>
+                                            {settings.language === "hu" ? "Alkalmazás" : "Apply"}
+                                          </span>
+                                        )}
+                                      </span>
+                                    </div>
+                                  </button>
+
+                                  {/* Fullscreen Preview Trigger */}
+                                  <button
+                                    title={settings.language === "hu" ? "Nagyítás" : "Preview"}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      ps5Audio.playSelect();
+                                      setWpPreviewItem(wp);
+                                    }}
+                                    className="absolute top-2 right-2 w-7 h-7 rounded-full bg-black/75 hover:bg-white text-white hover:text-slate-950 border border-white/20 flex items-center justify-center text-xs transition cursor-pointer"
+                                  >
+                                    ⤢
+                                  </button>
+                                </div>
+                              );
+                            })}
                           </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                ) : null}
+                          <PaginationBar />
+                        </>
+                      ) : null}
+
+                      {/* Fullscreen 4K Wallpaper Preview Modal */}
+                      {wpPreviewItem && (
+                        <div
+                          onClick={() => setWpPreviewItem(null)}
+                          className="fixed inset-0 z-[185] bg-black/90 backdrop-blur-2xl flex flex-col items-center justify-center p-6 xl:p-10 gap-4"
+                        >
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="w-full max-w-5xl space-y-3"
+                          >
+                            <div className="flex items-center justify-between gap-3">
+                              <div className="flex items-center gap-2.5 flex-wrap">
+                                <span className="px-3 py-1 rounded-full bg-sky-500/25 border border-sky-400/45 text-sky-200 text-xs font-bold">
+                                  {wpPreviewItem.source || "4K Gallery"}
+                                </span>
+                                <span className="px-3 py-1 rounded-full bg-white/12 text-white text-xs font-mono font-semibold">
+                                  {wpPreviewItem.resolution}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  onClick={() => {
+                                    const target = wpPreviewItem;
+                                    setWpPreviewItem(null);
+                                    void applyOnlineWallpaper(target);
+                                  }}
+                                  className="h-10 px-5 rounded-full bg-white text-slate-950 font-bold text-xs cursor-pointer"
+                                >
+                                  {settings.language === "hu"
+                                    ? "Beállítás háttérképként"
+                                    : "Set as Wallpaper"}
+                                </button>
+                                <button
+                                  onClick={() => setWpPreviewItem(null)}
+                                  className="h-10 px-4 rounded-full bg-white/12 hover:bg-white/25 text-white text-xs font-semibold cursor-pointer"
+                                >
+                                  {t.common.close}
+                                </button>
+                              </div>
+                            </div>
+                            <img
+                              src={wpPreviewItem.fullUrl}
+                              alt={wpPreviewItem.resolution}
+                              referrerPolicy="no-referrer"
+                              className="w-full max-h-[76vh] object-contain rounded-3xl border border-white/20 shadow-2xl bg-black"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Animation Speed + Particle Density + Glass Blur */}
@@ -2918,6 +3305,134 @@ export const SettingsScreen: React.FC = () => {
                   if (isTauriRuntime()) void api.setFullscreen(next);
                 }}
               />
+
+              {/* Configurable Always-on-Top & Window Focus Controls */}
+              <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+                <div>
+                  <p className="text-base font-semibold text-white">
+                    {settings.language === "hu"
+                      ? "Ablak- és Always-on-Top viselkedés"
+                      : "Window & Always-on-Top Behavior"}
+                  </p>
+                  <p className="text-xs text-white/55 mt-0.5">
+                    {settings.language === "hu"
+                      ? "Szabályozd pontosan, mikor maradjon legfelül a PrimeStation és az elindított játékok."
+                      : "Fine-tune when PrimeStation and launched games stay Always-on-Top above Windows."}
+                  </p>
+                </div>
+
+                <ToggleRow
+                  title={
+                    settings.language === "hu"
+                      ? "PrimeStation mindig legfelül (Always on Top)"
+                      : "Keep PrimeStation Always on Top"
+                  }
+                  desc={
+                    settings.language === "hu"
+                      ? "Teljes képernyős konzol módban a Windows tálca és Start menü fölött tartja a felületet (ablakos módban és játék közben automatikusan kikapcsol)."
+                      : "Keeps the fullscreen console above the Windows Taskbar and Start Menu (automatically yields in windowed mode and during gameplay)."
+                  }
+                  checked={settings.alwaysOnTop ?? true}
+                  onToggle={() =>
+                    void updateSettings({ alwaysOnTop: !(settings.alwaysOnTop ?? true) })
+                  }
+                />
+
+                <ToggleRow
+                  title={
+                    settings.language === "hu"
+                      ? "Elindított játékok mindig legfelül (Force Game on Top)"
+                      : "Force Launched Games Always on Top"
+                  }
+                  desc={
+                    settings.language === "hu"
+                      ? "Játék indításakor erőltetetten előtérben tartja a játék ablakát, hogy háttérablakok ne ugorhassanak elé. Kikapcsolva szabadon Alt+Tabozhatsz."
+                      : "Forces launched games above background popups while playing. Disable if you prefer unrestricted Alt+Tab to desktop apps."
+                  }
+                  checked={settings.forceGameOnTop ?? true}
+                  onToggle={() =>
+                    void updateSettings({ forceGameOnTop: !(settings.forceGameOnTop ?? true) })
+                  }
+                />
+
+                <ToggleRow
+                  title={
+                    settings.language === "hu"
+                      ? "Konzol fókusz-védelem (Z-Order Guardian)"
+                      : "Console Focus & Popup Guardian"
+                  }
+                  desc={
+                    settings.language === "hu"
+                      ? "Megakadályozza, hogy kósza Windows ablakok vagy értesítések elvegyék a fókuszt a PrimeStationtől teljes képernyős módban."
+                      : "Prevents stray Windows popups or the Start Menu from stealing focus from PrimeStation while in fullscreen console mode."
+                  }
+                  checked={settings.keepConsoleForegroundGuard ?? true}
+                  onToggle={() =>
+                    void updateSettings({
+                      keepConsoleForegroundGuard: !(settings.keepConsoleForegroundGuard ?? true),
+                    })
+                  }
+                />
+              </div>
+
+              {/* Physical Mouse Cursor Auto-Show & Auto-Hide Timeout */}
+              <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3.5">
+                <ToggleRow
+                  title={
+                    settings.language === "hu"
+                      ? "Fizikai egérkurzor automatikus elrejtése"
+                      : "Auto-Hide Physical Mouse Cursor"
+                  }
+                  desc={
+                    settings.language === "hu"
+                      ? "A fizikai egér megmozdításakor azonnal megjelenik a kurzor, majd tétlenség után automatikusan eltűnik. (A Kontroller+Egér módot nem érinti!)"
+                      : "Moving your physical mouse immediately reveals the cursor, then hides it automatically when idle. (Does not affect Controller Mouse Mode!)"
+                  }
+                  checked={settings.cursorAutoHide ?? true}
+                  onToggle={() =>
+                    void updateSettings({ cursorAutoHide: !(settings.cursorAutoHide ?? true) })
+                  }
+                />
+
+                {(settings.cursorAutoHide ?? true) && (
+                  <div className="flex items-center justify-between gap-3 flex-wrap px-2 pt-1">
+                    <div>
+                      <p className="text-sm font-medium text-white">
+                        {settings.language === "hu"
+                          ? "Egérkurzor elrejtési késleltetés"
+                          : "Mouse Cursor Auto-Hide Delay"}
+                      </p>
+                      <p className="text-xs text-white/50">
+                        {settings.language === "hu"
+                          ? "Ennyi másodperc mozdulatlanság után tűnik el a fizikai egérkurzor."
+                          : "Seconds of physical mouse stillness before hiding the cursor."}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {[2, 3, 5, 10].map((sec) => {
+                        const active = (settings.cursorAutoHideSeconds ?? 3) === sec;
+                        return (
+                          <button
+                            key={sec}
+                            onClick={() => {
+                              ps5Audio.playSelect();
+                              void updateSettings({ cursorAutoHideSeconds: sec });
+                            }}
+                            className={`px-3.5 py-2 rounded-full text-xs font-semibold transition cursor-pointer ${
+                              active
+                                ? "bg-white text-slate-950 shadow-lg"
+                                : "bg-white/10 text-white/80 hover:bg-white/20"
+                            }`}
+                          >
+                            {sec} {settings.language === "hu" ? "mp" : "s"}
+                            {sec === 3 ? (settings.language === "hu" ? " (Alap)" : " (Def)") : ""}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
 
               <ToggleRow
                 title={t.settings.launchOnStartup}

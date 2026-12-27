@@ -22,6 +22,21 @@ export interface GameHardwarePerf {
   avgFps: number;
   low1Fps: number;
   low01Fps: number;
+  maxFps?: number | null;
+  avgFrametimeMs?: number | null;
+  p99FrametimeMs?: number | null;
+  smoothnessScore?: number | null;
+  fpsBuckets?: number[];
+  avgGpuTempC?: number | null;
+  maxGpuTempC?: number | null;
+  avgCpuTempC?: number | null;
+  maxCpuTempC?: number | null;
+  avgGpuUsagePct?: number | null;
+  avgCpuUsagePct?: number | null;
+  peakVramMb?: number | null;
+  avgGpuPowerW?: number | null;
+  graphicsApi?: string | null;
+  detectedTech?: string[];
   updatedAt: string;
 }
 
@@ -130,6 +145,8 @@ export interface Game {
   metadataUncertain?: boolean;
   controllerSupport?: GameControllerSupport;
   perfHistory?: GameHardwarePerf[];
+  detectedTech?: string[];
+  graphicsApi?: string | null;
 }
 
 export interface MetadataCandidate {
@@ -226,6 +243,15 @@ export interface AppearanceSettings {
     | string;
   customWallpaperPath: string | null;
   animationStyle: "silk_waves" | "stardust" | "aurora" | "grid_pulse" | "none" | string;
+  ribbonAnimation?:
+    | "ps5_bounce"
+    | "elastic_pop"
+    | "jelly_squash"
+    | "tilt_3d"
+    | "float_levitate"
+    | "neon_pulse"
+    | "classic_smooth"
+    | string;
   animationSpeed: "low" | "normal" | "high" | string;
   particleDensity: "off" | "low" | "medium" | "high" | string;
   glassBlur: "subtle" | "standard" | "frosted" | string;
@@ -317,6 +343,11 @@ export interface AppSettings {
   userName: string;
   avatarColor: string;
   startFullscreen: boolean;
+  alwaysOnTop?: boolean;
+  forceGameOnTop?: boolean;
+  keepConsoleForegroundGuard?: boolean;
+  cursorAutoHide?: boolean;
+  cursorAutoHideSeconds?: number;
   launchOnStartup: boolean;
   showBootSplash: boolean;
   uiSoundsEnabled: boolean;
