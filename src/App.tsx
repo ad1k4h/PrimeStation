@@ -14,6 +14,7 @@ import { GameOptionsModal } from "./components/GameOptionsModal";
 import { HardwareUpgradeModal } from "./components/HardwareUpgradeModal";
 import { HomeScreen } from "./components/HomeScreen";
 import { MetadataPickerModal } from "./components/MetadataPickerModal";
+import { OnboardingWizard } from "./components/OnboardingWizard";
 import { SearchOverlay } from "./components/SearchOverlay";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { TelemetryHistoryModal } from "./components/TelemetryHistoryModal";
@@ -939,6 +940,7 @@ export function App() {
           <GameLaunchOverlay />
           <VideoPlayerModal />
           <MetadataPickerModal />
+          <OnboardingWizard />
           <FileBrowserModal />
           <VirtualKeyboard />
         </>

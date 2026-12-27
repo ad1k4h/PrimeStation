@@ -158,6 +158,7 @@ export const SettingsScreen: React.FC = () => {
   const setDonateModalOpen = usePrimeStore((s) => s.setDonateModalOpen);
   const openPowerMenu = usePrimeStore((s) => s.openPowerMenu);
   const replayBootSplash = usePrimeStore((s) => s.replayBootSplash);
+  const setOnboardingOpen = usePrimeStore((s) => s.setOnboardingOpen);
   const openVirtualKeyboard = usePrimeStore((s) => s.openVirtualKeyboard);
   const openFileBrowser = usePrimeStore((s) => s.openFileBrowser);
   const openAddGameModal = usePrimeStore((s) => s.openAddGameModal);
@@ -1063,7 +1064,39 @@ export const SettingsScreen: React.FC = () => {
                 onToggle={() => void updateSettings({ showBootSplash: !settings.showBootSplash })}
               />
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <ToggleRow
+                title={
+                  settings.language === "hu"
+                    ? "Első indítási bemutató varázsló"
+                    : "First-Run Setup Wizard"
+                }
+                desc={
+                  settings.language === "hu"
+                    ? "Bekapcsolva a következő indításkor megjelenik az interaktív beállító varázsló. Kikapcsolva végleg letiltva marad."
+                    : "Show the interactive first-time walkthrough on launch. Disable to skip it permanently."
+                }
+                checked={!settings.onboardingCompleted}
+                onToggle={() =>
+                  void updateSettings({ onboardingCompleted: !settings.onboardingCompleted })
+                }
+              />
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <button
+                  onClick={() => {
+                    ps5Audio.playSelect();
+                    setActiveScreen("home");
+                    setOnboardingOpen(true);
+                  }}
+                  className="w-full py-3.5 rounded-2xl bg-indigo-500/20 hover:bg-indigo-500/32 border border-indigo-400/35 text-indigo-100 text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer transition"
+                >
+                  <Sparkles className="w-4 h-4 text-indigo-300" />
+                  <span>
+                    {settings.language === "hu"
+                      ? "Bemutató varázsló"
+                      : "Launch Setup Wizard"}
+                  </span>
+                </button>
                 <button
                   onClick={() => {
                     setActiveScreen("home");

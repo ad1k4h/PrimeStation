@@ -398,6 +398,7 @@ export interface AppSettings {
   cursorAutoHideSeconds?: number;
   launchOnStartup: boolean;
   showBootSplash: boolean;
+  onboardingCompleted?: boolean;
   uiSoundsEnabled: boolean;
   bootSoundEnabled: boolean;
   uiSoundVolume: number;

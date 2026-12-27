@@ -688,6 +688,7 @@ mod tests {
         assert_eq!(legacy.appearance.ribbon_animation, "ps5_bounce");
         assert_eq!(legacy.dualsense.speaker_volume, 50);
         assert!(legacy.performance.auto_pause_game_on_overlay);
+        assert!(!legacy.onboarding_completed);
 
         // Custom overrides must serialize & deserialize verbatim
         let mut custom = AppSettings::default();
@@ -697,6 +698,7 @@ mod tests {
         custom.cursor_auto_hide = true;
         custom.cursor_auto_hide_seconds = 5;
         custom.appearance.ribbon_animation = "elastic_pop".into();
+        custom.onboarding_completed = true;
         let json = serde_json::to_string(&custom).expect("serialize custom settings");
         let parsed: AppSettings = serde_json::from_str(&json).expect("deserialize custom settings");
         assert!(!parsed.always_on_top);
@@ -705,5 +707,6 @@ mod tests {
         assert!(parsed.cursor_auto_hide);
         assert_eq!(parsed.cursor_auto_hide_seconds, 5);
         assert_eq!(parsed.appearance.ribbon_animation, "elastic_pop");
+        assert!(parsed.onboarding_completed);
     }
 }

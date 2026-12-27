@@ -50,6 +50,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   cursorAutoHideSeconds: 3,
   launchOnStartup: false,
   showBootSplash: true,
+  onboardingCompleted: false,
   uiSoundsEnabled: true,
   bootSoundEnabled: true,
   uiSoundVolume: 0.85,
@@ -257,6 +258,7 @@ interface PrimeStore {
   inGameUiUnlocked: boolean;
   controlCenterInitialPanel: "power" | null;
   donateModalOpen: boolean;
+  onboardingOpen: boolean;
   telemetryHistoryOpen: boolean;
   addGameModalOpen: boolean;
   addGameInitialExe: string | null;
@@ -296,6 +298,7 @@ interface PrimeStore {
   openInGameOverlay: () => void;
   unlockPrimeStationInGame: () => void;
   setDonateModalOpen: (open: boolean) => void;
+  setOnboardingOpen: (open: boolean) => void;
   setTelemetryHistoryOpen: (open: boolean) => void;
   openAddGameModal: (initialExe?: string | null) => void;
   closeAddGameModal: () => void;
@@ -432,6 +435,7 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   inGameUiUnlocked: false,
   controlCenterInitialPanel: null,
   donateModalOpen: false,
+  onboardingOpen: false,
   telemetryHistoryOpen: false,
   addGameModalOpen: false,
   addGameInitialExe: null,
@@ -738,6 +742,13 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
       void api.browserSetVisible(!open);
     }
     set({ donateModalOpen: open, controlCenterOpen: false });
+  },
+
+  setOnboardingOpen: (open) => {
+    if (get().activeScreen === "browser" && isTauriRuntime()) {
+      void api.browserSetVisible(!open);
+    }
+    set({ onboardingOpen: open, controlCenterOpen: false });
   },
 
   setTelemetryHistoryOpen: (open) => {
