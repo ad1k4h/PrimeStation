@@ -185,6 +185,28 @@ pub struct Game {
     /// Detected graphics API (`DX12`, `Vulkan`, `DX11`, etc.)
     #[serde(default)]
     pub graphics_api: Option<String>,
+    /// Ranked plausible launch executables found inside the game root (best first).
+    #[serde(default)]
+    pub exe_candidates: Vec<String>,
+    /// True when the scanner could not confidently pick a single launch executable.
+    #[serde(default)]
+    pub exe_uncertain: bool,
+    /// True once the user explicitly confirmed / picked the launch executable (never re-prompt).
+    #[serde(default)]
+    pub exe_confirmed: bool,
+}
+
+/// One selectable launch executable for the "Choose the real launcher" picker.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExeCandidate {
+    pub path: String,
+    pub relative_path: String,
+    pub file_name: String,
+    pub size_bytes: u64,
+    pub score: i64,
+    pub recommended: bool,
+    pub current: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

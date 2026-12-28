@@ -250,6 +250,10 @@ export const api = {
     invoke<DisplayModeSnapshot>("apply_display_mode_cmd", { width, height, refreshHz }),
   revertDisplayMode: (width: number, height: number, refreshHz: number) =>
     invoke<void>("revert_display_mode_cmd", { width, height, refreshHz }),
+  listGameExeCandidates: (gameId: string) =>
+    invoke<import("../types").ExeCandidate[]>("list_game_exe_candidates_cmd", { gameId }),
+  setGameExecutable: (gameId: string, exePath: string | null) =>
+    invoke<Game>("set_game_executable_cmd", { gameId, exePath }),
   saveGameTileCrop: (
     gameId: string,
     crop: import("../types").TileCrop | null,

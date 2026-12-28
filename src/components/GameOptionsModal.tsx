@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Crop,
+  FileCode2,
   Edit3,
   FolderOpen,
   Gamepad2,
@@ -34,6 +35,7 @@ export const GameOptionsModal: React.FC = () => {
   const setGameOptionsGameId = usePrimeStore((s) => s.setGameOptionsGameId);
   const tileCropGameId = usePrimeStore((s) => s.tileCropGameId);
   const setTileCropGameId = usePrimeStore((s) => s.setTileCropGameId);
+  const setExePickerGameId = usePrimeStore((s) => s.setExePickerGameId);
   const launchGame = usePrimeStore((s) => s.launchGame);
   const runningGame = usePrimeStore((s) => s.runningGame);
   const returnToGame = usePrimeStore((s) => s.returnToGame);
@@ -229,6 +231,27 @@ export const GameOptionsModal: React.FC = () => {
           setTileCropGameId(game.id);
         },
       },
+      ...(game.executablePath || game.installDir
+        ? [
+            {
+              id: "choose-exe",
+              label:
+                settings.language === "hu"
+                  ? game.exeUncertain && !game.exeConfirmed
+                    ? "Indítófájl kiválasztása (bizonytalan)"
+                    : "Indítófájl kiválasztása"
+                  : game.exeUncertain && !game.exeConfirmed
+                    ? "Choose Launcher Executable (uncertain)"
+                    : "Choose Launcher Executable",
+              icon: FileCode2,
+              danger: false,
+              action: () => {
+                setGameOptionsGameId(null);
+                setExePickerGameId(game.id);
+              },
+            },
+          ]
+        : []),
       {
         id: "custom-cover",
         label: t.gameOptions.setCustomCover,
@@ -364,6 +387,7 @@ export const GameOptionsModal: React.FC = () => {
     settings.language,
     setGameOptionsGameId,
     setTileCropGameId,
+    setExePickerGameId,
     launchGame,
     saveGameChanges,
     refreshMetadata,

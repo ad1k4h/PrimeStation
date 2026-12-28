@@ -638,6 +638,9 @@ mod tests {
             perf_history: vec![],
             detected_tech: vec![],
             graphics_api: None,
+            exe_candidates: vec![],
+            exe_uncertain: false,
+            exe_confirmed: false,
         };
         let mk_bench = |avg: f32, l1: f32, l01: f32, secs: u64| crate::fps_tracker::SessionBenchmarkResult {
             avg_fps: avg,

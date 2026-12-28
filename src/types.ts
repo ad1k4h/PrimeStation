@@ -157,6 +157,19 @@ export interface Game {
   perfHistory?: GameHardwarePerf[];
   detectedTech?: string[];
   graphicsApi?: string | null;
+  exeCandidates?: string[];
+  exeUncertain?: boolean;
+  exeConfirmed?: boolean;
+}
+
+export interface ExeCandidate {
+  path: string;
+  relativePath: string;
+  fileName: string;
+  sizeBytes: number;
+  score: number;
+  recommended: boolean;
+  current: boolean;
 }
 
 export interface MetadataCandidate {

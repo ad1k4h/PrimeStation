@@ -455,6 +455,9 @@ pub fn make_game_entry(
         perf_history: Vec::new(),
         detected_tech: Vec::new(),
         graphics_api: None,
+        exe_candidates: Vec::new(),
+        exe_uncertain: false,
+        exe_confirmed: false,
     }
 }
 
@@ -617,6 +620,9 @@ pub fn scan_all_games(
         }
     }
 
+    // Older standalone entries: check once whether their launcher pick is ambiguous
+    evaluate_legacy_exe_confidence(existing);
+
     // Sort: favorites first, then most recently played, then alphabetical
     existing.sort_by(|a, b| {
         b.favorite
@@ -691,14 +697,17 @@ pub fn create_game_from_executable(exe_path: &Path, custom_title: Option<String>
         .filter(|t| !t.trim().is_empty())
         .unwrap_or(inferred);
 
-    make_game_entry(
+    let mut game = make_game_entry(
         title,
         GameSource::Standalone,
         None,
         Some(exe_path.to_string_lossy().to_string()),
         install_dir,
         None,
-    )
+    );
+    // The user explicitly picked this exe by hand — never ask again.
+    game.exe_confirmed = true;
+    game
 }
 
 fn normalize_path_key(p: &str) -> String {
@@ -1399,6 +1408,12 @@ fn scan_standalone_folder(root: &Path, known_dirs: &HashSet<String>) -> Vec<Game
             .map(|(p, sz)| (score_exe_for_game_root(&game_root, &p, sz, has_anticheat), p))
             .collect();
         scored.sort_by(|a, b| b.0.cmp(&a.0));
+        let uncertain = is_exe_choice_uncertain(&scored);
+        let candidates: Vec<String> = scored
+            .iter()
+            .take(MAX_EXE_CANDIDATES)
+            .map(|(_, p)| p.to_string_lossy().to_string())
+            .collect();
         let Some((_, best_exe)) = scored.into_iter().next() else {
             continue;
         };
@@ -1417,33 +1432,58 @@ fn scan_standalone_folder(root: &Path, known_dirs: &HashSet<String>) -> Vec<Game
             continue;
         }
 
-        found.push(make_game_entry(
+        let mut entry = make_game_entry(
             title,
             GameSource::Standalone,
             None,
             Some(best_exe.to_string_lossy().to_string()),
             Some(game_root.to_string_lossy().to_string()),
             None,
-        ));
+        );
+        entry.exe_uncertain = uncertain;
+        entry.exe_candidates = candidates;
+        found.push(entry);
     }
 
     found
 }
 
-fn normalize_alnum_tokens(s: &str) -> Vec<String> {
-    clean_game_title(s)
-        .to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|tok| tok.len() >= 2)
-        .map(|tok| tok.to_string())
-        .collect()
+const MAX_EXE_CANDIDATES: usize = 10;
+/// Score gap below which two plausible launchers are considered a coin flip.
+const EXE_CONFIDENCE_MARGIN: i64 = 260;
+
+/// Decide whether the top-ranked launch exe is a confident pick or the user should choose.
+/// `scored` must be sorted best-first.
+pub fn is_exe_choice_uncertain(scored: &[(i64, PathBuf)]) -> bool {
+    let Some((best, best_path)) = scored.first() else {
+        return false;
+    };
+    let Some((second, second_path)) = scored.get(1) else {
+        return false;
+    };
+    // Same binary name in two places (e.g. a backup copy) is not a real ambiguity.
+    let stem = |p: &PathBuf| {
+        p.file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_lowercase()
+    };
+    if stem(best_path) == stem(second_path) {
+        return false;
+    }
+    // A strongly penalised runner-up (launcher/config/tool/tiny stub) is not a real alternative.
+    if *second < 0 {
+        return false;
+    }
+    best - second < EXE_CONFIDENCE_MARGIN
 }
 
-fn pick_primary_executable(game_dir: &Path) -> Option<PathBuf> {
+/// All plausible launch executables inside a game folder, ranked best-first: `(score, path, size)`.
+pub fn list_exe_candidates(game_dir: &Path) -> Vec<(i64, PathBuf, u64)> {
     let has_anticheat = game_dir.join("EasyAntiCheat").exists()
         || game_dir.join("BattlEye").exists();
 
-    let mut candidates: Vec<(i64, PathBuf)> = Vec::new();
+    let mut candidates: Vec<(i64, PathBuf, u64)> = Vec::new();
 
     let walker = WalkDir::new(game_dir)
         .max_depth(6)
@@ -1474,11 +1514,59 @@ fn pick_primary_executable(game_dir: &Path) -> Option<PathBuf> {
         }
         let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
         let score = score_exe_for_game_root(game_dir, p, size, has_anticheat);
-        candidates.push((score, p.to_path_buf()));
+        candidates.push((score, p.to_path_buf(), size));
     }
 
     candidates.sort_by(|a, b| b.0.cmp(&a.0));
-    candidates.into_iter().next().map(|(_, p)| p)
+    candidates
+}
+
+/// Evaluate launcher confidence for previously imported standalone games that were never
+/// checked (older library entries). Runs once per game: afterwards `exe_candidates` is non-empty.
+fn evaluate_legacy_exe_confidence(existing: &mut [Game]) {
+    for g in existing.iter_mut() {
+        if g.source != GameSource::Standalone
+            || g.exe_confirmed
+            || g.hidden
+            || !g.exe_candidates.is_empty()
+        {
+            continue;
+        }
+        let Some(dir) = g.install_dir.clone() else {
+            continue;
+        };
+        let dir_path = PathBuf::from(&dir);
+        if !dir_path.is_dir() {
+            continue;
+        }
+        let ranked = list_exe_candidates(&dir_path);
+        let scored: Vec<(i64, PathBuf)> =
+            ranked.iter().map(|(s, p, _)| (*s, p.clone())).collect();
+        g.exe_candidates = ranked
+            .iter()
+            .take(MAX_EXE_CANDIDATES)
+            .map(|(_, p, _)| p.to_string_lossy().to_string())
+            .collect();
+        if g.exe_candidates.is_empty() {
+            if let Some(exe) = &g.executable_path {
+                g.exe_candidates.push(exe.clone());
+            }
+        }
+        g.exe_uncertain = is_exe_choice_uncertain(&scored);
+    }
+}
+
+fn normalize_alnum_tokens(s: &str) -> Vec<String> {
+    clean_game_title(s)
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|tok| tok.len() >= 2)
+        .map(|tok| tok.to_string())
+        .collect()
+}
+
+fn pick_primary_executable(game_dir: &Path) -> Option<PathBuf> {
+    list_exe_candidates(game_dir).into_iter().next().map(|(_, p, _)| p)
 }
 
     /// Optional helper for tests & artwork converter
@@ -1524,6 +1612,9 @@ fn pick_primary_executable(game_dir: &Path) -> Option<PathBuf> {
             perf_history: Vec::new(),
             detected_tech: Vec::new(),
             graphics_api: None,
+            exe_candidates: Vec::new(),
+            exe_uncertain: false,
+            exe_confirmed: false,
         }
     }
 
@@ -1672,6 +1763,30 @@ mod tests {
         let dltb = found.iter().find(|g| g.title == "Dying Light The Beast").unwrap();
         assert_eq!(dltb.executable_path.as_deref(), Some(dltb_exe.to_string_lossy().as_ref()));
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn flags_ambiguous_launchers_but_not_clear_winners() {
+        let root = std::env::temp_dir().join(format!("primestation_amb_{}", Uuid::new_v4()));
+        // Two unrelated, similarly sized binaries at the same depth = the user should pick
+        let amb = root.join("Some Torrent Game");
+        fs::create_dir_all(&amb).unwrap();
+        fs::write(amb.join("alpha.exe"), vec![0u8; 900_000]).unwrap();
+        fs::write(amb.join("bravo.exe"), vec![0u8; 880_000]).unwrap();
+        // Clear winner: exe named after the folder + a launcher that is penalised
+        let clear = root.join("Clear Game");
+        fs::create_dir_all(&clear).unwrap();
+        fs::write(clear.join("ClearGame.exe"), vec![0u8; 900_000]).unwrap();
+        fs::write(clear.join("ClearGameLauncher.exe"), vec![0u8; 400_000]).unwrap();
+
+        let found = scan_standalone_folder(&root, &HashSet::new());
+        let a = found.iter().find(|g| g.title == "Some Torrent Game").expect("ambiguous game");
+        assert!(a.exe_uncertain, "two equal exes must be flagged uncertain");
+        assert_eq!(a.exe_candidates.len(), 2);
+        let c = found.iter().find(|g| g.title == "Clear Game").expect("clear game");
+        assert!(!c.exe_uncertain, "named exe vs launcher must be a confident pick");
+        assert!(c.executable_path.as_deref().unwrap().ends_with("ClearGame.exe"));
         let _ = fs::remove_dir_all(&root);
     }
 }

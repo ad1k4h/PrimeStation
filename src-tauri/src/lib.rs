@@ -1014,6 +1014,140 @@ fn update_game(app: AppHandle, state: State<AppState>, game: Game) -> Result<Gam
 }
 
 #[tauri::command]
+async fn list_game_exe_candidates_cmd(
+    state: State<'_, AppState>,
+    game_id: String,
+) -> Result<Vec<models::ExeCandidate>, String> {
+    let game = {
+        let lock = state.games.lock().map_err(|e| e.to_string())?;
+        lock.iter()
+            .find(|g| g.id == game_id)
+            .cloned()
+            .ok_or_else(|| "Game not found".to_string())?
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let root: Option<PathBuf> = game
+            .install_dir
+            .as_ref()
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .or_else(|| {
+                game.executable_path
+                    .as_ref()
+                    .and_then(|e| PathBuf::from(e).parent().map(|p| p.to_path_buf()))
+            });
+        let current_key = game
+            .executable_path
+            .as_ref()
+            .map(|e| e.replace('\\', "/").to_lowercase());
+        let mut out: Vec<models::ExeCandidate> = Vec::new();
+        if let Some(root) = root {
+            for (idx, (score, path, size)) in scanner::list_exe_candidates(&root)
+                .into_iter()
+                .take(24)
+                .enumerate()
+            {
+                let full = path.to_string_lossy().to_string();
+                let rel = path
+                    .strip_prefix(&root)
+                    .map(|r| r.to_string_lossy().to_string())
+                    .unwrap_or_else(|_| full.clone());
+                let file_name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let current = current_key.as_deref()
+                    == Some(full.replace('\\', "/").to_lowercase().as_str());
+                out.push(models::ExeCandidate {
+                    path: full,
+                    relative_path: rel,
+                    file_name,
+                    size_bytes: size,
+                    score,
+                    recommended: idx == 0,
+                    current,
+                });
+            }
+        }
+        // Make sure the currently configured exe is always selectable, even outside the root.
+        if let Some(cur) = &game.executable_path {
+            if !out.iter().any(|c| c.current) {
+                let p = PathBuf::from(cur);
+                if p.is_file() {
+                    out.insert(
+                        0,
+                        models::ExeCandidate {
+                            path: cur.clone(),
+                            relative_path: cur.clone(),
+                            file_name: p
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_default(),
+                            size_bytes: std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0),
+                            score: 0,
+                            recommended: false,
+                            current: true,
+                        },
+                    );
+                }
+            }
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn set_game_executable_cmd(
+    app: AppHandle,
+    state: State<AppState>,
+    game_id: String,
+    exe_path: Option<String>,
+) -> Result<Game, String> {
+    if let Some(path) = &exe_path {
+        let p = PathBuf::from(path);
+        let is_exe = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("exe"))
+            .unwrap_or(false);
+        if !p.is_file() || !is_exe {
+            return Err(format!("Not a valid executable: {path}"));
+        }
+    }
+    let mut games = state.games.lock().map_err(|e| e.to_string())?;
+    let slot = games
+        .iter_mut()
+        .find(|g| g.id == game_id)
+        .ok_or_else(|| "Game not found".to_string())?;
+    if let Some(path) = exe_path {
+        let outside_root = slot
+            .install_dir
+            .as_ref()
+            .map(|d| {
+                !path
+                    .replace('\\', "/")
+                    .to_lowercase()
+                    .starts_with(&d.replace('\\', "/").to_lowercase())
+            })
+            .unwrap_or(true);
+        if outside_root {
+            slot.install_dir = PathBuf::from(&path)
+                .parent()
+                .map(|p| p.to_string_lossy().to_string());
+        }
+        slot.executable_path = Some(path);
+    }
+    slot.exe_uncertain = false;
+    slot.exe_confirmed = true;
+    let updated = slot.clone();
+    state.storage.save_games(&games)?;
+    let _ = app.emit("games-updated", games.clone());
+    Ok(updated)
+}
+
+#[tauri::command]
 fn remove_game(app: AppHandle, state: State<AppState>, game_id: String) -> Result<(), String> {
     let mut games = state.games.lock().map_err(|e| e.to_string())?;
     games.retain(|g| g.id != game_id);
@@ -3175,6 +3309,8 @@ pub fn run() {
             apply_display_mode_cmd,
             revert_display_mode_cmd,
             save_game_tile_crop_cmd,
+            list_game_exe_candidates_cmd,
+            set_game_executable_cmd,
             rebuild_game_tiles_cmd,
             inspect_game_uninstall_cmd,
             uninstall_game_cmd,

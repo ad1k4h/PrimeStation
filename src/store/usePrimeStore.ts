@@ -265,6 +265,8 @@ interface PrimeStore {
   addGameInitialExe: string | null;
   gameOptionsGameId: string | null;
   tileCropGameId: string | null;
+  exePickerGameId: string | null;
+  exePickerSnoozed: string[];
   metadataPicker: MetadataPickerRequest | null;
   virtualKeyboard: VirtualKeyboardRequest | null;
   fileBrowser: FileBrowserRequest | null;
@@ -307,6 +309,9 @@ interface PrimeStore {
   closeAddGameModal: () => void;
   setGameOptionsGameId: (id: string | null) => void;
   setTileCropGameId: (id: string | null) => void;
+  setExePickerGameId: (id: string | null) => void;
+  snoozeExePicker: (id: string) => void;
+  setGameExecutable: (gameId: string, exePath: string | null) => Promise<void>;
   saveGameTileCrop: (gameId: string, crop: import("../types").TileCrop | null) => Promise<void>;
   openMetadataPicker: (req: MetadataPickerRequest) => void;
   closeMetadataPicker: () => void;
@@ -447,6 +452,8 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   addGameInitialExe: null,
   gameOptionsGameId: null,
   tileCropGameId: null,
+  exePickerGameId: null,
+  exePickerSnoozed: [],
   metadataPicker: null,
   virtualKeyboard: null,
   fileBrowser: null,
@@ -793,6 +800,27 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
 
   setGameOptionsGameId: (id) => set({ gameOptionsGameId: id }),
   setTileCropGameId: (id) => set({ tileCropGameId: id }),
+  setExePickerGameId: (id) => set({ exePickerGameId: id }),
+  snoozeExePicker: (id) =>
+    set((s) => ({
+      exePickerSnoozed: s.exePickerSnoozed.includes(id) ? s.exePickerSnoozed : [...s.exePickerSnoozed, id],
+    })),
+  setGameExecutable: async (gameId, exePath) => {
+    if (!isTauriRuntime()) {
+      set((s) => ({
+        games: s.games.map((g) =>
+          g.id === gameId
+            ? { ...g, executablePath: exePath ?? g.executablePath, exeUncertain: false, exeConfirmed: true }
+            : g,
+        ),
+      }));
+      return;
+    }
+    const updated = await api.setGameExecutable(gameId, exePath);
+    set((s) => ({
+      games: s.games.map((g) => (g.id === updated.id ? updated : g)),
+    }));
+  },
 
   saveGameTileCrop: async (gameId, crop) => {
     if (!isTauriRuntime()) {
