@@ -36,7 +36,7 @@ export const WebPortalSettings: React.FC = () => {
     enabled: false,
     port: 8787,
     username: "admin",
-    password: "",
+    password: "primestation",
     allowTorrents: true,
     allowMedia: true,
   };
@@ -105,11 +105,11 @@ export const WebPortalSettings: React.FC = () => {
                     : "○ STOPPED"}
               </span>
             </div>
-            <p className="text-xs text-white/65 leading-relaxed max-w-2xl">
-              {isHu
-                ? "Nyisd meg a PrimeStationt telefonodról, tabletedről vagy másik számítógéped böngészőjéből: adj hozzá magnet linkeket vagy .torrent fájlokat a PrimeTorrenthez, és nézd meg vagy töltsd le a 4K screenshotjaidat és Instant Replay videóidat!"
-                : "Open PrimeStation from your phone, tablet, or any browser on your local network: add magnet links or .torrent files to PrimeTorrent, and browse, stream, or download your 4K screenshots and Instant Replay clips!"}
-            </p>
+              <p className="text-xs text-white/65 leading-relaxed max-w-2xl">
+                {isHu
+                  ? "Nyisd meg a PrimeStationt bármilyen eszköz böngészőjéből (PC, laptop, tablet vagy telefon): adj hozzá magnet linkeket vagy .torrent fájlokat a PrimeTorrenthez, és nézd meg, töltsd le vagy kezeld a 4K screenshotjaidat és Instant Replay videóidat!"
+                  : "Open PrimeStation from any device's browser (PC, laptop, tablet, or phone) on your network: add magnet links or .torrent files to PrimeTorrent, and browse, stream, download, or manage your 4K screenshots and Instant Replay clips!"}
+              </p>
           </div>
 
           <button
@@ -436,13 +436,13 @@ export const WebPortalSettings: React.FC = () => {
             <div className="min-w-0">
               <p className="text-sm font-semibold text-white">
                 {isHu
-                  ? "Médiatár — Screenshotok & DVR videók letöltése"
-                  : "Media Gallery — Stream & Download Screenshots & DVR Clips"}
+                  ? "Médiatár — Screenshotok és DVR videók elérhetővé tétele"
+                  : "Media Gallery — Share & Manage Screenshots & DVR Clips"}
               </p>
               <p className="text-xs text-white/55 mt-0.5">
                 {isHu
-                  ? "Minden helyi és Save Vault-os 4K képernyőkép és Instant Replay videó böngészése, lejátszása és 1 kattintásos letöltése telefonra."
-                  : "Browse, stream (with mobile seek support), and download all 4K screenshots & Instant Replay clips straight to your phone."}
+                  ? "Minden helyi és Save Vault-on tárolt 4K képernyőkép és Instant Replay videó böngészése, lejátszása, letöltése és törlése bármilyen eszközről (PC, laptop, tablet, telefon)."
+                  : "Browse, stream, download, and delete all local and Save Vault 4K screenshots & Instant Replay clips from any device (PC, laptop, tablet, or phone)."}
               </p>
             </div>
           </div>
@@ -475,10 +475,10 @@ export const WebPortalSettings: React.FC = () => {
           },
           {
             step: "3",
-            huT: "Torrent & Média 1 kattintással",
-            enT: "Torrents & Media Instantly",
-            huD: "Tölts fel .torrent fájlt vagy töltsd le a 4K screenshotjaidat és videóidat a telefonodra!",
-            enD: "Drop .torrent files or save your 4K screenshots & replay clips straight to your phone!",
+            huT: "Torrent & Média bármilyen eszközről",
+            enT: "Torrents & Media on Any Device",
+            huD: "Tölts fel .torrent fájlt, vagy nézd meg, töltsd le és kezeld a 4K képeidet és videóidat PC-ről, laptopról vagy telefonról!",
+            enD: "Drop .torrent files or stream, download, and manage your 4K screenshots & replay clips from any PC, laptop, tablet, or phone!",
           },
         ].map((item) => (
           <div

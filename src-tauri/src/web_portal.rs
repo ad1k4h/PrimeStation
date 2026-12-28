@@ -514,7 +514,7 @@ async fn handle_connection(app: AppHandle, mut stream: TcpStream) -> std::io::Re
         return write_response(&mut stream, "503 Service Unavailable", "text/plain", &[], b"Starting").await;
     };
 
-    let (portal_cfg, tx_cfg, vault_cfg, lang) = state
+    let (portal_cfg, tx_cfg, vault_cfg, lang, profile_id) = state
         .settings
         .lock()
         .map(|s| {
@@ -523,6 +523,7 @@ async fn handle_connection(app: AppHandle, mut stream: TcpStream) -> std::io::Re
                 s.transmission.clone(),
                 s.save_vault.clone(),
                 s.language.clone(),
+                s.active_profile_id.clone(),
             )
         })
         .unwrap_or_default();
@@ -677,10 +678,55 @@ async fn handle_connection(app: AppHandle, mut stream: TcpStream) -> std::io::Re
         };
     }
 
-    // --- MEDIA GALLERY API (Screenshots & Instant Replay Clips) ---
+    // --- MEDIA GALLERY API (Local + Fresh Save Vault Sync, Streaming, Download & Delete!) ---
     if req.path == "/api/media" && req.method == "GET" {
         if !portal_cfg.allow_media {
             return write_json(&mut stream, "403 Forbidden", serde_json::json!({ "error": "Media Web access disabled" })).await;
+        }
+        // If Save Vault is enabled, scan fresh Vault media & merge with local list so Vault-stored
+        // screenshots and Instant Replay clips ALWAYS show up live in the Web Portal!
+        if vault_cfg.enabled {
+            let games = state.games.lock().map(|g| g.clone()).unwrap_or_default();
+            if let Ok(remote_items) = crate::save_vault::scan_vault_media_items(
+                Some(&app),
+                &vault_cfg,
+                &games,
+                &profile_id,
+                None,
+            )
+            .await
+            {
+                if let Ok(mut lock) = state.captured_media.lock() {
+                    for r in &remote_items {
+                        if let Some(existing) = lock.iter_mut().find(|m| {
+                            (m.remote_ref.is_some() && m.remote_ref == r.remote_ref)
+                                || (m.game_id == r.game_id && m.file_name == r.file_name)
+                        }) {
+                            existing.remote_ref = r.remote_ref.clone();
+                            existing.remote_backend = r.remote_backend.clone();
+                            if existing.size_bytes == 0 {
+                                existing.size_bytes = r.size_bytes;
+                            }
+                        } else {
+                            lock.push(r.clone());
+                        }
+                    }
+                    let remote_keys: std::collections::HashSet<(String, String)> = remote_items
+                        .iter()
+                        .map(|r| (r.game_id.clone(), r.file_name.clone()))
+                        .collect();
+                    lock.retain(|m| {
+                        let has_local = m
+                            .local_path
+                            .as_deref()
+                            .map(|p| std::path::Path::new(p).exists())
+                            .unwrap_or(false);
+                        has_local || remote_keys.contains(&(m.game_id.clone(), m.file_name.clone()))
+                    });
+                    lock.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+                    let _ = state.storage.save_captured_media(&lock);
+                }
+            }
         }
         let items: Vec<CapturedMediaItem> = state
             .captured_media
@@ -699,7 +745,59 @@ async fn handle_connection(app: AppHandle, mut stream: TcpStream) -> std::io::Re
         if !portal_cfg.allow_media {
             return write_response(&mut stream, "403 Forbidden", "text/plain", &[], b"Disabled").await;
         }
-        if let Some((media_id, action)) = rest.rsplit_once('/') {
+        // DELETE /api/media/<id> or POST /api/media/<id>/delete -> deletes locally AND from Save Vault!
+        let delete_id = if req.method == "DELETE" && !rest.contains('/') {
+            Some(url_decode(rest))
+        } else if req.method == "POST" {
+            rest.strip_suffix("/delete").map(url_decode)
+        } else {
+            None
+        };
+        if let Some(media_id) = delete_id {
+            let removed_opt = {
+                let mut lock = state.captured_media.lock().ok();
+                if let Some(ref mut list) = lock {
+                    if let Some(pos) = list.iter().position(|m| m.id == media_id) {
+                        let removed = list.remove(pos);
+                        let _ = state.storage.save_captured_media(list);
+                        Some(removed)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some(removed) = removed_opt {
+                if let Some(ref lp) = removed.local_path {
+                    let _ = fs::remove_file(lp);
+                }
+                if let Some(ref tp) = removed.thumb_path {
+                    let _ = fs::remove_file(tp);
+                }
+                let cached = state
+                    .storage
+                    .base_dir
+                    .join("cache")
+                    .join("vault_media")
+                    .join(format!(
+                        "{}_{}",
+                        &removed.id[..8.min(removed.id.len())],
+                        removed.file_name
+                    ));
+                if cached.exists() {
+                    let _ = fs::remove_file(cached);
+                }
+                if removed.remote_ref.is_some() {
+                    let _ = crate::save_vault::delete_media_file(&vault_cfg, &removed).await;
+                }
+                return write_json(&mut stream, "200 OK", serde_json::json!({ "ok": true })).await;
+            }
+            return write_json(&mut stream, "404 Not Found", serde_json::json!({ "error": "Not found" })).await;
+        }
+
+        if let Some((raw_id, action)) = rest.rsplit_once('/') {
+            let media_id = url_decode(raw_id);
             let item = state
                 .captured_media
                 .lock()
@@ -724,6 +822,20 @@ async fn handle_connection(app: AppHandle, mut stream: TcpStream) -> std::io::Re
                     });
                 if let Some(path) = p {
                     return stream_file_with_range(&mut stream, &path, None, None).await;
+                }
+                // For Vault-only screenshots with no local thumbnail yet, fetch & cache cleanly!
+                if item.kind == "screenshot" && item.remote_ref.is_some() {
+                    let cache_dir = state.storage.base_dir.join("cache").join("vault_media");
+                    if let Ok(path) = crate::save_vault::download_media_file(
+                        None,
+                        &vault_cfg,
+                        &item,
+                        &cache_dir,
+                    )
+                    .await
+                    {
+                        return stream_file_with_range(&mut stream, &path, None, None).await;
+                    }
                 }
                 return write_response(&mut stream, "404 Not Found", "text/plain", &[], b"No thumbnail").await;
             }
@@ -751,6 +863,26 @@ async fn handle_connection(app: AppHandle, mut stream: TcpStream) -> std::io::Re
     }
 
     write_response(&mut stream, "404 Not Found", "text/plain", &[], b"Not Found").await
+}
+
+fn url_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(v) = u8::from_str_radix(hex, 16) {
+                    out.push(v);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
 }
 
 fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> String {
@@ -814,9 +946,23 @@ fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> Strin
   .m-meta .t {{ font-size:.83rem; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
   .m-meta small {{ color:var(--muted); font-size:.71rem; display:block; margin-top:2px; }}
   .login-box {{ max-width:390px; margin:12vh auto; }}
-  .modal {{ position:fixed; inset:0; background:rgba(0,0,0,.94); display:none; align-items:center; justify-content:center; z-index:99; padding:18px; flex-direction:column; gap:14px; }}
+  .modal {{ position:fixed; inset:0; background:rgba(3,6,14,.95); backdrop-filter:blur(18px); display:none; align-items:center; justify-content:center; z-index:99; padding:18px; flex-direction:column; gap:12px; }}
   .modal.open {{ display:flex; }}
-  .modal img,.modal video {{ max-width:96vw; max-height:76vh; border-radius:14px; background:#000; }}
+  .viewer-head {{ width:min(1080px,96vw); display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }}
+  .viewer-stage {{ position:relative; width:min(1080px,96vw); max-height:72vh; display:flex; align-items:center; justify-content:center; background:#02050c; border:1px solid rgba(255,255,255,.12); border-radius:20px; overflow:hidden; box-shadow:0 24px 60px rgba(0,0,0,.75); }}
+  .viewer-stage img {{ max-width:100%; max-height:72vh; object-fit:contain; transition:transform .24s cubic-bezier(.22,1,.36,1); cursor:zoom-in; }}
+  .viewer-stage img.zoomed {{ transform:scale(1.9); cursor:zoom-out; }}
+  .viewer-stage video {{ width:100%; max-height:72vh; background:#000; display:block; }}
+  .nav-arrow {{ position:absolute; top:50%; transform:translateY(-50%); width:44px; height:44px; border-radius:999px; border:1px solid rgba(255,255,255,.22); background:rgba(8,14,28,.78); color:#fff; font-size:1.25rem; cursor:pointer; display:flex; align-items:center; justify-content:center; z-index:4; transition:.16s; }}
+  .nav-arrow:hover {{ background:#fff; color:#020617; }}
+  .nav-arrow.prev {{ left:14px; }}
+  .nav-arrow.next {{ right:14px; }}
+  .v-bar {{ width:min(1080px,96vw); background:rgba(15,23,42,.88); border:1px solid rgba(255,255,255,.14); border-radius:18px; padding:12px 16px; display:flex; flex-direction:column; gap:10px; }}
+  .seek {{ width:100%; accent-color:#38bdf8; height:6px; cursor:pointer; }}
+  .confirm-card {{ width:min(430px,94vw); background:rgba(15,23,42,.96); border:1px solid rgba(255,255,255,.16); border-radius:22px; padding:22px; display:flex; flex-direction:column; gap:14px; box-shadow:0 24px 60px rgba(0,0,0,.8); }}
+  .chk-row {{ display:flex; align-items:center; gap:10px; padding:11px 14px; border-radius:14px; background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.12); cursor:pointer; font-size:.86rem; font-weight:600; }}
+  .chk-row input {{ width:18px; height:18px; accent-color:#fb7185; cursor:pointer; }}
+  .badge-vault {{ position:absolute; top:8px; right:8px; background:rgba(14,165,233,.9); color:#fff; padding:3px 8px; border-radius:999px; font-size:.66rem; font-weight:800; }}
   .toast {{ position:fixed; top:18px; right:18px; z-index:120; background:rgba(11,16,29,.96); border:1px solid rgba(56,189,248,.4); border-left:4px solid var(--emerald); color:#fff; padding:11px 16px; border-radius:14px; font-size:.84rem; font-weight:600; display:none; box-shadow:0 12px 30px rgba(0,0,0,.6); }}
   .toast.show {{ display:block; }}
   .muted {{ color:var(--muted); font-size:.84rem; }}
@@ -878,12 +1024,60 @@ fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> Strin
   </div>
 </div>
 
+<!-- Sleek Console-Style Photo Viewer & Custom Video Player -->
 <div class="modal" id="preview-modal">
-  <div id="preview-title" style="font-weight:700;font-size:.95rem;color:#e2e8f0;"></div>
-  <div id="preview-body"></div>
-  <div class="row">
-    <a id="preview-dl" class="btn sky" download>{dl_lbl}</a>
-    <button class="btn" id="preview-close">{close_lbl}</button>
+  <div class="viewer-head">
+    <div style="min-width:0;flex:1;">
+      <div id="preview-title" style="font-weight:800;font-size:1rem;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></div>
+      <div id="preview-sub" class="muted" style="font-size:.78rem;"></div>
+    </div>
+    <div class="row">
+      <button class="btn hidden" id="preview-zoom-btn">🔍 Zoom</button>
+      <a id="preview-dl" class="btn sky" download>↓ {dl_lbl}</a>
+      <button class="btn danger" id="preview-del-btn">🗑 {del_lbl}</button>
+      <button class="btn" id="preview-close">✕ {close_lbl}</button>
+    </div>
+  </div>
+
+  <div class="viewer-stage" id="viewer-stage">
+    <button class="nav-arrow prev" id="preview-prev" title="Prev">‹</button>
+    <div id="preview-body" style="width:100%;display:flex;align-items:center;justify-content:center;"></div>
+    <button class="nav-arrow next" id="preview-next" title="Next">›</button>
+  </div>
+
+  <!-- Custom Glass Video Player Controls -->
+  <div class="v-bar hidden" id="v-controls">
+    <input type="range" class="seek" id="v-seek" min="0" max="1000" value="0" />
+    <div class="row" style="justify-content:space-between;">
+      <div class="row" style="gap:8px;">
+        <button class="btn primary" id="v-play" style="padding:7px 14px;">▶</button>
+        <button class="btn" id="v-back5" style="padding:7px 11px;">-5s</button>
+        <button class="btn" id="v-fwd5" style="padding:7px 11px;">+5s</button>
+        <span id="v-time" class="muted" style="font-variant-numeric:tabular-nums;font-weight:700;color:#e2e8f0;">0:00 / 0:00</span>
+      </div>
+      <div class="row" style="gap:8px;">
+        <button class="btn" id="v-mute" style="padding:7px 11px;">🔊</button>
+        <input type="range" id="v-vol" min="0" max="1" step="0.05" value="1" style="width:82px;accent-color:#38bdf8;" />
+        <button class="btn" id="v-speed" style="padding:7px 11px;">1×</button>
+        <button class="btn" id="v-fs" style="padding:7px 11px;">⛶</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Custom Dark-Glass Confirmation Modal (Torrent Delete w/ Default-Checked Files + Media Delete) -->
+<div class="modal" id="confirm-modal" style="z-index:110;">
+  <div class="confirm-card">
+    <div id="confirm-title" style="font-weight:800;font-size:1.05rem;"></div>
+    <div id="confirm-desc" class="muted" style="line-height:1.45;"></div>
+    <label id="confirm-chk-wrap" class="chk-row hidden">
+      <input type="checkbox" id="confirm-chk" checked />
+      <span id="confirm-chk-lbl"></span>
+    </label>
+    <div class="row" style="justify-content:flex-end;margin-top:4px;">
+      <button class="btn" id="confirm-cancel">{cancel_lbl}</button>
+      <button class="btn danger" id="confirm-ok">{del_lbl}</button>
+    </div>
   </div>
 </div>
 
@@ -894,7 +1088,9 @@ const ALLOW_M = {allow_m_js};
 let mediaItems = [];
 let mediaFilter = "all";
 let gameFilter = "all";
+let activePreviewIdx = -1;
 let toastTimer = null;
+let pendingConfirm = null;
 
 function esc(s) {{
   return String(s ?? "").replace(/[&<>"']/g, c => ({{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}})[c]);
@@ -921,6 +1117,39 @@ function fmtSize(b) {{
   while (v >= 1024 && i < u.length - 1) {{ v /= 1024; i++; }}
   return v.toFixed(i > 1 ? 1 : 0) + " " + u[i];
 }}
+function fmtTime(sec) {{
+  if (!isFinite(sec) || sec < 0) return "0:00";
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return m + ":" + (s < 10 ? "0" : "") + s;
+}}
+
+function openConfirm({{ title, desc, showCheck, checkLabel, checkDefault, onConfirm }}) {{
+  pendingConfirm = onConfirm;
+  document.getElementById("confirm-title").textContent = title;
+  document.getElementById("confirm-desc").textContent = desc;
+  const wrap = document.getElementById("confirm-chk-wrap");
+  const chk = document.getElementById("confirm-chk");
+  if (showCheck) {{
+    wrap.classList.remove("hidden");
+    chk.checked = Boolean(checkDefault);
+    document.getElementById("confirm-chk-lbl").textContent = checkLabel;
+  }} else {{
+    wrap.classList.add("hidden");
+  }}
+  document.getElementById("confirm-modal").classList.add("open");
+}}
+document.getElementById("confirm-cancel")?.addEventListener("click", () => {{
+  pendingConfirm = null;
+  document.getElementById("confirm-modal").classList.remove("open");
+}});
+document.getElementById("confirm-ok")?.addEventListener("click", async () => {{
+  const fn = pendingConfirm;
+  const checked = document.getElementById("confirm-chk").checked;
+  pendingConfirm = null;
+  document.getElementById("confirm-modal").classList.remove("open");
+  if (fn) await fn(checked);
+}});
 
 document.getElementById("login-form")?.addEventListener("submit", async (e) => {{
   e.preventDefault();
@@ -965,12 +1194,13 @@ async function loadTorrents() {{
       <div class="stat"><small>${{IS_HU ? "Összes" : "Total"}}</small><strong>${{(d.torrents || []).length}}</strong></div>
     `;
     const list = d.torrents || [];
+    window.__torrentsList = list;
     const el = document.getElementById("t-list");
     if (!list.length) {{
       el.innerHTML = `<div class="card muted" style="text-align:center;">${{IS_HU ? "Nincs aktív torrent. Illessz be egy magnet linket vagy tölts fel .torrent fájlt fent!" : "No torrents yet. Paste a magnet link or upload a .torrent file above!"}}</div>`;
       return;
     }}
-    el.innerHTML = list.map(t => {{
+    el.innerHTML = list.map((t, idx) => {{
       const pct = Math.min(100, Math.round((t.percentDone || 0) * 100));
       const paused = t.status === 0;
       const seeding = t.status === 6 || pct >= 100;
@@ -989,12 +1219,27 @@ async function loadTorrents() {{
           <span class="muted">↓ ${{fmtSpeed(t.rateDownload)}} • ↑ ${{fmtSpeed(t.rateUpload)}}</span>
           <div class="row">
             <button class="btn" onclick="ctrlT(${{t.id}}, '${{paused ? "start" : "stop"}}', false)">${{paused ? (IS_HU ? "Indítás" : "Resume") : (IS_HU ? "Szünet" : "Pause")}}</button>
-            <button class="btn danger" onclick="if(confirm('${{IS_HU ? "Törlés fájlokkal együtt?" : "Remove with files?"}}')) ctrlT(${{t.id}}, 'remove', true)">${{IS_HU ? "Törlés" : "Remove"}}</button>
+            <button class="btn danger" onclick="askDeleteTorrent(${{idx}})">🗑 ${{IS_HU ? "Törlés" : "Remove"}}</button>
           </div>
         </div>
       </div>`;
     }}).join("");
   }} catch {{}}
+}}
+
+function askDeleteTorrent(idx) {{
+  const t = (window.__torrentsList || [])[idx];
+  if (!t) return;
+  openConfirm({{
+    title: IS_HU ? "Torrent törlése" : "Remove Torrent",
+    desc: t.name,
+    showCheck: true,
+    checkDefault: true,
+    checkLabel: IS_HU ? "Letöltött fájlok törlése is a lemezről (ajánlott)" : "Also delete downloaded files from disk (default)",
+    onConfirm: async (delFiles) => {{
+      await ctrlT(t.id, "remove", delFiles);
+    }}
+  }});
 }}
 
 async function ctrlT(id, action, del) {{
@@ -1003,7 +1248,7 @@ async function ctrlT(id, action, del) {{
     headers: {{ "Content-Type": "application/json" }},
     body: JSON.stringify({{ id, action, deleteLocalData: del }})
   }});
-  if (r.ok) showToast(IS_HU ? "Művelet végrehajtva" : "Action completed");
+  if (r.ok) showToast(action === "remove" ? (IS_HU ? "Torrent törölve" : "Torrent removed") : (IS_HU ? "Művelet végrehajtva" : "Action completed"));
   setTimeout(loadTorrents, 400);
 }}
 
@@ -1059,6 +1304,10 @@ dz?.addEventListener("drop", e => {{
 
 async function loadMedia() {{
   if (!ALLOW_M) return;
+  const grid = document.getElementById("m-grid");
+  if (grid && !mediaItems.length) {{
+    grid.innerHTML = `<div class="card muted" style="grid-column:1/-1;text-align:center;">${{IS_HU ? "Betöltés (helyi + Save Vault)..." : "Loading (local + Save Vault)..."}}</div>`;
+  }}
   try {{
     const r = await fetch("/api/media");
     if (r.status === 401) {{ location.reload(); return; }}
@@ -1087,6 +1336,7 @@ function renderMedia() {{
     (mediaFilter === "all" || m.kind === mediaFilter) &&
     (gameFilter === "all" || (m.gameTitle || "PrimeStation") === gameFilter)
   );
+  window.__filteredMedia = filtered;
   if (!filtered.length) {{
     grid.innerHTML = `<div class="card muted" style="grid-column:1/-1;text-align:center;">${{IS_HU ? "Nincs megjeleníthető kép vagy videó." : "No screenshots or clips yet."}}</div>`;
     return;
@@ -1094,45 +1344,159 @@ function renderMedia() {{
   grid.innerHTML = filtered.map((m, idx) => {{
     const isVid = m.kind === "video";
     const idEnc = encodeURIComponent(m.id);
+    const isVault = Boolean(m.remoteRef);
     return `<div class="m-card">
       <div class="m-thumb" onclick="openPreviewIdx(${{idx}})">
         <img src="/api/media/${{idEnc}}/thumb" onerror="this.style.display='none'" loading="lazy" />
         <span class="badge">${{isVid ? "▶ " + (m.durationSecs || 30) + "s" : "📷 IMG"}}</span>
+        ${{isVault ? `<span class="badge-vault">☁ Vault</span>` : ""}}
       </div>
       <div class="m-meta">
         <div style="min-width:0;flex:1;">
           <div class="t">${{esc(m.gameTitle || "PrimeStation")}}</div>
           <small>${{fmtSize(m.sizeBytes)}} • ${{new Date(m.createdAt).toLocaleString()}}</small>
         </div>
-        <a class="btn sky" style="padding:6px 12px;font-size:.76rem;" href="/api/media/${{idEnc}}/file?download=1" download>↓</a>
+        <div class="row" style="gap:6px;flex-wrap:nowrap;">
+          <a class="btn sky" style="padding:6px 10px;font-size:.76rem;" href="/api/media/${{idEnc}}/file?download=1" download title="${{IS_HU ? "Letöltés" : "Download"}}">↓</a>
+          <button class="btn danger" style="padding:6px 10px;font-size:.76rem;" onclick="askDeleteMedia(${{idx}})" title="${{IS_HU ? "Törlés" : "Delete"}}">🗑</button>
+        </div>
       </div>
     </div>`;
   }}).join("");
-  window.__filteredMedia = filtered;
+}}
+
+function askDeleteMedia(idx, closePreviewAfter = false) {{
+  const m = (window.__filteredMedia || [])[idx];
+  if (!m) return;
+  openConfirm({{
+    title: IS_HU ? "Média végleges törlése" : "Delete Media Permanently",
+    desc: `${{m.gameTitle || "PrimeStation"}} — ${{m.fileName}}${{m.remoteRef ? (IS_HU ? " (helyben és a Save Vault-ból is törlődik)" : " (deletes locally and from Save Vault)") : ""}}`,
+    showCheck: false,
+    onConfirm: async () => {{
+      const r = await fetch(`/api/media/${{encodeURIComponent(m.id)}}/delete`, {{ method: "POST" }});
+      if (r.ok) {{
+        showToast(IS_HU ? "Média sikeresen törölve!" : "Media deleted!");
+        if (closePreviewAfter) closePreview();
+        await loadMedia();
+      }} else {{
+        showToast(IS_HU ? "Törlés sikertelen." : "Delete failed.");
+      }}
+    }}
+  }});
+}}
+
+let activeVideoEl = null;
+const SPEEDS = [0.5, 1, 1.5, 2];
+let speedIdx = 1;
+
+function bindVideoControls(vid) {{
+  activeVideoEl = vid;
+  speedIdx = 1;
+  const bar = document.getElementById("v-controls");
+  const playBtn = document.getElementById("v-play");
+  const seek = document.getElementById("v-seek");
+  const timeEl = document.getElementById("v-time");
+  const muteBtn = document.getElementById("v-mute");
+  const volIn = document.getElementById("v-vol");
+  const speedBtn = document.getElementById("v-speed");
+  bar.classList.remove("hidden");
+  speedBtn.textContent = "1×";
+
+  const sync = () => {{
+    if (!vid) return;
+    playBtn.textContent = vid.paused ? "▶" : "❚❚";
+    const dur = vid.duration || 0;
+    const cur = vid.currentTime || 0;
+    if (dur > 0) seek.value = String(Math.round((cur / dur) * 1000));
+    timeEl.textContent = `${{fmtTime(cur)}} / ${{fmtTime(dur)}}`;
+    muteBtn.textContent = vid.muted || vid.volume === 0 ? "🔇" : "🔊";
+  }};
+  vid.addEventListener("timeupdate", sync);
+  vid.addEventListener("loadedmetadata", sync);
+  vid.addEventListener("play", sync);
+  vid.addEventListener("pause", sync);
+  vid.addEventListener("click", () => (vid.paused ? vid.play() : vid.pause()));
+  playBtn.onclick = () => (vid.paused ? vid.play() : vid.pause());
+  document.getElementById("v-back5").onclick = () => {{ vid.currentTime = Math.max(0, vid.currentTime - 5); }};
+  document.getElementById("v-fwd5").onclick = () => {{ vid.currentTime = Math.min(vid.duration || 9999, vid.currentTime + 5); }};
+  seek.oninput = () => {{ if (vid.duration) vid.currentTime = (Number(seek.value) / 1000) * vid.duration; }};
+  muteBtn.onclick = () => {{ vid.muted = !vid.muted; sync(); }};
+  volIn.oninput = () => {{ vid.volume = Number(volIn.value); vid.muted = vid.volume === 0; sync(); }};
+  speedBtn.onclick = () => {{
+    speedIdx = (speedIdx + 1) % SPEEDS.length;
+    vid.playbackRate = SPEEDS[speedIdx];
+    speedBtn.textContent = SPEEDS[speedIdx] + "×";
+  }};
+  document.getElementById("v-fs").onclick = () => {{
+    const st = document.getElementById("viewer-stage");
+    if (document.fullscreenElement) document.exitFullscreen();
+    else st.requestFullscreen?.();
+  }};
+  sync();
 }}
 
 function openPreviewIdx(idx) {{
-  const m = (window.__filteredMedia || [])[idx];
-  if (!m) return;
+  const list = window.__filteredMedia || [];
+  if (!list.length) return;
+  activePreviewIdx = ((idx % list.length) + list.length) % list.length;
+  const m = list[activePreviewIdx];
   const idEnc = encodeURIComponent(m.id);
   const modal = document.getElementById("preview-modal");
   const body = document.getElementById("preview-body");
   const title = document.getElementById("preview-title");
+  const sub = document.getElementById("preview-sub");
   const dl = document.getElementById("preview-dl");
-  title.textContent = `${{m.gameTitle || "PrimeStation"}} — ${{m.fileName}}`;
+  const zoomBtn = document.getElementById("preview-zoom-btn");
+  const vBar = document.getElementById("v-controls");
+  activeVideoEl = null;
+
+  title.textContent = `${{m.gameTitle || "PrimeStation"}} (${{activePreviewIdx + 1}} / ${{list.length}})`;
+  sub.textContent = `${{m.fileName}}${{m.sizeBytes ? " • " + fmtSize(m.sizeBytes) : ""}}${{m.remoteRef ? " • Save Vault" : ""}}`;
   dl.href = `/api/media/${{idEnc}}/file?download=1`;
   dl.download = m.fileName;
-  body.innerHTML = m.kind === "video"
-    ? `<video src="/api/media/${{idEnc}}/file" controls autoplay playsinline></video>`
-    : `<img src="/api/media/${{idEnc}}/file" alt="" />`;
+  document.getElementById("preview-del-btn").onclick = () => askDeleteMedia(activePreviewIdx, true);
+
+  if (m.kind === "video") {{
+    zoomBtn.classList.add("hidden");
+    body.innerHTML = `<video id="active-player" src="/api/media/${{idEnc}}/file" autoplay playsinline></video>`;
+    const vid = document.getElementById("active-player");
+    if (vid) bindVideoControls(vid);
+  }} else {{
+    vBar.classList.add("hidden");
+    zoomBtn.classList.remove("hidden");
+    body.innerHTML = `<img id="active-photo" src="/api/media/${{idEnc}}/file" alt="" />`;
+    const img = document.getElementById("active-photo");
+    const toggleZoom = () => img?.classList.toggle("zoomed");
+    img?.addEventListener("click", toggleZoom);
+    zoomBtn.onclick = toggleZoom;
+  }}
   modal.classList.add("open");
 }}
-document.getElementById("preview-close")?.addEventListener("click", () => {{
+
+function closePreview() {{
+  activeVideoEl = null;
+  activePreviewIdx = -1;
   document.getElementById("preview-body").innerHTML = "";
+  document.getElementById("v-controls").classList.add("hidden");
   document.getElementById("preview-modal").classList.remove("open");
-}});
+}}
+document.getElementById("preview-close")?.addEventListener("click", closePreview);
+document.getElementById("preview-prev")?.addEventListener("click", () => openPreviewIdx(activePreviewIdx - 1));
+document.getElementById("preview-next")?.addEventListener("click", () => openPreviewIdx(activePreviewIdx + 1));
+
 document.addEventListener("keydown", e => {{
-  if (e.key === "Escape") document.getElementById("preview-close")?.click();
+  if (document.getElementById("confirm-modal").classList.contains("open")) {{
+    if (e.key === "Escape") document.getElementById("confirm-cancel").click();
+    return;
+  }}
+  if (!document.getElementById("preview-modal").classList.contains("open")) return;
+  if (e.key === "Escape") closePreview();
+  else if (e.key === "ArrowLeft") openPreviewIdx(activePreviewIdx - 1);
+  else if (e.key === "ArrowRight") openPreviewIdx(activePreviewIdx + 1);
+  else if (e.key === " " && activeVideoEl) {{
+    e.preventDefault();
+    activeVideoEl.paused ? activeVideoEl.play() : activeVideoEl.pause();
+  }}
 }});
 
 document.querySelectorAll("[data-mf]").forEach(btn => {{
@@ -1196,6 +1560,8 @@ if (!document.getElementById("app-view").classList.contains("hidden")) {{
         all_games_lbl = if is_hu { "Összes játék" } else { "All Games" },
         refresh_lbl = if is_hu { "Frissítés" } else { "Refresh" },
         dl_lbl = if is_hu { "Letöltés" } else { "Download" },
+        del_lbl = if is_hu { "Törlés" } else { "Delete" },
+        cancel_lbl = if is_hu { "Mégse" } else { "Cancel" },
         close_lbl = if is_hu { "Bezárás" } else { "Close" },
         is_hu_js = if is_hu { "true" } else { "false" },
         allow_t_js = if allow_torrents { "true" } else { "false" },

@@ -243,6 +243,21 @@ export const SettingsScreen: React.FC = () => {
   const [diagLogsLoading, setDiagLogsLoading] = useState(false);
   const [savedLogins, setSavedLogins] = useState<SavedBrowserLoginInfo[]>([]);
   const wpAutoLoadedRef = useRef(false);
+  const sidebarRef = useRef<HTMLDivElement | null>(null);
+
+  // Smoothly auto-center the active category in the left sidebar so small screens or high DPI
+  // scales ALWAYS glide smoothly with D-Pad selection (never hiding items below the fold!)
+  useEffect(() => {
+    const nav = sidebarRef.current;
+    if (!nav) return;
+    const btn = nav.querySelector<HTMLElement>(`[data-cat-idx="${catIdx}"]`);
+    if (!btn) return;
+    const targetTop = btn.offsetTop - nav.clientHeight / 2 + btn.offsetHeight / 2;
+    nav.scrollTo({
+      top: Math.max(0, targetTop),
+      behavior: "smooth",
+    });
+  }, [catIdx]);
 
   const loadPsAccessoriesStatus = useCallback(async () => {
     if (!isTauriRuntime()) return;
@@ -953,14 +968,18 @@ export const SettingsScreen: React.FC = () => {
 
       {/* Authentic PS5 Two-Column Settings Layout */}
       <div className="flex-1 grid grid-cols-12 gap-7 min-h-0">
-        {/* Left Navigation Column (generous padding so rounded focus rings NEVER clip!) */}
-        <div className="col-span-4 space-y-2 overflow-y-auto no-scrollbar px-3 py-2">
+        {/* Left Navigation Column (smooth auto-centering scroll + generous padding so focus rings NEVER clip!) */}
+        <div
+          ref={sidebarRef}
+          className="col-span-4 space-y-2 overflow-y-auto no-scrollbar px-3 pt-2 pb-16 relative"
+        >
           {CATEGORIES.map((cat, idx) => {
             const Icon = cat.icon;
             const active = idx === catIdx;
             return (
               <button
                 key={cat.key}
+                data-cat-idx={idx}
                 onClick={() => {
                   ps5Audio.playMove();
                   setCatIdx(idx);
@@ -975,7 +994,7 @@ export const SettingsScreen: React.FC = () => {
                 }`}
               >
                 <Icon className="w-5 h-5 shrink-0" />
-                <span className="text-sm">{t.settings.categories[cat.key]}</span>
+                <span className="text-sm truncate">{t.settings.categories[cat.key]}</span>
               </button>
             );
           })}

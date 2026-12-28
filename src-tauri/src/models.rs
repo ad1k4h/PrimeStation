@@ -1079,7 +1079,7 @@ impl Default for WebPortalSettings {
             enabled: false,
             port: 8787,
             username: "admin".to_string(),
-            password: String::new(),
+            password: "primestation".to_string(),
             allow_torrents: true,
             allow_media: true,
         }

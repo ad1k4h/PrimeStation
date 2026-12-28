@@ -51,21 +51,27 @@ function scrollElementInOwnScrollable(
     if (canScrollY || canScrollX) {
       const sRect = scroller.getBoundingClientRect();
       const eRect = el.getBoundingClientRect();
-      const pad = 28;
+      // Generous adaptive breathing cushion so focused items stay comfortably visible even on
+      // smaller screens or large/largest DPI scales (never hugging or clipping at the bottom edge!)
+      const padY = Math.min(
+        Math.max(48, Math.round(sRect.height * 0.16)),
+        Math.max(20, Math.round((sRect.height - eRect.height) * 0.38)),
+      );
+      const padX = Math.min(44, Math.max(18, Math.round((sRect.width - eRect.width) * 0.3)));
       let nextTop = scroller.scrollTop;
       let nextLeft = scroller.scrollLeft;
       if (canScrollY) {
-        if (eRect.top < sRect.top + pad) {
-          nextTop -= sRect.top + pad - eRect.top;
-        } else if (eRect.bottom > sRect.bottom - pad) {
-          nextTop += eRect.bottom - (sRect.bottom - pad);
+        if (eRect.top < sRect.top + padY) {
+          nextTop -= sRect.top + padY - eRect.top;
+        } else if (eRect.bottom > sRect.bottom - padY) {
+          nextTop += eRect.bottom - (sRect.bottom - padY);
         }
       }
       if (canScrollX) {
-        if (eRect.left < sRect.left + pad) {
-          nextLeft -= sRect.left + pad - eRect.left;
-        } else if (eRect.right > sRect.right - pad) {
-          nextLeft += eRect.right - (sRect.right - pad);
+        if (eRect.left < sRect.left + padX) {
+          nextLeft -= sRect.left + padX - eRect.left;
+        } else if (eRect.right > sRect.right - padX) {
+          nextLeft += eRect.right - (sRect.right - padX);
         }
       }
       if (nextTop !== scroller.scrollTop || nextLeft !== scroller.scrollLeft) {
@@ -75,7 +81,6 @@ function scrollElementInOwnScrollable(
           behavior: rapid ? "auto" : "smooth",
         });
       }
-      return;
     }
     if (scroller === container) break;
     scroller = scroller.parentElement;

@@ -239,7 +239,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     enabled: false,
     port: 8787,
     username: "admin",
-    password: "",
+    password: "primestation",
     allowTorrents: true,
     allowMedia: true,
   },
