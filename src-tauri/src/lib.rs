@@ -278,8 +278,16 @@ fn set_fullscreen(app: AppHandle, state: State<AppState>, fullscreen: bool) -> R
             win.set_fullscreen(fullscreen).map_err(|e| e.to_string())?;
             launcher::set_primestation_topmost(&app, fullscreen && !game_active, false);
         }
+        let _ = app.emit("window-fullscreen-changed", fullscreen);
     }
     Ok(())
+}
+
+#[tauri::command]
+fn is_fullscreen_cmd(app: AppHandle) -> bool {
+    app.get_webview_window("main")
+        .and_then(|w| w.is_fullscreen().ok())
+        .unwrap_or(false)
 }
 
 static MAIN_CURSOR_VISIBLE: std::sync::atomic::AtomicBool =
@@ -1412,6 +1420,14 @@ fn launch_game_cmd(
     state: State<AppState>,
     game_id: String,
 ) -> Result<RunningGameInfo, String> {
+    launch_game_inner(app, &state, game_id)
+}
+
+pub(crate) fn launch_game_inner(
+    app: AppHandle,
+    state: &AppState,
+    game_id: String,
+) -> Result<RunningGameInfo, String> {
     let game = {
         let games = state.games.lock().map_err(|e| e.to_string())?;
         games
@@ -1846,7 +1862,7 @@ fn stop_running_game_cmd(app: AppHandle, state: State<AppState>) -> Result<(), S
     stop_running_game_inner(&app, &state)
 }
 
-fn stop_running_game_inner(app: &AppHandle, state: &AppState) -> Result<(), String> {
+pub(crate) fn stop_running_game_inner(app: &AppHandle, state: &AppState) -> Result<(), String> {
     let running_gid = state.launcher.get_running().map(|r| r.game_id);
     let (session_bench, session_hw) = state.diagnostic_hud.finish_game_benchmark();
     let res = launcher::stop_running_game(app, &state.launcher);
@@ -3154,7 +3170,7 @@ pub fn trigger_in_game_replay(app: &AppHandle) {
     });
 }
 
-async fn perform_screenshot_capture(
+pub(crate) async fn perform_screenshot_capture(
     app: AppHandle,
     game_id: Option<String>,
     game_title: Option<String>,
@@ -3298,7 +3314,7 @@ async fn capture_screenshot_cmd(
     perform_screenshot_capture(app, game_id, game_title).await
 }
 
-async fn perform_instant_replay_save(
+pub(crate) async fn perform_instant_replay_save(
     app: AppHandle,
     game_id: Option<String>,
     game_title: Option<String>,
@@ -3464,48 +3480,36 @@ async fn save_instant_replay_cmd(
     perform_instant_replay_save(app, game_id, game_title).await
 }
 
-/// Emits a unified console notification (both in-game Win32 OSD toast when a game is running
-/// and in-app toast when PrimeStation is visible) whenever a torrent is queued remotely via
-/// the LAN Web Portal.
-pub(crate) fn notify_remote_torrent_added(app: &AppHandle, label: &str, paused_for_game: bool) {
+/// Unified console notification for ANY remote LAN Web Portal action (login, failed login,
+/// logout, remote torrent queued/paused/removed, media deleted, remote game launch/stop,
+/// audio/power control). Fires BOTH the 0ms Win32 OSD toast over running games AND the
+/// sleek in-app toast when PrimeStation is in the foreground!
+pub(crate) fn notify_web_portal_event(
+    app: &AppHandle,
+    title_hu: &str,
+    title_en: &str,
+    sub_hu: &str,
+    sub_en: &str,
+    kind: &str,
+    tag: &str,
+) {
     let (is_hu, glyph_family) = current_osd_context(app);
-    let clean_label = if label.trim().is_empty() {
-        if is_hu {
-            "Új torrent".to_string()
-        } else {
-            "New torrent".to_string()
-        }
-    } else {
-        label.trim().to_string()
-    };
+    let title = if is_hu { title_hu } else { title_en }.to_string();
+    let subtitle = if is_hu { sub_hu } else { sub_en }.to_string();
 
     let running = app
         .try_state::<AppState>()
         .and_then(|s| s.launcher.get_running());
     let show_osd = running.is_some() || !launcher::is_primestation_foreground();
     if show_osd {
-        let title = if is_hu {
-            "Távoli torrent a sorban".to_string()
-        } else {
-            "Remote Torrent Queued".to_string()
-        };
-        let subtitle = if paused_for_game {
-            if is_hu {
-                format!("{} • Szüneteltetve a játék végéig", clean_label)
-            } else {
-                format!("{} • Paused until game exits", clean_label)
-            }
-        } else {
-            clean_label.clone()
-        };
         toast_osd::show_toast(
             app,
             toast_osd::OsdToastPayload {
                 id: 0,
-                title,
-                subtitle,
-                tag: "PRIMETORRENT WEB".into(),
-                kind: "info".into(),
+                title: title.clone(),
+                subtitle: subtitle.clone(),
+                tag: tag.to_string(),
+                kind: kind.to_string(),
                 tier: None,
                 show_guide_hint: false,
                 glyph_family,
@@ -3518,11 +3522,45 @@ pub(crate) fn notify_remote_torrent_added(app: &AppHandle, label: &str, paused_f
     }
 
     let _ = app.emit(
-        "web-portal-torrent-added",
+        "web-portal-event",
         serde_json::json!({
-            "name": clean_label,
-            "pausedForGame": paused_for_game,
+            "title": title,
+            "subtitle": subtitle,
+            "kind": kind,
         }),
+    );
+}
+
+pub(crate) fn notify_remote_torrent_added(
+    app: &AppHandle,
+    label: &str,
+    paused_for_game: bool,
+    client_ip: &str,
+) {
+    let clean_label = if label.trim().is_empty() {
+        "Torrent"
+    } else {
+        label.trim()
+    };
+    let (sub_hu, sub_en) = if paused_for_game {
+        (
+            format!("{} • Szüneteltetve a játék végéig ({})", clean_label, client_ip),
+            format!("{} • Paused until game exits ({})", clean_label, client_ip),
+        )
+    } else {
+        (
+            format!("{} • {}", clean_label, client_ip),
+            format!("{} • {}", clean_label, client_ip),
+        )
+    };
+    notify_web_portal_event(
+        app,
+        "Távoli torrent a sorban",
+        "Remote Torrent Queued",
+        &sub_hu,
+        &sub_en,
+        "info",
+        "PRIMETORRENT WEB",
     );
 }
 
@@ -4775,6 +4813,10 @@ pub fn run() {
                 return;
             }
             match event {
+                tauri::WindowEvent::Resized(_) => {
+                    let is_fs = window.is_fullscreen().unwrap_or(false);
+                    let _ = window.app_handle().emit("window-fullscreen-changed", is_fs);
+                }
                 tauri::WindowEvent::Focused(true) => {
                     if !PHYSICAL_MOUSE_VISIBLE.load(std::sync::atomic::Ordering::SeqCst) {
                         hide_and_park_cursor_if_controller_mode(window.app_handle());
@@ -4854,6 +4896,7 @@ pub fn run() {
             get_settings,
             save_settings,
             set_fullscreen,
+            is_fullscreen_cmd,
             set_cursor_visible_cmd,
             set_forced_mouse_mode_cmd,
             restart_as_admin_cmd,

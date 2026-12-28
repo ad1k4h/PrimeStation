@@ -8,8 +8,10 @@
 
 use crate::models::WebPortalSettings;
 use base64::Engine;
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
+use std::collections::VecDeque;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::{Read, Seek, SeekFrom};
@@ -33,6 +35,16 @@ pub struct WebPortalStatus {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebActivityEntry {
+    pub timestamp: String,
+    pub ip: String,
+    pub kind: String,
+    pub title: String,
+    pub subtitle: String,
+}
+
 struct RunningServer {
     port: u16,
     shutdown_tx: watch::Sender<bool>,
@@ -41,6 +53,7 @@ struct RunningServer {
 pub struct WebPortalManager {
     server: Mutex<Option<RunningServer>>,
     last_error: Arc<Mutex<Option<String>>>,
+    activity: Arc<Mutex<VecDeque<WebActivityEntry>>>,
 }
 
 impl WebPortalManager {
@@ -48,7 +61,30 @@ impl WebPortalManager {
         Self {
             server: Mutex::new(None),
             last_error: Arc::new(Mutex::new(None)),
+            activity: Arc::new(Mutex::new(VecDeque::with_capacity(32))),
         }
+    }
+
+    pub fn push_activity(&self, ip: &str, kind: &str, title: &str, subtitle: &str) {
+        if let Ok(mut log) = self.activity.lock() {
+            log.push_front(WebActivityEntry {
+                timestamp: Utc::now().to_rfc3339(),
+                ip: ip.to_string(),
+                kind: kind.to_string(),
+                title: title.to_string(),
+                subtitle: subtitle.to_string(),
+            });
+            while log.len() > 25 {
+                log.pop_back();
+            }
+        }
+    }
+
+    pub fn recent_activity(&self) -> Vec<WebActivityEntry> {
+        self.activity
+            .lock()
+            .map(|l| l.iter().take(15).cloned().collect())
+            .unwrap_or_default()
     }
 
     pub fn status(&self, cfg: &WebPortalSettings) -> WebPortalStatus {
@@ -144,10 +180,10 @@ impl WebPortalManager {
                     }
                     accepted = listener.accept() => {
                         match accepted {
-                            Ok((stream, _peer)) => {
+                            Ok((stream, peer)) => {
                                 let app_c = app.clone();
                                 tokio::spawn(async move {
-                                    let _ = handle_connection(app_c, stream).await;
+                                    let _ = handle_connection(app_c, stream, peer).await;
                                 });
                             }
                             Err(_) => {
@@ -505,7 +541,27 @@ struct ControlBody {
     delete_local_data: Option<bool>,
 }
 
-async fn handle_connection(app: AppHandle, mut stream: TcpStream) -> std::io::Result<()> {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AudioBody {
+    volume: Option<u8>,
+    muted: Option<bool>,
+    toggle_mic: Option<bool>,
+    device_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PowerBody {
+    action: String,
+}
+
+async fn handle_connection(
+    app: AppHandle,
+    mut stream: TcpStream,
+    peer: SocketAddr,
+) -> std::io::Result<()> {
+    let client_ip = peer.ip().to_string();
     let Some(req) = read_http_request(&mut stream).await else {
         return Ok(());
     };
@@ -529,7 +585,7 @@ async fn handle_connection(app: AppHandle, mut stream: TcpStream) -> std::io::Re
         })
         .unwrap_or_default();
 
-    // Public endpoints: login & logout
+    // Public endpoints: login & logout (BOTH notify PrimeStation with client IP!)
     if req.method == "POST" && req.path == "/api/login" {
         let Ok(body) = serde_json::from_slice::<LoginBody>(&req.body) else {
             return write_json(&mut stream, "400 Bad Request", serde_json::json!({ "ok": false })).await;
@@ -540,11 +596,32 @@ async fn handle_connection(app: AppHandle, mut stream: TcpStream) -> std::io::Re
             portal_cfg.username.trim()
         };
         let expected_pass = portal_cfg.password.trim();
+        let attempted_user = if body.username.trim().is_empty() {
+            "(empty)"
+        } else {
+            body.username.trim()
+        };
         if expected_pass.is_empty()
             || (body.username.trim() == expected_user && body.password == expected_pass)
         {
             let token = compute_auth_token(expected_user, expected_pass);
             let cookie = format!("ps_web_auth={}; Path=/; HttpOnly; SameSite=Lax", token);
+            let sub = format!("{} • {}", attempted_user, client_ip);
+            state.web_portal.push_activity(
+                &client_ip,
+                "success",
+                if lang == "hu" { "Web Portál belépés" } else { "Web Portal Sign-In" },
+                &sub,
+            );
+            crate::notify_web_portal_event(
+                &app,
+                "Web Portál belépés",
+                "Web Portal Sign-In",
+                &sub,
+                &sub,
+                "success",
+                "WEB PORTAL",
+            );
             return write_response(
                 &mut stream,
                 "200 OK",
@@ -554,6 +631,22 @@ async fn handle_connection(app: AppHandle, mut stream: TcpStream) -> std::io::Re
             )
             .await;
         }
+        let fail_sub = format!("{} • {}", attempted_user, client_ip);
+        state.web_portal.push_activity(
+            &client_ip,
+            "warning",
+            if lang == "hu" { "Sikertelen belépés" } else { "Failed Sign-In" },
+            &fail_sub,
+        );
+        crate::notify_web_portal_event(
+            &app,
+            "Sikertelen Web Portál belépés",
+            "Failed Web Portal Login",
+            &fail_sub,
+            &fail_sub,
+            "warning",
+            "WEB PORTAL",
+        );
         return write_json(
             &mut stream,
             "401 Unauthorized",
@@ -563,6 +656,21 @@ async fn handle_connection(app: AppHandle, mut stream: TcpStream) -> std::io::Re
     }
 
     if req.method == "POST" && req.path == "/api/logout" {
+        state.web_portal.push_activity(
+            &client_ip,
+            "info",
+            if lang == "hu" { "Web Portál kijelentkezés" } else { "Web Portal Sign-Out" },
+            &client_ip,
+        );
+        crate::notify_web_portal_event(
+            &app,
+            "Web Portál kijelentkezés",
+            "Web Portal Sign-Out",
+            &client_ip,
+            &client_ip,
+            "info",
+            "WEB PORTAL",
+        );
         return write_response(
             &mut stream,
             "200 OK",
@@ -655,6 +763,20 @@ async fn handle_connection(app: AppHandle, mut stream: TcpStream) -> std::io::Re
             .unwrap_or((0, 0));
 
         let pause_during_game = perf_cfg.game_mode_enabled && perf_cfg.pause_torrents_in_game;
+        let audio_state = tokio::task::spawn_blocking(crate::connectivity::get_system_audio_state)
+            .await
+            .ok();
+        let hist_all = state.telemetry.history_snapshot();
+        let history_tail: Vec<_> = hist_all
+            .into_iter()
+            .rev()
+            .take(45)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let activity = state.web_portal.recent_activity();
+
         let payload = serde_json::json!({
             "runningGame": running_game_detail,
             "fps": {
@@ -667,6 +789,9 @@ async fn handle_connection(app: AppHandle, mut stream: TcpStream) -> std::io::Re
                 "minFps": fps.min_fps,
             },
             "telemetry": telemetry,
+            "history": history_tail,
+            "audio": audio_state,
+            "activity": activity,
             "system": sys_info,
             "controllers": controllers,
             "vault": {
@@ -817,6 +942,198 @@ async fn handle_connection(app: AppHandle, mut stream: TcpStream) -> std::io::Re
         }
     }
 
+    // --- REMOTE GAME LAUNCH / STOP, CAPTURE, AUDIO & POWER CONTROLS (All notify PrimeStation!) ---
+    if let Some(rest) = req.path.strip_prefix("/api/library/") {
+        if let Some(raw_id) = rest.strip_suffix("/launch") {
+            if req.method == "POST" {
+                let gid = url_decode(raw_id);
+                let title = state
+                    .games
+                    .lock()
+                    .ok()
+                    .and_then(|gs| gs.iter().find(|g| g.id == gid).map(|g| g.title.clone()))
+                    .unwrap_or_else(|| gid.clone());
+                return match crate::launch_game_inner(app.clone(), &state, gid) {
+                    Ok(info) => {
+                        let sub = format!("{} • {}", title, client_ip);
+                        state.web_portal.push_activity(
+                            &client_ip,
+                            "success",
+                            if lang == "hu" { "Játék elindítva" } else { "Game Launched" },
+                            &sub,
+                        );
+                        crate::notify_web_portal_event(
+                            &app,
+                            "Játék indítása távolról",
+                            "Game Launched Remotely",
+                            &sub,
+                            &sub,
+                            "success",
+                            "WEB PORTAL",
+                        );
+                        write_json(&mut stream, "200 OK", serde_json::json!({ "ok": true, "running": info })).await
+                    }
+                    Err(e) => write_json(&mut stream, "400 Bad Request", serde_json::json!({ "error": e })).await,
+                };
+            }
+        }
+    }
+
+    if req.path == "/api/game/stop" && req.method == "POST" {
+        let title = state
+            .launcher
+            .get_running()
+            .map(|r| r.title)
+            .unwrap_or_else(|| "Game".to_string());
+        return match crate::stop_running_game_inner(&app, &state) {
+            Ok(()) => {
+                let sub = format!("{} • {}", title, client_ip);
+                state.web_portal.push_activity(
+                    &client_ip,
+                    "warning",
+                    if lang == "hu" { "Játék leállítva" } else { "Game Stopped" },
+                    &sub,
+                );
+                crate::notify_web_portal_event(
+                    &app,
+                    "Játék leállítva távolról",
+                    "Game Stopped Remotely",
+                    &sub,
+                    &sub,
+                    "warning",
+                    "WEB PORTAL",
+                );
+                write_json(&mut stream, "200 OK", serde_json::json!({ "ok": true })).await
+            }
+            Err(e) => write_json(&mut stream, "400 Bad Request", serde_json::json!({ "error": e })).await,
+        };
+    }
+
+    if req.path == "/api/capture/screenshot" && req.method == "POST" {
+        state.web_portal.push_activity(
+            &client_ip,
+            "info",
+            if lang == "hu" { "Távoli screenshot" } else { "Remote Screenshot" },
+            &client_ip,
+        );
+        return match crate::perform_screenshot_capture(app.clone(), None, None).await {
+            Ok(item) => write_json(&mut stream, "200 OK", serde_json::json!({ "ok": true, "item": item })).await,
+            Err(e) => write_json(&mut stream, "500 Internal Server Error", serde_json::json!({ "error": e })).await,
+        };
+    }
+
+    if req.path == "/api/capture/replay" && req.method == "POST" {
+        state.web_portal.push_activity(
+            &client_ip,
+            "info",
+            if lang == "hu" { "Távoli Instant Replay" } else { "Remote Instant Replay" },
+            &client_ip,
+        );
+        return match crate::perform_instant_replay_save(app.clone(), None, None).await {
+            Ok(item) => write_json(&mut stream, "200 OK", serde_json::json!({ "ok": true, "item": item })).await,
+            Err(e) => write_json(&mut stream, "400 Bad Request", serde_json::json!({ "error": e })).await,
+        };
+    }
+
+    if req.path == "/api/audio" && req.method == "POST" {
+        let Ok(body) = serde_json::from_slice::<AudioBody>(&req.body) else {
+            return write_json(&mut stream, "400 Bad Request", serde_json::json!({ "error": "Bad JSON" })).await;
+        };
+        let mut detail_hu = String::new();
+        let mut detail_en = String::new();
+        if let Some(vol) = body.volume {
+            let v = vol.min(100);
+            let _ = tokio::task::spawn_blocking(move || crate::connectivity::set_system_volume(v)).await;
+            detail_hu = format!("Hangerő: {}% • {}", v, client_ip);
+            detail_en = format!("Volume: {}% • {}", v, client_ip);
+        }
+        if let Some(m) = body.muted {
+            let _ = tokio::task::spawn_blocking(move || crate::connectivity::set_system_muted(m)).await;
+            detail_hu = format!("{} • {}", if m { "Hang elnémítva" } else { "Hang visszakapcsolva" }, client_ip);
+            detail_en = format!("{} • {}", if m { "Audio muted" } else { "Audio unmuted" }, client_ip);
+        }
+        if body.toggle_mic == Some(true) {
+            let app_c = app.clone();
+            let _ = tokio::task::spawn_blocking(move || crate::toggle_system_mic_from_controller(&app_c)).await;
+            detail_hu = format!("Mikrofon átkapcsolva • {}", client_ip);
+            detail_en = format!("Microphone toggled • {}", client_ip);
+        }
+        if let Some(dev_id) = body.device_id {
+            let id_c = dev_id.clone();
+            let _ = tokio::task::spawn_blocking(move || crate::connectivity::set_default_audio_output(&id_c)).await;
+            detail_hu = format!("Hangkimenet módosítva • {}", client_ip);
+            detail_en = format!("Audio output switched • {}", client_ip);
+        }
+        if !detail_hu.is_empty() && body.toggle_mic != Some(true) {
+            state.web_portal.push_activity(
+                &client_ip,
+                "info",
+                if lang == "hu" { "Távoli hangvezérlés" } else { "Remote Audio Control" },
+                if lang == "hu" { &detail_hu } else { &detail_en },
+            );
+            crate::notify_web_portal_event(
+                &app,
+                "Távoli hangvezérlés",
+                "Remote Audio Control",
+                &detail_hu,
+                &detail_en,
+                "info",
+                "WEB PORTAL",
+            );
+        }
+        let fresh = tokio::task::spawn_blocking(crate::connectivity::get_system_audio_state)
+            .await
+            .ok();
+        return write_json(&mut stream, "200 OK", serde_json::json!({ "ok": true, "audio": fresh })).await;
+    }
+
+    if req.path == "/api/power" && req.method == "POST" {
+        let Ok(body) = serde_json::from_slice::<PowerBody>(&req.body) else {
+            return write_json(&mut stream, "400 Bad Request", serde_json::json!({ "error": "Bad JSON" })).await;
+        };
+        let act = body.action.as_str();
+        if !matches!(act, "sleep" | "hibernate" | "restart" | "shutdown") {
+            return write_json(&mut stream, "400 Bad Request", serde_json::json!({ "error": "Invalid power action" })).await;
+        }
+        let (lbl_hu, lbl_en) = match act {
+            "sleep" => ("Alvó mód", "Sleep"),
+            "hibernate" => ("Hibernálás", "Hibernate"),
+            "restart" => ("Újraindítás", "Restart"),
+            _ => ("Kikapcsolás", "Shutdown"),
+        };
+        let sub_hu = format!("{} • {}", lbl_hu, client_ip);
+        let sub_en = format!("{} • {}", lbl_en, client_ip);
+        state.web_portal.push_activity(
+            &client_ip,
+            "warning",
+            if lang == "hu" { "Távoli energia-parancs" } else { "Remote Power Action" },
+            if lang == "hu" { &sub_hu } else { &sub_en },
+        );
+        crate::notify_web_portal_event(
+            &app,
+            "Távoli energia-parancs",
+            "Remote Power Action",
+            &sub_hu,
+            &sub_en,
+            "warning",
+            "WEB PORTAL",
+        );
+        let _ = write_json(&mut stream, "200 OK", serde_json::json!({ "ok": true })).await;
+        let act_owned = act.to_string();
+        let app_c = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(900));
+            let _ = crate::system::system_power_action(&act_owned);
+            if act_owned == "shutdown" || act_owned == "restart" {
+                if let Some(st) = app_c.try_state::<crate::AppState>() {
+                    st.transmission.shutdown_daemon();
+                }
+                std::process::exit(0);
+            }
+        });
+        return Ok(());
+    }
+
     // --- PRIMETORRENT REMOTE API ---
     if req.path == "/api/torrents" && req.method == "GET" {
         if !portal_cfg.allow_torrents {
@@ -869,7 +1186,13 @@ async fn handle_connection(app: AppHandle, mut stream: TcpStream) -> std::io::Re
                 if paused_for_game {
                     state.transmission.pause_active_for_game(&tx_cfg).await;
                 }
-                crate::notify_remote_torrent_added(&app, &display_name, paused_for_game);
+                crate::notify_remote_torrent_added(&app, &display_name, paused_for_game, &client_ip);
+                state.web_portal.push_activity(
+                    &client_ip,
+                    "info",
+                    if lang == "hu" { "Torrent hozzáadva" } else { "Torrent Queued" },
+                    &format!("{} • {}", display_name, client_ip),
+                );
                 write_json(
                     &mut stream,
                     "200 OK",
@@ -917,7 +1240,13 @@ async fn handle_connection(app: AppHandle, mut stream: TcpStream) -> std::io::Re
                 if paused_for_game {
                     state.transmission.pause_active_for_game(&tx_cfg).await;
                 }
-                crate::notify_remote_torrent_added(&app, &display_name, paused_for_game);
+                crate::notify_remote_torrent_added(&app, &display_name, paused_for_game, &client_ip);
+                state.web_portal.push_activity(
+                    &client_ip,
+                    "info",
+                    if lang == "hu" { ".torrent hozzáadva" } else { ".torrent Queued" },
+                    &format!("{} • {}", display_name, client_ip),
+                );
                 write_json(
                     &mut stream,
                     "200 OK",
@@ -937,12 +1266,38 @@ async fn handle_connection(app: AppHandle, mut stream: TcpStream) -> std::io::Re
             return write_json(&mut stream, "400 Bad Request", serde_json::json!({ "error": "Bad JSON" })).await;
         };
         let del = body.delete_local_data.unwrap_or(false);
+        let (tx_snap, _) = state.transmission.fetch_state(&app, &tx_cfg).await;
+        let t_name = tx_snap
+            .torrents
+            .iter()
+            .find(|t| t.id == body.id)
+            .map(|t| t.name.clone())
+            .unwrap_or_else(|| format!("#{}", body.id));
         return match state
             .transmission
             .control_torrent(&tx_cfg, body.id, &body.action, del)
             .await
         {
-            Ok(()) => write_json(&mut stream, "200 OK", serde_json::json!({ "ok": true })).await,
+            Ok(()) => {
+                let (th, te, k) = match body.action.as_str() {
+                    "remove" => (
+                        if del { "Torrent + fájlok törölve távolról" } else { "Torrent törölve távolról" },
+                        if del { "Torrent + Files Removed Remotely" } else { "Torrent Removed Remotely" },
+                        "warning",
+                    ),
+                    "stop" => ("Torrent szüneteltetve távolról", "Torrent Paused Remotely", "info"),
+                    _ => ("Torrent elindítva távolról", "Torrent Resumed Remotely", "success"),
+                };
+                let sub = format!("{} • {}", t_name, client_ip);
+                state.web_portal.push_activity(
+                    &client_ip,
+                    k,
+                    if lang == "hu" { th } else { te },
+                    &sub,
+                );
+                crate::notify_web_portal_event(&app, th, te, &sub, &sub, k, "PRIMETORRENT WEB");
+                write_json(&mut stream, "200 OK", serde_json::json!({ "ok": true })).await
+            }
             Err(e) => write_json(&mut stream, "500 Internal Server Error", serde_json::json!({ "error": e })).await,
         };
     }
@@ -1077,6 +1432,22 @@ async fn handle_connection(app: AppHandle, mut stream: TcpStream) -> std::io::Re
                 if removed.remote_ref.is_some() {
                     let _ = crate::save_vault::delete_media_file(&vault_cfg, &removed).await;
                 }
+                let sub = format!("{} — {} • {}", removed.game_title, removed.file_name, client_ip);
+                state.web_portal.push_activity(
+                    &client_ip,
+                    "warning",
+                    if lang == "hu" { "Média törölve" } else { "Media Deleted" },
+                    &sub,
+                );
+                crate::notify_web_portal_event(
+                    &app,
+                    "Média törölve távolról",
+                    "Media Deleted Remotely",
+                    &sub,
+                    &sub,
+                    "warning",
+                    "WEB PORTAL",
+                );
                 return write_json(&mut stream, "200 OK", serde_json::json!({ "ok": true })).await;
             }
             return write_json(&mut stream, "404 Not Found", serde_json::json!({ "error": "Not found" })).await;
@@ -1328,7 +1699,7 @@ fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> Strin
   <div id="app-view" class="{app_cls}">
     <header>
       <div class="row" style="gap:12px;">
-        <div class="brand"><span class="dot"></span><span>PrimeStation</span></div>
+        <div class="brand"><span class="dot" id="conn-dot"></span><span>PrimeStation</span></div>
         <span id="hdr-live-pill" class="live-pill idle">...</span>
       </div>
       <div class="tabs">
@@ -1340,10 +1711,11 @@ fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> Strin
       </div>
     </header>
 
-    <!-- TAB 1: LIVE DIAGNOSTICS, FPS & NOW PLAYING -->
+    <!-- TAB 1: LIVE DIAGNOSTICS, FPS, REMOTE CONTROLS & NOW PLAYING -->
     <section id="sec-diag">
       <div id="now-playing-box"></div>
       <div class="diag-grid" id="diag-cards"></div>
+      <div class="diag-grid" id="diag-extra"></div>
     </section>
 
     <!-- TAB 2: GAME LIBRARY -->
@@ -1581,12 +1953,137 @@ document.getElementById("tab-library")?.addEventListener("click", () => switchTa
 document.getElementById("tab-torrents")?.addEventListener("click", () => switchTab("torrents"));
 document.getElementById("tab-media")?.addEventListener("click", () => switchTab("media"));
 
+function setConnOnline(ok) {{
+  const dot = document.getElementById("conn-dot");
+  if (!dot) return;
+  dot.style.background = ok ? "var(--emerald)" : "var(--amber)";
+  dot.style.boxShadow = ok ? "0 0 12px var(--emerald)" : "0 0 12px var(--amber)";
+}}
+
+function buildTempSvg(history) {{
+  if (!history || history.length < 2) {{
+    return `<div class="muted" style="padding:24px 0;text-align:center;">${{IS_HU ? "Mérési adatok gyűjtése..." : "Collecting telemetry samples..."}}</div>`;
+  }}
+  const W = 420, H = 110, pad = 10;
+  const maxY = 100;
+  const mkPath = (vals) => {{
+    const pts = vals.map((v, i) => {{
+      if (v == null) return null;
+      const x = pad + (i / (vals.length - 1)) * (W - pad * 2);
+      const y = H - pad - (Math.min(maxY, Math.max(0, v)) / maxY) * (H - pad * 2);
+      return `${{x.toFixed(1)}},${{y.toFixed(1)}}`;
+    }}).filter(Boolean);
+    return pts.length > 1 ? "M" + pts.join(" L") : "";
+  }};
+  const cpuT = mkPath(history.map(p => p.cpuTempC));
+  const gpuT = mkPath(history.map(p => p.gpuTempC));
+  const cpuU = mkPath(history.map(p => p.cpuUsagePercent));
+  return `<svg viewBox="0 0 ${{W}} ${{H}}" style="width:100%;height:110px;display:block;overflow:visible;">
+    <line x1="${{pad}}" y1="${{H - pad - 0.5*(H-pad*2)}}" x2="${{W-pad}}" y2="${{H - pad - 0.5*(H-pad*2)}}" stroke="rgba(255,255,255,.08)" stroke-dasharray="3,4" />
+    <line x1="${{pad}}" y1="${{H - pad - 0.8*(H-pad*2)}}" x2="${{W-pad}}" y2="${{H - pad - 0.8*(H-pad*2)}}" stroke="rgba(251,113,133,.16)" stroke-dasharray="3,4" />
+    ${{cpuU ? `<path d="${{cpuU}}" fill="none" stroke="rgba(129,140,248,.45)" stroke-width="1.5" />` : ""}}
+    ${{cpuT ? `<path d="${{cpuT}}" fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round" />` : ""}}
+    ${{gpuT ? `<path d="${{gpuT}}" fill="none" stroke="#34d399" stroke-width="2.2" stroke-linecap="round" />` : ""}}
+  </svg>
+  <div class="row" style="justify-content:space-between;font-size:.73rem;color:var(--muted);">
+    <span><strong style="color:#38bdf8;">●</strong> CPU °C &nbsp; <strong style="color:#34d399;">●</strong> GPU °C &nbsp; <strong style="color:#818cf8;">●</strong> CPU %</span>
+    <span>${{history.length}} ${{IS_HU ? "minta" : "samples"}}</span>
+  </div>`;
+}}
+
+let volDebounce = null;
+async function sendAudio(payload, silent = false) {{
+  try {{
+    const r = await fetch("/api/audio", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json" }},
+      body: JSON.stringify(payload)
+    }});
+    if (r.ok && !silent) showToast(IS_HU ? "Hangbeállítás alkalmazva" : "Audio updated");
+    if (r.ok) loadDiagnostics();
+  }} catch {{}}
+}}
+function onVolSlide(val) {{
+  const lbl = document.getElementById("rc-vol-lbl");
+  if (lbl) lbl.textContent = val + "%";
+  clearTimeout(volDebounce);
+  volDebounce = setTimeout(() => sendAudio({{ volume: Number(val) }}, true), 180);
+}}
+
+async function triggerRemoteCapture(kind) {{
+  showToast(kind === "screenshot"
+    ? (IS_HU ? "Screenshot készítése..." : "Capturing screenshot...")
+    : (IS_HU ? "Instant Replay mentése..." : "Saving Instant Replay..."));
+  try {{
+    const r = await fetch("/api/capture/" + kind, {{ method: "POST" }});
+    if (r.ok) {{
+      showToast(kind === "screenshot"
+        ? (IS_HU ? "Screenshot elmentve!" : "Screenshot saved!")
+        : (IS_HU ? "Instant Replay elmentve!" : "Instant Replay saved!"));
+      loadDiagnostics();
+    }} else {{
+      const j = await r.json().catch(() => ({{}}));
+      showToast(j.error || (IS_HU ? "Rögzítési hiba" : "Capture failed"));
+    }}
+  }} catch {{}}
+}}
+
+function askStopGame(title) {{
+  openConfirm({{
+    title: IS_HU ? "Futó játék leállítása" : "Stop Running Game",
+    desc: IS_HU ? `Biztosan bezárod ezt a játékot a PC-n: ${{title}}?` : `Are you sure you want to close ${{title}} on your PC?`,
+    showCheck: false,
+    onConfirm: async () => {{
+      const r = await fetch("/api/game/stop", {{ method: "POST" }});
+      if (r.ok) {{
+        showToast(IS_HU ? "Játék leállítva!" : "Game stopped!");
+        document.getElementById("game-modal")?.classList.remove("open");
+        loadDiagnostics();
+        if (activeTab === "library") loadLibrary();
+      }}
+    }}
+  }});
+}}
+
+async function launchGameRemote(gameId, title) {{
+  showToast((IS_HU ? "Indítás PC-n: " : "Launching on PC: ") + title);
+  const r = await fetch(`/api/library/${{encodeURIComponent(gameId)}}/launch`, {{ method: "POST" }});
+  if (r.ok) {{
+    showToast((IS_HU ? "Elindítva: " : "Launched: ") + title);
+    document.getElementById("game-modal")?.classList.remove("open");
+    loadDiagnostics();
+    loadLibrary();
+  }} else {{
+    const j = await r.json().catch(() => ({{}}));
+    showToast(j.error || (IS_HU ? "Indítási hiba" : "Launch failed"));
+  }}
+}}
+
+function askPower(action, label) {{
+  openConfirm({{
+    title: IS_HU ? `PC ${{label}}` : `PC ${{label}}`,
+    desc: IS_HU
+      ? `Biztosan végrehajtod ezt a távoli energia-parancsot: ${{label}}?`
+      : `Are you sure you want to send remote power command: ${{label}}?`,
+    showCheck: false,
+    onConfirm: async () => {{
+      const r = await fetch("/api/power", {{
+        method: "POST",
+        headers: {{ "Content-Type": "application/json" }},
+        body: JSON.stringify({{ action }})
+      }});
+      if (r.ok) showToast((IS_HU ? "Parancs elküldve: " : "Command sent: ") + label);
+    }}
+  }});
+}}
+
 // --- DIAGNOSTICS, FPS & NOW PLAYING ---
 async function loadDiagnostics() {{
   try {{
     const r = await fetch("/api/diagnostics");
     if (r.status === 401) {{ location.reload(); return; }}
     const d = await r.json();
+    setConnOnline(true);
     const rg = d.runningGame;
     const fps = d.fps || {{}};
     const tel = d.telemetry || {{}};
@@ -1594,6 +2091,9 @@ async function loadDiagnostics() {{
     const ctrl = d.controllers || {{}};
     const vault = d.vault || {{}};
     const counts = d.counts || {{}};
+    const audio = d.audio || {{}};
+    const history = d.history || [];
+    const activity = d.activity || [];
 
     // Update header live pill
     const pill = document.getElementById("hdr-live-pill");
@@ -1621,10 +2121,11 @@ async function loadDiagnostics() {{
           <div class="row" style="gap:16px;flex:1;min-width:240px;">
             ${{rg.hasCover ? `<img class="hero-cover" src="/api/games/${{gIdEnc}}/art?kind=cover" onerror="this.style.display='none'" />` : ""}}
             <div>
-              <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">
+              <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;flex-wrap:wrap;">
                 <span class="tag run">${{rg.phase === "launching" ? (IS_HU ? "INDÍTÁS..." : "LAUNCHING...") : (IS_HU ? "ÉPPEN FUT" : "NOW PLAYING")}}</span>
                 ${{rg.source ? `<span class="tag">${{esc(String(rg.source).toUpperCase())}}</span>` : ""}}
                 <span class="muted" style="font-size:.76rem;">⏱ ${{fmtUptime(elapsedSec)}}</span>
+                <button class="btn danger" style="padding:4px 11px;font-size:.74rem;" onclick='askStopGame(${{JSON.stringify(rg.title)}})'>⏹ ${{IS_HU ? "Leállítás" : "Stop"}}</button>
               </div>
               <div style="font-size:1.5rem;font-weight:900;line-height:1.15;">${{esc(rg.title)}}</div>
               <div class="muted" style="margin-top:3px;">${{esc(rg.developer || "")}} ${{rg.playtimeMinutes ? "• " + (IS_HU ? "Összes: " : "Total: ") + fmtHours(rg.playtimeMinutes) : ""}}</div>
@@ -1732,7 +2233,58 @@ async function loadDiagnostics() {{
         <div class="kv-row"><span>${{IS_HU ? "Helyi törlés feltöltés után" : "Delete Local After Upload"}}</span><span>${{vault.deleteLocalAfterUpload ? (IS_HU ? "Igen" : "Yes") : (IS_HU ? "Nem" : "No")}}</span></div>
       </div>
     `;
-  }} catch {{}}
+
+    // Skip rebuilding interactive remote-control inputs if user is actively interacting with slider/select
+    const activeEl = document.activeElement;
+    const interacting = activeEl && (activeEl.id === "rc-vol" || activeEl.id === "rc-dev");
+    const extraEl = document.getElementById("diag-extra");
+    if (extraEl && !interacting) {{
+      const devs = audio.devices || [];
+      const vol = audio.volumePercent != null ? audio.volumePercent : 50;
+      extraEl.innerHTML = `
+        <div class="diag-card">
+          <div class="diag-head"><h3>${{IS_HU ? "Távoli vezérlés" : "Remote Control"}}</h3><span class="pill" id="rc-vol-lbl">${{audio.muted ? (IS_HU ? "Némítva" : "Muted") : vol + "%"}}</span></div>
+          <div class="row" style="gap:8px;flex-wrap:nowrap;">
+            <button class="btn" style="padding:7px 11px;" onclick="sendAudio({{ muted: ${{!audio.muted}} }})">${{audio.muted ? "🔇" : "🔊"}}</button>
+            <input id="rc-vol" type="range" min="0" max="100" value="${{vol}}" oninput="onVolSlide(this.value)" style="flex:1;accent-color:#38bdf8;" />
+            <button class="btn ${{audio.micMuted ? "danger" : ""}}" style="padding:7px 11px;" onclick="sendAudio({{ toggleMic: true }})" title="${{IS_HU ? "Mikrofon némítás" : "Toggle Mic Mute"}}">${{audio.micMuted ? "🎙✕" : "🎙"}}</button>
+          </div>
+          ${{devs.length ? `<select id="rc-dev" onchange="sendAudio({{ deviceId: this.value }})" style="padding:8px 12px;font-size:.82rem;">
+            ${{devs.map(dv => `<option value="${{esc(dv.id)}}" ${{dv.isDefault ? "selected" : ""}}>${{esc(dv.name)}}</option>`).join("")}}
+          </select>` : ""}}
+          <div class="row" style="gap:8px;">
+            <button class="btn sky" style="flex:1;justify-content:center;" onclick="triggerRemoteCapture('screenshot')">📷 Screenshot</button>
+            <button class="btn" style="flex:1;justify-content:center;" onclick="triggerRemoteCapture('replay')">🎬 Replay</button>
+          </div>
+          <div class="row" style="gap:8px;">
+            <button class="btn" style="flex:1;justify-content:center;" onclick="askPower('sleep', '${{IS_HU ? "Alvó mód" : "Sleep"}}')">💤 ${{IS_HU ? "Alvás" : "Sleep"}}</button>
+            <button class="btn" style="flex:1;justify-content:center;" onclick="askPower('restart', '${{IS_HU ? "Újraindítás" : "Restart"}}')">↻ ${{IS_HU ? "Újraindít" : "Restart"}}</button>
+            <button class="btn danger" style="flex:1;justify-content:center;" onclick="askPower('shutdown', '${{IS_HU ? "Kikapcsolás" : "Shutdown"}}')">⏻ ${{IS_HU ? "Ki" : "Off"}}</button>
+          </div>
+        </div>
+
+        <div class="diag-card">
+          <div class="diag-head"><h3>${{IS_HU ? "Élő hőfok & terhelés grafikon" : "Live Thermal & Load Graph"}}</h3><span class="pill">LIVE</span></div>
+          ${{buildTempSvg(history)}}
+        </div>
+
+        <div class="diag-card">
+          <div class="diag-head"><h3>${{IS_HU ? "Távoli napló" : "Remote Activity Log"}}</h3><span class="pill">${{activity.length}}</span></div>
+          <div style="display:flex;flex-direction:column;gap:6px;max-height:178px;overflow-y:auto;">
+            ${{activity.length ? activity.slice(0, 10).map(a => `<div style="padding:7px 10px;border-radius:11px;background:rgba(255,255,255,.04);border-left:3px solid ${{a.kind === "warning" ? "#fbbf24" : a.kind === "success" ? "#34d399" : "#38bdf8"}};">
+              <div style="display:flex;justify-content:space-between;gap:8px;font-size:.78rem;font-weight:700;">
+                <span>${{esc(a.title)}}</span>
+                <span class="muted" style="font-size:.69rem;">${{new Date(a.timestamp).toLocaleTimeString()}}</span>
+              </div>
+              <div class="muted" style="font-size:.71rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${{esc(a.subtitle)}}</div>
+            </div>`).join("") : `<div class="muted">${{IS_HU ? "Még nincs naplózott távoli esemény." : "No remote activity recorded yet."}}</div>`}}
+          </div>
+        </div>
+      `;
+    }}
+  }} catch {{
+    setConnOnline(false);
+  }}
 }}
 
 // --- GAME LIBRARY ---
@@ -1822,7 +2374,12 @@ function openGameDetail(idx) {{
           <div style="font-size:1.5rem;font-weight:900;">${{esc(g.title)}}</div>
           <div class="muted">${{esc(g.developer || "")}}${{g.genres?.length ? " • " + esc(g.genres.slice(0,3).join(", ")) : ""}}</div>
         </div>
-        <button class="btn" onclick="document.getElementById('game-modal').classList.remove('open')">✕</button>
+        <div class="row" style="gap:8px;">
+          ${{g.isRunning
+            ? `<button class="btn danger" onclick='askStopGame(${{JSON.stringify(g.title)}})'>⏹ ${{IS_HU ? "Leállítás" : "Stop"}}</button>`
+            : `<button class="btn sky" onclick='launchGameRemote(${{JSON.stringify(g.id)}}, ${{JSON.stringify(g.title)}})'>▶ ${{IS_HU ? "Indítás PC-n" : "Launch on PC"}}</button>`}}
+          <button class="btn" onclick="document.getElementById('game-modal').classList.remove('open')">✕</button>
+        </div>
       </div>
     </div>
     <div class="gm-body">

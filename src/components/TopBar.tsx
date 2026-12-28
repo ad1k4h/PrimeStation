@@ -6,6 +6,7 @@ import {
   Cpu,
   Download,
   Flame,
+  Maximize2,
   MemoryStick,
   Minus,
   Network,
@@ -19,7 +20,7 @@ import {
 } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
-import { api, isTauriRuntime } from "../lib/tauri";
+import { api, isTauriRuntime, safeListen } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import { DualSenseIcon, PSButtonGlyph, XboxControllerIcon } from "./PS5Icons";
 import { ProfileAvatar } from "./ProfileAvatar";
@@ -105,8 +106,54 @@ export const TopBar: React.FC<TopBarProps> = ({ topBarRef }) => {
   const t = getTranslations(settings.language);
   const w = settings.widgets;
   const [clock, setClock] = useState("");
+  const [isFullscreen, setIsFullscreen] = useState(true);
 
   const use24h = settings.appearance?.clock24h ?? true;
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let alive = true;
+    const syncFs = () => {
+      void api
+        .isFullscreen()
+        .then((fs) => {
+          if (alive) setIsFullscreen(Boolean(fs));
+        })
+        .catch(() => {});
+    };
+    syncFs();
+    let unlisten: (() => void) | null = null;
+    void safeListen<boolean>("window-fullscreen-changed", (fs) => {
+      if (alive) setIsFullscreen(Boolean(fs));
+    }).then((u) => {
+      unlisten = u;
+    });
+    let resizeTimer: number | null = null;
+    const onResize = () => {
+      if (resizeTimer) window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(syncFs, 160);
+    };
+    window.addEventListener("resize", onResize);
+    return () => {
+      alive = false;
+      if (resizeTimer) window.clearTimeout(resizeTimer);
+      window.removeEventListener("resize", onResize);
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  const restoreFullscreen = () => {
+    ps5Audio.playSelect();
+    setIsFullscreen(true);
+    if (isTauriRuntime()) void api.setFullscreen(true);
+  };
+
+  const handleHeaderClick = (e: React.MouseEvent<HTMLElement>) => {
+    if (isFullscreen) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("button, a, input, select, [role='button']")) return;
+    restoreFullscreen();
+  };
 
   useEffect(() => {
     const updateClock = () => {
@@ -134,7 +181,17 @@ export const TopBar: React.FC<TopBarProps> = ({ topBarRef }) => {
   return (
     <header
       ref={topBarRef}
-      className="relative z-20 flex items-center justify-between px-6 xl:px-10 pt-3 pb-0.5"
+      onClick={handleHeaderClick}
+      title={
+        !isFullscreen
+          ? settings.language === "hu"
+            ? "Kattints a felső sávra a teljes képernyőhöz"
+            : "Click the top bar to restore fullscreen"
+          : undefined
+      }
+      className={`relative z-20 flex items-center justify-between px-6 xl:px-10 pt-3 pb-0.5 ${
+        !isFullscreen ? "cursor-pointer" : ""
+      }`}
     >
       {/* Left: Authentic PS5 Games / Media Tab Switcher */}
       <div className="flex items-center gap-5 shrink-0">
@@ -460,6 +517,18 @@ export const TopBar: React.FC<TopBarProps> = ({ topBarRef }) => {
         >
           <Minus className="w-[18px] h-[18px]" />
         </button>
+
+        {/* Windowed-Mode Maximize / Restore Fullscreen Button */}
+        {!isFullscreen && (
+          <button
+            onClick={restoreFullscreen}
+            aria-label={settings.language === "hu" ? "Teljes képernyő" : "Maximize / Fullscreen"}
+            title={settings.language === "hu" ? "Teljes képernyő" : "Maximize / Fullscreen"}
+            className="w-10 h-10 rounded-full bg-sky-500/22 text-sky-200 hover:bg-white hover:text-slate-950 border border-sky-400/45 flex items-center justify-center transition-all cursor-pointer"
+          >
+            <Maximize2 className="w-[17px] h-[17px]" />
+          </button>
+        )}
 
         {/* Mouse & Controller Accessible Power / Exit Menu Button */}
         <button

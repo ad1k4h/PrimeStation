@@ -546,25 +546,19 @@ export function App() {
       },
     ).then((u) => unlisteners.push(u));
 
-    void safeListen<{ name?: string; pausedForGame?: boolean }>(
-      "web-portal-torrent-added",
+    void safeListen<{ title?: string; subtitle?: string; kind?: string }>(
+      "web-portal-event",
       (ev) => {
         const st = usePrimeStore.getState();
-        const isHu = st.settings.language === "hu";
         // If a game is running or app is hidden, `toast_osd` already showed the 0ms overlay toast
         if (st.runningGame || document.hidden) return;
-        const name = ev?.name || (isHu ? "Új torrent" : "New torrent");
-        ps5Audio.playSelect();
+        const kind = (ev?.kind as "info" | "success" | "warning" | "screenshot" | "replay") || "info";
+        if (kind === "warning") ps5Audio.playBack();
+        else ps5Audio.playSelect();
         st.pushToast({
-          title: isHu ? "Távoli torrent a sorban" : "Remote Torrent Queued",
-          subtitle: ev?.pausedForGame
-            ? isHu
-              ? `${name} • Szüneteltetve játék közben`
-              : `${name} • Paused while gaming`
-            : isHu
-              ? `Web Portálról hozzáadva: ${name}`
-              : `Added remotely via Web Portal: ${name}`,
-          kind: "info",
+          title: ev?.title || "PrimeStation Web Portal",
+          subtitle: ev?.subtitle || "",
+          kind,
         });
       },
     ).then((u) => unlisteners.push(u));

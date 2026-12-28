@@ -64,6 +64,7 @@ export const api = {
   getSettings: () => invoke<AppSettings>("get_settings"),
   saveSettings: (settings: AppSettings) => invoke<AppSettings>("save_settings", { settings }),
   setFullscreen: (fullscreen: boolean) => invoke<void>("set_fullscreen", { fullscreen }),
+  isFullscreen: () => invoke<boolean>("is_fullscreen_cmd"),
   setCursorVisible: (visible: boolean, park?: boolean) =>
     invoke<void>("set_cursor_visible_cmd", { visible, park: park ?? null }),
   setForcedMouseMode: (active: boolean) => invoke<void>("set_forced_mouse_mode_cmd", { active }),
