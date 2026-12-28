@@ -930,7 +930,11 @@ export const ControlCenter: React.FC = () => {
                         </span>
                         <div className="flex items-center gap-2">
                           <span className="text-sky-300 font-semibold text-sm tabular-nums">
-                            {systemAudio.muted ? "Muted" : `${systemAudio.volumePercent}%`}
+                            {systemAudio.muted
+                              ? settings.language === "hu"
+                                ? "Némítva"
+                                : "Muted"
+                              : `${systemAudio.volumePercent}%`}
                           </span>
                           <button
                             onClick={() => void setSystemMuted(!systemAudio.muted)}
@@ -1388,22 +1392,6 @@ export const ControlCenter: React.FC = () => {
                           <Minimize2 className="w-4 h-4 shrink-0" />
                           <span>{t.controlCenter.minimizeDesktop}</span>
                         </button>
-                        {settings.trueConsoleBoot?.enabled && (
-                          <button
-                            onClick={() => {
-                              if (isTauriRuntime()) void api.exitToWindowsDesktop();
-                              else setOpen(false);
-                            }}
-                            className="col-span-2 px-4 py-3 rounded-2xl bg-sky-500/20 text-sky-100 border border-sky-400/35 hover:bg-sky-400 hover:text-slate-950 transition flex items-center justify-center gap-2.5 text-sm font-semibold cursor-pointer"
-                          >
-                            <Monitor className="w-4 h-4 shrink-0" />
-                            <span>
-                              {settings.language === "hu"
-                                ? "Kilépés a Windows Asztalra (Explorer indítása)"
-                                : "Exit to Windows Desktop (Start Explorer)"}
-                            </span>
-                          </button>
-                        )}
                       </div>
 
                       {/* PC System Power Controls */}

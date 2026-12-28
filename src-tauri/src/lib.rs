@@ -257,7 +257,6 @@ async fn save_settings(
     let settings_to_save = settings.clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
         let _ = system::set_windows_autostart(settings_to_save.launch_on_startup);
-        let _ = true_console_boot::set_true_console_boot(settings_to_save.true_console_boot.enabled);
         let storage = Storage::new(base_dir);
         storage.save_settings(&settings_to_save)
     })
@@ -3487,7 +3486,12 @@ async fn install_ffmpeg_cmd(state: State<'_, AppState>) -> Result<String, String
 
 #[tauri::command]
 async fn google_drive_signin_cmd(state: State<'_, AppState>) -> Result<AppSettings, String> {
-    let (sync_dir, email_label) = save_vault::sign_in_google_drive().await?;
+    let is_hu = state
+        .settings
+        .lock()
+        .map(|s| s.language == "hu")
+        .unwrap_or(false);
+    let (sync_dir, email_label) = save_vault::sign_in_google_drive(is_hu).await?;
     let updated = {
         let mut lock = state.settings.lock().map_err(|e| e.to_string())?;
         lock.save_vault.backend = "google_drive".to_string();
@@ -3498,6 +3502,19 @@ async fn google_drive_signin_cmd(state: State<'_, AppState>) -> Result<AppSettin
         lock.clone()
     };
     Ok(updated)
+}
+
+#[tauri::command]
+async fn install_google_drive_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let is_hu = state
+        .settings
+        .lock()
+        .map(|s| s.language == "hu")
+        .unwrap_or(false);
+    save_vault::install_google_drive_app(Some(&app), is_hu).await
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -4067,6 +4084,8 @@ pub fn run() {
 
             let storage = Storage::new(app_data);
             logger::init(&storage.base_dir);
+            // Safety self-heal: ensure default Windows Explorer shell is intact (True Console Boot removed)
+            true_console_boot::restore_windows_explorer_shell();
             overlay_hud::init();
             let mut settings = storage.load_settings();
             let mut games = storage.load_games();
@@ -4764,6 +4783,7 @@ pub fn run() {
             save_instant_replay_cmd,
             install_ffmpeg_cmd,
             google_drive_signin_cmd,
+            install_google_drive_cmd,
             list_captured_media_cmd,
             refresh_vault_media_cmd,
             resolve_captured_media_path_cmd,

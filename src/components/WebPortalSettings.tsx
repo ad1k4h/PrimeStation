@@ -1,0 +1,505 @@
+import React, { useCallback, useEffect, useState } from "react";
+import QRCode from "qrcode";
+import {
+  Camera,
+  Check,
+  Download,
+  Globe,
+  KeyRound,
+  Lock,
+  LockOpen,
+  RefreshCw,
+  ShieldCheck,
+  Smartphone,
+  Wifi,
+} from "lucide-react";
+import { ps5Audio } from "../audio/ps5Audio";
+import { api, isTauriRuntime } from "../lib/tauri";
+import { usePrimeStore } from "../store/usePrimeStore";
+import type { WebPortalStatus } from "../types";
+
+const PORT_PRESETS = [
+  { port: 8787, tagHu: "Ajánlott", tagEn: "Recommended" },
+  { port: 8080, tagHu: "Alternatív", tagEn: "Alt" },
+  { port: 9091, tagHu: "Torrent", tagEn: "Torrent" },
+  { port: 3000, tagHu: "Web", tagEn: "Web" },
+];
+
+export const WebPortalSettings: React.FC = () => {
+  const settings = usePrimeStore((s) => s.settings);
+  const updateSettings = usePrimeStore((s) => s.updateSettings);
+  const openVirtualKeyboard = usePrimeStore((s) => s.openVirtualKeyboard);
+  const pushToast = usePrimeStore((s) => s.pushToast);
+
+  const isHu = settings.language === "hu";
+  const portal = settings.webPortal ?? {
+    enabled: false,
+    port: 8787,
+    username: "admin",
+    password: "",
+    allowTorrents: true,
+    allowMedia: true,
+  };
+
+  const [status, setStatus] = useState<WebPortalStatus | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const refreshStatus = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    setRefreshing(true);
+    try {
+      const st = await api.getWebPortalStatus();
+      setStatus(st);
+      if (st.running && st.url) {
+        const qr = await QRCode.toDataURL(st.url, {
+          width: 220,
+          margin: 1,
+          color: { dark: "#0b1224", light: "#ffffff" },
+        });
+        setQrDataUrl(qr);
+      } else {
+        setQrDataUrl(null);
+      }
+    } catch {
+      setStatus(null);
+      setQrDataUrl(null);
+    } finally {
+      setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => void refreshStatus(), 150);
+    return () => window.clearTimeout(t);
+  }, [portal.enabled, portal.port, portal.password, portal.username, refreshStatus]);
+
+  const isProtected = Boolean(portal.password && portal.password.trim().length > 0);
+
+  return (
+    <div className="space-y-5">
+      {/* Live Status & Scannable QR Code Hero Card */}
+      <div className="p-6 rounded-3xl bg-gradient-to-br from-cyan-500/16 via-sky-500/10 to-black/45 border border-cyan-400/30 space-y-5">
+        <div className="flex items-start justify-between gap-4 flex-wrap">
+          <div className="space-y-1.5 min-w-0 flex-1">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <Globe className="w-5 h-5 text-cyan-300 shrink-0" />
+              <h2 className="text-xl font-bold text-white">
+                {isHu
+                  ? "PrimeStation Web Portal & Távoli Elérés"
+                  : "PrimeStation Web Portal & Remote Access"}
+              </h2>
+              <span
+                className={`px-3 py-1 rounded-full text-[11px] font-extrabold border ${
+                  portal.enabled && status?.running
+                    ? "bg-emerald-500/20 border-emerald-400/45 text-emerald-200"
+                    : "bg-white/10 border-white/15 text-white/60"
+                }`}
+              >
+                {portal.enabled && status?.running
+                  ? isHu
+                    ? "● FUT A HÁLÓZATON"
+                    : "● LIVE ON LAN"
+                  : isHu
+                    ? "○ KIKAPCSOLVA"
+                    : "○ STOPPED"}
+              </span>
+            </div>
+            <p className="text-xs text-white/65 leading-relaxed max-w-2xl">
+              {isHu
+                ? "Nyisd meg a PrimeStationt telefonodról, tabletedről vagy másik számítógéped böngészőjéből: adj hozzá magnet linkeket vagy .torrent fájlokat a PrimeTorrenthez, és nézd meg vagy töltsd le a 4K screenshotjaidat és Instant Replay videóidat!"
+                : "Open PrimeStation from your phone, tablet, or any browser on your local network: add magnet links or .torrent files to PrimeTorrent, and browse, stream, or download your 4K screenshots and Instant Replay clips!"}
+            </p>
+          </div>
+
+          <button
+            disabled={refreshing}
+            onClick={() => {
+              ps5Audio.playSelect();
+              void refreshStatus();
+            }}
+            className="px-4 py-2 rounded-full bg-white/10 hover:bg-white hover:text-slate-950 text-xs font-bold flex items-center gap-2 cursor-pointer transition shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
+            <span>{isHu ? "Állapot frissítése" : "Refresh Status"}</span>
+          </button>
+        </div>
+
+        {/* Master Enable Switch */}
+        <button
+          onClick={async () => {
+            ps5Audio.playSelect();
+            const next = !portal.enabled;
+            await updateSettings({ webPortal: { ...portal, enabled: next } });
+            window.setTimeout(() => void refreshStatus(), 300);
+            pushToast({
+              title: next
+                ? isHu
+                  ? "Web Portal elindítva"
+                  : "Web Portal Started"
+                : isHu
+                  ? "Web Portal leállítva"
+                  : "Web Portal Stopped",
+              subtitle: next
+                ? `${isHu ? "Port" : "Port"}: ${portal.port || 8787}`
+                : isHu
+                  ? "A távoli webes elérés kikapcsolva."
+                  : "Remote web access is now disabled.",
+              kind: next ? "success" : "info",
+            });
+          }}
+          className="w-full p-4 rounded-2xl bg-black/35 hover:bg-black/45 border border-white/12 flex items-center justify-between gap-4 text-left transition cursor-pointer"
+        >
+          <div className="min-w-0">
+            <p className="text-sm font-bold text-white">
+              {isHu ? "Web Portal szerver engedélyezése" : "Enable Web Portal Server"}
+            </p>
+            <p className="text-xs text-white/55 mt-0.5">
+              {isHu
+                ? "Bekapcsoláskor automatikusan megnyitja a Windows Tűzfal portot a helyi hálózaton."
+                : "Automatically opens the Windows Firewall port for your local network when enabled."}
+            </p>
+          </div>
+          <span
+            className={`w-13 h-7 rounded-full p-1 transition shrink-0 flex items-center ${
+              portal.enabled ? "bg-emerald-500 justify-end" : "bg-white/20 justify-start"
+            }`}
+          >
+            <span className="w-5 h-5 rounded-full bg-white shadow" />
+          </span>
+        </button>
+
+        {/* Active URL + QR Code Display */}
+        {portal.enabled && status && (
+          <div className="rounded-2xl bg-black/40 border border-white/12 p-4 flex items-center justify-between gap-5 flex-wrap">
+            <div className="space-y-2.5 min-w-0 flex-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="px-2.5 py-1 rounded-full bg-cyan-500/18 border border-cyan-400/35 text-cyan-200 text-[11px] font-bold flex items-center gap-1.5">
+                  <Wifi className="w-3.5 h-3.5" />
+                  <span>LAN IP: {status.lanIp}</span>
+                </span>
+                <span className="px-2.5 py-1 rounded-full bg-white/10 border border-white/15 text-white/85 text-[11px] font-bold">
+                  Port: {status.port}
+                </span>
+                <span
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-bold flex items-center gap-1 border ${
+                    isProtected
+                      ? "bg-emerald-500/18 border-emerald-400/35 text-emerald-200"
+                      : "bg-amber-500/18 border-amber-400/35 text-amber-200"
+                  }`}
+                >
+                  {isProtected ? <Lock className="w-3 h-3" /> : <LockOpen className="w-3 h-3" />}
+                  <span>
+                    {isProtected
+                      ? isHu
+                        ? "Jelszóval védett"
+                        : "Password Protected"
+                      : isHu
+                        ? "Nyitott LAN (jelszó nélkül)"
+                        : "Open LAN (No Password)"}
+                  </span>
+                </span>
+              </div>
+
+              <div>
+                <p className="text-[11px] uppercase tracking-wider font-bold text-white/45">
+                  {isHu ? "Elérési cím (Böngészőben)" : "Access URL (In Browser)"}
+                </p>
+                <p className="text-lg font-mono font-extrabold text-cyan-300 select-all break-all mt-0.5">
+                  {status.url}
+                </p>
+              </div>
+
+              {status.error ? (
+                <p className="text-xs text-rose-300 font-semibold">{status.error}</p>
+              ) : (
+                <p className="text-xs text-white/55">
+                  {isHu
+                    ? "Olvasd be a QR-kódot a telefonod kamerájával, vagy írd be a fenti címet bármely böngészőbe."
+                    : "Scan the QR code with your phone camera, or type the address above into any browser."}
+                </p>
+              )}
+            </div>
+
+            {qrDataUrl && (
+              <div className="p-2.5 rounded-2xl bg-white shadow-xl shrink-0">
+                <img
+                  src={qrDataUrl}
+                  alt="PrimeStation Web Portal QR"
+                  className="w-36 h-36 block"
+                />
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Port Configuration */}
+      <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3.5">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div>
+            <h3 className="text-base font-bold text-white">
+              {isHu ? "Hálózati Port beállítása" : "Network Port Configuration"}
+            </h3>
+            <p className="text-xs text-white/55 mt-0.5">
+              {isHu
+                ? "Válassz gyors portot vagy adj meg egyéni TCP portot (1024–65535). Módosításkor a szerver azonnal újraindul."
+                : "Choose a preset or enter a custom TCP port (1024–65535). The server rebinds immediately on change."}
+            </p>
+          </div>
+          <button
+            onClick={() => {
+              ps5Audio.playSelect();
+              openVirtualKeyboard({
+                title: isHu ? "Egyéni HTTP Port (1024–65535)" : "Custom HTTP Port (1024–65535)",
+                initialValue: String(portal.port || 8787),
+                placeholder: "8787",
+                onSubmit: (v) => {
+                  const n = parseInt(v.trim(), 10);
+                  if (!Number.isNaN(n) && n >= 1024 && n <= 65535) {
+                    void updateSettings({ webPortal: { ...portal, port: n } });
+                    window.setTimeout(() => void refreshStatus(), 300);
+                  }
+                },
+              });
+            }}
+            className="px-4 py-2 rounded-full bg-white text-slate-950 text-xs font-extrabold font-mono cursor-pointer hover:bg-sky-100 transition"
+          >
+            Port: {portal.port || 8787} ({isHu ? "Szerkesztés" : "Edit"})
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          {PORT_PRESETS.map((p) => {
+            const active = (portal.port || 8787) === p.port;
+            return (
+              <button
+                key={p.port}
+                onClick={() => {
+                  ps5Audio.playSelect();
+                  void updateSettings({ webPortal: { ...portal, port: p.port } });
+                  window.setTimeout(() => void refreshStatus(), 300);
+                }}
+                className={`p-3 rounded-2xl border text-left transition cursor-pointer flex items-center justify-between ${
+                  active
+                    ? "bg-white text-slate-950 border-white font-extrabold"
+                    : "bg-black/30 border-white/12 text-white/85 hover:bg-white/12"
+                }`}
+              >
+                <div>
+                  <p className="text-sm font-mono font-bold">{p.port}</p>
+                  <p className={`text-[10px] ${active ? "text-slate-600" : "text-white/50"}`}>
+                    {isHu ? p.tagHu : p.tagEn}
+                  </p>
+                </div>
+                {active && <Check className="w-4 h-4 text-sky-600 shrink-0" />}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Authentication (Username & Password) */}
+      <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3.5">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div>
+            <h3 className="text-base font-bold text-white flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-amber-300" />
+              <span>
+                {isHu ? "Bejelentkezés és Biztonság (Felhasználónév / Jelszó)" : "Authentication & Security (Username / Password)"}
+              </span>
+            </h3>
+            <p className="text-xs text-white/55 mt-0.5">
+              {isHu
+                ? "Ha megadsz jelszót, a böngészőben biztonságos bejelentkezési képernyő védi a PrimeTorrentet és a Médiatárat. Üres jelszó esetén helyi hálózaton közvetlenül megnyílik."
+                : "When a password is set, a secure login screen & HTTP Basic Auth protect PrimeTorrent and your Media Gallery. Leave blank for direct LAN access."}
+            </p>
+          </div>
+          {isProtected && (
+            <button
+              onClick={() => {
+                ps5Audio.playSelect();
+                void updateSettings({ webPortal: { ...portal, password: "" } });
+              }}
+              className="px-3.5 py-1.5 rounded-full bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/35 text-rose-200 text-xs font-bold cursor-pointer transition"
+            >
+              {isHu ? "Jelszó törlése" : "Clear Password"}
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <button
+            onClick={() => {
+              ps5Audio.playSelect();
+              openVirtualKeyboard({
+                title: isHu ? "Web Portal Felhasználónév" : "Web Portal Username",
+                initialValue: portal.username || "admin",
+                placeholder: "admin",
+                onSubmit: (v) => {
+                  void updateSettings({
+                    webPortal: { ...portal, username: v.trim() || "admin" },
+                  });
+                },
+              });
+            }}
+            className="p-4 rounded-2xl bg-black/35 border border-white/12 hover:border-sky-400/50 text-left cursor-pointer transition"
+          >
+            <p className="text-[10px] uppercase tracking-wider text-white/50 font-bold">
+              {isHu ? "Felhasználónév" : "Username"}
+            </p>
+            <p className="text-sm font-mono font-bold text-white mt-1">
+              {portal.username || "admin"}
+            </p>
+          </button>
+
+          <button
+            onClick={() => {
+              ps5Audio.playSelect();
+              openVirtualKeyboard({
+                title: isHu
+                  ? "Web Portal Jelszó (üres = nyitott LAN)"
+                  : "Web Portal Password (empty = open LAN)",
+                initialValue: portal.password || "",
+                placeholder: "••••••",
+                mode: "password",
+                onSubmit: (v) => {
+                  void updateSettings({ webPortal: { ...portal, password: v } });
+                },
+              });
+            }}
+            className="p-4 rounded-2xl bg-black/35 border border-white/12 hover:border-sky-400/50 text-left cursor-pointer transition"
+          >
+            <p className="text-[10px] uppercase tracking-wider text-white/50 font-bold">
+              {isHu ? "Jelszó" : "Password"}
+            </p>
+            <p className="text-sm font-mono font-bold text-white mt-1">
+              {isProtected
+                ? "•".repeat(Math.min(14, Math.max(6, portal.password.length)))
+                : isHu
+                  ? "Nincs beállítva (kattints a megadáshoz)"
+                  : "Not set (click to configure)"}
+            </p>
+          </button>
+        </div>
+      </div>
+
+      {/* Granular Service Permissions */}
+      <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+        <h3 className="text-base font-bold text-white flex items-center gap-2">
+          <ShieldCheck className="w-4 h-4 text-emerald-400" />
+          <span>{isHu ? "Weben elérhető funkciók" : "Enabled Web Features"}</span>
+        </h3>
+
+        <button
+          onClick={() => {
+            ps5Audio.playSelect();
+            void updateSettings({
+              webPortal: { ...portal, allowTorrents: !portal.allowTorrents },
+            });
+          }}
+          className="w-full p-4 rounded-2xl bg-black/30 hover:bg-black/45 border border-white/10 flex items-center justify-between gap-4 text-left cursor-pointer transition"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <Download className="w-5 h-5 text-sky-400 shrink-0" />
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-white">
+                {isHu ? "PrimeTorrent távoli vezérlés" : "Remote PrimeTorrent Control"}
+              </p>
+              <p className="text-xs text-white/55 mt-0.5">
+                {isHu
+                  ? "Magnet link beillesztése, .torrent fájl feltöltése (drag & drop is), szüneteltetés, indítás, törlés és élő sebességek."
+                  : "Paste magnet links, upload .torrent files (with drag & drop), pause, resume, delete, and watch live speeds."}
+              </p>
+            </div>
+          </div>
+          <span
+            className={`w-12 h-6 rounded-full p-0.5 transition shrink-0 flex items-center ${
+              portal.allowTorrents ? "bg-sky-500 justify-end" : "bg-white/20 justify-start"
+            }`}
+          >
+            <span className="w-5 h-5 rounded-full bg-white shadow" />
+          </span>
+        </button>
+
+        <button
+          onClick={() => {
+            ps5Audio.playSelect();
+            void updateSettings({
+              webPortal: { ...portal, allowMedia: !portal.allowMedia },
+            });
+          }}
+          className="w-full p-4 rounded-2xl bg-black/30 hover:bg-black/45 border border-white/10 flex items-center justify-between gap-4 text-left cursor-pointer transition"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <Camera className="w-5 h-5 text-fuchsia-400 shrink-0" />
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-white">
+                {isHu
+                  ? "Médiatár — Screenshotok & DVR videók letöltése"
+                  : "Media Gallery — Stream & Download Screenshots & DVR Clips"}
+              </p>
+              <p className="text-xs text-white/55 mt-0.5">
+                {isHu
+                  ? "Minden helyi és Save Vault-os 4K képernyőkép és Instant Replay videó böngészése, lejátszása és 1 kattintásos letöltése telefonra."
+                  : "Browse, stream (with mobile seek support), and download all 4K screenshots & Instant Replay clips straight to your phone."}
+              </p>
+            </div>
+          </div>
+          <span
+            className={`w-12 h-6 rounded-full p-0.5 transition shrink-0 flex items-center ${
+              portal.allowMedia ? "bg-fuchsia-500 justify-end" : "bg-white/20 justify-start"
+            }`}
+          >
+            <span className="w-5 h-5 rounded-full bg-white shadow" />
+          </span>
+        </button>
+      </div>
+
+      {/* 3-Step Quick Guide */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        {[
+          {
+            step: "1",
+            huT: "Csatlakozz a Wi-Fi-re",
+            enT: "Join the Same Wi-Fi",
+            huD: "A telefonod vagy másik géped legyen ugyanazon a helyi hálózaton, mint a PC.",
+            enD: "Make sure your phone or laptop is connected to the same local network.",
+          },
+          {
+            step: "2",
+            huT: "Olvasd be a QR-kódot",
+            enT: "Scan the QR Code",
+            huD: "Kapcsold be fent a Web Portalt, és olvasd be kamerával a megjelenő QR-kódot.",
+            enD: "Enable Web Portal above and scan the QR code or enter the LAN address.",
+          },
+          {
+            step: "3",
+            huT: "Torrent & Média 1 kattintással",
+            enT: "Torrents & Media Instantly",
+            huD: "Tölts fel .torrent fájlt vagy töltsd le a 4K screenshotjaidat és videóidat a telefonodra!",
+            enD: "Drop .torrent files or save your 4K screenshots & replay clips straight to your phone!",
+          },
+        ].map((item) => (
+          <div
+            key={item.step}
+            className="p-4 rounded-2xl bg-black/25 border border-white/10 space-y-1"
+          >
+            <div className="flex items-center gap-2">
+              <span className="w-6 h-6 rounded-full bg-cyan-400/20 border border-cyan-400/40 text-cyan-200 text-xs font-extrabold flex items-center justify-center">
+                {item.step}
+              </span>
+              <p className="text-xs font-bold text-white flex items-center gap-1.5">
+                {item.step === "2" && <Smartphone className="w-3.5 h-3.5 text-cyan-300" />}
+                <span>{isHu ? item.huT : item.enT}</span>
+              </p>
+            </div>
+            <p className="text-[11px] text-white/55 leading-relaxed">
+              {isHu ? item.huD : item.enD}
+            </p>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};

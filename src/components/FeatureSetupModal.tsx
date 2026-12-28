@@ -5,7 +5,6 @@ import {
   Check,
   Film,
   Monitor,
-  Power,
   ShieldAlert,
   Sparkles,
   Trophy,
@@ -70,9 +69,6 @@ export const FeatureSetupModal: React.FC = () => {
   const [discordEnabled, setDiscordEnabled] = useState(
     settings.discordRpc?.enabled ?? true,
   );
-  const [trueConsoleBoot, setTrueConsoleBoot] = useState(
-    settings.trueConsoleBoot?.enabled ?? false,
-  );
   const [focusIdx, setFocusIdx] = useState(0);
   const [saving, setSaving] = useState(false);
 
@@ -84,7 +80,6 @@ export const FeatureSetupModal: React.FC = () => {
     setTrophiesEnabled(settings.trophies?.enabled ?? true);
     setOledEnabled(settings.oledProtection?.enabled ?? false);
     setDiscordEnabled(settings.discordRpc?.enabled ?? true);
-    setTrueConsoleBoot(settings.trueConsoleBoot?.enabled ?? false);
     setFocusIdx(0);
   }, [isOpen]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -157,22 +152,6 @@ export const FeatureSetupModal: React.FC = () => {
       checked: discordEnabled,
       toggle: () => setDiscordEnabled((v) => !v),
     },
-    {
-      id: "console_boot",
-      icon: Power,
-      color: "text-rose-300 bg-rose-500/20 border-rose-400/35",
-      title: isHu
-        ? "True Console Boot — Windows Shell mód (Alap: KI)"
-        : "True Console Boot — Windows Shell Mode (Default: OFF)",
-      desc: isHu
-        ? "Gépindításkor a Windows Asztal helyett közvetlenül a PrimeStation indul. A Kikapcsolás menüben bármikor elindítható a Windows Asztal."
-        : "Boots directly into PrimeStation instead of Windows Explorer. You can launch Windows Desktop anytime from the Power menu.",
-      note: isHu
-        ? "Biztonságos, felhasználószintű beállítás (bármikor kikapcsolható a Beállításokban)."
-        : "Safe per-user registry setting (reversible anytime in Settings).",
-      checked: trueConsoleBoot,
-      toggle: () => setTrueConsoleBoot((v) => !v),
-    },
   ];
 
   const saveIdx = rows.length;
@@ -220,13 +199,6 @@ export const FeatureSetupModal: React.FC = () => {
           }),
           enabled: discordEnabled,
         },
-        trueConsoleBoot: {
-          ...(settings.trueConsoleBoot ?? {
-            enabled: false,
-            autoLaunchExplorerOnExit: true,
-          }),
-          enabled: trueConsoleBoot,
-        },
       });
       setFeatureSetupOpen(false);
       pushToast({
@@ -249,7 +221,6 @@ export const FeatureSetupModal: React.FC = () => {
     trophiesEnabled,
     oledEnabled,
     discordEnabled,
-    trueConsoleBoot,
     setFeatureSetupOpen,
     pushToast,
     isHu,

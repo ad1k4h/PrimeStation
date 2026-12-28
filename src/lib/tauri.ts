@@ -310,6 +310,7 @@ export const api = {
     }),
   installFfmpeg: () => invoke<string>("install_ffmpeg_cmd"),
   googleDriveSignIn: () => invoke<AppSettings>("google_drive_signin_cmd"),
+  installGoogleDrive: () => invoke<string>("install_google_drive_cmd"),
   listCapturedMedia: (gameId?: string | null) =>
     invoke<import("../types").CapturedMediaItem[]>("list_captured_media_cmd", {
       gameId: gameId ?? null,

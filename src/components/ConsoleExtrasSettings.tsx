@@ -1,14 +1,11 @@
 import React, { useEffect, useState } from "react";
-import QRCode from "qrcode";
 import {
   Camera,
   Check,
   Cloud,
   DownloadCloud,
   Film,
-  Globe,
   HardDrive,
-  Power,
   RefreshCw,
   Server,
   ShieldAlert,
@@ -21,7 +18,7 @@ import {
 import { ps5Audio } from "../audio/ps5Audio";
 import { api, isTauriRuntime } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
-import type { CaptureStatusInfo, VaultSyncStatus, WebPortalStatus } from "../types";
+import type { CaptureStatusInfo, VaultSyncStatus } from "../types";
 
 const ToggleButtonRow: React.FC<{
   title: string;
@@ -64,6 +61,7 @@ export const ConsoleExtrasSettings: React.FC = () => {
   const [savingCapture, setSavingCapture] = useState(false);
   const [installingFfmpeg, setInstallingFfmpeg] = useState(false);
   const [signingInGoogle, setSigningInGoogle] = useState(false);
+  const [installingGoogleDrive, setInstallingGoogleDrive] = useState(false);
   const [vaultTesting, setVaultTesting] = useState(false);
   const [vaultBackingUp, setVaultBackingUp] = useState(false);
   const [vaultRestoring, setVaultRestoring] = useState(false);
@@ -74,8 +72,6 @@ export const ConsoleExtrasSettings: React.FC = () => {
   const [bulkSyncRunning, setBulkSyncRunning] = useState(false);
   const [busyGameId, setBusyGameId] = useState<string | null>(null);
   const [vaultMsg, setVaultMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const [portalStatus, setPortalStatus] = useState<WebPortalStatus | null>(null);
-  const [portalQrDataUrl, setPortalQrDataUrl] = useState<string | null>(null);
 
   const cap = {
     screenshotEnabled: true,
@@ -162,18 +158,6 @@ export const ConsoleExtrasSettings: React.FC = () => {
     showMenuStatus: true,
     clientId: "1326598014764912721",
   };
-  const boot = settings.trueConsoleBoot ?? {
-    enabled: false,
-    autoLaunchExplorerOnExit: true,
-  };
-  const portal = settings.webPortal ?? {
-    enabled: false,
-    port: 8787,
-    username: "admin",
-    password: "",
-    allowTorrents: true,
-    allowMedia: true,
-  };
 
   const refreshSyncStatus = async () => {
     if (!isTauriRuntime()) return;
@@ -197,37 +181,13 @@ export const ConsoleExtrasSettings: React.FC = () => {
   useEffect(() => {
     if (isTauriRuntime()) {
       void api.getCaptureStatus().then(setCaptureStatus).catch(() => {});
-      void api
-        .getWebPortalStatus()
-        .then((st) => {
-          setPortalStatus(st);
-          if (st.running && st.url) {
-            void QRCode.toDataURL(st.url, {
-              width: 176,
-              margin: 1,
-              color: { dark: "#0f172a", light: "#ffffff" },
-            })
-              .then(setPortalQrDataUrl)
-              .catch(() => setPortalQrDataUrl(null));
-          } else {
-            setPortalQrDataUrl(null);
-          }
-        })
-        .catch(() => {});
       if (vault.enabled) {
         void refreshSyncStatus();
       } else {
         setVaultSyncStatus(null);
       }
     }
-  }, [
-    cap.instantReplayEnabled,
-    vault.enabled,
-    vault.backend,
-    portal.enabled,
-    portal.port,
-    portal.password,
-  ]);
+  }, [cap.instantReplayEnabled, vault.enabled, vault.backend]);
 
   const handleTestVault = async () => {
     if (vaultTesting) return;
@@ -1363,7 +1323,9 @@ export const ConsoleExtrasSettings: React.FC = () => {
               }
               className="p-3 rounded-xl bg-black/35 border border-white/12 hover:border-sky-400/50 text-left cursor-pointer"
             >
-              <p className="text-[10px] uppercase text-white/50 font-bold">SMB / UNC Path</p>
+              <p className="text-[10px] uppercase text-white/50 font-bold">
+                {isHu ? "SMB / Hálózati útvonal" : "SMB / UNC Path"}
+              </p>
               <p className="text-xs font-mono text-white truncate mt-0.5">
                 {vault.smbPath || "\\\\192.168.1.10\\Share\\PrimeStation"}
               </p>
@@ -1403,18 +1365,27 @@ export const ConsoleExtrasSettings: React.FC = () => {
               onClick={() => editVaultField("ftpHost", "FTP Host", vault.ftpHost, "192.168.1.10")}
               className="p-3 rounded-xl bg-black/35 border border-white/12 hover:border-sky-400/50 text-left cursor-pointer"
             >
-              <p className="text-[10px] uppercase text-white/50 font-bold">FTP Host</p>
+              <p className="text-[10px] uppercase text-white/50 font-bold">
+                {isHu ? "FTP Szerver cím" : "FTP Host"}
+              </p>
               <p className="text-xs font-mono text-white truncate mt-0.5">
                 {vault.ftpHost || "ftp.example.com"}
               </p>
             </button>
             <button
               onClick={() =>
-                editVaultField("ftpRemoteDir", "FTP Remote Folder", vault.ftpRemoteDir, "/PrimeStation")
+                editVaultField(
+                  "ftpRemoteDir",
+                  isHu ? "FTP Távoli mappa" : "FTP Remote Folder",
+                  vault.ftpRemoteDir,
+                  "/PrimeStation",
+                )
               }
               className="p-3 rounded-xl bg-black/35 border border-white/12 hover:border-sky-400/50 text-left cursor-pointer"
             >
-              <p className="text-[10px] uppercase text-white/50 font-bold">Remote Directory</p>
+              <p className="text-[10px] uppercase text-white/50 font-bold">
+                {isHu ? "Távoli mappa" : "Remote Directory"}
+              </p>
               <p className="text-xs font-mono text-white truncate mt-0.5">
                 {vault.ftpRemoteDir || "/PrimeStation"}
               </p>
@@ -1468,7 +1439,7 @@ export const ConsoleExtrasSettings: React.FC = () => {
               </div>
               <div className="flex items-center gap-2 flex-wrap">
                 <button
-                  disabled={signingInGoogle}
+                  disabled={signingInGoogle || installingGoogleDrive}
                   onClick={async () => {
                     ps5Audio.playSelect();
                     setSigningInGoogle(true);
@@ -1481,16 +1452,48 @@ export const ConsoleExtrasSettings: React.FC = () => {
                         kind: "success",
                       });
                     } catch (e) {
+                      const errStr = String(e);
+                      if (errStr.includes("GDRIVE_NOT_INSTALLED")) {
+                        // Google Drive Desktop is not installed yet -> download & install automatically right now!
+                        setSigningInGoogle(false);
+                        setInstallingGoogleDrive(true);
+                        pushToast({
+                          title: isHu
+                            ? "Google Drive letöltése és telepítése..."
+                            : "Downloading & Installing Google Drive...",
+                          subtitle: isHu
+                            ? "A hivatalos Windows telepítő automatikusan elindul."
+                            : "Installing the official Google Drive for Desktop app...",
+                          kind: "info",
+                        });
+                        try {
+                          const msg = await api.installGoogleDrive();
+                          pushToast({
+                            title: isHu ? "Google Drive telepítő kész" : "Google Drive Ready",
+                            subtitle: msg,
+                            kind: "success",
+                          });
+                        } catch (ie) {
+                          pushToast({
+                            title: isHu ? "Google Drive telepítési hiba" : "Google Drive Install Error",
+                            subtitle: String(ie),
+                            kind: "warning",
+                          });
+                        } finally {
+                          setInstallingGoogleDrive(false);
+                        }
+                        return;
+                      }
                       pushToast({
                         title: isHu ? "Google Drive bejelentkezés" : "Google Drive Sign-In",
-                        subtitle: String(e),
+                        subtitle: errStr,
                         kind: "info",
                       });
                     } finally {
                       setSigningInGoogle(false);
                     }
                   }}
-                  className="h-10 px-5 rounded-full bg-white hover:bg-sky-100 text-slate-950 text-xs font-extrabold cursor-pointer transition"
+                  className="h-10 px-5 rounded-full bg-white hover:bg-sky-100 disabled:opacity-50 text-slate-950 text-xs font-extrabold cursor-pointer transition"
                 >
                   {signingInGoogle
                     ? isHu
@@ -1499,6 +1502,50 @@ export const ConsoleExtrasSettings: React.FC = () => {
                     : isHu
                       ? "Bejelentkezés Google-fiókkal"
                       : "Sign in with Google"}
+                </button>
+                <button
+                  disabled={installingGoogleDrive}
+                  onClick={async () => {
+                    ps5Audio.playSelect();
+                    setInstallingGoogleDrive(true);
+                    pushToast({
+                      title: isHu
+                        ? "Google Drive letöltése..."
+                        : "Downloading Google Drive...",
+                      subtitle: isHu
+                        ? "A hivatalos Google Drive alkalmazás telepítése folyamatban..."
+                        : "Downloading & installing Google Drive for Desktop...",
+                      kind: "info",
+                    });
+                    try {
+                      const msg = await api.installGoogleDrive();
+                      pushToast({
+                        title: isHu ? "Google Drive telepítve" : "Google Drive Installed",
+                        subtitle: msg,
+                        kind: "success",
+                      });
+                    } catch (e) {
+                      pushToast({
+                        title: isHu ? "Google Drive telepítési hiba" : "Google Drive Install Error",
+                        subtitle: String(e),
+                        kind: "warning",
+                      });
+                    } finally {
+                      setInstallingGoogleDrive(false);
+                    }
+                  }}
+                  className="h-10 px-4 rounded-full bg-sky-500/20 hover:bg-sky-400 hover:text-slate-950 disabled:opacity-50 border border-sky-400/40 text-sky-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition"
+                >
+                  <DownloadCloud className="w-3.5 h-3.5" />
+                  <span>
+                    {installingGoogleDrive
+                      ? isHu
+                        ? "Telepítés folyamatban..."
+                        : "Installing..."
+                      : isHu
+                        ? "Google Drive telepítése"
+                        : "Install Google Drive App"}
+                  </span>
                 </button>
                 <button
                   onClick={() =>
@@ -2022,239 +2069,7 @@ export const ConsoleExtrasSettings: React.FC = () => {
             }
           />
         )}
-      </div>
-
-      {/* 7. Remote Web Portal (PrimeTorrent Remote + Screenshot & Video Download over LAN) */}
-      <div className="p-5 rounded-2xl bg-gradient-to-br from-cyan-500/12 via-sky-500/8 to-black/35 border border-cyan-400/25 space-y-4">
-        <div className="flex items-center justify-between gap-3 flex-wrap">
-          <div>
-            <h3 className="text-base font-bold text-white flex items-center gap-2">
-              <Globe className="w-4 h-4 text-cyan-400" />
-              <span>
-                {isHu
-                  ? "PrimeStation Web Portal (PrimeTorrent + Médiatár távolról)"
-                  : "PrimeStation Web Portal (Remote PrimeTorrent & Media Gallery)"}
-              </span>
-            </h3>
-            <p className="text-xs text-white/60 mt-0.5">
-              {isHu
-                ? "Elérhető telefonról vagy másik gépről böngészőben: magnet / .torrent hozzáadás, letöltések kezelése, valamint a screenshotok és DVR videók megtekintése és letöltése."
-                : "Access from your phone or any browser on your LAN: add magnet / .torrent files, control downloads, and browse, stream, or download screenshots & DVR clips."}
-            </p>
-          </div>
-          {portal.enabled && portalStatus?.running && (
-            <span className="px-3 py-1 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-200 border border-emerald-400/35">
-              ● {portalStatus.url}
-            </span>
-          )}
-        </div>
-
-        <ToggleButtonRow
-          title={isHu ? "Webes felület engedélyezése (LAN)" : "Enable Web Companion Portal (LAN)"}
-          checked={portal.enabled}
-          onToggle={() =>
-            void updateSettings({
-              webPortal: { ...portal, enabled: !portal.enabled },
-            })
-          }
-        />
-
-        {portal.enabled && (
-          <div className="space-y-3 pt-1">
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-              <button
-                onClick={() => {
-                  ps5Audio.playSelect();
-                  openVirtualKeyboard({
-                    title: isHu ? "Web Portal Port (1024–65535)" : "Web Portal Port (1024–65535)",
-                    initialValue: String(portal.port || 8787),
-                    placeholder: "8787",
-                    onSubmit: (v) => {
-                      const n = parseInt(v.trim(), 10);
-                      if (!Number.isNaN(n) && n >= 1024 && n <= 65535) {
-                        void updateSettings({ webPortal: { ...portal, port: n } });
-                      }
-                    },
-                  });
-                }}
-                className="p-3 rounded-xl bg-black/35 border border-white/12 hover:border-cyan-400/50 text-left cursor-pointer"
-              >
-                <p className="text-[10px] uppercase text-white/50 font-bold">HTTP Port</p>
-                <p className="text-xs font-mono text-white mt-0.5">{portal.port || 8787}</p>
-              </button>
-
-              <button
-                onClick={() => {
-                  ps5Audio.playSelect();
-                  openVirtualKeyboard({
-                    title: isHu ? "Web Felhasználónév" : "Web Username",
-                    initialValue: portal.username || "admin",
-                    placeholder: "admin",
-                    onSubmit: (v) => {
-                      void updateSettings({
-                        webPortal: { ...portal, username: v.trim() || "admin" },
-                      });
-                    },
-                  });
-                }}
-                className="p-3 rounded-xl bg-black/35 border border-white/12 hover:border-cyan-400/50 text-left cursor-pointer"
-              >
-                <p className="text-[10px] uppercase text-white/50 font-bold">
-                  {isHu ? "Felhasználónév" : "Username"}
-                </p>
-                <p className="text-xs font-mono text-white truncate mt-0.5">
-                  {portal.username || "admin"}
-                </p>
-              </button>
-
-              <button
-                onClick={() => {
-                  ps5Audio.playSelect();
-                  openVirtualKeyboard({
-                    title: isHu
-                      ? "Web Jelszó (üres = nincs jelszó)"
-                      : "Web Password (empty = open on LAN)",
-                    initialValue: portal.password || "",
-                    placeholder: "••••••",
-                    mode: "password",
-                    onSubmit: (v) => {
-                      void updateSettings({ webPortal: { ...portal, password: v } });
-                    },
-                  });
-                }}
-                className="p-3 rounded-xl bg-black/35 border border-white/12 hover:border-cyan-400/50 text-left cursor-pointer"
-              >
-                <p className="text-[10px] uppercase text-white/50 font-bold">
-                  {isHu ? "Jelszó (opc.)" : "Password (opt.)"}
-                </p>
-                <p className="text-xs font-mono text-white truncate mt-0.5">
-                  {portal.password
-                    ? "•".repeat(Math.min(12, Math.max(6, portal.password.length)))
-                    : isHu
-                      ? "Nincs (nyitott LAN)"
-                      : "None (open LAN)"}
-                </p>
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-              <ToggleButtonRow
-                title={isHu ? "PrimeTorrent távoli kezelés weben" : "Allow Remote PrimeTorrent"}
-                checked={portal.allowTorrents}
-                onToggle={() =>
-                  void updateSettings({
-                    webPortal: { ...portal, allowTorrents: !portal.allowTorrents },
-                  })
-                }
-              />
-              <ToggleButtonRow
-                title={isHu ? "Screenshotok & DVR videók weben" : "Allow Media Gallery & Downloads"}
-                checked={portal.allowMedia}
-                onToggle={() =>
-                  void updateSettings({
-                    webPortal: { ...portal, allowMedia: !portal.allowMedia },
-                  })
-                }
-              />
-            </div>
-
-            {portalStatus && (
-              <div className="rounded-2xl bg-black/35 border border-white/12 p-4 flex items-center justify-between gap-4 flex-wrap">
-                <div className="space-y-1.5 min-w-0 flex-1">
-                  <p className="text-xs font-bold text-white">
-                    {isHu
-                      ? "Nyisd meg telefonon vagy másik gépen böngészőben:"
-                      : "Open on your phone or another device:"}
-                  </p>
-                  <p className="text-sm font-mono font-bold text-cyan-300 select-all">
-                    {portalStatus.url}
-                  </p>
-                  <p className="text-[11px] text-white/55">
-                    {portalStatus.authEnabled
-                      ? isHu
-                        ? `Bejelentkezés védve felhasználónévvel (${portal.username || "admin"}) és jelszóval.`
-                        : `Protected with username (${portal.username || "admin"}) and password login.`
-                      : isHu
-                        ? "Tipp: Állíts be jelszót fent, ha védeni szeretnéd a webes elérést!"
-                        : "Tip: Set a password above to protect web access on your network."}
-                  </p>
-                  {portalStatus.error && (
-                    <p className="text-xs text-rose-300 font-semibold">{portalStatus.error}</p>
-                  )}
-                </div>
-                {portalQrDataUrl && (
-                  <div className="p-2 rounded-2xl bg-white shrink-0">
-                    <img
-                      src={portalQrDataUrl}
-                      alt="PrimeStation Web Portal QR"
-                      className="w-28 h-28 block"
-                    />
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* 8. True Console Boot (Windows Shell Replacement) */}
-      <div className="p-5 rounded-2xl bg-white/[0.06] border border-rose-400/20 space-y-3.5">
-        <div className="flex items-center justify-between gap-3 flex-wrap">
-          <div>
-            <h3 className="text-base font-bold text-white flex items-center gap-2">
-              <Power className="w-4 h-4 text-rose-400" />
-              <span>
-                {isHu
-                  ? "True Console Boot (Windows Shell mód)"
-                  : "True Console Boot (Windows Shell Mode)"}
-              </span>
-            </h3>
-            <p className="text-xs text-white/60 mt-0.5">
-              {isHu
-                ? "Bekapcsolva a Windows bejelentkezéskor kihagyja az Asztalt és a Tálcát (explorer.exe), és UAC felugró ablak nélkül, egyből teljes képernyős PrimeStation indul — pontosan mint egy játékkonzol. Ha a PrimeStation bármikor eltávolításra kerülne, automatikusan visszaáll az Asztalra."
-                : "Skips Windows Desktop & Taskbar (explorer.exe) at logon and boots straight into elevated fullscreen PrimeStation with zero UAC prompt — just like a real console. Includes automatic fallback to Explorer if uninstalled."}
-            </p>
-          </div>
-        </div>
-        <ToggleButtonRow
-          title={
-            isHu
-              ? "True Console Boot engedélyezése (Közvetlen konzol indítás)"
-              : "Enable True Console Boot (Direct Console Logon)"
-          }
-          checked={boot.enabled}
-          onToggle={() =>
-            void updateSettings({
-              trueConsoleBoot: { ...boot, enabled: !boot.enabled },
-            })
-          }
-        />
-        <ToggleButtonRow
-          title={
-            isHu
-              ? "PrimeStation bezárásakor automatikusan induljon a Windows Asztal (explorer.exe)"
-              : "Automatically launch Windows Desktop (explorer.exe) when exiting PrimeStation"
-          }
-          checked={boot.autoLaunchExplorerOnExit}
-          onToggle={() =>
-            void updateSettings({
-              trueConsoleBoot: {
-                ...boot,
-                autoLaunchExplorerOnExit: !boot.autoLaunchExplorerOnExit,
-              },
-            })
-          }
-        />
-        <div className="flex items-center gap-2.5 flex-wrap pt-1">
-          <button
-            onClick={() => {
-              ps5Audio.playSelect();
-              if (isTauriRuntime()) void api.exitToWindowsDesktop();
-            }}
-            className="px-4 py-2 rounded-full bg-white/12 hover:bg-white hover:text-slate-950 text-xs font-semibold cursor-pointer transition"
-          >
-            {isHu ? "Kilépés a Windows Asztalra (Explorer)" : "Exit to Windows Desktop (Explorer)"}
-          </button>
+        <div className="pt-2 border-t border-white/10">
           <button
             onClick={() => {
               ps5Audio.playSelect();
@@ -2262,7 +2077,7 @@ export const ConsoleExtrasSettings: React.FC = () => {
             }}
             className="px-4 py-2 rounded-full bg-sky-500/20 hover:bg-sky-400 hover:text-slate-950 border border-sky-400/35 text-sky-200 text-xs font-semibold cursor-pointer transition"
           >
-            {isHu ? "Új funkciók választó megnyitása" : "Reopen Feature Setup Prompt"}
+            {isHu ? "Funkció-választó varázsló megnyitása" : "Reopen Feature Setup Prompt"}
           </button>
         </div>
       </div>

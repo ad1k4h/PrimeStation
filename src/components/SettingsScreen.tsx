@@ -82,6 +82,7 @@ import { ConsoleExtrasSettings } from "./ConsoleExtrasSettings";
 import { ProfileAvatar } from "./ProfileAvatar";
 import { PrimeLogo, PSButtonGlyph } from "./PS5Icons";
 import { ControllerBatteryBadge } from "./TopBar";
+import { WebPortalSettings } from "./WebPortalSettings";
 
 type CatKey =
   | "general"
@@ -97,6 +98,7 @@ type CatKey =
   | "dualsense"
   | "audio"
   | "transmission"
+  | "web_portal"
   | "console_extras"
   | "system";
 
@@ -114,6 +116,7 @@ const CATEGORIES: Array<{ key: CatKey; icon: React.ComponentType<{ className?: s
   { key: "dualsense", icon: Gamepad2 },
   { key: "audio", icon: Volume2 },
   { key: "transmission", icon: Download },
+  { key: "web_portal", icon: Globe },
   { key: "console_extras", icon: Sparkles },
   { key: "system", icon: Cpu },
 ];
@@ -6353,6 +6356,7 @@ export const SettingsScreen: React.FC = () => {
             </>
           )}
 
+          {activeCat === "web_portal" && <WebPortalSettings />}
           {activeCat === "console_extras" && <ConsoleExtrasSettings />}
 
           {activeCat === "system" && (
@@ -7291,7 +7295,7 @@ export const SettingsScreen: React.FC = () => {
 
       <BottomHintBar
         hints={[
-          { button: "dpad", label: "Categories" },
+          { button: "dpad", label: settings.language === "hu" ? "Kategóriák" : "Categories" },
           { button: "cross", label: t.hints.select },
           { button: "circle", label: t.hints.back },
         ]}

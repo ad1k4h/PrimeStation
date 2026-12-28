@@ -1676,12 +1676,151 @@ pub fn auto_detect_gdrive_folder() -> Option<String> {
     None
 }
 
-pub async fn sign_in_google_drive() -> Result<(String, String), String> {
+#[cfg(target_os = "windows")]
+fn find_google_drive_exe() -> Option<PathBuf> {
+    for base in [
+        PathBuf::from(r"C:\Program Files\Google\Drive File Stream"),
+        PathBuf::from(r"C:\Program Files (x86)\Google\Drive File Stream"),
+    ] {
+        if let Ok(rd) = fs::read_dir(&base) {
+            let mut dirs: Vec<PathBuf> = rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect();
+            dirs.sort();
+            dirs.reverse();
+            for d in dirs {
+                let exe = d.join("GoogleDriveFS.exe");
+                if exe.is_file() {
+                    return Some(exe);
+                }
+            }
+        }
+        let direct = base.join("GoogleDriveFS.exe");
+        if direct.is_file() {
+            return Some(direct);
+        }
+    }
+    None
+}
+
+pub async fn install_google_drive_app(app: Option<&AppHandle>, is_hu: bool) -> Result<String, String> {
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app;
+        return Err(if is_hu {
+            "Az automatikus Google Drive telepítő csak Windows rendszeren támogatott.".into()
+        } else {
+            "Automatic Google Drive installer is supported on Windows.".into()
+        });
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(exe) = find_google_drive_exe() {
+            let _ = std::process::Command::new(&exe).spawn();
+            return Ok(if is_hu {
+                "A Google Drive már telepítve van — elindítottuk a bejelentkezéshez!".into()
+            } else {
+                "Google Drive is already installed — launched for sign-in!".into()
+            });
+        }
+
+        let installer_path = std::env::temp_dir().join("PrimeStation_GoogleDriveSetup.exe");
+        let url = "https://dl.google.com/drive-file-stream/GoogleDriveSetup.exe";
+        crate::logger::info("save_vault", "Downloading official Google Drive for Desktop installer...");
+
+        let client = Client::builder()
+            .timeout(Duration::from_secs(300))
+            .user_agent("PrimeStation/1.1.0")
+            .build()
+            .map_err(|e| e.to_string())?;
+
+        let resp = client
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| {
+                if is_hu {
+                    format!("Nem sikerült letölteni a Google Drive telepítőt: {e}")
+                } else {
+                    format!("Failed to download Google Drive installer: {e}")
+                }
+            })?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "Google Drive installer HTTP {}",
+                resp.status().as_u16()
+            ));
+        }
+        let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+        if bytes.len() < 1_000_000 {
+            return Err(if is_hu {
+                "A letöltött Google Drive telepítő sérült vagy túl kicsi.".into()
+            } else {
+                "Downloaded Google Drive installer appears incomplete.".into()
+            });
+        }
+        fs::write(&installer_path, &bytes).map_err(|e| e.to_string())?;
+
+        if let Some(handle) = app {
+            crate::launcher::set_primestation_topmost(handle, false, false);
+        }
+
+        let inst_p = installer_path.clone();
+        let silent_ok = tokio::task::spawn_blocking(move || {
+            use std::os::windows::process::CommandExt;
+            std::process::Command::new(&inst_p)
+                .args(["--silent", "--skip_launch_new"])
+                .creation_flags(0x0800_0000)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        })
+        .await
+        .unwrap_or(false);
+
+        if silent_ok {
+            if let Some(exe) = find_google_drive_exe() {
+                let _ = std::process::Command::new(&exe).spawn();
+            }
+            let _ = fs::remove_file(&installer_path);
+            crate::logger::info("save_vault", "Google Drive for Desktop installed silently!");
+            return Ok(if is_hu {
+                "Google Drive sikeresen telepítve! Jelentkezz be a Google-fiókodba, majd kattints a Csatlakoztatás gombra.".into()
+            } else {
+                "Google Drive installed successfully! Sign in to your Google account, then click Connect.".into()
+            });
+        }
+
+        // Fallback: launch interactive installer visibly so user can complete setup smoothly
+        let _ = std::process::Command::new(&installer_path).spawn();
+        Ok(if is_hu {
+            "A Google Drive telepítő letöltve és elindítva! A telepítés és bejelentkezés után kattints a Csatlakoztatás gombra.".into()
+        } else {
+            "Google Drive installer downloaded and launched! After setup & sign-in, click Connect.".into()
+        })
+    }
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
+pub async fn sign_in_google_drive(is_hu: bool) -> Result<(String, String), String> {
     if let Some(dir) = auto_detect_gdrive_folder() {
         return Ok((dir, "Google Drive Desktop".to_string()));
     }
-    let _ = crate::system::open_external_url("https://www.google.com/drive/download/");
-    Err("Google Drive for Desktop was not found on this PC. Opened the official Google Drive sign-in / installer page — once signed in, click Sign in with Google again to connect automatically!".into())
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(exe) = find_google_drive_exe() {
+            let _ = std::process::Command::new(&exe).spawn();
+            return Err(if is_hu {
+                "A Google Drive alkalmazás elindult — jelentkezz be a Google-fiókodba, majd kattints ide újra a csatlakoztatáshoz!".into()
+            } else {
+                "Google Drive Desktop launched — sign in to your Google account, then click Sign in again to connect!".into()
+            });
+        }
+    }
+    Err("GDRIVE_NOT_INSTALLED".into())
 }
 
 // =========================================================================

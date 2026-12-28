@@ -758,6 +758,12 @@ fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> Strin
     let allow_torrents = cfg.allow_torrents;
     let allow_media = cfg.allow_media;
     let auth_required = !cfg.password.trim().is_empty();
+    let default_user = if cfg.username.trim().is_empty() {
+        "admin"
+    } else {
+        cfg.username.trim()
+    }
+    .replace(['"', '<', '>', '&'], "");
 
     format!(
         r##"<!doctype html>
@@ -767,55 +773,66 @@ fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> Strin
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
 <title>PrimeStation Web Portal</title>
 <style>
-  :root {{ --bg:#050814; --card:rgba(15,23,42,.82); --border:rgba(255,255,255,.12); --sky:#38bdf8; --emerald:#34d399; --rose:#fb7185; --text:#f8fafc; --muted:#94a3b8; }}
+  :root {{ --bg:#050814; --card:rgba(15,23,42,.84); --border:rgba(255,255,255,.12); --sky:#38bdf8; --emerald:#34d399; --amber:#fbbf24; --rose:#fb7185; --text:#f8fafc; --muted:#94a3b8; }}
   * {{ box-sizing:border-box; }}
-  body {{ margin:0; font-family:Inter,system-ui,-apple-system,sans-serif; background:radial-gradient(circle at 20% 0%,#0f1f44,#050814 55%); color:var(--text); min-height:100vh; }}
-  .wrap {{ max-width:1120px; margin:0 auto; padding:20px 16px 60px; }}
-  header {{ display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:20px; }}
-  .brand {{ display:flex; align-items:center; gap:10px; font-weight:800; font-size:1.15rem; letter-spacing:.02em; }}
+  body {{ margin:0; font-family:Inter,system-ui,-apple-system,sans-serif; background:radial-gradient(circle at 20% 0%,#0f224a,#050814 58%); color:var(--text); min-height:100vh; }}
+  .wrap {{ max-width:1160px; margin:0 auto; padding:20px 16px 72px; }}
+  header {{ display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:20px; padding-bottom:14px; border-bottom:1px solid rgba(255,255,255,.08); }}
+  .brand {{ display:flex; align-items:center; gap:10px; font-weight:800; font-size:1.18rem; letter-spacing:.02em; }}
   .dot {{ width:11px; height:11px; border-radius:999px; background:var(--emerald); box-shadow:0 0 12px var(--emerald); }}
   .tabs {{ display:flex; gap:8px; flex-wrap:wrap; }}
-  .btn {{ border:1px solid var(--border); background:rgba(255,255,255,.08); color:var(--text); border-radius:999px; padding:9px 16px; font-weight:700; font-size:.84rem; cursor:pointer; transition:.18s; }}
+  .btn {{ border:1px solid var(--border); background:rgba(255,255,255,.08); color:var(--text); border-radius:999px; padding:9px 16px; font-weight:700; font-size:.84rem; cursor:pointer; transition:.18s; text-decoration:none; display:inline-flex; align-items:center; gap:6px; }}
   .btn:hover {{ background:rgba(255,255,255,.18); }}
+  .btn:active {{ transform:scale(.97); }}
   .btn.active,.btn.primary {{ background:#fff; color:#020617; border-color:#fff; }}
   .btn.sky {{ background:var(--sky); color:#020617; border-color:var(--sky); }}
   .btn.danger {{ background:rgba(251,113,133,.18); color:#fecdd3; border-color:rgba(251,113,133,.35); }}
-  .card {{ background:var(--card); border:1px solid var(--border); border-radius:22px; padding:18px; backdrop-filter:blur(16px); margin-bottom:16px; }}
-  input[type=text],input[type=password],select {{ width:100%; background:rgba(0,0,0,.4); border:1px solid var(--border); color:#fff; border-radius:14px; padding:11px 14px; font-size:.9rem; outline:none; }}
-  input:focus {{ border-color:var(--sky); }}
+  .card {{ background:var(--card); border:1px solid var(--border); border-radius:22px; padding:18px; backdrop-filter:blur(16px); margin-bottom:16px; box-shadow:0 18px 40px -18px rgba(0,0,0,.7); }}
+  input[type=text],input[type=password],select {{ width:100%; background:rgba(0,0,0,.42); border:1px solid var(--border); color:#fff; border-radius:14px; padding:11px 14px; font-size:.9rem; outline:none; transition:.18s; }}
+  input:focus,select:focus {{ border-color:var(--sky); box-shadow:0 0 0 3px rgba(56,189,248,.16); }}
   .row {{ display:flex; gap:10px; flex-wrap:wrap; align-items:center; }}
-  .stats {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:10px; margin-bottom:16px; }}
-  .stat {{ background:rgba(0,0,0,.35); border:1px solid var(--border); border-radius:16px; padding:12px 14px; }}
-  .stat small {{ display:block; color:var(--muted); font-size:.72rem; text-transform:uppercase; letter-spacing:.08em; }}
-  .stat strong {{ font-size:1.15rem; font-variant-numeric:tabular-nums; }}
-  .t-item {{ background:rgba(255,255,255,.04); border:1px solid var(--border); border-radius:16px; padding:14px; margin-bottom:10px; }}
-  .bar {{ height:7px; background:rgba(255,255,255,.1); border-radius:999px; overflow:hidden; margin:8px 0; }}
-  .bar>div {{ height:100%; background:linear-gradient(90deg,#38bdf8,#34d399); border-radius:999px; transition:width .3s; }}
-  .grid {{ display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:14px; }}
-  .m-card {{ background:rgba(0,0,0,.48); border:1px solid var(--border); border-radius:18px; overflow:hidden; display:flex; flex-direction:column; }}
+  .stats {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); gap:10px; margin-bottom:16px; }}
+  .stat {{ background:rgba(0,0,0,.38); border:1px solid var(--border); border-radius:18px; padding:13px 15px; }}
+  .stat small {{ display:block; color:var(--muted); font-size:.7rem; text-transform:uppercase; letter-spacing:.08em; margin-bottom:2px; }}
+  .stat strong {{ font-size:1.18rem; font-variant-numeric:tabular-nums; }}
+  .dropzone {{ border:1.5px dashed rgba(56,189,248,.4); background:rgba(56,189,248,.06); border-radius:16px; padding:14px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; transition:.18s; }}
+  .dropzone.drag {{ background:rgba(56,189,248,.18); border-color:#38bdf8; }}
+  .t-item {{ background:rgba(255,255,255,.04); border:1px solid var(--border); border-radius:18px; padding:15px; margin-bottom:10px; }}
+  .pill {{ padding:3px 9px; border-radius:999px; font-size:.7rem; font-weight:700; border:1px solid var(--border); background:rgba(255,255,255,.06); }}
+  .pill.dl {{ color:#7dd3fc; border-color:rgba(56,189,248,.35); background:rgba(56,189,248,.14); }}
+  .pill.seed {{ color:#6ee7b7; border-color:rgba(52,211,153,.35); background:rgba(52,211,153,.14); }}
+  .pill.pause {{ color:#fcd34d; border-color:rgba(251,191,36,.35); background:rgba(251,191,36,.12); }}
+  .bar {{ height:7px; background:rgba(255,255,255,.1); border-radius:999px; overflow:hidden; margin:9px 0; }}
+  .bar>div {{ height:100%; background:linear-gradient(90deg,#38bdf8,#34d399); border-radius:999px; transition:width .35s; }}
+  .grid {{ display:grid; grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:14px; }}
+  .m-card {{ background:rgba(0,0,0,.5); border:1px solid var(--border); border-radius:18px; overflow:hidden; display:flex; flex-direction:column; transition:.2s; }}
+  .m-card:hover {{ border-color:rgba(255,255,255,.32); transform:translateY(-2px); }}
   .m-thumb {{ aspect-ratio:16/9; background:#0b1224; position:relative; cursor:pointer; display:flex; align-items:center; justify-content:center; overflow:hidden; }}
   .m-thumb img {{ width:100%; height:100%; object-fit:cover; }}
   .badge {{ position:absolute; top:8px; left:8px; background:rgba(0,0,0,.78); padding:3px 9px; border-radius:999px; font-size:.7rem; font-weight:700; }}
   .m-meta {{ padding:10px 12px; display:flex; align-items:center; justify-content:space-between; gap:8px; }}
-  .m-meta .t {{ font-size:.82rem; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
-  .m-meta small {{ color:var(--muted); font-size:.7rem; display:block; }}
-  .login-box {{ max-width:380px; margin:12vh auto; }}
-  .modal {{ position:fixed; inset:0; background:rgba(0,0,0,.92); display:none; align-items:center; justify-content:center; z-index:99; padding:18px; flex-direction:column; gap:12px; }}
+  .m-meta .t {{ font-size:.83rem; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
+  .m-meta small {{ color:var(--muted); font-size:.71rem; display:block; margin-top:2px; }}
+  .login-box {{ max-width:390px; margin:12vh auto; }}
+  .modal {{ position:fixed; inset:0; background:rgba(0,0,0,.94); display:none; align-items:center; justify-content:center; z-index:99; padding:18px; flex-direction:column; gap:14px; }}
   .modal.open {{ display:flex; }}
-  .modal img,.modal video {{ max-width:96vw; max-height:78vh; border-radius:14px; background:#000; }}
+  .modal img,.modal video {{ max-width:96vw; max-height:76vh; border-radius:14px; background:#000; }}
+  .toast {{ position:fixed; top:18px; right:18px; z-index:120; background:rgba(11,16,29,.96); border:1px solid rgba(56,189,248,.4); border-left:4px solid var(--emerald); color:#fff; padding:11px 16px; border-radius:14px; font-size:.84rem; font-weight:600; display:none; box-shadow:0 12px 30px rgba(0,0,0,.6); }}
+  .toast.show {{ display:block; }}
   .muted {{ color:var(--muted); font-size:.84rem; }}
   .hidden {{ display:none !important; }}
 </style>
 </head>
 <body>
+<div class="toast" id="web-toast"></div>
 <div class="wrap">
   <div id="login-view" class="card login-box {login_cls}">
     <div class="brand" style="margin-bottom:14px;"><span class="dot"></span><span>PrimeStation Web Portal</span></div>
     <p class="muted" style="margin-top:0;">{login_sub}</p>
     <form id="login-form" style="display:flex;flex-direction:column;gap:10px;">
-      <input id="u" type="text" placeholder="{user_ph}" autocomplete="username" value="admin" />
+      <input id="u" type="text" placeholder="{user_ph}" autocomplete="username" value="{default_user}" />
       <input id="p" type="password" placeholder="{pass_ph}" autocomplete="current-password" />
-      <button class="btn primary" type="submit">{login_btn}</button>
+      <button class="btn primary" type="submit" style="justify-content:center;">{login_btn}</button>
       <p id="login-err" style="color:#fb7185;font-size:.82rem;margin:0;"></p>
     </form>
   </div>
@@ -834,14 +851,13 @@ fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> Strin
       <div class="stats" id="t-stats"></div>
       <div class="card">
         <div style="font-weight:700;margin-bottom:10px;">{add_title}</div>
-        <div class="row" style="margin-bottom:10px;">
+        <div class="row" style="margin-bottom:12px;">
           <input id="magnet-in" type="text" placeholder="magnet:?xt=urn:btih:..." style="flex:1;min-width:220px;" />
           <button class="btn sky" id="add-magnet-btn">{add_magnet_lbl}</button>
         </div>
-        <div class="row">
-          <input id="file-in" type="file" accept=".torrent" style="color:var(--muted);font-size:.84rem;" />
+        <div class="dropzone" id="torrent-dropzone">
+          <input id="file-in" type="file" accept=".torrent" style="color:var(--muted);font-size:.84rem;max-width:100%;" />
           <button class="btn" id="add-file-btn">{add_file_lbl}</button>
-          <span id="add-msg" class="muted"></span>
         </div>
       </div>
       <div id="t-list"></div>
@@ -852,6 +868,9 @@ fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> Strin
         <button class="btn active" data-mf="all">{f_all}</button>
         <button class="btn" data-mf="screenshot">{f_shot}</button>
         <button class="btn" data-mf="video">{f_vid}</button>
+        <select id="game-filter" style="width:auto;min-width:170px;padding:8px 12px;border-radius:999px;">
+          <option value="all">{all_games_lbl}</option>
+        </select>
         <button class="btn" id="refresh-media-btn" style="margin-left:auto;">↻ {refresh_lbl}</button>
       </div>
       <div class="grid" id="m-grid"></div>
@@ -860,6 +879,7 @@ fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> Strin
 </div>
 
 <div class="modal" id="preview-modal">
+  <div id="preview-title" style="font-weight:700;font-size:.95rem;color:#e2e8f0;"></div>
   <div id="preview-body"></div>
   <div class="row">
     <a id="preview-dl" class="btn sky" download>{dl_lbl}</a>
@@ -873,7 +893,20 @@ const ALLOW_T = {allow_t_js};
 const ALLOW_M = {allow_m_js};
 let mediaItems = [];
 let mediaFilter = "all";
+let gameFilter = "all";
+let toastTimer = null;
 
+function esc(s) {{
+  return String(s ?? "").replace(/[&<>"']/g, c => ({{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}})[c]);
+}}
+function showToast(msg) {{
+  const el = document.getElementById("web-toast");
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 3200);
+}}
 function fmtSpeed(b) {{
   if (!b || b <= 0) return "0 B/s";
   const u = ["B/s","KB/s","MB/s","GB/s"];
@@ -934,16 +967,22 @@ async function loadTorrents() {{
     const list = d.torrents || [];
     const el = document.getElementById("t-list");
     if (!list.length) {{
-      el.innerHTML = `<div class="card muted" style="text-align:center;">${{IS_HU ? "Nincs aktív torrent." : "No torrents yet."}}</div>`;
+      el.innerHTML = `<div class="card muted" style="text-align:center;">${{IS_HU ? "Nincs aktív torrent. Illessz be egy magnet linket vagy tölts fel .torrent fájlt fent!" : "No torrents yet. Paste a magnet link or upload a .torrent file above!"}}</div>`;
       return;
     }}
     el.innerHTML = list.map(t => {{
-      const pct = Math.round((t.percentDone || 0) * 100);
+      const pct = Math.min(100, Math.round((t.percentDone || 0) * 100));
       const paused = t.status === 0;
+      const seeding = t.status === 6 || pct >= 100;
+      const badgeCls = paused ? "pause" : seeding ? "seed" : "dl";
+      const badgeTxt = paused ? (IS_HU ? "Szünet" : "Paused") : seeding ? (IS_HU ? "Seedelés" : "Seeding") : (IS_HU ? "Letöltés" : "Downloading");
       return `<div class="t-item">
         <div class="row" style="justify-content:space-between;">
-          <strong style="word-break:break-word;">${{t.name}}</strong>
-          <span class="muted">${{pct}}% • ${{fmtSize(t.totalSize)}}</span>
+          <strong style="word-break:break-word;flex:1;min-width:180px;">${{esc(t.name)}}</strong>
+          <div class="row" style="gap:6px;">
+            <span class="pill ${{badgeCls}}">${{badgeTxt}}</span>
+            <span class="muted">${{pct}}% • ${{fmtSize(t.totalSize)}}</span>
+          </div>
         </div>
         <div class="bar"><div style="width:${{pct}}%"></div></div>
         <div class="row" style="justify-content:space-between;">
@@ -959,19 +998,19 @@ async function loadTorrents() {{
 }}
 
 async function ctrlT(id, action, del) {{
-  await fetch("/api/torrents/control", {{
+  const r = await fetch("/api/torrents/control", {{
     method: "POST",
     headers: {{ "Content-Type": "application/json" }},
     body: JSON.stringify({{ id, action, deleteLocalData: del }})
   }});
+  if (r.ok) showToast(IS_HU ? "Művelet végrehajtva" : "Action completed");
   setTimeout(loadTorrents, 400);
 }}
 
 document.getElementById("add-magnet-btn")?.addEventListener("click", async () => {{
   const m = document.getElementById("magnet-in").value.trim();
   if (!m) return;
-  const msg = document.getElementById("add-msg");
-  msg.textContent = IS_HU ? "Hozzáadás..." : "Adding...";
+  showToast(IS_HU ? "Torrent hozzáadása..." : "Adding torrent...");
   const r = await fetch("/api/torrents/magnet", {{
     method: "POST",
     headers: {{ "Content-Type": "application/json" }},
@@ -979,19 +1018,16 @@ document.getElementById("add-magnet-btn")?.addEventListener("click", async () =>
   }});
   if (r.ok) {{
     document.getElementById("magnet-in").value = "";
-    msg.textContent = IS_HU ? "Torrent hozzáadva!" : "Torrent added!";
+    showToast(IS_HU ? "Magnet torrent hozzáadva!" : "Magnet torrent added!");
     loadTorrents();
   }} else {{
-    msg.textContent = IS_HU ? "Hiba történt." : "Failed to add.";
+    showToast(IS_HU ? "Hiba történt a hozzáadáskor." : "Failed to add magnet.");
   }}
 }});
 
-document.getElementById("add-file-btn")?.addEventListener("click", async () => {{
-  const fi = document.getElementById("file-in");
-  if (!fi.files || !fi.files[0]) return;
-  const file = fi.files[0];
-  const msg = document.getElementById("add-msg");
-  msg.textContent = IS_HU ? "Feltöltés..." : "Uploading...";
+async function uploadTorrentFile(file) {{
+  if (!file) return;
+  showToast(IS_HU ? ".torrent feltöltése..." : "Uploading .torrent...");
   const buf = await file.arrayBuffer();
   const r = await fetch("/api/torrents/file", {{
     method: "POST",
@@ -999,12 +1035,26 @@ document.getElementById("add-file-btn")?.addEventListener("click", async () => {
     body: buf
   }});
   if (r.ok) {{
-    fi.value = "";
-    msg.textContent = IS_HU ? ".torrent hozzáadva!" : ".torrent added!";
+    const fi = document.getElementById("file-in");
+    if (fi) fi.value = "";
+    showToast(IS_HU ? ".torrent hozzáadva a PrimeTorrenthez!" : ".torrent added to PrimeTorrent!");
     loadTorrents();
   }} else {{
-    msg.textContent = IS_HU ? "Feltöltési hiba." : "Upload failed.";
+    showToast(IS_HU ? "Feltöltési hiba." : "Upload failed.");
   }}
+}}
+
+document.getElementById("add-file-btn")?.addEventListener("click", () => {{
+  const fi = document.getElementById("file-in");
+  if (fi && fi.files && fi.files[0]) uploadTorrentFile(fi.files[0]);
+}});
+const dz = document.getElementById("torrent-dropzone");
+dz?.addEventListener("dragover", e => {{ e.preventDefault(); dz.classList.add("drag"); }});
+dz?.addEventListener("dragleave", () => dz.classList.remove("drag"));
+dz?.addEventListener("drop", e => {{
+  e.preventDefault();
+  dz.classList.remove("drag");
+  if (e.dataTransfer?.files?.[0]) uploadTorrentFile(e.dataTransfer.files[0]);
 }});
 
 async function loadMedia() {{
@@ -1013,43 +1063,66 @@ async function loadMedia() {{
     const r = await fetch("/api/media");
     if (r.status === 401) {{ location.reload(); return; }}
     mediaItems = await r.json();
+    const sel = document.getElementById("game-filter");
+    if (sel) {{
+      const games = [...new Set(mediaItems.map(m => m.gameTitle || "PrimeStation"))].sort();
+      const prev = gameFilter;
+      sel.innerHTML = `<option value="all">${{IS_HU ? "Összes játék" : "All Games"}} (${{mediaItems.length}})</option>` +
+        games.map(g => `<option value="${{esc(g)}}">${{esc(g)}}</option>`).join("");
+      sel.value = games.includes(prev) ? prev : "all";
+      gameFilter = sel.value;
+    }}
     renderMedia();
   }} catch {{}}
 }}
 
+document.getElementById("game-filter")?.addEventListener("change", e => {{
+  gameFilter = e.target.value;
+  renderMedia();
+}});
+
 function renderMedia() {{
   const grid = document.getElementById("m-grid");
-  const filtered = mediaItems.filter(m => mediaFilter === "all" || m.kind === mediaFilter);
+  const filtered = mediaItems.filter(m =>
+    (mediaFilter === "all" || m.kind === mediaFilter) &&
+    (gameFilter === "all" || (m.gameTitle || "PrimeStation") === gameFilter)
+  );
   if (!filtered.length) {{
     grid.innerHTML = `<div class="card muted" style="grid-column:1/-1;text-align:center;">${{IS_HU ? "Nincs megjeleníthető kép vagy videó." : "No screenshots or clips yet."}}</div>`;
     return;
   }}
-  grid.innerHTML = filtered.map(m => {{
+  grid.innerHTML = filtered.map((m, idx) => {{
     const isVid = m.kind === "video";
     const idEnc = encodeURIComponent(m.id);
     return `<div class="m-card">
-      <div class="m-thumb" onclick="openPreview('${{idEnc}}','${{m.kind}}','${{m.fileName.replace(/'/g,"")}}')">
+      <div class="m-thumb" onclick="openPreviewIdx(${{idx}})">
         <img src="/api/media/${{idEnc}}/thumb" onerror="this.style.display='none'" loading="lazy" />
         <span class="badge">${{isVid ? "▶ " + (m.durationSecs || 30) + "s" : "📷 IMG"}}</span>
       </div>
       <div class="m-meta">
         <div style="min-width:0;flex:1;">
-          <div class="t">${{m.gameTitle || "PrimeStation"}}</div>
-          <small>${{fmtSize(m.sizeBytes)}} • ${{new Date(m.createdAt).toLocaleDateString()}}</small>
+          <div class="t">${{esc(m.gameTitle || "PrimeStation")}}</div>
+          <small>${{fmtSize(m.sizeBytes)}} • ${{new Date(m.createdAt).toLocaleString()}}</small>
         </div>
-        <a class="btn sky" style="padding:6px 11px;font-size:.75rem;text-decoration:none;" href="/api/media/${{idEnc}}/file?download=1" download>↓</a>
+        <a class="btn sky" style="padding:6px 12px;font-size:.76rem;" href="/api/media/${{idEnc}}/file?download=1" download>↓</a>
       </div>
     </div>`;
   }}).join("");
+  window.__filteredMedia = filtered;
 }}
 
-function openPreview(idEnc, kind, name) {{
+function openPreviewIdx(idx) {{
+  const m = (window.__filteredMedia || [])[idx];
+  if (!m) return;
+  const idEnc = encodeURIComponent(m.id);
   const modal = document.getElementById("preview-modal");
   const body = document.getElementById("preview-body");
+  const title = document.getElementById("preview-title");
   const dl = document.getElementById("preview-dl");
+  title.textContent = `${{m.gameTitle || "PrimeStation"}} — ${{m.fileName}}`;
   dl.href = `/api/media/${{idEnc}}/file?download=1`;
-  dl.download = name;
-  body.innerHTML = kind === "video"
+  dl.download = m.fileName;
+  body.innerHTML = m.kind === "video"
     ? `<video src="/api/media/${{idEnc}}/file" controls autoplay playsinline></video>`
     : `<img src="/api/media/${{idEnc}}/file" alt="" />`;
   modal.classList.add("open");
@@ -1057,6 +1130,9 @@ function openPreview(idEnc, kind, name) {{
 document.getElementById("preview-close")?.addEventListener("click", () => {{
   document.getElementById("preview-body").innerHTML = "";
   document.getElementById("preview-modal").classList.remove("open");
+}});
+document.addEventListener("keydown", e => {{
+  if (e.key === "Escape") document.getElementById("preview-close")?.click();
 }});
 
 document.querySelectorAll("[data-mf]").forEach(btn => {{
@@ -1076,6 +1152,7 @@ if (!document.getElementById("app-view").classList.contains("hidden")) {{
 </body>
 </html>"##,
         lang = if is_hu { "hu" } else { "en" },
+        default_user = default_user,
         login_cls = if authed { "hidden" } else { "" },
         app_cls = if authed { "" } else { "hidden" },
         login_sub = if is_hu {
@@ -1087,9 +1164,7 @@ if (!document.getElementById("app-view").classList.contains("hidden")) {{
         pass_ph = if is_hu { "Jelszó" } else { "Password" },
         login_btn = if is_hu { "Bejelentkezés" } else { "Sign In" },
         tab_torrents = if allow_torrents {
-            format!(
-                r#"<button class="btn active" id="tab-torrents">PrimeTorrent</button>"#
-            )
+            r#"<button class="btn active" id="tab-torrents">PrimeTorrent</button>"#.to_string()
         } else {
             String::new()
         },
@@ -1118,6 +1193,7 @@ if (!document.getElementById("app-view").classList.contains("hidden")) {{
         f_all = if is_hu { "Összes" } else { "All" },
         f_shot = if is_hu { "Screenshotok" } else { "Screenshots" },
         f_vid = if is_hu { "Videók" } else { "Videos" },
+        all_games_lbl = if is_hu { "Összes játék" } else { "All Games" },
         refresh_lbl = if is_hu { "Frissítés" } else { "Refresh" },
         dl_lbl = if is_hu { "Letöltés" } else { "Download" },
         close_lbl = if is_hu { "Bezárás" } else { "Close" },
