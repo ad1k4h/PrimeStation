@@ -212,6 +212,77 @@ pub async fn download_media_file(
     Ok(dest)
 }
 
+/// Deletes an uploaded screenshot or replay clip from the configured Save Vault backend (SMB / FTP / Google Drive)!
+pub async fn delete_media_file(
+    settings: &SaveVaultSettings,
+    item: &CapturedMediaItem,
+) -> Result<(), String> {
+    let Some(remote_ref) = item.remote_ref.as_deref() else {
+        return Ok(());
+    };
+    let backend = item
+        .remote_backend
+        .as_deref()
+        .unwrap_or(settings.backend.as_str());
+
+    match backend {
+        "ftp" => {
+            let s = settings.clone();
+            let r = remote_ref.to_string();
+            tokio::task::spawn_blocking(move || ftp_delete_file(&s, &r))
+                .await
+                .map_err(|e| e.to_string())?
+        }
+        "google_drive" => gdrive_delete_file(settings, remote_ref).await,
+        _ => {
+            let s = settings.clone();
+            let r = remote_ref.to_string();
+            tokio::task::spawn_blocking(move || {
+                let _ = ensure_smb_mounted(&s, false);
+                let p = PathBuf::from(&r);
+                if p.exists() {
+                    let _ = fs::remove_file(p);
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        }
+    }
+}
+
+fn ftp_delete_file(settings: &SaveVaultSettings, remote_full: &str) -> Result<(), String> {
+    let (mut stream, mut reader) = ftp_connect(settings, false)?;
+    let _ = ftp_cmd(&mut stream, &mut reader, &format!("DELE {}", remote_full));
+    let _ = ftp_cmd(&mut stream, &mut reader, "QUIT");
+    Ok(())
+}
+
+async fn gdrive_delete_file(settings: &SaveVaultSettings, remote_ref: &str) -> Result<(), String> {
+    if let Some(local_p) = remote_ref.strip_prefix("gdir:") {
+        let p = PathBuf::from(local_p);
+        if p.exists() {
+            let _ = fs::remove_file(p);
+        }
+        return Ok(());
+    }
+    let fid = remote_ref.strip_prefix("gdrive:").unwrap_or(remote_ref);
+    let token = settings.gdrive_access_token.trim();
+    if token.is_empty() {
+        return Ok(());
+    }
+    let client = Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let _ = client
+        .delete(format!("https://www.googleapis.com/drive/v3/files/{}", fid))
+        .bearer_auth(token)
+        .send()
+        .await;
+    Ok(())
+}
+
 /// Syncs PrimeStation's settings, profiles, games catalog, bookmarks, stats, and trophies into ONE canonical file!
 pub async fn backup_primestation_bundle(
     app: Option<&AppHandle>,

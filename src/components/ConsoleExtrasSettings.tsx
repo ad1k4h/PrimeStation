@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
   Camera,
+  Check,
   Cloud,
   DownloadCloud,
   Film,
@@ -58,6 +59,7 @@ export const ConsoleExtrasSettings: React.FC = () => {
 
   const isHu = settings.language === "hu";
   const [captureStatus, setCaptureStatus] = useState<CaptureStatusInfo | null>(null);
+  const [savingCapture, setSavingCapture] = useState(false);
   const [installingFfmpeg, setInstallingFfmpeg] = useState(false);
   const [signingInGoogle, setSigningInGoogle] = useState(false);
   const [vaultTesting, setVaultTesting] = useState(false);
@@ -945,6 +947,60 @@ export const ConsoleExtrasSettings: React.FC = () => {
             </div>
           </div>
         )}
+
+        {/* Explicit Save & Apply Capture Settings Button (persists & applies immediately!) */}
+        <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-3 flex-wrap">
+          <p className="text-[11px] text-white/55">
+            {isHu
+              ? "A módosítások azonnal érvényesülnek; a Mentés gombbal lemezre is rögzíted és frissíted a DVR státuszt."
+              : "Changes take effect immediately; click Save & Apply to persist and refresh DVR status."}
+          </p>
+          <button
+            disabled={savingCapture}
+            onClick={async () => {
+              ps5Audio.playSelect();
+              setSavingCapture(true);
+              try {
+                await updateSettings({ capture: cap });
+                if (isTauriRuntime()) {
+                  const st = await api.getCaptureStatus();
+                  setCaptureStatus(st);
+                }
+                pushToast({
+                  title: isHu
+                    ? "Rögzítési beállítások elmentve!"
+                    : "Capture Settings Saved & Applied!",
+                  subtitle: `${(cap.screenshotFormat || "png").toUpperCase()} (${cap.screenshotResolution || "native"}) • ${cap.replayQuality} • ${
+                    (cap.replayBitrateMbps ?? 0) <= 0
+                      ? `Auto (${recommendedReplayMbps} Mbit/s)`
+                      : `${cap.replayBitrateMbps} Mbit/s`
+                  } • ${(cap.replayCodec || "h264").toUpperCase()}`,
+                  kind: "success",
+                });
+              } catch (e) {
+                pushToast({
+                  title: isHu ? "Mentési hiba" : "Save Error",
+                  subtitle: String(e),
+                  kind: "warning",
+                });
+              } finally {
+                setSavingCapture(false);
+              }
+            }}
+            className="h-10 px-5 rounded-full bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-xs font-extrabold flex items-center gap-2 cursor-pointer transition shrink-0"
+          >
+            <Check className="w-4 h-4" />
+            <span>
+              {savingCapture
+                ? isHu
+                  ? "Mentés..."
+                  : "Saving..."
+                : isHu
+                  ? "Beállítások mentése és alkalmazása"
+                  : "Save & Apply Capture Settings"}
+            </span>
+          </button>
+        </div>
       </div>
 
       {/* 3. Local Trophies / Achievements */}

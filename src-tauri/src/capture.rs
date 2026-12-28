@@ -32,8 +32,6 @@ pub fn get_tools_dir() -> PathBuf {
         })
 }
 
-/// Detects the primary monitor's native pixel resolution so `"native"` (Match Source)
-/// automatically selects 8.5 Mbit/s for 1080p, 18 Mbit/s for 1440p, and 50 Mbit/s for 4K!
 pub fn detect_primary_monitor_dims() -> (u32, u32) {
     #[cfg(target_os = "windows")]
     {
@@ -55,7 +53,6 @@ pub fn detect_primary_monitor_dims() -> (u32, u32) {
     }
 }
 
-/// Computes recommended H.264/HEVC bitrate in Mbit/s for a given `(width, height, fps)`.
 pub fn recommended_bitrate_for_dims(width: u32, height: u32, fps: u32) -> f32 {
     if width >= 3400 || height >= 1900 {
         if fps >= 100 {
@@ -82,9 +79,6 @@ pub fn recommended_bitrate_for_dims(width: u32, height: u32, fps: u32) -> f32 {
     }
 }
 
-/// Parses a Replay profile string (`"native"`, `"1080p30"`, `"1080p60"`, `"1080p120"`,
-/// `"1440p30"`, `"1440p60"`, `"1440p120"`, `"2160p30"`, `"2160p60"`, `"2160p120"`, legacy `"4k60"`)
-/// into `(optional_scale_wh, fps, bitrate_mbps)`.
 pub fn parse_replay_profile(quality: &str, custom_mbps: f32) -> (Option<&'static str>, u32, f32) {
     let (scale, fps, auto_mbps) = match quality {
         "native" => {
@@ -127,7 +121,6 @@ fn codec_to_encoder(family: &str, codec: &str) -> String {
     }
 }
 
-/// Builds a prioritized list of FFmpeg video encoders matching the user's selected HW backend + codec.
 pub fn resolve_encoder_candidates(ffmpeg: &Path, hw_pref: &str, codec_pref: &str) -> Vec<String> {
     let codec = match codec_pref.to_lowercase().as_str() {
         "hevc" | "h265" | "x265" => "hevc",
@@ -141,7 +134,6 @@ pub fn resolve_encoder_candidates(ffmpeg: &Path, hw_pref: &str, codec_pref: &str
         "qsv" => "qsv",
         "cpu" | "x264" | "x265" => "cpu",
         _ => {
-            // Auto-detect best available hardware encoder family
             let best = detect_best_hw_encoder(ffmpeg, "auto");
             if best.contains("nvenc") {
                 "nvenc"
@@ -162,23 +154,327 @@ pub fn resolve_encoder_candidates(ffmpeg: &Path, hw_pref: &str, codec_pref: &str
         }
     };
 
-    // 1. User's exact requested (family + codec)
     push_uniq(&mut out, codec_to_encoder(hw_family, codec));
-    // 2. Fallback to H.264 on same hardware family (e.g. if RTX 3080 Ti selected AV1 which is RTX 40+ only!)
     if codec != "h264" {
         push_uniq(&mut out, codec_to_encoder(hw_family, "h264"));
     }
-    // 3. Cross-vendor fallbacks + guaranteed CPU fallback
     for fallback in ["h264_nvenc", "h264_amf", "h264_qsv", "libx264"] {
         push_uniq(&mut out, fallback.to_string());
     }
     out
 }
 
-/// Manages configurable Screenshot capture + ultra-smooth Zero-Copy GPU Instant Replay DVR
-/// with selectable codec (H.264 / HEVC / AV1), NVENC/AMF/QSV/x264 presets, and RAM or Disk ring cache.
+/// Lists all `.ts` segments sorted strictly by their monotonic filename index (`seg_00000001.ts`, ...)
+/// — NEVER relying on NTFS `modified()` timestamps or `-segment_wrap` overwrite ordering!
+fn list_monotonic_ts_segments(dir: &Path) -> Vec<(String, u64, PathBuf)> {
+    let mut list: Vec<(String, u64, PathBuf)> = fs::read_dir(dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if p.extension().and_then(|x| x.to_str()) != Some("ts") {
+                return None;
+            }
+            let name = p.file_name()?.to_string_lossy().to_string();
+            if !name.starts_with("seg_") {
+                return None;
+            }
+            let meta = e.metadata().ok()?;
+            if meta.len() < 188 {
+                return None;
+            }
+            Some((name, meta.len(), p))
+        })
+        .collect();
+    list.sort_by(|a, b| a.0.cmp(&b.0));
+    list
+}
+
+fn spawn_ffmpeg_dvr_process(
+    ffmpeg: &Path,
+    seg_dir: &Path,
+    cap_mode: &str,
+    encoder: &str,
+    settings: &CaptureSettings,
+    start_number: u64,
+) -> Result<Child, String> {
+    let seg_secs = 2u32;
+    let (scale_opt, fps, mbps) =
+        parse_replay_profile(&settings.replay_quality, settings.replay_bitrate_mbps);
+    let (mon_w, mon_h) = detect_primary_monitor_dims();
+    let needs_scale = match scale_opt {
+        None => false,
+        Some("1920:1080") => mon_w != 1920 || mon_h != 1080,
+        Some("2560:1440") => mon_w != 2560 || mon_h != 1440,
+        Some("3840:2160") => mon_w != 3840 || mon_h != 2160,
+        Some(_) => true,
+    };
+
+    let bitrate_arg = format!("{}k", (mbps * 1000.0).round() as u32);
+    let maxrate_arg = format!("{}k", (mbps * 1250.0).round() as u32);
+    let bufsize_arg = format!("{}k", (mbps * 2000.0).round() as u32);
+    let fps_str = fps.to_string();
+    let gop_str = (fps * seg_secs).to_string();
+
+    let scale_filter = match scale_opt {
+        Some(wh) if needs_scale => format!(
+            "scale={}:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=ceil(iw/2)*2:ceil(ih/2)*2",
+            wh
+        ),
+        _ => "pad=ceil(iw/2)*2:ceil(ih/2)*2".to_string(),
+    };
+
+    let is_nvenc = encoder.ends_with("_nvenc");
+    let is_amf = encoder.ends_with("_amf");
+    let is_qsv = encoder.ends_with("_qsv");
+    #[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
+    let is_hw = is_nvenc || is_amf || is_qsv;
+    let preset_mode = settings.replay_preset.as_str();
+    let rc_mode = settings.replay_rate_control.as_str();
+
+    let seg_pattern = seg_dir.join("seg_%08d.ts");
+    let mut cmd = Command::new(ffmpeg);
+    cmd.args(["-hide_banner", "-loglevel", "warning", "-y"]);
+
+    #[cfg(target_os = "windows")]
+    {
+        if cap_mode == "ddagrab_gpu" {
+            // ZERO-COPY GPU PIPELINE (NO dup_frames=1 so DXGI_ERROR_ACCESS_LOST immediately triggers
+            // watchdog auto-reconnect to the live game swapchain — NEVER freezes on a stale menu!)
+            cmd.args([
+                "-init_hw_device",
+                "d3d11va=d3d",
+                "-filter_hw_device",
+                "d3d",
+                "-filter_complex",
+                &format!("ddagrab=framerate={}:draw_mouse=0", fps_str),
+            ]);
+        } else if cap_mode == "ddagrab_sw" {
+            let pix_fmt = if is_hw { "nv12" } else { "yuv420p" };
+            cmd.args([
+                "-filter_complex",
+                &format!(
+                    "ddagrab=framerate={}:draw_mouse=0,hwdownload,format=bgra,{},format={}",
+                    fps_str, scale_filter, pix_fmt
+                ),
+            ]);
+        } else {
+            let pix_fmt = if is_hw { "nv12" } else { "yuv420p" };
+            cmd.args([
+                "-thread_queue_size",
+                "128",
+                "-f",
+                "gdigrab",
+                "-framerate",
+                &fps_str,
+                "-draw_mouse",
+                "0",
+                "-i",
+                "desktop",
+            ]);
+            cmd.args(["-vf", &format!("{},format={}", scale_filter, pix_fmt)]);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = cap_mode;
+        cmd.args([
+            "-thread_queue_size",
+            "64",
+            "-f",
+            "avfoundation",
+            "-framerate",
+            &fps_str,
+            "-i",
+            "1:none",
+        ]);
+        cmd.args(["-vf", &format!("{},format=yuv420p", scale_filter)]);
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        let _ = cap_mode;
+        cmd.args([
+            "-thread_queue_size",
+            "64",
+            "-f",
+            "x11grab",
+            "-framerate",
+            &fps_str,
+            "-i",
+            ":0.0",
+        ]);
+        cmd.args(["-vf", &format!("{},format=yuv420p", scale_filter)]);
+    }
+
+    cmd.args([
+        "-fps_mode",
+        "cfr",
+        "-r",
+        &fps_str,
+        "-c:v",
+        encoder,
+        "-g",
+        &gop_str,
+        "-keyint_min",
+        &gop_str,
+        "-force_key_frames",
+        &format!("expr:gte(t,n_forced*{})", seg_secs),
+    ]);
+
+    if is_nvenc {
+        let nv_preset = match preset_mode {
+            "fast" => "p2",
+            "quality" => "p6",
+            _ => "p4",
+        };
+        cmd.args(["-preset", nv_preset]);
+        if preset_mode == "quality" {
+            cmd.args(["-tune", "hq"]);
+        }
+        match rc_mode {
+            "cbr" => {
+                cmd.args([
+                    "-rc",
+                    "cbr",
+                    "-b:v",
+                    &bitrate_arg,
+                    "-maxrate",
+                    &bitrate_arg,
+                    "-bufsize",
+                    &bufsize_arg,
+                ]);
+            }
+            "cqp" => {
+                let qp = if preset_mode == "quality" { "18" } else { "21" };
+                cmd.args(["-rc", "constqp", "-qp", qp]);
+            }
+            _ => {
+                cmd.args([
+                    "-rc",
+                    "vbr",
+                    "-cq",
+                    "19",
+                    "-b:v",
+                    &bitrate_arg,
+                    "-maxrate",
+                    &maxrate_arg,
+                    "-bufsize",
+                    &bufsize_arg,
+                ]);
+            }
+        }
+        cmd.args(["-spatial-aq", "1", "-bf", "2"]);
+    } else if is_amf {
+        let amf_q = match preset_mode {
+            "fast" => "speed",
+            "quality" => "quality",
+            _ => "balanced",
+        };
+        let amf_rc = match rc_mode {
+            "cbr" => "cbr",
+            "cqp" => "cqp",
+            _ => "vbr_peak",
+        };
+        cmd.args([
+            "-quality",
+            amf_q,
+            "-rc",
+            amf_rc,
+            "-b:v",
+            &bitrate_arg,
+            "-maxrate",
+            &maxrate_arg,
+            "-bufsize",
+            &bufsize_arg,
+        ]);
+    } else if is_qsv {
+        let qsv_p = match preset_mode {
+            "fast" => "veryfast",
+            "quality" => "medium",
+            _ => "faster",
+        };
+        cmd.args([
+            "-preset",
+            qsv_p,
+            "-b:v",
+            &bitrate_arg,
+            "-maxrate",
+            &maxrate_arg,
+            "-bufsize",
+            &bufsize_arg,
+        ]);
+    } else {
+        let cpu_p = match preset_mode {
+            "quality" => "fast",
+            "balanced" => "veryfast",
+            _ => "ultrafast",
+        };
+        cmd.args(["-preset", cpu_p]);
+        if encoder == "libx264" {
+            cmd.args(["-tune", "zerolatency"]);
+        }
+        match rc_mode {
+            "cqp" => {
+                cmd.args(["-crf", "20"]);
+            }
+            _ => {
+                cmd.args([
+                    "-b:v",
+                    &bitrate_arg,
+                    "-maxrate",
+                    &maxrate_arg,
+                    "-bufsize",
+                    &bufsize_arg,
+                ]);
+            }
+        }
+    }
+
+    // MONOTONIC SEGMENT SEQUENCE (NO `-segment_wrap`!):
+    // Guarantees chronological ordering strictly by filename (`seg_00000001.ts`, `seg_00000002.ts`, ...)
+    // with continuous PTS (`-reset_timestamps 0`) + SPS/PPS headers on every chunk!
+    cmd.args([
+        "-flush_packets",
+        "1",
+        "-f",
+        "segment",
+        "-segment_format",
+        "mpegts",
+        "-segment_format_options",
+        "mpegts_flags=+resend_headers",
+        "-segment_time",
+        &seg_secs.to_string(),
+        "-segment_start_number",
+        &start_number.to_string(),
+        "-reset_timestamps",
+        "0",
+        seg_pattern.to_string_lossy().as_ref(),
+    ]);
+
+    let log_path = seg_dir.join("ffmpeg_err.log");
+    let err_file = fs::File::create(&log_path).ok();
+    cmd.stdin(Stdio::null()).stdout(Stdio::null());
+    if let Some(f) = err_file {
+        cmd.stderr(Stdio::from(f));
+    } else {
+        cmd.stderr(Stdio::null());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+
+    cmd.spawn().map_err(|e| e.to_string())
+}
+
+/// Manages configurable Screenshot capture + live self-healing Zero-Copy GPU Instant Replay DVR
+/// with monotonic ring buffer (Disk or RAM) and DXGI swapchain auto-reconnect!
 pub struct CaptureManager {
-    replay_child: Mutex<Option<Child>>,
+    replay_child: Arc<Mutex<Option<Child>>>,
     replay_temp_dir: Mutex<Option<PathBuf>>,
     active_encoder: Mutex<String>,
     ram_ring: Arc<Mutex<VecDeque<Vec<u8>>>>,
@@ -189,7 +485,7 @@ pub struct CaptureManager {
 impl CaptureManager {
     pub fn new() -> Self {
         Self {
-            replay_child: Mutex::new(None),
+            replay_child: Arc::new(Mutex::new(None)),
             replay_temp_dir: Mutex::new(None),
             active_encoder: Mutex::new("inactive".to_string()),
             ram_ring: Arc::new(Mutex::new(VecDeque::new())),
@@ -217,11 +513,10 @@ impl CaptureManager {
             .unwrap_or_else(|_| "inactive".to_string())
     }
 
-    /// Starts the ultra-smooth rolling DVR buffer:
-    /// - On Windows + NVENC/AMF/QSV at native resolution, uses **Zero-Copy D3D11 `ddagrab`**
-    ///   (frames stay 100% in GPU VRAM with ZERO PCIe CPU download!) for buttery-smooth 4K60/120!
-    /// - Uses `-fps_mode cfr`, continuous monotonic PTS (`-reset_timestamps 0` + `resend_headers`),
-    ///   and 2-second keyframe-aligned MPEG-TS segments so playback NEVER stutters at segment joins!
+    /// Starts a fresh rolling DVR buffer with live DXGI watchdog:
+    /// - Monotonic `.ts` files (`seg_00000001.ts`...) with continuous rolling prune (ZERO stale menu footage!)
+    /// - Watchdog automatically detects `DXGI_ERROR_ACCESS_LOST` (fullscreen/HDR transitions) or
+    ///   stalled output (> 6s without a new segment) and immediately reconnects FFmpeg to the live game!
     pub fn start_replay_buffer(&self, settings: &CaptureSettings) -> Result<String, String> {
         self.stop_replay_buffer();
         if !settings.instant_replay_enabled {
@@ -229,17 +524,14 @@ impl CaptureManager {
         }
 
         let ffmpeg = find_ffmpeg_binary().ok_or_else(|| "FFMPEG_MISSING".to_string())?;
-
         let seg_dir = std::env::temp_dir().join(format!("primestation_replay_{}", Uuid::new_v4()));
         fs::create_dir_all(&seg_dir).map_err(|e| e.to_string())?;
 
-        let seg_secs = 2u32;
         let duration = settings.replay_duration_secs.clamp(15, 120);
-        let wrap_count = ((duration / seg_secs) + 6).max(16);
-
         let (scale_opt, fps, mbps) =
             parse_replay_profile(&settings.replay_quality, settings.replay_bitrate_mbps);
         let (mon_w, mon_h) = detect_primary_monitor_dims();
+        #[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
         let needs_scale = match scale_opt {
             None => false,
             Some("1920:1080") => mon_w != 1920 || mon_h != 1080,
@@ -248,32 +540,9 @@ impl CaptureManager {
             Some(_) => true,
         };
 
-        let bitrate_k = (mbps * 1000.0).round() as u32;
-        let maxrate_k = (mbps * 1250.0).round() as u32;
-        let bufsize_k = (mbps * 2000.0).round() as u32;
-        let bitrate_arg = format!("{}k", bitrate_k);
-        let maxrate_arg = format!("{}k", maxrate_k);
-        let bufsize_arg = format!("{}k", bufsize_k);
-        let fps_str = fps.to_string();
-        let gop_str = (fps * seg_secs).to_string(); // Exact keyframe on every 2s segment boundary!
-
-        let scale_filter = match scale_opt {
-            Some(wh) if needs_scale => format!(
-                "scale={}:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=ceil(iw/2)*2:ceil(ih/2)*2",
-                wh
-            ),
-            _ => "pad=ceil(iw/2)*2:ceil(ih/2)*2".to_string(),
-        };
-
         let encoders =
             resolve_encoder_candidates(&ffmpeg, &settings.replay_encoder, &settings.replay_codec);
-        let preset_mode = settings.replay_preset.as_str();
-        let rc_mode = settings.replay_rate_control.as_str();
 
-        // Windows capture cascade:
-        // 1. "ddagrab_gpu": ZERO-COPY GPU pipeline (D3D11 texture -> NVENC directly in VRAM! 0% stutter on 3080 Ti!)
-        // 2. "ddagrab_sw": DXGI Desktop Duplication with fast NV12 download + scaling
-        // 3. "gdigrab": Universal compatibility fallback
         #[cfg(target_os = "windows")]
         let capture_modes: &[&str] = if !needs_scale {
             &["ddagrab_gpu", "ddagrab_sw", "gdigrab"]
@@ -283,17 +552,13 @@ impl CaptureManager {
         #[cfg(not(target_os = "windows"))]
         let capture_modes: &[&str] = &["default"];
 
-        let seg_pattern = seg_dir.join("seg_%04d.ts");
         let mut last_err = String::new();
 
         'cap_loop: for &cap_mode in capture_modes {
             for encoder in &encoders {
-                let is_nvenc = encoder.ends_with("_nvenc");
-                let is_amf = encoder.ends_with("_amf");
-                let is_qsv = encoder.ends_with("_qsv");
-                let is_hw = is_nvenc || is_amf || is_qsv;
-
-                // Zero-copy D3D11 -> GPU only works with hardware encoders (NVENC/AMF/QSV)
+                let is_hw = encoder.ends_with("_nvenc")
+                    || encoder.ends_with("_amf")
+                    || encoder.ends_with("_qsv");
                 if cap_mode == "ddagrab_gpu" && !is_hw {
                     continue;
                 }
@@ -304,242 +569,7 @@ impl CaptureManager {
                     }
                 }
 
-                let mut cmd = Command::new(&ffmpeg);
-                cmd.args(["-hide_banner", "-loglevel", "warning", "-y"]);
-
-                #[cfg(target_os = "windows")]
-                {
-                    if cap_mode == "ddagrab_gpu" {
-                        // ZERO-COPY GPU PIPELINE: stays 100% inside GPU VRAM from DXGI Desktop Duplication to NVENC!
-                        cmd.args([
-                            "-init_hw_device",
-                            "d3d11va=d3d",
-                            "-filter_hw_device",
-                            "d3d",
-                            "-filter_complex",
-                            &format!("ddagrab=framerate={}:draw_mouse=0:dup_frames=1", fps_str),
-                        ]);
-                    } else if cap_mode == "ddagrab_sw" {
-                        let pix_fmt = if is_hw { "nv12" } else { "yuv420p" };
-                        cmd.args([
-                            "-filter_complex",
-                            &format!(
-                                "ddagrab=framerate={}:draw_mouse=0:dup_frames=1,hwdownload,format=bgra,{},format={}",
-                                fps_str, scale_filter, pix_fmt
-                            ),
-                        ]);
-                    } else {
-                        let pix_fmt = if is_hw { "nv12" } else { "yuv420p" };
-                        cmd.args([
-                            "-thread_queue_size",
-                            "128",
-                            "-f",
-                            "gdigrab",
-                            "-framerate",
-                            &fps_str,
-                            "-draw_mouse",
-                            "0",
-                            "-i",
-                            "desktop",
-                        ]);
-                        cmd.args(["-vf", &format!("{},format={}", scale_filter, pix_fmt)]);
-                    }
-                }
-                #[cfg(target_os = "macos")]
-                {
-                    let _ = cap_mode;
-                    cmd.args([
-                        "-thread_queue_size",
-                        "64",
-                        "-f",
-                        "avfoundation",
-                        "-framerate",
-                        &fps_str,
-                        "-i",
-                        "1:none",
-                    ]);
-                    cmd.args(["-vf", &format!("{},format=yuv420p", scale_filter)]);
-                }
-                #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-                {
-                    let _ = cap_mode;
-                    cmd.args([
-                        "-thread_queue_size",
-                        "64",
-                        "-f",
-                        "x11grab",
-                        "-framerate",
-                        &fps_str,
-                        "-i",
-                        ":0.0",
-                    ]);
-                    cmd.args(["-vf", &format!("{},format=yuv420p", scale_filter)]);
-                }
-
-                // Smooth constant frame rate (CFR) + exact segment-aligned keyframes
-                cmd.args([
-                    "-fps_mode",
-                    "cfr",
-                    "-r",
-                    &fps_str,
-                    "-c:v",
-                    encoder.as_str(),
-                    "-g",
-                    &gop_str,
-                    "-keyint_min",
-                    &gop_str,
-                    "-force_key_frames",
-                    &format!("expr:gte(t,n_forced*{})", seg_secs),
-                ]);
-
-                // Encoder-specific tuning (NVENC / AMF / QSV / x264 / x265)
-                if is_nvenc {
-                    let nv_preset = match preset_mode {
-                        "fast" => "p2",
-                        "quality" => "p6",
-                        _ => "p4",
-                    };
-                    cmd.args(["-preset", nv_preset]);
-                    if preset_mode == "quality" {
-                        cmd.args(["-tune", "hq"]);
-                    }
-                    match rc_mode {
-                        "cbr" => {
-                            cmd.args([
-                                "-rc",
-                                "cbr",
-                                "-b:v",
-                                &bitrate_arg,
-                                "-maxrate",
-                                &bitrate_arg,
-                                "-bufsize",
-                                &bufsize_arg,
-                            ]);
-                        }
-                        "cqp" => {
-                            let qp = if preset_mode == "quality" { "18" } else { "21" };
-                            cmd.args(["-rc", "constqp", "-qp", qp]);
-                        }
-                        _ => {
-                            cmd.args([
-                                "-rc",
-                                "vbr",
-                                "-cq",
-                                "19",
-                                "-b:v",
-                                &bitrate_arg,
-                                "-maxrate",
-                                &maxrate_arg,
-                                "-bufsize",
-                                &bufsize_arg,
-                            ]);
-                        }
-                    }
-                    cmd.args(["-spatial-aq", "1", "-bf", "2"]);
-                } else if is_amf {
-                    let amf_q = match preset_mode {
-                        "fast" => "speed",
-                        "quality" => "quality",
-                        _ => "balanced",
-                    };
-                    let amf_rc = match rc_mode {
-                        "cbr" => "cbr",
-                        "cqp" => "cqp",
-                        _ => "vbr_peak",
-                    };
-                    cmd.args([
-                        "-quality",
-                        amf_q,
-                        "-rc",
-                        amf_rc,
-                        "-b:v",
-                        &bitrate_arg,
-                        "-maxrate",
-                        &maxrate_arg,
-                        "-bufsize",
-                        &bufsize_arg,
-                    ]);
-                } else if is_qsv {
-                    let qsv_p = match preset_mode {
-                        "fast" => "veryfast",
-                        "quality" => "medium",
-                        _ => "faster",
-                    };
-                    cmd.args([
-                        "-preset",
-                        qsv_p,
-                        "-b:v",
-                        &bitrate_arg,
-                        "-maxrate",
-                        &maxrate_arg,
-                        "-bufsize",
-                        &bufsize_arg,
-                    ]);
-                } else {
-                    // x264 / x265 CPU encoder
-                    let cpu_p = match preset_mode {
-                        "quality" => "fast",
-                        "balanced" => "veryfast",
-                        _ => "ultrafast",
-                    };
-                    cmd.args(["-preset", cpu_p]);
-                    if encoder == "libx264" {
-                        cmd.args(["-tune", "zerolatency"]);
-                    }
-                    match rc_mode {
-                        "cqp" => {
-                            cmd.args(["-crf", "20"]);
-                        }
-                        _ => {
-                            cmd.args([
-                                "-b:v",
-                                &bitrate_arg,
-                                "-maxrate",
-                                &maxrate_arg,
-                                "-bufsize",
-                                &bufsize_arg,
-                            ]);
-                        }
-                    }
-                }
-
-                // CRITICAL FOR ZERO-STUTTER PLAYBACK:
-                // Keep continuous monotonic timestamps (`-reset_timestamps 0`) + resend SPS/PPS headers
-                // on every segment so `concat -c copy` produces a 100% seamless 60/120 FPS MP4!
-                cmd.args([
-                    "-flush_packets",
-                    "1",
-                    "-f",
-                    "segment",
-                    "-segment_format",
-                    "mpegts",
-                    "-segment_format_options",
-                    "mpegts_flags=+resend_headers",
-                    "-segment_time",
-                    &seg_secs.to_string(),
-                    "-segment_wrap",
-                    &wrap_count.to_string(),
-                    "-reset_timestamps",
-                    "0",
-                    seg_pattern.to_string_lossy().as_ref(),
-                ]);
-
-                let log_path = seg_dir.join("ffmpeg_err.log");
-                let err_file = fs::File::create(&log_path).ok();
-                cmd.stdin(Stdio::null()).stdout(Stdio::null());
-                if let Some(f) = err_file {
-                    cmd.stderr(Stdio::from(f));
-                } else {
-                    cmd.stderr(Stdio::null());
-                }
-
-                #[cfg(target_os = "windows")]
-                {
-                    use std::os::windows::process::CommandExt;
-                    cmd.creation_flags(0x0800_0000);
-                }
-
-                match cmd.spawn() {
+                match spawn_ffmpeg_dvr_process(&ffmpeg, &seg_dir, cap_mode, encoder, settings, 0) {
                     Ok(mut child) => {
                         let mut produced_bytes = false;
                         let mut exited_status: Option<std::process::ExitStatus> = None;
@@ -551,19 +581,7 @@ impl CaptureManager {
                                     break;
                                 }
                                 Ok(None) => {
-                                    let has_ts = fs::read_dir(&seg_dir)
-                                        .ok()
-                                        .into_iter()
-                                        .flatten()
-                                        .flatten()
-                                        .any(|e| {
-                                            e.path().extension().and_then(|x| x.to_str())
-                                                == Some("ts")
-                                                && e.metadata()
-                                                    .map(|m| m.len() >= 188)
-                                                    .unwrap_or(false)
-                                        });
-                                    if has_ts {
+                                    if !list_monotonic_ts_segments(&seg_dir).is_empty() {
                                         produced_bytes = true;
                                         break;
                                     }
@@ -610,53 +628,53 @@ impl CaptureManager {
                                 ring.clear();
                             }
 
+                            // Spawn Live Rolling Pruner + DXGI Auto-Reconnect Watchdog!
                             let stop_flag = Arc::new(AtomicBool::new(false));
                             if let Ok(mut ks) = self.keeper_stop.lock() {
                                 *ks = Some(Arc::clone(&stop_flag));
                             }
+                            let child_arc = Arc::clone(&self.replay_child);
                             let dir_k = seg_dir.clone();
                             let ring_k = Arc::clone(&self.ram_ring);
+                            let ffmpeg_k = ffmpeg.clone();
+                            let cap_mode_k = cap_mode.to_string();
+                            let encoder_k = encoder.clone();
+                            let settings_k = settings.clone();
                             let is_ram = cache_mode == "ram";
-                            let max_chunks = ((duration / seg_secs) as usize).saturating_add(4);
+                            let keep_chunks = ((duration / 2) as usize).saturating_add(3);
+
                             std::thread::spawn(move || {
+                                let mut last_seg_name = String::new();
+                                let mut last_seg_size: u64 = 0;
+                                let mut last_progress = std::time::Instant::now();
+                                let mut seq_base: u64 = 1000;
+
                                 while !stop_flag.load(Ordering::Relaxed) {
-                                    std::thread::sleep(std::time::Duration::from_millis(
-                                        if is_ram { 600 } else { 1500 },
-                                    ));
+                                    std::thread::sleep(std::time::Duration::from_millis(650));
                                     if stop_flag.load(Ordering::Relaxed) {
                                         break;
                                     }
-                                    let mut list: Vec<(std::time::SystemTime, u64, PathBuf)> =
-                                        fs::read_dir(&dir_k)
-                                            .ok()
-                                            .into_iter()
-                                            .flatten()
-                                            .flatten()
-                                            .filter_map(|e| {
-                                                let p = e.path();
-                                                if p.extension().and_then(|x| x.to_str())
-                                                    != Some("ts")
-                                                {
-                                                    return None;
-                                                }
-                                                let meta = e.metadata().ok()?;
-                                                if meta.len() < 188 {
-                                                    return None;
-                                                }
-                                                Some((meta.modified().ok()?, meta.len(), p))
-                                            })
-                                            .collect();
-                                    list.sort_by_key(|(t, _, _)| *t);
 
+                                    let list = list_monotonic_ts_segments(&dir_k);
+                                    if let Some((ref newest_name, newest_sz, _)) = list.last() {
+                                        if newest_name != &last_seg_name
+                                            || *newest_sz != last_seg_size
+                                        {
+                                            last_seg_name = newest_name.clone();
+                                            last_seg_size = *newest_sz;
+                                            last_progress = std::time::Instant::now();
+                                        }
+                                    }
+
+                                    // 1. Prune / ingest completed segments strictly in chronological order
                                     if is_ram {
                                         if list.len() >= 2 {
-                                            let completed = &list[..list.len() - 1];
-                                            for (_, _, path) in completed {
+                                            for (_, _, path) in &list[..list.len() - 1] {
                                                 if let Ok(bytes) = fs::read(path) {
                                                     let _ = fs::remove_file(path);
                                                     if let Ok(mut ring) = ring_k.lock() {
                                                         ring.push_back(bytes);
-                                                        while ring.len() > max_chunks {
+                                                        while ring.len() > keep_chunks {
                                                             ring.pop_front();
                                                         }
                                                         let mut sum: u64 = ring
@@ -675,13 +693,80 @@ impl CaptureManager {
                                             }
                                         }
                                     } else {
-                                        let mut total: u64 = list.iter().map(|(_, s, _)| *s).sum();
+                                        // Disk mode: strictly keep ONLY the newest `keep_chunks` segments AND stay under `max_bytes`!
                                         let mut idx = 0usize;
-                                        while total > max_bytes && idx + 2 < list.len() {
+                                        let mut total_sz: u64 =
+                                            list.iter().map(|(_, s, _)| *s).sum();
+                                        while list.len().saturating_sub(idx) > keep_chunks
+                                            || (total_sz > max_bytes && idx + 2 < list.len())
+                                        {
                                             let (_, sz, ref p) = list[idx];
                                             let _ = fs::remove_file(p);
-                                            total = total.saturating_sub(sz);
+                                            total_sz = total_sz.saturating_sub(sz);
                                             idx += 1;
+                                        }
+                                    }
+
+                                    // 2. Self-healing DXGI Watchdog:
+                                    // If FFmpeg exited (e.g. DXGI_ERROR_ACCESS_LOST when game entered/exited fullscreen or HDR)
+                                    // OR stalled for > 6s without producing new bytes, immediately reconnect on the live game!
+                                    let child_dead = child_arc
+                                        .lock()
+                                        .ok()
+                                        .map(|mut g| match g.as_mut() {
+                                            Some(ch) => matches!(ch.try_wait(), Ok(Some(_))),
+                                            None => true,
+                                        })
+                                        .unwrap_or(false);
+                                    let stalled =
+                                        last_progress.elapsed() >= std::time::Duration::from_secs(6);
+
+                                    if (child_dead || stalled) && !stop_flag.load(Ordering::Relaxed)
+                                    {
+                                        crate::logger::info(
+                                            "capture",
+                                            &format!(
+                                                "DVR watchdog reconnecting {} ({}) [dead={}, stalled={}]",
+                                                encoder_k, cap_mode_k, child_dead, stalled
+                                            ),
+                                        );
+                                        if let Ok(mut g) = child_arc.lock() {
+                                            if let Some(mut old) = g.take() {
+                                                let _ = old.kill();
+                                                let _ = old.wait();
+                                            }
+                                        }
+                                        // Advance sequence start number past the highest existing segment so filenames stay strictly monotonic!
+                                        if let Some((ref nm, _, _)) =
+                                            list_monotonic_ts_segments(&dir_k).last()
+                                        {
+                                            if let Some(num) = nm
+                                                .strip_prefix("seg_")
+                                                .and_then(|s| s.strip_suffix(".ts"))
+                                                .and_then(|s| s.parse::<u64>().ok())
+                                            {
+                                                seq_base = seq_base.max(num + 10);
+                                            }
+                                        }
+                                        // On stall, also try gdigrab fallback if ddagrab_gpu kept stalling
+                                        let next_mode = if stalled && cap_mode_k == "ddagrab_gpu" {
+                                            "ddagrab_sw"
+                                        } else {
+                                            cap_mode_k.as_str()
+                                        };
+                                        if let Ok(fresh) = spawn_ffmpeg_dvr_process(
+                                            &ffmpeg_k,
+                                            &dir_k,
+                                            next_mode,
+                                            &encoder_k,
+                                            &settings_k,
+                                            seq_base,
+                                        ) {
+                                            if let Ok(mut g) = child_arc.lock() {
+                                                *g = Some(fresh);
+                                            }
+                                            seq_base += 1000;
+                                            last_progress = std::time::Instant::now();
                                         }
                                     }
                                 }
@@ -699,6 +784,7 @@ impl CaptureManager {
 
                         let _ = child.kill();
                         let _ = child.wait();
+                        let log_path = seg_dir.join("ffmpeg_err.log");
                         let stderr_txt = fs::read_to_string(&log_path).unwrap_or_default();
                         last_err = format!(
                             "{}/{} failed ({:?}): {}",
@@ -712,14 +798,13 @@ impl CaptureManager {
                         let err_l = stderr_txt.to_lowercase();
                         if cap_mode.starts_with("ddagrab")
                             && (err_l.contains("no such filter")
-                                || err_l.contains("desktop duplication")
-                                || err_l.contains("dup_frames"))
+                                || err_l.contains("desktop duplication"))
                         {
                             continue 'cap_loop;
                         }
                     }
                     Err(e) => {
-                        last_err = e.to_string();
+                        last_err = e;
                     }
                 }
             }
@@ -754,7 +839,7 @@ impl CaptureManager {
         }
     }
 
-    /// Saves whatever footage is in the DVR ring (RAM or Disk) up to `duration_secs` into a smooth `.mp4`.
+    /// Saves ONLY the newest `duration_secs` (strictly monotonic chronological order!) into a smooth `.mp4`.
     pub fn save_instant_replay(
         &self,
         settings: &CaptureSettings,
@@ -805,17 +890,17 @@ impl CaptureManager {
                 .lock()
                 .map(|r| r.iter().cloned().collect())
                 .unwrap_or_default();
-            if ram_chunks.is_empty() {
-                if let Ok(rd) = fs::read_dir(&seg_dir) {
-                    for e in rd.flatten() {
-                        let p = e.path();
-                        if p.extension().and_then(|x| x.to_str()) == Some("ts") {
-                            if let Ok(b) = fs::read(&p) {
-                                if b.len() >= 188 {
-                                    ram_chunks.push(b);
-                                }
-                            }
-                        }
+            // Also append any just-completed `.ts` on disk that the keeper hasn't pulled into RAM yet
+            let disk_list = list_monotonic_ts_segments(&seg_dir);
+            let completed_disk = if disk_list.len() >= 2 {
+                &disk_list[..disk_list.len() - 1]
+            } else {
+                &disk_list[..]
+            };
+            for (_, _, p) in completed_disk {
+                if let Ok(b) = fs::read(p) {
+                    if b.len() >= 188 {
+                        ram_chunks.push(b);
                     }
                 }
             }
@@ -844,42 +929,21 @@ impl CaptureManager {
                 }
             }
         } else {
-            let collect_segments = || -> Vec<(std::time::SystemTime, PathBuf)> {
-                let mut list: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(&seg_dir)
-                    .ok()
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .filter_map(|e| {
-                        let p = e.path();
-                        if p.extension().and_then(|x| x.to_str()) != Some("ts") {
-                            return None;
-                        }
-                        let meta = e.metadata().ok()?;
-                        if meta.len() < 188 {
-                            return None;
-                        }
-                        Some((meta.modified().ok()?, p))
-                    })
-                    .collect();
-                list.sort_by_key(|(t, _)| *t);
-                list
-            };
-
-            let mut segments = collect_segments();
+            let mut segments = list_monotonic_ts_segments(&seg_dir);
             if segments.is_empty() {
                 std::thread::sleep(std::time::Duration::from_millis(2200));
-                segments = collect_segments();
+                segments = list_monotonic_ts_segments(&seg_dir);
             }
             if segments.is_empty() {
                 let _ = fs::remove_dir_all(&snap_dir);
                 return Err("REPLAY_EMPTY".to_string());
             }
-            if segments.len() >= 3 {
+            // Skip the currently-written partial newest chunk when >= 2 completed chunks exist
+            if segments.len() >= 2 {
                 segments.pop();
             }
             let start_idx = segments.len().saturating_sub(wanted_chunks);
-            for (i, (_, p)) in segments[start_idx..].iter().enumerate() {
+            for (i, (_, _, p)) in segments[start_idx..].iter().enumerate() {
                 let dst = snap_dir.join(format!("c_{:04}.ts", i));
                 if fs::copy(p, &dst).is_ok() {
                     let escaped = dst
@@ -898,7 +962,6 @@ impl CaptureManager {
         }
         fs::write(&concat_file, concat_body).map_err(|e| e.to_string())?;
 
-        // Smooth remux with clean monotonic PTS/DTS normalization (`+genpts` + `make_zero`)!
         let mut cmd = Command::new(&ffmpeg);
         cmd.args([
             "-hide_banner",
@@ -1161,8 +1224,6 @@ fn detect_best_hw_encoder(ffmpeg: &Path, pref: &str) -> String {
     "libx264".to_string()
 }
 
-/// Captures a screenshot with configurable target resolution (`native` / `1080p` / `1440p`),
-/// format (`png` / `jpg` / `bmp`), and JPEG quality slider (50–100%), plus a fast 640px thumbnail!
 pub fn capture_screenshot(
     settings: &CaptureSettings,
     default_media_dir: &Path,

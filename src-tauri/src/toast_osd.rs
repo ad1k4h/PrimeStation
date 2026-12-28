@@ -182,8 +182,8 @@ fn ensure_toast_window(app_ui: &AppHandle) -> Option<WebviewWindow> {
         return Some(existing);
     }
 
-    let win_w = 436.0_f64;
-    let win_h = 152.0_f64;
+    let win_w = 408.0_f64;
+    let win_h = 138.0_f64;
 
     let mut builder = WebviewWindowBuilder::new(
         app_ui,
@@ -193,6 +193,7 @@ fn ensure_toast_window(app_ui: &AppHandle) -> Option<WebviewWindow> {
     .title("PrimeStation Toast")
     .decorations(false)
     .transparent(true)
+    .background_color(tauri::window::Color(0, 0, 0, 0))
     .always_on_top(true)
     .skip_taskbar(true)
     .resizable(false)

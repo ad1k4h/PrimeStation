@@ -206,21 +206,29 @@ async fn save_settings(
         || prev_cap.replay_rate_control != settings.capture.replay_rate_control;
     if !settings.capture.instant_replay_enabled {
         state.capture.stop_replay_buffer();
-    } else if !state.capture.is_replay_running() || replay_cfg_changed {
+    } else if state.launcher.get_running().is_some()
+        && (!state.capture.is_replay_running() || replay_cfg_changed)
+    {
+        // Only run the DVR rolling buffer while a game is running (never capture stale menus!)
         let cap_arc = Arc::clone(&state.capture);
         let cap_cfg = settings.capture.clone();
         let app_ff = app.clone();
         tauri::async_runtime::spawn(async move {
             if capture::find_ffmpeg_binary().is_none() {
-                logger::info("capture", "Instant Replay enabled without FFmpeg — auto-installing FFmpeg...");
                 if let Err(e) = capture::install_ffmpeg_binary().await {
-                    logger::warn("capture", &format!("Auto FFmpeg install failed: {}", e));
                     let _ = app_ff.emit("capture-replay-error", e);
                     return;
                 }
             }
             if let Err(e) = cap_arc.start_replay_buffer(&cap_cfg) {
-                logger::warn("capture", &format!("Start replay buffer failed: {}", e));
+                let _ = app_ff.emit("capture-replay-error", e);
+            }
+        });
+    } else if settings.capture.instant_replay_enabled && capture::find_ffmpeg_binary().is_none() {
+        // Pre-install FFmpeg silently in the background when user enables Instant Replay in Settings!
+        let app_ff = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = capture::install_ffmpeg_binary().await {
                 let _ = app_ff.emit("capture-replay-error", e);
             }
         });
@@ -1505,9 +1513,12 @@ fn launch_game_cmd(
                     .lock()
                     .map(|s| (s.capture.clone(), s.trophies.clone(), s.active_profile_id.clone()))
                     .unwrap_or_default();
-                if cap_cfg.instant_replay_enabled && !st.capture.is_replay_running() {
+                if cap_cfg.instant_replay_enabled {
+                    // Always start a FRESH DVR buffer 1.5s AFTER the game window becomes active so
+                    // DXGI Desktop Duplication attaches directly to live gameplay (NEVER stale menus!)
                     let cap_arc = Arc::clone(&st.capture);
                     std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(1500));
                         let _ = cap_arc.start_replay_buffer(&cap_cfg);
                     });
                 }
@@ -3058,41 +3069,10 @@ async fn capture_screenshot_cmd(
         .or_else(|| running.as_ref().map(|r| r.title.clone()))
         .unwrap_or_else(|| "PrimeStation".to_string());
 
-    let default_media_dir = state.storage.media_dir.clone();
-    let base_dir = state.storage.base_dir.clone();
-    let mut item = tauri::async_runtime::spawn_blocking(move || {
-        capture::capture_screenshot(&cap_cfg, &default_media_dir, &gid, &gtitle, &profile_id)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-
-    // Optional Save Vault media offload (deletes local original ONLY after verified upload!)
-    if vault_cfg.enabled && vault_cfg.upload_captured_media {
-        if let Some(lp) = item.local_path.clone() {
-            let p = PathBuf::from(&lp);
-            if let Ok((remote_ref, backend)) =
-                save_vault::upload_media_file(Some(&app), &vault_cfg, &item, &p).await
-            {
-                item.remote_ref = Some(remote_ref);
-                item.remote_backend = Some(backend);
-                if vault_cfg.delete_local_media_after_upload {
-                    let _ = std::fs::remove_file(&p);
-                    item.local_path = None;
-                }
-            }
-        }
-    }
-
-    if let Ok(mut lock) = state.captured_media.lock() {
-        lock.insert(0, item.clone());
-        let _ = Storage::new(base_dir).save_captured_media(&lock);
-    }
-    if running.is_some() || !launcher::is_primestation_foreground() {
-        let subtitle = if let Some(ref b) = item.remote_backend {
-            format!("{} • Save Vault ({})", item.game_title, b.to_uppercase())
-        } else {
-            item.game_title.clone()
-        };
+    // INSTANT 0ms CONSOLE NOTIFICATION: Fire the unified PrimeStation toast IMMEDIATELY before
+    // disk encoding & background Save Vault upload so there is ZERO multi-second delay!
+    let show_osd = running.is_some() || !launcher::is_primestation_foreground();
+    if show_osd {
         toast_osd::show_toast(
             &app,
             toast_osd::OsdToastPayload {
@@ -3102,8 +3082,8 @@ async fn capture_screenshot_cmd(
                 } else {
                     "Screenshot Saved".into()
                 },
-                subtitle,
-                tag: if is_hu { "RÖGZÍTÉS".into() } else { "CAPTURE".into() },
+                subtitle: gtitle.clone(),
+                tag: if is_hu { "KÉSZ".into() } else { "SAVED".into() },
                 kind: "screenshot".into(),
                 tier: None,
                 show_guide_hint: false,
@@ -3113,7 +3093,50 @@ async fn capture_screenshot_cmd(
             },
         );
     }
+
+    let default_media_dir = state.storage.media_dir.clone();
+    let base_dir = state.storage.base_dir.clone();
+    let item = tauri::async_runtime::spawn_blocking(move || {
+        capture::capture_screenshot(&cap_cfg, &default_media_dir, &gid, &gtitle, &profile_id)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    if let Ok(mut lock) = state.captured_media.lock() {
+        lock.insert(0, item.clone());
+        let _ = Storage::new(base_dir.clone()).save_captured_media(&lock);
+    }
     let _ = app.emit("media-captured", item.clone());
+
+    // Background Save Vault media offload (NEVER blocks the instant notification or return!)
+    if vault_cfg.enabled && vault_cfg.upload_captured_media {
+        if let Some(lp) = item.local_path.clone() {
+            let app_u = app.clone();
+            let media_arc = Arc::clone(&state.captured_media);
+            let item_u = item.clone();
+            tauri::async_runtime::spawn(async move {
+                let p = PathBuf::from(&lp);
+                if let Ok((remote_ref, backend)) =
+                    save_vault::upload_media_file(Some(&app_u), &vault_cfg, &item_u, &p).await
+                {
+                    let mut updated_item = item_u.clone();
+                    updated_item.remote_ref = Some(remote_ref);
+                    updated_item.remote_backend = Some(backend);
+                    if vault_cfg.delete_local_media_after_upload {
+                        let _ = std::fs::remove_file(&p);
+                        updated_item.local_path = None;
+                    }
+                    if let Ok(mut lock) = media_arc.lock() {
+                        if let Some(slot) = lock.iter_mut().find(|m| m.id == updated_item.id) {
+                            *slot = updated_item;
+                        }
+                        let _ = Storage::new(base_dir).save_captured_media(&lock);
+                    }
+                }
+            });
+        }
+    }
+
     Ok(item)
 }
 
@@ -3134,7 +3157,7 @@ async fn save_instant_replay_cmd(
 
     if !cap_cfg.instant_replay_enabled {
         let msg = localize_capture_error_text("REPLAY_DISABLED", is_hu);
-        if !launcher::is_primestation_foreground() {
+        if state.launcher.get_running().is_some() || !launcher::is_primestation_foreground() {
             toast_osd::show_toast(
                 &app,
                 toast_osd::OsdToastPayload {
@@ -3162,6 +3185,31 @@ async fn save_instant_replay_cmd(
         .or_else(|| running.as_ref().map(|r| r.title.clone()))
         .unwrap_or_else(|| "PrimeStation".to_string());
 
+    // INSTANT 0ms CONSOLE NOTIFICATION right when Hold Share triggers!
+    let show_osd = running.is_some() || !launcher::is_primestation_foreground();
+    if show_osd {
+        let dur_lbl = cap_cfg.replay_duration_secs.clamp(15, 120);
+        toast_osd::show_toast(
+            &app,
+            toast_osd::OsdToastPayload {
+                id: 0,
+                title: if is_hu {
+                    format!("Instant Replay mentve ({} mp)", dur_lbl)
+                } else {
+                    format!("Instant Replay Saved ({}s)", dur_lbl)
+                },
+                subtitle: gtitle.clone(),
+                tag: "INSTANT REPLAY".into(),
+                kind: "replay".into(),
+                tier: None,
+                show_guide_hint: false,
+                glyph_family: glyph_family.clone(),
+                language: if is_hu { "hu".into() } else { "en".into() },
+                duration_ms: 3800,
+            },
+        );
+    }
+
     let default_media_dir = state.storage.media_dir.clone();
     let base_dir = state.storage.base_dir.clone();
     let cap_arc = Arc::clone(&state.capture);
@@ -3171,15 +3219,15 @@ async fn save_instant_replay_cmd(
     .await
     .map_err(|e| e.to_string())?;
 
-    let mut item = match save_res {
+    let item = match save_res {
         Ok(it) => it,
         Err(code) => {
-            if !launcher::is_primestation_foreground() {
+            if show_osd {
                 toast_osd::show_toast(
                     &app,
                     toast_osd::OsdToastPayload {
                         id: 0,
-                        title: if is_hu { "Instant Replay".into() } else { "Instant Replay".into() },
+                        title: "Instant Replay".into(),
                         subtitle: localize_capture_error_text(&code, is_hu),
                         tag: if is_hu { "FIGYELMEZTETÉS".into() } else { "ALERT".into() },
                         kind: "warning".into(),
@@ -3195,54 +3243,41 @@ async fn save_instant_replay_cmd(
         }
     };
 
+    if let Ok(mut lock) = state.captured_media.lock() {
+        lock.insert(0, item.clone());
+        let _ = Storage::new(base_dir.clone()).save_captured_media(&lock);
+    }
+    let _ = app.emit("media-captured", item.clone());
+
+    // Background Save Vault video offload (with live TopBar bitrate telemetry, NEVER blocking toast!)
     if vault_cfg.enabled && vault_cfg.upload_captured_media {
         if let Some(lp) = item.local_path.clone() {
-            let p = PathBuf::from(&lp);
-            if let Ok((remote_ref, backend)) =
-                save_vault::upload_media_file(Some(&app), &vault_cfg, &item, &p).await
-            {
-                item.remote_ref = Some(remote_ref);
-                item.remote_backend = Some(backend);
-                if vault_cfg.delete_local_media_after_upload {
-                    let _ = std::fs::remove_file(&p);
-                    item.local_path = None;
+            let app_u = app.clone();
+            let media_arc = Arc::clone(&state.captured_media);
+            let item_u = item.clone();
+            tauri::async_runtime::spawn(async move {
+                let p = PathBuf::from(&lp);
+                if let Ok((remote_ref, backend)) =
+                    save_vault::upload_media_file(Some(&app_u), &vault_cfg, &item_u, &p).await
+                {
+                    let mut updated_item = item_u.clone();
+                    updated_item.remote_ref = Some(remote_ref);
+                    updated_item.remote_backend = Some(backend);
+                    if vault_cfg.delete_local_media_after_upload {
+                        let _ = std::fs::remove_file(&p);
+                        updated_item.local_path = None;
+                    }
+                    if let Ok(mut lock) = media_arc.lock() {
+                        if let Some(slot) = lock.iter_mut().find(|m| m.id == updated_item.id) {
+                            *slot = updated_item;
+                        }
+                        let _ = Storage::new(base_dir).save_captured_media(&lock);
+                    }
                 }
-            }
+            });
         }
     }
 
-    if let Ok(mut lock) = state.captured_media.lock() {
-        lock.insert(0, item.clone());
-        let _ = Storage::new(base_dir).save_captured_media(&lock);
-    }
-    if running.is_some() || !launcher::is_primestation_foreground() {
-        let secs = item.duration_secs.unwrap_or(30);
-        let subtitle = if let Some(ref b) = item.remote_backend {
-            format!("{} • Save Vault ({})", item.game_title, b.to_uppercase())
-        } else {
-            item.game_title.clone()
-        };
-        toast_osd::show_toast(
-            &app,
-            toast_osd::OsdToastPayload {
-                id: 0,
-                title: if is_hu {
-                    format!("Instant Replay mentve ({} mp)", secs)
-                } else {
-                    format!("Instant Replay Saved ({}s)", secs)
-                },
-                subtitle,
-                tag: "INSTANT REPLAY".into(),
-                kind: "replay".into(),
-                tier: None,
-                show_guide_hint: false,
-                glyph_family,
-                language: if is_hu { "hu".into() } else { "en".into() },
-                duration_ms: 3800,
-            },
-        );
-    }
-    let _ = app.emit("media-captured", item.clone());
     Ok(item)
 }
 
@@ -3254,7 +3289,10 @@ async fn install_ffmpeg_cmd(state: State<'_, AppState>) -> Result<String, String
         .lock()
         .map(|s| s.capture.clone())
         .unwrap_or_default();
-    if cap_cfg.instant_replay_enabled && !state.capture.is_replay_running() {
+    if cap_cfg.instant_replay_enabled
+        && state.launcher.get_running().is_some()
+        && !state.capture.is_replay_running()
+    {
         let _ = state.capture.start_replay_buffer(&cap_cfg);
     }
     Ok(msg)
@@ -3316,17 +3354,51 @@ async fn resolve_captured_media_path_cmd(
 }
 
 #[tauri::command]
-fn delete_captured_media_cmd(state: State<AppState>, media_id: String) -> Result<(), String> {
-    let mut lock = state.captured_media.lock().map_err(|e| e.to_string())?;
-    if let Some(pos) = lock.iter().position(|m| m.id == media_id) {
-        let removed = lock.remove(pos);
-        if let Some(lp) = removed.local_path {
+async fn delete_captured_media_cmd(
+    state: State<'_, AppState>,
+    media_id: String,
+) -> Result<(), String> {
+    let removed_opt = {
+        let mut lock = state.captured_media.lock().map_err(|e| e.to_string())?;
+        if let Some(pos) = lock.iter().position(|m| m.id == media_id) {
+            let removed = lock.remove(pos);
+            state.storage.save_captured_media(&lock)?;
+            Some(removed)
+        } else {
+            None
+        }
+    };
+
+    if let Some(removed) = removed_opt {
+        if let Some(ref lp) = removed.local_path {
             let _ = std::fs::remove_file(lp);
         }
-        if let Some(tp) = removed.thumb_path {
+        if let Some(ref tp) = removed.thumb_path {
             let _ = std::fs::remove_file(tp);
         }
-        state.storage.save_captured_media(&lock)?;
+        // Also delete cached Vault copy if previously streamed locally
+        let cached = state
+            .storage
+            .base_dir
+            .join("cache")
+            .join("vault_media")
+            .join(format!(
+                "{}_{}",
+                &removed.id[..8.min(removed.id.len())],
+                removed.file_name
+            ));
+        if cached.exists() {
+            let _ = std::fs::remove_file(cached);
+        }
+        // Delete from Save Vault (Samba/SMB, FTP, Google Drive) too!
+        if removed.remote_ref.is_some() {
+            let vault_cfg = state
+                .settings
+                .lock()
+                .map(|s| s.save_vault.clone())
+                .unwrap_or_default();
+            let _ = save_vault::delete_media_file(&vault_cfg, &removed).await;
+        }
     }
     Ok(())
 }
@@ -4092,18 +4164,7 @@ pub fn run() {
             let trophies_list = storage.load_trophies();
             let vault_records_list = storage.load_vault_records();
             let capture_mgr = Arc::new(CaptureManager::new());
-            {
-                let init_cap = settings_arc
-                    .lock()
-                    .map(|s| s.capture.clone())
-                    .unwrap_or_default();
-                if init_cap.instant_replay_enabled && capture::find_ffmpeg_binary().is_some() {
-                    let c = Arc::clone(&capture_mgr);
-                    std::thread::spawn(move || {
-                        let _ = c.start_replay_buffer(&init_cap);
-                    });
-                }
-            }
+            // DVR starts cleanly when a game window enters gameplay (never recording idle menus!)
             let (init_discord_cfg, init_uname) = settings_arc
                 .lock()
                 .map(|s| (s.discord_rpc.clone(), s.user_name.clone()))
