@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Ban,
@@ -56,6 +56,7 @@ export const GameOptionsModal: React.FC = () => {
   const t = getTranslations(settings.language);
   const game = useMemo(() => games.find((g) => g.id === gameId) ?? null, [games, gameId]);
   const [selectedIdx, setSelectedIdx] = useState(0);
+  const optionRowRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [uninstallConfirmOpen, setUninstallConfirmOpen] = useState(false);
   const [uninstallInfo, setUninstallInfo] = useState<import("../types").GameUninstallInfo | null>(
     null,
@@ -70,6 +71,10 @@ export const GameOptionsModal: React.FC = () => {
     setUninstallInfo(null);
     setUninstallBtnIdx(0);
   }, [gameId]);
+
+  useEffect(() => {
+    optionRowRefs.current[selectedIdx]?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [selectedIdx]);
 
   const openUninstallDialog = useCallback(async () => {
     if (!game) return;
@@ -535,7 +540,7 @@ export const GameOptionsModal: React.FC = () => {
               </h2>
             </div>
 
-            <div className="flex-1 space-y-2 overflow-y-auto no-scrollbar pr-1">
+            <div className="flex-1 space-y-2.5 overflow-y-auto no-scrollbar -mx-3 px-3 py-2">
               {items.map((item, idx) => {
                 const Icon = item.icon;
                 const focused = idx === selectedIdx;
@@ -560,6 +565,9 @@ export const GameOptionsModal: React.FC = () => {
                   return (
                     <button
                       key={item.id}
+                      ref={(el) => {
+                        optionRowRefs.current[idx] = el;
+                      }}
                       onMouseEnter={() => setSelectedIdx(idx)}
                       onClick={() => {
                         ps5Audio.playSelect();
@@ -607,6 +615,9 @@ export const GameOptionsModal: React.FC = () => {
                 return (
                   <button
                     key={item.id}
+                    ref={(el) => {
+                      optionRowRefs.current[idx] = el;
+                    }}
                     onMouseEnter={() => setSelectedIdx(idx)}
                     onClick={() => {
                       ps5Audio.playSelect();

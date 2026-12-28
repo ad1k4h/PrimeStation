@@ -2122,12 +2122,24 @@ pub fn launch_game(
     if let Some(exe) = &game.executable_path {
         let exe_path = Path::new(exe);
         if exe_path.exists() {
-            let work_dir = game
-                .install_dir
-                .as_deref()
-                .map(Path::new)
+            // CRITICAL: Always match Windows Explorer's native working directory (`exe_path.parent()`).
+            // Engines with deep binary layouts (e.g. `Dying Light The Beast\ph_ft\work\bin\x64\*.exe`,
+            // `Binaries\Win64\*.exe`, `bin\x64\*.exe`) load relative DLLs & data from the `.exe`'s own
+            // directory and crash/exit immediately if launched with `install_dir` as CWD!
+            let work_dir = exe_path
+                .parent()
                 .filter(|p| p.exists())
-                .or_else(|| exe_path.parent());
+                .or_else(|| game.install_dir.as_deref().map(Path::new).filter(|p| p.exists()));
+
+            crate::logger::info(
+                "launcher",
+                &format!(
+                    "Launching '{}' exe='{}' cwd='{}'",
+                    game.title,
+                    exe_path.display(),
+                    work_dir.map(|d| d.display().to_string()).unwrap_or_default()
+                ),
+            );
 
             let child = spawn_executable(exe_path, work_dir, &game.launch_args, game.run_as_admin)?;
             let pid = child.id();
