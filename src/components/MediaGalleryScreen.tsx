@@ -35,6 +35,8 @@ import { formatBitrate } from "./TopBar";
 export const MediaGalleryScreen: React.FC = () => {
   const settings = usePrimeStore((s) => s.settings);
   const capturedMedia = usePrimeStore((s) => s.capturedMedia);
+  const capturedMediaLoading = usePrimeStore((s) => s.capturedMediaLoading);
+  const vaultMediaOnline = usePrimeStore((s) => s.vaultMediaOnline);
   const loadCapturedMedia = usePrimeStore((s) => s.loadCapturedMedia);
   const deleteCapturedMedia = usePrimeStore((s) => s.deleteCapturedMedia);
   const setActiveScreen = usePrimeStore((s) => s.setActiveScreen);
@@ -311,19 +313,59 @@ export const MediaGalleryScreen: React.FC = () => {
         ))}
       </div>
 
+      {/* Non-blocking Save Vault Preloader / Local Fallback Indicator */}
+      {(capturedMediaLoading || vaultMediaOnline === false) && (
+        <div className="flex items-center gap-2.5 px-1 shrink-0">
+          {capturedMediaLoading && (
+            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-sky-500/15 border border-sky-400/35 text-xs font-semibold text-sky-200">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-400" />
+              <span>
+                {isHu ? "Betöltés a Save Vault tárhelyről..." : "Loading from Save Vault..."}
+              </span>
+            </div>
+          )}
+          {!capturedMediaLoading && vaultMediaOnline === false && (
+            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-amber-500/15 border border-amber-400/35 text-xs font-semibold text-amber-200">
+              <Cloud className="w-3.5 h-3.5 text-amber-300" />
+              <span>
+                {isHu
+                  ? "Save Vault nem elérhető — helyi mappa tartalma megjelenítve"
+                  : "Save Vault unreachable — showing local fallback folder"}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Main Grid */}
       <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar px-2 py-2">
         {filtered.length === 0 ? (
           <div className="h-full ps5-glass rounded-3xl p-10 flex flex-col items-center justify-center text-center gap-3">
-            <Camera className="w-14 h-14 text-sky-400/60" />
-            <h3 className="text-xl font-bold text-white">
-              {isHu ? "A Médiatár jelenleg üres" : "Your Media Gallery is empty"}
-            </h3>
-            <p className="text-sm text-white/60 max-w-lg">
-              {isHu
-                ? "Játék közben nyomd meg röviden a Share / Create gombot 4K screenshothoz, vagy tartsd lenyomva Instant Replay videóhoz!"
-                : "Press Share / Create briefly during gameplay for a 4K screenshot, or hold it to save an Instant Replay clip!"}
-            </p>
+            {capturedMediaLoading ? (
+              <>
+                <Loader2 className="w-12 h-12 text-sky-400 animate-spin" />
+                <h3 className="text-xl font-bold text-white">
+                  {isHu ? "Betöltés..." : "Loading..."}
+                </h3>
+                <p className="text-sm text-white/60 max-w-lg">
+                  {isHu
+                    ? "A Save Vault tárhely anyagainak frissítése folyamatban a háttérben..."
+                    : "Fetching fresh screenshots & clips from your Save Vault in the background..."}
+                </p>
+              </>
+            ) : (
+              <>
+                <Camera className="w-14 h-14 text-sky-400/60" />
+                <h3 className="text-xl font-bold text-white">
+                  {isHu ? "A Médiatár jelenleg üres" : "Your Media Gallery is empty"}
+                </h3>
+                <p className="text-sm text-white/60 max-w-lg">
+                  {isHu
+                    ? "Játék közben nyomd meg röviden a Share / Create gombot 4K screenshothoz, vagy tartsd lenyomva Instant Replay videóhoz!"
+                    : "Press Share / Create briefly during gameplay for a 4K screenshot, or hold it to save an Instant Replay clip!"}
+                </p>
+              </>
+            )}
           </div>
         ) : (
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">

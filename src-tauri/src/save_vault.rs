@@ -8,12 +8,44 @@ use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 use tauri::{AppHandle, Emitter};
 use uuid::Uuid;
 use walkdir::WalkDir;
+
+/// Ensures that if the remote Save Vault (SMB / FTP / Google Drive) disconnects mid-session,
+/// PrimeStation notifies the user with a warning ONCE (never spamming!), and automatically
+/// resets the latch the moment connectivity returns!
+static VAULT_OFFLINE_NOTIFIED: AtomicBool = AtomicBool::new(false);
+
+pub fn mark_vault_online() {
+    VAULT_OFFLINE_NOTIFIED.store(false, Ordering::SeqCst);
+}
+
+pub fn notify_vault_offline_once(app: Option<&AppHandle>, backend: &str, reason: &str) {
+    if VAULT_OFFLINE_NOTIFIED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    crate::logger::warn(
+        "save_vault",
+        &format!(
+            "Save Vault ({}) unreachable — falling back to local folder ({})",
+            backend, reason
+        ),
+    );
+    if let Some(handle) = app {
+        let _ = handle.emit(
+            "vault-connection-lost",
+            serde_json::json!({
+                "backend": backend,
+                "reason": reason,
+            }),
+        );
+    }
+}
 
 fn canonical_config_subpath(profile_id: &str) -> String {
     format!("config/{}/primestation_state.json", profile_id)
@@ -197,13 +229,16 @@ pub async fn test_connection(settings: &SaveVaultSettings, is_hu: bool) -> Resul
         }
     };
     match res {
-        Ok(()) => Ok(friendly_test_ok(is_hu)),
+        Ok(()) => {
+            mark_vault_online();
+            Ok(friendly_test_ok(is_hu))
+        }
         Err(reason) => Err(friendly_test_err(&reason, is_hu)),
     }
 }
 
 /// Uploads a captured screenshot or replay video to the Save Vault with live transfer progress.
-/// Returns `(remote_ref, remote_backend)`.
+/// Returns `(remote_ref, remote_backend)`. On connection drop, notifies once and preserves the local copy!
 pub async fn upload_media_file(
     app: Option<&AppHandle>,
     settings: &SaveVaultSettings,
@@ -215,7 +250,16 @@ pub async fn upload_media_file(
     let sub_path = format!("media/{}/{}/{}", item.profile_id, game_slug, item.file_name);
     let label = item.file_name.clone();
 
-    let res = upload_raw_bytes(app, settings, &sub_path, &label, bytes).await?;
+    let res = match upload_raw_bytes(app, settings, &sub_path, &label, bytes).await {
+        Ok(r) => {
+            mark_vault_online();
+            r
+        }
+        Err(e) => {
+            notify_vault_offline_once(app, &settings.backend, &e);
+            return Err(e);
+        }
+    };
     let backend = match settings.backend.as_str() {
         "ftp" => "ftp",
         "google_drive" => "google_drive",
@@ -281,9 +325,312 @@ pub async fn download_media_file(
     };
 
     emit_transfer(app, false, "download", &label, expected_size, expected_size, 0);
-    let bytes = bytes_res?;
+    let bytes = match bytes_res {
+        Ok(b) => {
+            mark_vault_online();
+            b
+        }
+        Err(e) => {
+            notify_vault_offline_once(app, backend, &e);
+            return Err(e);
+        }
+    };
     fs::write(&dest, bytes).map_err(|e| e.to_string())?;
     Ok(dest)
+}
+
+fn is_supported_media_file(name: &str) -> Option<&'static str> {
+    let low = name.to_lowercase();
+    if low.starts_with("thumb_") {
+        return None;
+    }
+    if low.ends_with(".mp4") || low.ends_with(".mkv") || low.ends_with(".webm") {
+        Some("video")
+    } else if low.ends_with(".png")
+        || low.ends_with(".jpg")
+        || low.ends_with(".jpeg")
+        || low.ends_with(".bmp")
+    {
+        Some("screenshot")
+    } else {
+        None
+    }
+}
+
+/// Scans the configured Save Vault's `media/{profile_id}/` folder fresh on demand (when opening
+/// the Media Gallery or a Game page). Runs completely off the UI thread; on connection loss,
+/// emits a once-only warning notification so the app cleanly falls back to local files!
+pub async fn scan_vault_media_items(
+    app: Option<&AppHandle>,
+    settings: &SaveVaultSettings,
+    games: &[Game],
+    profile_id: &str,
+    filter_game_id: Option<&str>,
+) -> Result<Vec<CapturedMediaItem>, String> {
+    if !settings.enabled {
+        return Ok(Vec::new());
+    }
+    let slug_lookup: Vec<(String, String, String)> = games
+        .iter()
+        .map(|g| (sanitize_slug(&g.title).to_lowercase(), g.id.clone(), g.title.clone()))
+        .collect();
+    let filter_slug: Option<String> = filter_game_id.and_then(|gid| {
+        games
+            .iter()
+            .find(|g| g.id == gid)
+            .map(|g| sanitize_slug(&g.title))
+    });
+
+    let backend = settings.backend.clone();
+    let s = settings.clone();
+    let prof = profile_id.to_string();
+    let res = match backend.as_str() {
+        "ftp" => {
+            let lookup = slug_lookup.clone();
+            let fslug = filter_slug.clone();
+            tokio::task::spawn_blocking(move || {
+                ftp_scan_media_dir(&s, &prof, &lookup, fslug.as_deref())
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        }
+        "google_drive" => {
+            let sync_dir = s.gdrive_local_sync_dir.trim().to_string();
+            if sync_dir.is_empty() {
+                Err("Google Drive folder not configured".to_string())
+            } else {
+                let lookup = slug_lookup.clone();
+                let fslug = filter_slug.clone();
+                tokio::task::spawn_blocking(move || {
+                    let root = PathBuf::from(&sync_dir);
+                    if !root.is_dir() {
+                        return Err(format!("Google Drive folder unreachable: {}", sync_dir));
+                    }
+                    Ok(scan_filesystem_media_dir(
+                        &root,
+                        &prof,
+                        "google_drive",
+                        true,
+                        &lookup,
+                        fslug.as_deref(),
+                    ))
+                })
+                .await
+                .map_err(|e| e.to_string())?
+            }
+        }
+        _ => {
+            let lookup = slug_lookup.clone();
+            let fslug = filter_slug.clone();
+            tokio::task::spawn_blocking(move || {
+                let root = ensure_smb_mounted(&s, false)?;
+                Ok(scan_filesystem_media_dir(
+                    &root,
+                    &prof,
+                    "smb",
+                    false,
+                    &lookup,
+                    fslug.as_deref(),
+                ))
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        }
+    };
+
+    match res {
+        Ok(items) => {
+            mark_vault_online();
+            Ok(items)
+        }
+        Err(e) => {
+            notify_vault_offline_once(app, &backend, &e);
+            Err(e)
+        }
+    }
+}
+
+fn scan_filesystem_media_dir(
+    root: &Path,
+    profile_id: &str,
+    backend: &str,
+    prefix_gdir: bool,
+    slug_lookup: &[(String, String, String)],
+    filter_slug: Option<&str>,
+) -> Vec<CapturedMediaItem> {
+    let media_base = root.join("media").join(profile_id);
+    if !media_base.is_dir() {
+        return Vec::new();
+    }
+    let dirs_to_scan: Vec<(String, PathBuf)> = if let Some(fs_slug) = filter_slug {
+        let p = media_base.join(fs_slug);
+        if p.is_dir() {
+            vec![(fs_slug.to_string(), p)]
+        } else {
+            Vec::new()
+        }
+    } else {
+        fs::read_dir(&media_base)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                if p.is_dir() {
+                    Some((e.file_name().to_string_lossy().to_string(), p))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+
+    let mut out = Vec::new();
+    for (slug, dir) in dirs_to_scan {
+        let slug_low = slug.to_lowercase();
+        let (gid, gtitle) = slug_lookup
+            .iter()
+            .find(|(sl, _, _)| sl == &slug_low)
+            .map(|(_, id, title)| (id.clone(), title.clone()))
+            .unwrap_or_else(|| (format!("vault_{}", slug_low), slug.replace('_', " ")));
+
+        let Ok(rd) = fs::read_dir(&dir) else { continue };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let file_name = entry.file_name().to_string_lossy().to_string();
+            let Some(kind) = is_supported_media_file(&file_name) else {
+                continue;
+            };
+            let meta = entry.metadata().ok();
+            let size_bytes = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+            if size_bytes == 0 {
+                continue;
+            }
+            let created_at = meta
+                .and_then(|m| m.modified().ok())
+                .map(system_time_to_rfc3339)
+                .unwrap_or_else(|| Utc::now().to_rfc3339());
+            let rref = if prefix_gdir {
+                format!("gdir:{}", p.to_string_lossy())
+            } else {
+                p.to_string_lossy().to_string()
+            };
+            out.push(CapturedMediaItem {
+                id: format!("vault_{}_{}", slug_low, file_name),
+                game_id: gid.clone(),
+                game_title: gtitle.clone(),
+                profile_id: profile_id.to_string(),
+                kind: kind.to_string(),
+                created_at,
+                file_name,
+                local_path: None,
+                thumb_path: None,
+                remote_ref: Some(rref),
+                remote_backend: Some(backend.to_string()),
+                size_bytes,
+                duration_secs: if kind == "video" { Some(30) } else { None },
+                width: None,
+                height: None,
+            });
+        }
+    }
+    out.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    out
+}
+
+fn ftp_nlst(
+    stream: &mut TcpStream,
+    reader: &mut BufReader<TcpStream>,
+    host: &str,
+    remote_dir: &str,
+) -> Vec<String> {
+    let Ok(mut data) = ftp_open_pasv(stream, reader, host) else {
+        return Vec::new();
+    };
+    let Ok((code, _)) = ftp_cmd(stream, reader, &format!("NLST {}", remote_dir)) else {
+        return Vec::new();
+    };
+    if code >= 400 {
+        return Vec::new();
+    }
+    let mut raw = String::new();
+    let _ = data.read_to_string(&mut raw);
+    drop(data);
+    let _ = ftp_read_reply(reader);
+    raw.lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+fn ftp_scan_media_dir(
+    settings: &SaveVaultSettings,
+    profile_id: &str,
+    slug_lookup: &[(String, String, String)],
+    filter_slug: Option<&str>,
+) -> Result<Vec<CapturedMediaItem>, String> {
+    let (mut stream, mut reader) = ftp_connect(settings, false)?;
+    let host = settings.ftp_host.trim().to_string();
+    let base = settings.ftp_remote_dir.trim().trim_end_matches('/');
+    let root = if base.is_empty() { "/PrimeStation" } else { base };
+    let media_base = format!("{}/media/{}", root, profile_id);
+
+    let slugs: Vec<String> = if let Some(fs_slug) = filter_slug {
+        vec![fs_slug.to_string()]
+    } else {
+        ftp_nlst(&mut stream, &mut reader, &host, &media_base)
+            .into_iter()
+            .filter_map(|p| {
+                let name = p.rsplit('/').next().unwrap_or(&p).trim().to_string();
+                if name.is_empty() || name == "." || name == ".." {
+                    None
+                } else {
+                    Some(name)
+                }
+            })
+            .collect()
+    };
+
+    let mut out = Vec::new();
+    for slug in slugs {
+        let slug_low = slug.to_lowercase();
+        let (gid, gtitle) = slug_lookup
+            .iter()
+            .find(|(sl, _, _)| sl == &slug_low)
+            .map(|(_, id, title)| (id.clone(), title.clone()))
+            .unwrap_or_else(|| (format!("vault_{}", slug_low), slug.replace('_', " ")));
+        let dir_path = format!("{}/{}", media_base, slug);
+        for entry in ftp_nlst(&mut stream, &mut reader, &host, &dir_path) {
+            let file_name = entry.rsplit('/').next().unwrap_or(&entry).trim().to_string();
+            let Some(kind) = is_supported_media_file(&file_name) else {
+                continue;
+            };
+            let full_remote = format!("{}/{}", dir_path, file_name);
+            out.push(CapturedMediaItem {
+                id: format!("vault_{}_{}", slug_low, file_name),
+                game_id: gid.clone(),
+                game_title: gtitle.clone(),
+                profile_id: profile_id.to_string(),
+                kind: kind.to_string(),
+                created_at: Utc::now().to_rfc3339(),
+                file_name,
+                local_path: None,
+                thumb_path: None,
+                remote_ref: Some(full_remote),
+                remote_backend: Some("ftp".to_string()),
+                size_bytes: 0,
+                duration_secs: if kind == "video" { Some(30) } else { None },
+                width: None,
+                height: None,
+            });
+        }
+    }
+    let _ = ftp_cmd(&mut stream, &mut reader, "QUIT");
+    Ok(out)
 }
 
 /// Deletes an uploaded screenshot or replay clip from the configured Save Vault backend (SMB / FTP / Google Drive)!
@@ -1114,15 +1461,26 @@ fn ftp_connect(
     }
     let port = if settings.ftp_port == 0 { 21 } else { settings.ftp_port };
     let addr = format!("{}:{}", host, port);
-    let mut stream = TcpStream::connect(&addr).map_err(|e| {
+    let sock = addr
+        .to_socket_addrs()
+        .map_err(|e| {
+            if is_hu {
+                format!("Nem sikerült feloldani a szerver címet ({}): {e}", addr)
+            } else {
+                format!("Cannot resolve {} ({e})", addr)
+            }
+        })?
+        .next()
+        .ok_or_else(|| format!("Cannot resolve {}", addr))?;
+    let mut stream = TcpStream::connect_timeout(&sock, Duration::from_secs(4)).map_err(|e| {
         if is_hu {
             format!("Nem sikerült csatlakozni a szerverhez ({}): {e}", addr)
         } else {
             format!("Cannot connect to {} ({e})", addr)
         }
     })?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(8)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(8)));
     let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
 
     let (code, msg) = ftp_read_reply(&mut reader)?;

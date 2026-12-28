@@ -31,6 +31,8 @@ interface GameMediaGalleryProps {
 export const GameMediaGallery: React.FC<GameMediaGalleryProps> = ({ game }) => {
   const settings = usePrimeStore((s) => s.settings);
   const capturedMedia = usePrimeStore((s) => s.capturedMedia);
+  const capturedMediaLoading = usePrimeStore((s) => s.capturedMediaLoading);
+  const vaultMediaOnline = usePrimeStore((s) => s.vaultMediaOnline);
   const loadCapturedMedia = usePrimeStore((s) => s.loadCapturedMedia);
   const deleteCapturedMedia = usePrimeStore((s) => s.deleteCapturedMedia);
   const openVideoPlayer = usePrimeStore((s) => s.openVideoPlayer);
@@ -188,13 +190,37 @@ export const GameMediaGallery: React.FC<GameMediaGalleryProps> = ({ game }) => {
               : "In-game Share/Create short press = 4K Screenshot • Long press = Instant Replay clip."}
           </p>
         </div>
+
+        {/* Non-blocking Vault Preloader / Local Fallback Badge */}
+        {capturedMediaLoading ? (
+          <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-sky-500/15 border border-sky-400/35 text-xs font-semibold text-sky-200 shrink-0">
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-400" />
+            <span>{isHu ? "Betöltés..." : "Loading..."}</span>
+          </span>
+        ) : vaultMediaOnline === false ? (
+          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-500/15 border border-amber-400/35 text-[11px] font-semibold text-amber-200 shrink-0">
+            <Cloud className="w-3.5 h-3.5 text-amber-300" />
+            <span>{isHu ? "Helyi mód (Vault offline)" : "Local Fallback (Vault Offline)"}</span>
+          </span>
+        ) : null}
       </div>
 
       {items.length === 0 ? (
-        <div className="rounded-2xl bg-black/25 border border-white/8 p-5 text-xs text-white/50 text-center">
-          {isHu
-            ? "Még nincs mentett screenshot vagy Instant Replay klip ehhez a játékhoz."
-            : "No screenshots or Instant Replay clips captured for this game yet."}
+        <div className="rounded-2xl bg-black/25 border border-white/8 p-5 text-xs text-white/50 text-center flex items-center justify-center gap-2">
+          {capturedMediaLoading ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin text-sky-400" />
+              <span className="text-sky-200 font-semibold">
+                {isHu ? "Betöltés a Save Vault tárhelyről..." : "Loading from Save Vault..."}
+              </span>
+            </>
+          ) : (
+            <span>
+              {isHu
+                ? "Még nincs mentett screenshot vagy Instant Replay klip ehhez a játékhoz."
+                : "No screenshots or Instant Replay clips captured for this game yet."}
+            </span>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5">

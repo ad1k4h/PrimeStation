@@ -1038,6 +1038,67 @@ export const ConsoleExtrasSettings: React.FC = () => {
           </div>
         )}
 
+        {/* Local Media Folder Selector (Screenshot & DVR + Automatic Save Vault Offline Fallback) */}
+        <div className="p-3.5 rounded-2xl bg-black/25 border border-white/10 flex items-center justify-between gap-3 flex-wrap">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <p className="text-xs font-semibold text-white/85 flex items-center gap-1.5">
+              <HardDrive className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <span>
+                {isHu
+                  ? "Helyi média mappa (Screenshot, DVR & Vault tartalék)"
+                  : "Local Media Folder (Screenshots, DVR & Vault Fallback)"}
+              </span>
+            </p>
+            <p className="text-[11px] font-mono text-sky-200/85 truncate">
+              {cap.mediaDir && cap.mediaDir.trim().length > 0
+                ? cap.mediaDir
+                : isHu
+                  ? "Alapértelmezett (%LOCALAPPDATA%\\PrimeStation\\media)"
+                  : "Default (%LOCALAPPDATA%\\PrimeStation\\media)"}
+            </p>
+            <p className="text-[11px] text-white/50">
+              {isHu
+                ? "Ide mentődnek a felvételek és képek, és automatikusan erre támaszkodunk, ha a Save Vault tárhely nem elérhető."
+                : "Screenshots and DVR clips are saved here, and this folder automatically serves as local fallback whenever Save Vault is unreachable."}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={() => {
+                ps5Audio.playSelect();
+                openFileBrowser({
+                  title: isHu
+                    ? "Helyi média mappa kiválasztása"
+                    : "Choose Local Media Folder",
+                  mode: "folder",
+                  initialPath: cap.mediaDir || undefined,
+                  onSelect: (dir) => {
+                    void updateSettings({
+                      capture: { ...cap, mediaDir: dir },
+                    });
+                  },
+                });
+              }}
+              className="h-9 px-4 rounded-full bg-white/12 hover:bg-white hover:text-slate-950 text-white text-xs font-bold cursor-pointer transition"
+            >
+              {isHu ? "Mappa tallózása" : "Browse Folder"}
+            </button>
+            {cap.mediaDir && cap.mediaDir.trim().length > 0 && (
+              <button
+                onClick={() => {
+                  ps5Audio.playSelect();
+                  void updateSettings({
+                    capture: { ...cap, mediaDir: "" },
+                  });
+                }}
+                className="h-9 px-3.5 rounded-full bg-white/8 hover:bg-rose-500/30 text-white/75 hover:text-rose-200 text-xs font-semibold cursor-pointer transition"
+              >
+                {isHu ? "Alapértelmezett" : "Reset Default"}
+              </button>
+            )}
+          </div>
+        </div>
+
         {/* Explicit Save & Apply Capture Settings Button (persists & applies immediately!) */}
         <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-3 flex-wrap">
           <p className="text-[11px] text-white/55">

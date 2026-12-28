@@ -344,6 +344,8 @@ interface PrimeStore {
   profileSwitcherOpen: boolean;
   profilePickedThisSession: boolean;
   capturedMedia: import("../types").CapturedMediaItem[];
+  capturedMediaLoading: boolean;
+  vaultMediaOnline: boolean | null;
   trophiesByGame: Record<string, import("../types").GameTrophyProgress>;
   lastUnlockedTrophy: import("../types").TrophyUnlockEvent | null;
   trophyModalOpen: boolean;
@@ -497,6 +499,7 @@ interface PrimeStore {
 // Serializes settings disk writes strictly in order so rapid clicks NEVER race or lose settings!
 let settingsSaveQueue: Promise<void> = Promise.resolve();
 let initStarted = false;
+let mediaRefreshSeq = 0;
 
 // Strictly single-at-a-time animated toast FIFO queue + 2.8s deduplication!
 const toastQueue: ToastItem[] = [];
@@ -560,6 +563,8 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   profileSwitcherOpen: false,
   profilePickedThisSession: false,
   capturedMedia: [],
+  capturedMediaLoading: false,
+  vaultMediaOnline: null,
   trophiesByGame: {},
   lastUnlockedTrophy: null,
   trophyModalOpen: false,
@@ -989,19 +994,55 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
 
   loadCapturedMedia: async (gameId) => {
     if (!isTauriRuntime()) return;
+    const reqSeq = ++mediaRefreshSeq;
+    // Step 1 (0ms instant): Always show local captured media IMMEDIATELY with zero blocking!
     try {
-      const items = await api.listCapturedMedia(gameId ?? null);
+      const localItems = await api.listCapturedMedia(gameId ?? null);
+      if (reqSeq !== mediaRefreshSeq) return;
       if (!gameId) {
-        set({ capturedMedia: items });
+        set({ capturedMedia: localItems });
       } else {
         set((s) => ({
           capturedMedia: [
-            ...items,
+            ...localItems,
             ...s.capturedMedia.filter((m) => m.gameId !== gameId),
           ],
         }));
       }
     } catch {}
+
+    // Step 2 (Non-blocking background Vault refresh): If Save Vault is enabled, fetch fresh remote
+    // items asynchronously with a subtle "Betöltés..." preloader — NEVER freezes UI or navigation!
+    if (!get().settings.saveVault?.enabled) {
+      set({ capturedMediaLoading: false, vaultMediaOnline: null });
+      return;
+    }
+
+    set({ capturedMediaLoading: true });
+    try {
+      const res = await api.refreshVaultMedia(gameId ?? null);
+      if (reqSeq !== mediaRefreshSeq) return;
+      if (!gameId) {
+        set({
+          capturedMedia: res.items,
+          vaultMediaOnline: res.vaultEnabled ? res.vaultOnline : null,
+          capturedMediaLoading: false,
+        });
+      } else {
+        set((s) => ({
+          capturedMedia: [
+            ...res.items,
+            ...s.capturedMedia.filter((m) => m.gameId !== gameId),
+          ],
+          vaultMediaOnline: res.vaultEnabled ? res.vaultOnline : null,
+          capturedMediaLoading: false,
+        }));
+      }
+    } catch {
+      if (reqSeq === mediaRefreshSeq) {
+        set({ capturedMediaLoading: false, vaultMediaOnline: false });
+      }
+    }
   },
 
   pushCapturedMedia: (item) =>

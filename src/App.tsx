@@ -491,6 +491,18 @@ export function App() {
       usePrimeStore.getState().setVaultTransfer(ev?.active ? ev : null);
     }).then((u) => unlisteners.push(u));
 
+    void safeListen<{ backend?: string; reason?: string }>("vault-connection-lost", () => {
+      const st = usePrimeStore.getState();
+      const isHu = st.settings.language === "hu";
+      st.pushToast({
+        title: isHu ? "Save Vault kapcsolat megszakadt" : "Save Vault Connection Lost",
+        subtitle: isHu
+          ? "A távoli médiatár nem érhető el — a helyi mappát használjuk tartalékként."
+          : "Remote media storage is unreachable — falling back to your local folder.",
+        kind: "warning",
+      });
+    }).then((u) => unlisteners.push(u));
+
     void safeListen<import("./types").SaveBackupRecord>("vault-backup-completed", (rec) => {
       const st = usePrimeStore.getState();
       const isHu = st.settings.language === "hu";

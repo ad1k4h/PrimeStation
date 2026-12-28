@@ -309,6 +309,14 @@ export const api = {
     invoke<import("../types").CapturedMediaItem[]>("list_captured_media_cmd", {
       gameId: gameId ?? null,
     }),
+  refreshVaultMedia: (gameId?: string | null) =>
+    invoke<{
+      items: import("../types").CapturedMediaItem[];
+      vaultEnabled: boolean;
+      vaultOnline: boolean;
+    }>("refresh_vault_media_cmd", {
+      gameId: gameId ?? null,
+    }),
   resolveCapturedMediaPath: (mediaId: string) =>
     invoke<string>("resolve_captured_media_path_cmd", { mediaId }),
   deleteCapturedMedia: (mediaId: string) =>

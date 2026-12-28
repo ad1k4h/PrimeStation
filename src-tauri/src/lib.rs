@@ -3420,6 +3420,14 @@ async fn google_drive_signin_cmd(state: State<'_, AppState>) -> Result<AppSettin
     Ok(updated)
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VaultMediaRefreshResult {
+    items: Vec<CapturedMediaItem>,
+    vault_enabled: bool,
+    vault_online: bool,
+}
+
 #[tauri::command]
 fn list_captured_media_cmd(
     state: State<AppState>,
@@ -3433,6 +3441,143 @@ fn list_captured_media_cmd(
     match game_id {
         Some(gid) => list.into_iter().filter(|m| m.game_id == gid).collect(),
         None => list,
+    }
+}
+
+/// Non-blocking fresh Save Vault media loader called whenever the user opens the Media Gallery
+/// or selects a Game page:
+/// - Immediately shows local items first in the UI, then runs this asynchronously with a preloader.
+/// - Reconciles fresh remote Vault items cleanly; if the Vault is unreachable, notifies ONCE and
+///   falls back seamlessly to locally available files in the configured local capture folder!
+#[tauri::command]
+async fn refresh_vault_media_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game_id: Option<String>,
+) -> Result<VaultMediaRefreshResult, String> {
+    let (vault_cfg, profile_id) = state
+        .settings
+        .lock()
+        .map(|s| (s.save_vault.clone(), s.active_profile_id.clone()))
+        .unwrap_or_default();
+
+    if !vault_cfg.enabled {
+        let local_items = state
+            .captured_media
+            .lock()
+            .map(|m| m.clone())
+            .unwrap_or_default();
+        let filtered = match &game_id {
+            Some(gid) => local_items.into_iter().filter(|m| &m.game_id == gid).collect(),
+            None => local_items,
+        };
+        return Ok(VaultMediaRefreshResult {
+            items: filtered,
+            vault_enabled: false,
+            vault_online: false,
+        });
+    }
+
+    let games = state
+        .games
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+
+    let scan_res = save_vault::scan_vault_media_items(
+        Some(&app),
+        &vault_cfg,
+        &games,
+        &profile_id,
+        game_id.as_deref(),
+    )
+    .await;
+
+    match scan_res {
+        Ok(remote_items) => {
+            let merged_filtered = {
+                let mut lock = state.captured_media.lock().map_err(|e| e.to_string())?;
+                // 1. Update or append every freshly discovered remote Vault item
+                for r in &remote_items {
+                    if let Some(existing) = lock.iter_mut().find(|m| {
+                        (m.remote_ref.is_some() && m.remote_ref == r.remote_ref)
+                            || (m.game_id == r.game_id && m.file_name == r.file_name)
+                    }) {
+                        existing.remote_ref = r.remote_ref.clone();
+                        existing.remote_backend = r.remote_backend.clone();
+                        if existing.size_bytes == 0 {
+                            existing.size_bytes = r.size_bytes;
+                        }
+                    } else {
+                        lock.push(r.clone());
+                    }
+                }
+                // 2. Remove stale remote-only entries (no local copy) that were deleted from Vault
+                let remote_keys: std::collections::HashSet<(String, String)> = remote_items
+                    .iter()
+                    .map(|r| (r.game_id.clone(), r.file_name.clone()))
+                    .collect();
+                lock.retain(|m| {
+                    let in_scope = game_id
+                        .as_deref()
+                        .map(|gid| m.game_id == gid)
+                        .unwrap_or(true);
+                    if !in_scope {
+                        return true;
+                    }
+                    let has_local = m
+                        .local_path
+                        .as_deref()
+                        .map(|p| std::path::Path::new(p).exists())
+                        .unwrap_or(false);
+                    if has_local {
+                        return true;
+                    }
+                    remote_keys.contains(&(m.game_id.clone(), m.file_name.clone()))
+                });
+                lock.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+                let _ = state.storage.save_captured_media(&lock);
+
+                match &game_id {
+                    Some(gid) => lock.iter().filter(|m| &m.game_id == gid).cloned().collect(),
+                    None => lock.clone(),
+                }
+            };
+            Ok(VaultMediaRefreshResult {
+                items: merged_filtered,
+                vault_enabled: true,
+                vault_online: true,
+            })
+        }
+        Err(_) => {
+            // Vault unreachable -> seamlessly fall back to locally stored files!
+            let local_only: Vec<CapturedMediaItem> = state
+                .captured_media
+                .lock()
+                .map(|m| {
+                    m.iter()
+                        .filter(|item| {
+                            let in_scope = game_id
+                                .as_deref()
+                                .map(|gid| item.game_id == gid)
+                                .unwrap_or(true);
+                            let has_local = item
+                                .local_path
+                                .as_deref()
+                                .map(|p| std::path::Path::new(p).exists())
+                                .unwrap_or(false);
+                            in_scope && has_local
+                        })
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(VaultMediaRefreshResult {
+                items: local_only,
+                vault_enabled: true,
+                vault_online: false,
+            })
+        }
     }
 }
 
@@ -4513,6 +4658,7 @@ pub fn run() {
             install_ffmpeg_cmd,
             google_drive_signin_cmd,
             list_captured_media_cmd,
+            refresh_vault_media_cmd,
             resolve_captured_media_path_cmd,
             delete_captured_media_cmd,
             get_game_trophies_cmd,
