@@ -522,6 +522,236 @@ mod win32_hud {
             }
         }
     }
+
+    // =========================================================================
+    // NATIVE WIN32 TOPMOST IN-GAME TOAST OSD (Visible OVER fullscreen games!)
+    // Non-activating click-through pill in the top-right corner for Screenshots,
+    // Instant Replay saves, and Trophy unlocks during active gameplay.
+    // =========================================================================
+    const SM_CXSCREEN: i32 = 0;
+    const WM_PAINT: u32 = 0x000F;
+    const TRANSPARENT: i32 = 1;
+    const DT_LEFT: u32 = 0x0000;
+    const DT_SINGLELINE: u32 = 0x0020;
+    const DT_END_ELLIPSIS: u32 = 0x8000;
+    const LWA_ALPHA: u32 = 0x0000_0002;
+    const FW_BOLD: i32 = 700;
+    const FW_MEDIUM: i32 = 500;
+    const DEFAULT_CHARSET: u32 = 1;
+    const CLEARTYPE_QUALITY: u32 = 5;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct RECT {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[repr(C)]
+    struct PAINTSTRUCT {
+        hdc: HDC,
+        f_erase: BOOL,
+        rc_paint: RECT,
+        f_restore: BOOL,
+        f_inc_update: BOOL,
+        rgb_reserved: [u8; 32],
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetSystemMetrics(nIndex: i32) -> i32;
+        fn SetLayeredWindowAttributes(hwnd: HWND, crKey: u32, bAlpha: u8, dwFlags: u32) -> BOOL;
+        fn BeginPaint(hWnd: HWND, lpPaint: *mut PAINTSTRUCT) -> HDC;
+        fn EndPaint(hWnd: HWND, lpPaint: *const PAINTSTRUCT) -> BOOL;
+        fn FillRect(hDC: HDC, lprc: *const RECT, hbr: HBRUSH) -> i32;
+        fn DrawTextW(
+            hdc: HDC,
+            lpchText: *const u16,
+            cchText: i32,
+            lprc: *mut RECT,
+            format: u32,
+        ) -> i32;
+        fn InvalidateRect(hWnd: HWND, lpRect: *const RECT, bErase: BOOL) -> BOOL;
+        fn DestroyWindow(hWnd: HWND) -> BOOL;
+        fn PostQuitMessage(nExitCode: i32);
+    }
+
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateSolidBrush(color: u32) -> HBRUSH;
+        fn SetBkMode(hdc: HDC, mode: i32) -> i32;
+        fn SetTextColor(hdc: HDC, color: u32) -> u32;
+        fn CreateFontW(
+            cHeight: i32,
+            cWidth: i32,
+            cEscapement: i32,
+            cOrientation: i32,
+            cWeight: i32,
+            bItalic: u32,
+            bUnderline: u32,
+            bStrikeOut: u32,
+            iCharSet: u32,
+            iOutPrecision: u32,
+            iClipPrecision: u32,
+            iQuality: u32,
+            iPitchAndFamily: u32,
+            pszFaceName: *const u16,
+        ) -> HGDIOBJ;
+        fn CreateRoundRectRgn(x1: i32, y1: i32, x2: i32, y2: i32, w: i32, h: i32) -> HGDIOBJ;
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowRgn(hWnd: HWND, hRgn: HGDIOBJ, bRedraw: BOOL) -> i32;
+    }
+
+    static TOAST_LOCK: once_cell::sync::Lazy<std::sync::Mutex<(String, String, u32)>> =
+        once_cell::sync::Lazy::new(|| std::sync::Mutex::new((String::new(), String::new(), 0x00F8BD38)));
+
+    unsafe extern "system" fn toast_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_PAINT => {
+                let mut ps: PAINTSTRUCT = std::mem::zeroed();
+                let hdc = BeginPaint(hwnd, &mut ps);
+                let (title, sub, accent_bgr) = TOAST_LOCK
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
+
+                let bg_brush = CreateSolidBrush(0x001E1008); // deep obsidian-navy BGR
+                let full_rc = RECT { left: 0, top: 0, right: 420, bottom: 82 };
+                FillRect(hdc, &full_rc, bg_brush);
+                DeleteObject(bg_brush);
+
+                let bar_brush = CreateSolidBrush(accent_bgr);
+                let bar_rc = RECT { left: 0, top: 0, right: 6, bottom: 82 };
+                FillRect(hdc, &bar_rc, bar_brush);
+                DeleteObject(bar_brush);
+
+                SetBkMode(hdc, TRANSPARENT);
+                let face = wide_z("Segoe UI");
+                let f_title = CreateFontW(
+                    -20, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0,
+                    face.as_ptr(),
+                );
+                let f_sub = CreateFontW(
+                    -15, 0, 0, 0, FW_MEDIUM, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0,
+                    face.as_ptr(),
+                );
+
+                let old_f = SelectObject(hdc, f_title);
+                SetTextColor(hdc, 0x00FFFFFF);
+                let mut t_rc = RECT { left: 22, top: 16, right: 404, bottom: 44 };
+                let tw = wide_z(&title);
+                DrawTextW(hdc, tw.as_ptr(), -1, &mut t_rc, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+                SelectObject(hdc, f_sub);
+                SetTextColor(hdc, 0x00E0C8B0);
+                let mut s_rc = RECT { left: 22, top: 46, right: 404, bottom: 72 };
+                let sw = wide_z(&sub);
+                DrawTextW(hdc, sw.as_ptr(), -1, &mut s_rc, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+                SelectObject(hdc, old_f);
+                DeleteObject(f_title);
+                DeleteObject(f_sub);
+                EndPaint(hwnd, &ps);
+                0
+            }
+            WM_TIMER => {
+                KillTimer(hwnd, 99);
+                DestroyWindow(hwnd);
+                0
+            }
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    pub fn show_in_game_toast(title: &str, subtitle: &str, accent_bgr: u32, duration_ms: u32) {
+        let t = title.to_string();
+        let s = subtitle.to_string();
+        let dur = duration_ms.clamp(1500, 8000);
+        let _ = thread::Builder::new()
+            .name("primestation-ingame-toast".into())
+            .spawn(move || unsafe {
+                if let Ok(mut g) = TOAST_LOCK.lock() {
+                    *g = (t, s, accent_bgr);
+                }
+                let hinst = GetModuleHandleW(std::ptr::null());
+                let cls = wide_z("PrimeStationInGameToastOSD");
+                let wc = WNDCLASSEXW {
+                    cb_size: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                    style: 0,
+                    lpfn_wnd_proc: toast_wnd_proc,
+                    cb_cls_extra: 0,
+                    cb_wnd_extra: 0,
+                    h_instance: hinst,
+                    h_icon: 0,
+                    h_cursor: 0,
+                    h_br_background: 0,
+                    lpsz_menu_name: std::ptr::null(),
+                    lpsz_class_name: cls.as_ptr(),
+                    h_icon_sm: 0,
+                };
+                let _ = RegisterClassExW(&wc);
+
+                let screen_w = GetSystemMetrics(SM_CXSCREEN).max(800);
+                let w = 420;
+                let h = 82;
+                let x = screen_w - w - 28;
+                let y = 28;
+
+                let hwnd = CreateWindowExW(
+                    WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE,
+                    cls.as_ptr(),
+                    std::ptr::null(),
+                    WS_POPUP,
+                    x,
+                    y,
+                    w,
+                    h,
+                    0,
+                    0,
+                    hinst,
+                    std::ptr::null_mut(),
+                );
+                if hwnd == 0 {
+                    return;
+                }
+                let rgn = CreateRoundRectRgn(0, 0, w, h, 20, 20);
+                if rgn != 0 {
+                    SetWindowRgn(hwnd, rgn, 1);
+                }
+                SetLayeredWindowAttributes(hwnd, 0, 238, LWA_ALPHA);
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    x,
+                    y,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+                InvalidateRect(hwnd, std::ptr::null(), 1);
+                SetTimer(hwnd, 99, dur, 0);
+
+                let mut msg = MSG::default();
+                while GetMessageW(&mut msg, 0, 0, 0) > 0 {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            });
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -530,6 +760,7 @@ mod win32_hud {
     pub fn init() {}
     pub fn set_cursor_overlay(_visible: bool) {}
     pub fn sync_cursor_now() {}
+    pub fn show_in_game_toast(_title: &str, _subtitle: &str, _accent_bgr: u32, _duration_ms: u32) {}
 }
 
 pub fn init() {
@@ -543,4 +774,9 @@ pub fn set_cursor_overlay(visible: bool) {
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn sync_cursor_now() {
     win32_hud::sync_cursor_now();
+}
+
+/// Shows a crisp topmost Win32 toast pill directly OVER fullscreen games without stealing focus.
+pub fn show_in_game_toast(title: &str, subtitle: &str, accent_bgr: u32, duration_ms: u32) {
+    win32_hud::show_in_game_toast(title, subtitle, accent_bgr, duration_ms);
 }

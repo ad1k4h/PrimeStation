@@ -59,6 +59,8 @@ export const ConsoleExtrasSettings: React.FC = () => {
 
   const isHu = settings.language === "hu";
   const [captureStatus, setCaptureStatus] = useState<CaptureStatusInfo | null>(null);
+  const [installingFfmpeg, setInstallingFfmpeg] = useState(false);
+  const [signingInGoogle, setSigningInGoogle] = useState(false);
   const [vaultTesting, setVaultTesting] = useState(false);
   const [vaultBackingUp, setVaultBackingUp] = useState(false);
   const [vaultMsg, setVaultMsg] = useState<string | null>(null);
@@ -95,6 +97,8 @@ export const ConsoleExtrasSettings: React.FC = () => {
     ftpPassword: "",
     ftpRemoteDir: "/PrimeStation",
     gdriveAccessToken: "",
+    gdriveRefreshToken: "",
+    gdriveAccountEmail: "",
     gdriveFolderId: "",
     gdriveLocalSyncDir: "",
   };
@@ -245,19 +249,57 @@ export const ConsoleExtrasSettings: React.FC = () => {
             </p>
           </div>
           {captureStatus && (
-            <span
-              className={`px-2.5 py-1 rounded-full text-[10px] font-bold border ${
-                captureStatus.ffmpegAvailable
-                  ? "bg-emerald-500/18 text-emerald-200 border-emerald-400/35"
-                  : "bg-amber-500/18 text-amber-200 border-amber-400/35"
-              }`}
-            >
-              {captureStatus.ffmpegAvailable
-                ? `FFmpeg OK • ${captureStatus.encoder}`
-                : isHu
-                  ? "FFmpeg szükséges a Replay-hez"
-                  : "Install FFmpeg for Replay"}
-            </span>
+            <div className="flex items-center gap-2 flex-wrap">
+              <span
+                className={`px-2.5 py-1 rounded-full text-[10px] font-bold border ${
+                  captureStatus.ffmpegAvailable
+                    ? "bg-emerald-500/18 text-emerald-200 border-emerald-400/35"
+                    : "bg-amber-500/18 text-amber-200 border-amber-400/35"
+                }`}
+              >
+                {captureStatus.ffmpegAvailable
+                  ? `FFmpeg OK • ${captureStatus.encoder}`
+                  : isHu
+                    ? "FFmpeg hiányzik (automatikusan települ)"
+                    : "FFmpeg missing (auto-installs)"}
+              </span>
+              {!captureStatus.ffmpegAvailable && (
+                <button
+                  disabled={installingFfmpeg}
+                  onClick={async () => {
+                    ps5Audio.playSelect();
+                    setInstallingFfmpeg(true);
+                    try {
+                      const msg = await api.installFfmpeg();
+                      pushToast({
+                        title: isHu ? "FFmpeg telepítve!" : "FFmpeg Installed!",
+                        subtitle: msg,
+                        kind: "success",
+                      });
+                      const st = await api.getCaptureStatus();
+                      setCaptureStatus(st);
+                    } catch (e) {
+                      pushToast({
+                        title: isHu ? "FFmpeg telepítési hiba" : "FFmpeg Install Error",
+                        subtitle: String(e),
+                        kind: "warning",
+                      });
+                    } finally {
+                      setInstallingFfmpeg(false);
+                    }
+                  }}
+                  className="px-3 py-1 rounded-full bg-sky-400 hover:bg-sky-300 text-slate-950 text-[11px] font-extrabold cursor-pointer transition"
+                >
+                  {installingFfmpeg
+                    ? isHu
+                      ? "Telepítés..."
+                      : "Installing..."
+                    : isHu
+                      ? "FFmpeg telepítése most"
+                      : "Install FFmpeg Now"}
+                </button>
+              )}
+            </div>
           )}
         </div>
 
@@ -626,44 +668,81 @@ export const ConsoleExtrasSettings: React.FC = () => {
         )}
 
         {vault.backend === "google_drive" && (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-            <button
-              onClick={() =>
-                openFileBrowser({
-                  title: "Google Drive Folder (e.g. G:\\My Drive\\PrimeStation)",
-                  mode: "folder",
-                  onSelect: (dir) => {
-                    void updateSettings({ saveVault: { ...vault, gdriveLocalSyncDir: dir } });
-                  },
-                })
-              }
-              className="p-3 rounded-xl bg-black/35 border border-white/12 hover:border-sky-400/50 text-left cursor-pointer"
-            >
-              <p className="text-[10px] uppercase text-white/50 font-bold">
-                {isHu ? "Google Drive Desktop Mappa (Ajánlott)" : "Google Drive Desktop Folder (Recommended)"}
-              </p>
-              <p className="text-xs font-mono text-white truncate mt-0.5">
-                {vault.gdriveLocalSyncDir || "G:\\My Drive\\PrimeStation"}
-              </p>
-            </button>
-            <button
-              onClick={() =>
-                editVaultField(
-                  "gdriveAccessToken",
-                  "Google Drive OAuth Token (optional if folder set)",
-                  vault.gdriveAccessToken,
-                  "ya29....",
-                )
-              }
-              className="p-3 rounded-xl bg-black/35 border border-white/12 hover:border-sky-400/50 text-left cursor-pointer"
-            >
-              <p className="text-[10px] uppercase text-white/50 font-bold">
-                Drive API OAuth Token (opc.)
-              </p>
-              <p className="text-xs font-mono text-white truncate mt-0.5">
-                {vault.gdriveAccessToken ? "••••••••••••" : "—"}
-              </p>
-            </button>
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-3 flex-wrap p-4 rounded-2xl bg-black/35 border border-white/12">
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-white">
+                  {vault.gdriveLocalSyncDir
+                    ? isHu
+                      ? `Google Drive csatlakoztatva (${vault.gdriveAccountEmail || "Google-fiók"})`
+                      : `Google Drive Connected (${vault.gdriveAccountEmail || "Google Account"})`
+                    : isHu
+                      ? "Nincs csatlakoztatott Google-fiók"
+                      : "No Google Account Connected"}
+                </p>
+                <p className="text-[11px] font-mono text-white/55 truncate mt-0.5">
+                  {vault.gdriveLocalSyncDir ||
+                    (isHu
+                      ? "Kattints a Bejelentkezés gombra az automatikus Google Drive összekapcsoláshoz."
+                      : "Click Sign in with Google to connect your Google Drive automatically.")}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  disabled={signingInGoogle}
+                  onClick={async () => {
+                    ps5Audio.playSelect();
+                    setSigningInGoogle(true);
+                    try {
+                      const updated = await api.googleDriveSignIn();
+                      await updateSettings({ saveVault: updated.saveVault });
+                      pushToast({
+                        title: isHu ? "Google Drive csatlakoztatva!" : "Google Drive Connected!",
+                        subtitle: updated.saveVault?.gdriveLocalSyncDir || "OK",
+                        kind: "success",
+                      });
+                    } catch (e) {
+                      pushToast({
+                        title: isHu ? "Google Drive bejelentkezés" : "Google Drive Sign-In",
+                        subtitle: String(e),
+                        kind: "info",
+                      });
+                    } finally {
+                      setSigningInGoogle(false);
+                    }
+                  }}
+                  className="h-10 px-5 rounded-full bg-white hover:bg-sky-100 text-slate-950 text-xs font-extrabold cursor-pointer transition"
+                >
+                  {signingInGoogle
+                    ? isHu
+                      ? "Csatlakozás..."
+                      : "Signing in..."
+                    : isHu
+                      ? "Bejelentkezés Google-fiókkal"
+                      : "Sign in with Google"}
+                </button>
+                <button
+                  onClick={() =>
+                    openFileBrowser({
+                      title: isHu ? "Google Drive mappa kiválasztása" : "Choose Google Drive Folder",
+                      mode: "folder",
+                      onSelect: (dir) => {
+                        void updateSettings({
+                          saveVault: {
+                            ...vault,
+                            gdriveLocalSyncDir: dir,
+                            gdriveAccountEmail: "Google Drive",
+                          },
+                        });
+                      },
+                    })
+                  }
+                  className="h-10 px-4 rounded-full bg-white/12 hover:bg-white/22 text-white text-xs font-semibold cursor-pointer transition"
+                >
+                  {isHu ? "Mappa tallózása" : "Browse Folder"}
+                </button>
+              </div>
+            </div>
           </div>
         )}
 

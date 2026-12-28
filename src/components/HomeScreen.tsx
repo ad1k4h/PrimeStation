@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Activity,
+  Camera,
   ChevronDown,
   Clock,
   Cpu,
@@ -59,7 +60,7 @@ type MediaTile = {
   title: string;
   subtitle: string;
   accent: string;
-  kind: "browser" | "transmission" | "webapp" | "add_bookmark";
+  kind: "browser" | "transmission" | "media_gallery" | "webapp" | "add_bookmark";
   url?: string;
   custom?: boolean;
 };
@@ -158,6 +159,7 @@ export const HomeScreen: React.FC = () => {
   const isScanning = usePrimeStore((s) => s.isScanning);
   const txActiveCount = usePrimeStore((s) => s.transmission.activeCount);
   const txConnected = usePrimeStore((s) => s.transmission.connected);
+  const capturedMediaCount = usePrimeStore((s) => s.capturedMedia.length);
   const txDownloadSpeed = usePrimeStore((s) => s.transmission.downloadSpeed);
   const txUploadSpeed = usePrimeStore((s) => s.transmission.uploadSpeed);
   const syncAccentToDualSense = usePrimeStore((s) => s.syncAccentToDualSense);
@@ -217,6 +219,16 @@ export const HomeScreen: React.FC = () => {
         subtitle: t.media.transmissionDesc,
         accent: "#e11d48",
         kind: "transmission",
+      },
+      {
+        id: "media-gallery",
+        title: settings.language === "hu" ? "Saját Médiatár" : "Media Gallery",
+        subtitle:
+          settings.language === "hu"
+            ? "Mentett 4K screenshotok és Instant Replay klipek játékonkénti bontásban (helyi + Save Vault)."
+            : "Browse captured 4K screenshots and Instant Replay clips filtered by game (local + Save Vault).",
+        accent: "#8b5cf6",
+        kind: "media_gallery",
       },
     ];
     bookmarks.forEach((bm) => {
@@ -512,6 +524,8 @@ export const HomeScreen: React.FC = () => {
         setActiveScreen("browser");
       } else if (activeMediaTile.kind === "transmission") {
         setActiveScreen("torrents");
+      } else if (activeMediaTile.kind === "media_gallery") {
+        setActiveScreen("media_gallery");
       } else if (activeMediaTile.kind === "add_bookmark") {
         openAddBookmarkModal();
       } else if (activeMediaTile.url) {
@@ -1088,6 +1102,7 @@ export const HomeScreen: React.FC = () => {
                             setSelectedMediaIndex(idx);
                             if (tile.kind === "browser") setActiveScreen("browser");
                             else if (tile.kind === "transmission") setActiveScreen("torrents");
+                            else if (tile.kind === "media_gallery") setActiveScreen("media_gallery");
                             else if (tile.url) openBrowserWithUrl(tile.url);
                           }}
                           onMouseMove={(e) =>
@@ -1115,10 +1130,14 @@ export const HomeScreen: React.FC = () => {
                         >
                           <span className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-inset ring-white/24 bg-gradient-to-b from-white/22 via-transparent to-black/35" />
                           <span className="relative z-10 w-11 h-11 rounded-2xl bg-black/25 backdrop-blur-sm border border-white/15 flex items-center justify-center shadow-inner">
-                            <BrandIcon
-                              idOrUrl={iconKey}
-                              className="w-7 h-7 drop-shadow-md"
-                            />
+                            {tile.kind === "media_gallery" ? (
+                              <Camera className="w-6 h-6 text-white drop-shadow-md" />
+                            ) : (
+                              <BrandIcon
+                                idOrUrl={iconKey}
+                                className="w-7 h-7 drop-shadow-md"
+                              />
+                            )}
                           </span>
                           <span className="relative z-10 text-[0.7rem] font-semibold text-white/95 leading-tight text-center max-w-full truncate">
                             {tile.title}
@@ -1126,6 +1145,11 @@ export const HomeScreen: React.FC = () => {
                           {tile.kind === "transmission" && txActiveCount > 0 && (
                             <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-full bg-white text-slate-950 text-[0.6rem] font-bold shadow">
                               {txActiveCount}
+                            </span>
+                          )}
+                          {tile.kind === "media_gallery" && capturedMediaCount > 0 && (
+                            <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-full bg-white text-slate-950 text-[0.6rem] font-bold shadow">
+                              {capturedMediaCount}
                             </span>
                           )}
                         </button>

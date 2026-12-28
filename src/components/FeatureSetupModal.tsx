@@ -151,8 +151,8 @@ export const FeatureSetupModal: React.FC = () => {
       color: "text-indigo-300 bg-indigo-500/20 border-indigo-400/35",
       title: isHu ? "Discord Rich Presence (Alap: BE)" : "Discord Rich Presence (Default: ON)",
       desc: isHu
-        ? "Kiírja Discordon, hogy mivel játszol a PrimeStationből (élő FPS-sel együtt), külön bővítmény nélkül."
-        : "Displays your active PrimeStation game and live FPS on your Discord profile natively over local IPC.",
+        ? "Kiírja Discordon, hogy mivel játszol a PrimeStationből, külön bővítmény nélkül."
+        : "Displays your active PrimeStation game on your Discord profile natively over local IPC.",
       note: null,
       checked: discordEnabled,
       toggle: () => setDiscordEnabled((v) => !v),

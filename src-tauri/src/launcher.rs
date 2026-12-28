@@ -568,13 +568,23 @@ pub mod win32_focus {
         if game_hwnd != 0 {
             release_game_topmost(game_hwnd);
         }
+        // CRITICAL for launcher-chained games (GOG Galaxy -> Cyberpunk 2077, REDlauncher, Rockstar, EA):
+        // Also strip WS_EX_TOPMOST from whatever window is CURRENTLY in the foreground!
+        unsafe {
+            let fg = GetForegroundWindow() as usize;
+            if fg != 0 && fg != prime_hwnd_raw as usize && fg != game_hwnd {
+                release_game_topmost(fg);
+            }
+        }
         if prime_hwnd_raw == 0 {
             return;
         }
+        // Always lift overlay topmost cleanly above the paused game!
+        let lift_top = topmost || true;
         if is_fullscreen {
-            enforce_fullscreen_above_taskbar_and_start_menu_mode(prime_hwnd_raw, topmost);
+            enforce_fullscreen_above_taskbar_and_start_menu_mode(prime_hwnd_raw, lift_top);
         } else {
-            let _ = force_window_topmost_and_foreground_mode(prime_hwnd_raw as usize, topmost);
+            let _ = force_window_topmost_and_foreground_mode(prime_hwnd_raw as usize, lift_top);
         }
     }
 
@@ -1612,6 +1622,17 @@ pub fn capture_foreground_game_backdrop_data_url() -> Option<String> {
 /// Lifts PrimeStation Overlay / UI cleanly ABOVE a running game (dropping the game's Always-on-Top
 /// first, then bringing PrimeStation to `HWND_TOPMOST` foreground so the overlay & UI stay crisp
 /// on top of the game and no stray popup can appear in front!).
+pub fn is_primestation_foreground() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        win32_focus::is_foreground_own_process()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        true
+    }
+}
+
 pub fn bring_primestation_over_game_overlay(app: &AppHandle, launcher: &LauncherState) {
     launcher.set_user_minimized(false);
     launcher.set_external_handoff(false);
@@ -2190,6 +2211,8 @@ pub fn launch_game(
                 let mut sys = System::new();
                 let mut ready_cb = Some(on_game_ready);
                 let mut window_ready = false;
+                let mut closing_announced = false;
+                let mut window_lost_since: Option<Instant> = None;
                 let mut primary_exited = false;
                 let mut grace_after_primary_exit: Option<Instant> = None;
                 #[allow(unused_mut)]
@@ -2253,8 +2276,33 @@ pub fn launch_game(
                         wait_timeout_secs.max(60)
                     };
 
+                    // If the active HWND belongs to an intermediate launcher bridge (GOG Galaxy, REDlauncher,
+                    // Rockstar, EA, Ubisoft), keep scanning so when the user clicks Play inside it we adopt
+                    // the REAL game window (e.g. Cyberpunk2077.exe) immediately!
+                    #[cfg(target_os = "windows")]
+                    let is_launcher_bridge_pid = {
+                        if last_focused_pid != 0 {
+                            sys.process(sysinfo::Pid::from_u32(last_focused_pid))
+                                .map(|p| {
+                                    let n = p.name().to_string_lossy().to_lowercase();
+                                    n.contains("galaxyclient")
+                                        || n.contains("redlauncher")
+                                        || n.contains("redprelauncher")
+                                        || n.contains("eadesktop")
+                                        || n.contains("ubisoft")
+                                        || n.contains("upc.exe")
+                                        || n.contains("rockstar")
+                                })
+                                .unwrap_or(false)
+                        } else {
+                            false
+                        }
+                    };
+
                     #[cfg(target_os = "windows")]
                     let need_full_scan = !fast_hwnd_alive
+                        || (is_launcher_bridge_pid
+                            && last_full_scan.elapsed() >= Duration::from_millis(1400))
                         || (start_instant.elapsed() <= Duration::from_secs(full_scan_window_secs)
                             && last_full_scan.elapsed() >= Duration::from_secs(3));
                     #[cfg(not(target_os = "windows"))]
@@ -2342,6 +2390,8 @@ pub fn launch_game(
                         }
 
                         if let Some((game_hwnd, win_pid)) = found {
+                            window_lost_since = None;
+                            closing_announced = false;
                             if last_focused_hwnd != 0 && last_focused_hwnd != game_hwnd {
                                 win32_focus::release_game_topmost(last_focused_hwnd);
                             }
@@ -2426,6 +2476,22 @@ pub fn launch_game(
                         }
                     }
 
+                    // Instant "Closing Game..." preloader transition the moment the game's window closes!
+                    // Prevents ever staring at a bare Windows desktop while child processes finish exiting.
+                    if window_ready && !fast_hwnd_alive && !overlay_open {
+                        let lost_at = window_lost_since.get_or_insert_with(Instant::now);
+                        if !closing_announced && lost_at.elapsed() >= Duration::from_millis(450) {
+                            closing_announced = true;
+                            if let Ok(mut lock) = running_clone.lock() {
+                                if let Some(ref mut r) = *lock {
+                                    r.phase = "closing".to_string();
+                                    let _ = app_clone.emit("game-closing", r.clone());
+                                }
+                            }
+                            set_primestation_topmost(&app_clone, is_always_on_top_enabled(), false);
+                        }
+                    }
+
                     // Exit detection:
                     // While still waiting for the game window (`!window_ready`), respect the full
                     // user-configured launch wait timeout (default 120s, or 0 = unlimited!) so slow
@@ -2433,7 +2499,7 @@ pub fn launch_game(
                     if !fast_hwnd_alive && primary_exited && active_pids.is_empty() {
                         if window_ready {
                             let waited_enough = grace_after_primary_exit
-                                .map(|t| t.elapsed() >= Duration::from_secs(3))
+                                .map(|t| t.elapsed() >= Duration::from_millis(1400))
                                 .unwrap_or(true);
                             if waited_enough {
                                 break;
@@ -2447,7 +2513,14 @@ pub fn launch_game(
                         grace_after_primary_exit = Some(Instant::now());
                     }
 
-                    thread::sleep(Duration::from_millis(if window_ready { 1000 } else { 220 }));
+                    let sleep_ms = if closing_announced {
+                        300
+                    } else if window_ready {
+                        1000
+                    } else {
+                        220
+                    };
+                    thread::sleep(Duration::from_millis(sleep_ms));
                 }
 
                 if cancelled_clone.load(Ordering::SeqCst)

@@ -21,6 +21,7 @@ import { TelemetryHistoryModal } from "./components/TelemetryHistoryModal";
 import { TileCropEditorModal } from "./components/TileCropEditorModal";
 import { ExePickerModal } from "./components/ExePickerModal";
 import { FeatureSetupModal } from "./components/FeatureSetupModal";
+import { MediaGalleryScreen } from "./components/MediaGalleryScreen";
 import { OledBurnInOverlay } from "./components/OledBurnInOverlay";
 import { ProfileSwitcherModal } from "./components/ProfileSwitcherModal";
 import { ToastContainer } from "./components/ToastContainer";
@@ -403,6 +404,16 @@ export function App() {
       void usePrimeStore.getState().saveInstantReplay();
     }).then((u) => unlisteners.push(u));
 
+    void safeListen<string>("capture-replay-error", (err) => {
+      const st = usePrimeStore.getState();
+      const isHu = st.settings.language === "hu";
+      st.pushToast({
+        title: isHu ? "Instant Replay" : "Instant Replay",
+        subtitle: err,
+        kind: "warning",
+      });
+    }).then((u) => unlisteners.push(u));
+
     void safeListen<import("./types").CapturedMediaItem>("media-captured", (item) => {
       const st = usePrimeStore.getState();
       const isHu = st.settings.language === "hu";
@@ -577,6 +588,10 @@ export function App() {
     }).then((u) => unlisteners.push(u));
 
     void safeListen<RunningGameInfo>("game-window-ready", (info) => {
+      usePrimeStore.getState().setRunningGame(info);
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<RunningGameInfo>("game-closing", (info) => {
       usePrimeStore.getState().setRunningGame(info);
     }).then((u) => unlisteners.push(u));
 
@@ -1018,6 +1033,7 @@ export function App() {
           {activeScreen === "library" && <GameLibraryScreen key="screen-library" />}
           {activeScreen === "browser" && <BrowserScreen key="screen-browser" />}
           {activeScreen === "torrents" && <TransmissionScreen key="screen-torrents" />}
+          {activeScreen === "media_gallery" && <MediaGalleryScreen key="screen-media-gallery" />}
           {activeScreen === "settings" && <SettingsScreen key="screen-settings" />}
           {activeScreen === "search" && <SearchOverlay key="screen-search" />}
         </AnimatePresence>

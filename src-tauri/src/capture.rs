@@ -4,8 +4,31 @@ use image::{imageops::FilterType, DynamicImage, RgbaImage};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use once_cell::sync::Lazy;
 use std::sync::Mutex;
 use uuid::Uuid;
+
+static TOOLS_DIR: Lazy<Mutex<Option<PathBuf>>> = Lazy::new(|| Mutex::new(None));
+
+pub fn set_tools_dir(dir: PathBuf) {
+    let _ = fs::create_dir_all(&dir);
+    if let Ok(mut g) = TOOLS_DIR.lock() {
+        *g = Some(dir);
+    }
+}
+
+pub fn get_tools_dir() -> PathBuf {
+    TOOLS_DIR
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .unwrap_or_else(|| {
+            dirs::data_local_dir()
+                .unwrap_or_else(std::env::temp_dir)
+                .join("PrimeStation")
+                .join("tools")
+        })
+}
 
 /// Manages 4K screenshot capture + low-overhead hardware-encoded Instant Replay ring buffer.
 pub struct CaptureManager {
@@ -328,6 +351,15 @@ fn sanitize_slug(raw: &str) -> String {
 }
 
 pub fn find_ffmpeg_binary() -> Option<PathBuf> {
+    // 1. PrimeStation's own auto-installed `<AppData>/tools/ffmpeg.exe`
+    let tools = get_tools_dir();
+    for name in ["ffmpeg.exe", "ffmpeg"] {
+        let p = tools.join(name);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    // 2. Next to PrimeStation executable
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             for name in ["ffmpeg.exe", "ffmpeg"] {
@@ -342,6 +374,7 @@ pub fn find_ffmpeg_binary() -> Option<PathBuf> {
             }
         }
     }
+    // 3. System PATH
     let check = if cfg!(target_os = "windows") {
         "where"
     } else {
@@ -361,6 +394,89 @@ pub fn find_ffmpeg_binary() -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Downloads & extracts the official Windows x64 FFmpeg binary (with NVENC / AMF / QSV support)
+/// automatically into `<AppData>/tools/ffmpeg.exe` so Instant Replay works out of the box!
+pub async fn install_ffmpeg_binary() -> Result<String, String> {
+    if let Some(existing) = find_ffmpeg_binary() {
+        return Ok(format!("FFmpeg already installed ({})", existing.display()));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        return Err("Automatic FFmpeg installer is supported on Windows x64 (install via Homebrew on macOS: brew install ffmpeg)".into());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let tools_dir = get_tools_dir();
+        fs::create_dir_all(&tools_dir).map_err(|e| e.to_string())?;
+        let zip_path = std::env::temp_dir().join("primestation_ffmpeg_essentials.zip");
+        let extract_dir = std::env::temp_dir().join(format!("ps_ffmpeg_ext_{}", Uuid::new_v4()));
+
+        let urls = [
+            "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
+            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
+        ];
+
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(240))
+            .user_agent("PrimeStation/1.0.0")
+            .build()
+            .map_err(|e| e.to_string())?;
+
+        let mut downloaded = false;
+        let mut last_err = String::new();
+        for url in urls {
+            match client.get(url).send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    match resp.bytes().await {
+                        Ok(bytes) if bytes.len() > 5_000_000 => {
+                            fs::write(&zip_path, &bytes).map_err(|e| e.to_string())?;
+                            downloaded = true;
+                            break;
+                        }
+                        Ok(_) => last_err = "Downloaded FFmpeg archive was unexpectedly small".into(),
+                        Err(e) => last_err = e.to_string(),
+                    }
+                }
+                Ok(resp) => last_err = format!("HTTP {}", resp.status().as_u16()),
+                Err(e) => last_err = e.to_string(),
+            }
+        }
+        if !downloaded {
+            return Err(format!("Failed to download FFmpeg: {}", last_err));
+        }
+
+        let zip_s = zip_path.to_string_lossy().replace('\'', "''");
+        let ext_s = extract_dir.to_string_lossy().replace('\'', "''");
+        let dst_s = tools_dir.join("ffmpeg.exe").to_string_lossy().replace('\'', "''");
+        let ps = format!(
+            "Expand-Archive -Path '{}' -DestinationPath '{}' -Force; $ff = Get-ChildItem -Path '{}' -Recurse -Filter 'ffmpeg.exe' | Select-Object -First 1; if (-not $ff) {{ throw 'ffmpeg.exe not found in archive' }}; Copy-Item -Path $ff.FullName -Destination '{}' -Force",
+            zip_s, ext_s, ext_s, dst_s
+        );
+        let status = tokio::task::spawn_blocking(move || {
+            use std::os::windows::process::CommandExt;
+            Command::new("powershell")
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+                .creation_flags(0x0800_0000)
+                .status()
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+
+        let _ = fs::remove_file(&zip_path);
+        let _ = fs::remove_dir_all(&extract_dir);
+
+        let final_exe = tools_dir.join("ffmpeg.exe");
+        if !status.success() || !final_exe.is_file() {
+            return Err("Failed to extract ffmpeg.exe".into());
+        }
+        crate::logger::info("capture", &format!("FFmpeg installed cleanly at {}", final_exe.display()));
+        Ok(format!("FFmpeg installed ({})", final_exe.display()))
+    }
 }
 
 fn detect_best_hw_encoder(ffmpeg: &Path, pref: &str) -> String {

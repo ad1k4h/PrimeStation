@@ -162,6 +162,14 @@ impl Storage {
                         def.controller_speaker_volume = settings.dualsense.speaker_volume;
                         settings.active_profile_id = def.id.clone();
                         settings.profiles.push(def);
+                    } else if settings.profiles.len() == 1
+                        && settings.profiles[0].id == "default"
+                        && settings.profiles[0].name == "Player 1"
+                        && !settings.user_name.trim().is_empty()
+                        && settings.user_name != "Player 1"
+                    {
+                        settings.profiles[0].name = settings.user_name.clone();
+                        settings.profiles[0].avatar_color = settings.avatar_color.clone();
                     }
                     return settings;
                 }

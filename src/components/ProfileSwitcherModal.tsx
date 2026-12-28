@@ -1,30 +1,32 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Check, Edit3, Gamepad2, Plus, Trash2, Users, Volume2, X } from "lucide-react";
+import { Check, Edit3, Gamepad2, ImagePlus, Plus, Trash2, Users, Volume2, X } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { useConsoleInput } from "../input/controllerEngine";
+import {
+  activateSpatialFocus,
+  clearSpatialFocus,
+  focusFirstIn,
+  moveSpatialFocus,
+} from "../input/spatialNav";
 import { usePrimeStore } from "../store/usePrimeStore";
 import type { UserProfile } from "../types";
+import { AVATAR_PRESETS, ProfileAvatar } from "./ProfileAvatar";
 import { PSButtonGlyph } from "./PS5Icons";
 
-const AVATAR_EMOJIS = ["🎮", "👾", "🦊", "⚡", "🌸", "🐉", "🚀", "👑", "🔥", "🐱", "🐺", "💎"];
 const PROFILE_COLORS = [
   "#0070d1",
   "#38bdf8",
+  "#6366f1",
   "#a855f7",
   "#ec4899",
   "#ef4444",
   "#f59e0b",
   "#10b981",
   "#06b6d4",
+  "#e2e8f0",
 ];
 
-/**
- * Console Multi-User Profile Switcher & Editor:
- * - Auto-displays after boot when 2+ profiles exist and `showProfilePickerOnBoot` is enabled.
- * - Opens anytime from TopBar Avatar or Settings.
- * - Per-profile Name, Avatar Emoji, Accent Color, Controller LED Color, P2 LED Color & Speaker Volume!
- */
 export const ProfileSwitcherModal: React.FC = () => {
   const initialized = usePrimeStore((s) => s.initialized);
   const bootComplete = usePrimeStore((s) => s.bootComplete);
@@ -39,7 +41,9 @@ export const ProfileSwitcherModal: React.FC = () => {
   const saveUserProfile = usePrimeStore((s) => s.saveUserProfile);
   const deleteUserProfile = usePrimeStore((s) => s.deleteUserProfile);
   const openVirtualKeyboard = usePrimeStore((s) => s.openVirtualKeyboard);
+  const openFileBrowser = usePrimeStore((s) => s.openFileBrowser);
   const virtualKeyboard = usePrimeStore((s) => s.virtualKeyboard);
+  const fileBrowser = usePrimeStore((s) => s.fileBrowser);
   const settings = usePrimeStore((s) => s.settings);
   const pushToast = usePrimeStore((s) => s.pushToast);
 
@@ -50,7 +54,7 @@ export const ProfileSwitcherModal: React.FC = () => {
       {
         id: "default",
         name: settings.userName || "Player 1",
-        avatarEmoji: "🎮",
+        avatarEmoji: "av_cyber_visor",
         avatarColor: settings.avatarColor || "#0070d1",
         customAvatarPath: null,
         pin: null,
@@ -65,6 +69,18 @@ export const ProfileSwitcherModal: React.FC = () => {
     ];
   }, [settings]);
 
+  // Mandatory profile creation on fresh install (when only the untouched default "Player 1" exists!)
+  const mustCreateFirstProfile =
+    initialized &&
+    bootComplete &&
+    !runningGame &&
+    !onboardingOpen &&
+    !featureSetupOpen &&
+    Boolean(settings.onboardingCompleted) &&
+    profiles.length === 1 &&
+    profiles[0].id === "default" &&
+    profiles[0].name.trim().toLowerCase() === "player 1";
+
   const autoBootOpen =
     initialized &&
     bootComplete &&
@@ -77,117 +93,124 @@ export const ProfileSwitcherModal: React.FC = () => {
     profiles.length > 1 &&
     !profilePickedThisSession;
 
-  const isOpen = profileSwitcherOpen || autoBootOpen;
+  const isOpen = profileSwitcherOpen || autoBootOpen || mustCreateFirstProfile;
 
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [editing, setEditing] = useState<UserProfile | null>(null);
+  const editorRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!isOpen) {
       setEditing(null);
       return;
     }
+    if (mustCreateFirstProfile && !editing) {
+      setEditing({
+        ...profiles[0],
+        name: "",
+        avatarEmoji: AVATAR_PRESETS[0].id,
+      });
+      return;
+    }
     const idx = profiles.findIndex((p) => p.id === settings.activeProfileId);
     setSelectedIdx(idx >= 0 ? idx : 0);
-  }, [isOpen, profiles.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [isOpen, mustCreateFirstProfile, profiles.length]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (editing && !virtualKeyboard && !fileBrowser) {
+      const id = window.setTimeout(() => focusFirstIn(editorRef.current, false), 60);
+      return () => window.clearTimeout(id);
+    }
+    clearSpatialFocus(editorRef.current);
+  }, [Boolean(editing), virtualKeyboard, fileBrowser]);
 
   const startCreate = useCallback(() => {
     ps5Audio.playSelect();
+    const av = AVATAR_PRESETS[profiles.length % AVATAR_PRESETS.length];
+    const col = PROFILE_COLORS[profiles.length % PROFILE_COLORS.length];
     setEditing({
       id: `prof_${Date.now().toString(36)}`,
-      name: isHu ? `Játékos ${profiles.length + 1}` : `Player ${profiles.length + 1}`,
-      avatarEmoji: AVATAR_EMOJIS[profiles.length % AVATAR_EMOJIS.length],
-      avatarColor: PROFILE_COLORS[profiles.length % PROFILE_COLORS.length],
+      name: "",
+      avatarEmoji: av.id,
+      avatarColor: col,
       customAvatarPath: null,
       pin: null,
       wallpaperPreset: settings.appearance.wallpaperPreset || "ps5_cobalt",
-      accentColor: PROFILE_COLORS[profiles.length % PROFILE_COLORS.length],
-      controllerLightbarColor: PROFILE_COLORS[profiles.length % PROFILE_COLORS.length],
+      accentColor: col,
+      controllerLightbarColor: col,
       controllerP2Color: "#ef4444",
       controllerSpeakerVolume: 50,
       favoriteGameIds: [],
       createdAt: new Date().toISOString(),
     });
-  }, [isHu, profiles.length, settings.appearance.wallpaperPreset]);
+  }, [profiles.length, settings.appearance.wallpaperPreset]);
 
   const handleSaveEdit = useCallback(async () => {
     if (!editing) return;
+    const cleanName = editing.name.trim();
+    if (!cleanName || (mustCreateFirstProfile && cleanName.toLowerCase() === "player 1")) {
+      ps5Audio.playError();
+      pushToast({
+        title: isHu ? "Add meg a profil nevét!" : "Enter a Profile Name!",
+        subtitle: isHu
+          ? "Az első induláshoz kötelező saját profilnevet választani."
+          : "Please choose your own profile name to continue.",
+        kind: "warning",
+      });
+      openVirtualKeyboard({
+        title: isHu ? "Profil neve" : "Profile Name",
+        initialValue: editing.name,
+        placeholder: isHu ? "Pl. Ádám, Gamer..." : "e.g. Alex, Gamer...",
+        onSubmit: (v) => setEditing((p) => (p ? { ...p, name: v } : null)),
+      });
+      return;
+    }
     ps5Audio.playSelect();
-    await saveUserProfile({
-      ...editing,
-      name: editing.name.trim() || "Player",
-    });
+    await saveUserProfile({ ...editing, name: cleanName });
+    if (mustCreateFirstProfile) {
+      markProfilePickedThisSession();
+    }
     pushToast({
       title: isHu ? "Profil elmentve" : "Profile Saved",
-      subtitle: `${editing.avatarEmoji} ${editing.name}`,
+      subtitle: cleanName,
       kind: "success",
     });
     setEditing(null);
-  }, [editing, saveUserProfile, pushToast, isHu]);
+    if (mustCreateFirstProfile) {
+      setProfileSwitcherOpen(false);
+    }
+  }, [
+    editing,
+    mustCreateFirstProfile,
+    saveUserProfile,
+    markProfilePickedThisSession,
+    pushToast,
+    isHu,
+    openVirtualKeyboard,
+    setProfileSwitcherOpen,
+  ]);
 
-  // Total cards = profiles.length + 1 ("Add New Profile")
   const totalCards = profiles.length + 1;
 
   useConsoleInput(
-    102,
-    isOpen && !virtualKeyboard,
+    99,
+    isOpen && !virtualKeyboard && !fileBrowser,
     useCallback(
       (action) => {
         if (editing) {
-          if (action === "circle") {
-            ps5Audio.playBack();
-            setEditing(null);
+          if (action === "up" || action === "down" || action === "left" || action === "right") {
+            moveSpatialFocus(editorRef.current, action);
             return true;
           }
           if (action === "cross") {
-            void handleSaveEdit();
+            activateSpatialFocus(editorRef.current);
             return true;
           }
-          if (action === "triangle") {
-            openVirtualKeyboard({
-              title: isHu ? "Profil neve" : "Profile Name",
-              initialValue: editing.name,
-              onSubmit: (val) => setEditing((prev) => (prev ? { ...prev, name: val } : null)),
-            });
-            return true;
-          }
-          if (action === "l1" || action === "left") {
-            ps5Audio.playMove();
-            setEditing((prev) => {
-              if (!prev) return null;
-              const ci = AVATAR_EMOJIS.indexOf(prev.avatarEmoji);
-              const next = AVATAR_EMOJIS[(ci - 1 + AVATAR_EMOJIS.length) % AVATAR_EMOJIS.length];
-              return { ...prev, avatarEmoji: next };
-            });
-            return true;
-          }
-          if (action === "r1" || action === "right") {
-            ps5Audio.playMove();
-            setEditing((prev) => {
-              if (!prev) return null;
-              const ci = AVATAR_EMOJIS.indexOf(prev.avatarEmoji);
-              const next = AVATAR_EMOJIS[(ci + 1) % AVATAR_EMOJIS.length];
-              return { ...prev, avatarEmoji: next };
-            });
-            return true;
-          }
-          if (action === "up" || action === "down") {
-            ps5Audio.playMove();
-            setEditing((prev) => {
-              if (!prev) return null;
-              const ci = PROFILE_COLORS.indexOf(prev.avatarColor);
-              const next =
-                PROFILE_COLORS[
-                  (ci + (action === "down" ? 1 : -1) + PROFILE_COLORS.length) %
-                    PROFILE_COLORS.length
-                ];
-              return {
-                ...prev,
-                avatarColor: next,
-                accentColor: next,
-                controllerLightbarColor: next,
-              };
-            });
+          if (action === "circle") {
+            if (!mustCreateFirstProfile) {
+              ps5Audio.playBack();
+              setEditing(null);
+            }
             return true;
           }
           return true;
@@ -227,7 +250,7 @@ export const ProfileSwitcherModal: React.FC = () => {
           setEditing({ ...profiles[selectedIdx] });
           return true;
         }
-        if (action === "circle") {
+        if (action === "circle" && !mustCreateFirstProfile) {
           ps5Audio.playBack();
           markProfilePickedThisSession();
           setProfileSwitcherOpen(false);
@@ -237,15 +260,14 @@ export const ProfileSwitcherModal: React.FC = () => {
       },
       [
         editing,
-        handleSaveEdit,
-        openVirtualKeyboard,
-        isHu,
+        mustCreateFirstProfile,
         totalCards,
         selectedIdx,
         profiles,
         startCreate,
         switchUserProfile,
         pushToast,
+        isHu,
         markProfilePickedThisSession,
         setProfileSwitcherOpen,
       ],
@@ -260,10 +282,12 @@ export const ProfileSwitcherModal: React.FC = () => {
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           onClick={() => {
-            markProfilePickedThisSession();
-            setProfileSwitcherOpen(false);
+            if (!mustCreateFirstProfile) {
+              markProfilePickedThisSession();
+              setProfileSwitcherOpen(false);
+            }
           }}
-          className="fixed inset-0 z-[150] bg-[#040712]/92 backdrop-blur-2xl flex items-center justify-center p-6"
+          className="fixed inset-0 z-[150] bg-[#040712]/92 backdrop-blur-2xl flex items-center justify-center p-4 sm:p-6"
         >
           <motion.div
             initial={{ opacity: 0, scale: 0.94, y: 16 }}
@@ -271,109 +295,145 @@ export const ProfileSwitcherModal: React.FC = () => {
             exit={{ opacity: 0, scale: 0.95 }}
             transition={{ type: "spring", stiffness: 320, damping: 28 }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-4xl rounded-[2.2rem] border border-white/16 bg-[#081022]/96 shadow-[0_32px_100px_rgba(0,0,0,0.9)] p-7 sm:p-9 space-y-6"
+            className="w-full max-w-4xl max-h-[92vh] overflow-y-auto no-scrollbar rounded-[2.2rem] border border-white/16 bg-[#081022]/96 shadow-[0_32px_100px_rgba(0,0,0,0.9)] p-6 sm:p-8 space-y-5"
           >
             <div className="flex items-center justify-between gap-4">
               <div className="flex items-center gap-3.5">
-                <div className="w-11 h-11 rounded-2xl bg-sky-500/20 border border-sky-400/40 flex items-center justify-center text-sky-300">
+                <div className="w-11 h-11 rounded-2xl bg-sky-500/20 border border-sky-400/40 flex items-center justify-center text-sky-300 shrink-0">
                   <Users className="w-5 h-5" />
                 </div>
                 <div>
                   <p className="text-xs uppercase tracking-[0.22em] text-sky-300 font-bold">
                     PrimeStation • {isHu ? "Felhasználói Profilok" : "User Profiles"}
                   </p>
-                  <h2 className="text-2xl font-bold text-white">
-                    {editing
+                  <h2 className="text-xl sm:text-2xl font-bold text-white">
+                    {mustCreateFirstProfile
                       ? isHu
-                        ? "Profil testreszabása"
-                        : "Customize Profile"
-                      : isHu
-                        ? "Ki játszik ma?"
-                        : "Who's playing today?"}
+                        ? "Hozd létre a saját konzol profilod!"
+                        : "Create Your Console Profile"
+                      : editing
+                        ? isHu
+                          ? "Profil testreszabása"
+                          : "Customize Profile"
+                        : isHu
+                          ? "Ki játszik ma?"
+                          : "Who's playing today?"}
                   </h2>
                 </div>
               </div>
-              <button
-                onClick={() => {
-                  markProfilePickedThisSession();
-                  setProfileSwitcherOpen(false);
-                }}
-                className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              {!mustCreateFirstProfile && (
+                <button
+                  onClick={() => {
+                    markProfilePickedThisSession();
+                    setProfileSwitcherOpen(false);
+                  }}
+                  className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
             </div>
 
             {editing ? (
-              <div className="space-y-5">
-                {/* Preview & Name */}
-                <div className="flex items-center gap-5 p-5 rounded-2xl bg-white/[0.05] border border-white/12 flex-wrap">
-                  <div
-                    className="w-20 h-20 rounded-3xl flex items-center justify-center text-4xl shadow-xl border-2 border-white/40"
-                    style={{ backgroundColor: editing.avatarColor }}
-                  >
-                    {editing.avatarEmoji}
-                  </div>
-                  <div className="flex-1 min-w-[12rem] space-y-2">
-                    <label className="text-[11px] uppercase tracking-wider text-white/55 font-bold">
+              <div ref={editorRef} className="space-y-5 px-1 py-1">
+                <div className="flex items-center gap-4 p-4 rounded-2xl bg-white/[0.05] border border-white/12 flex-wrap">
+                  <ProfileAvatar
+                    avatarId={editing.avatarEmoji}
+                    color={editing.avatarColor}
+                    customImagePath={editing.customAvatarPath}
+                    name={editing.name || "P"}
+                    sizeClass="w-20 h-20"
+                    roundedClass="rounded-3xl"
+                  />
+                  <div className="flex-1 min-w-[13rem] space-y-2">
+                    <p className="text-[11px] uppercase tracking-wider text-white/55 font-bold">
                       {isHu ? "Profil neve" : "Profile Name"}
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <input
-                        value={editing.name}
-                        onChange={(e) => setEditing({ ...editing, name: e.target.value })}
-                        className="flex-1 h-11 px-4 rounded-xl bg-black/50 border border-white/15 text-white text-base font-semibold outline-none focus:border-sky-400"
-                      />
+                    </p>
+                    <div className="flex items-center gap-2 flex-wrap">
                       <button
-                        onClick={() =>
+                        data-default-focus="true"
+                        onClick={() => {
+                          ps5Audio.playSelect();
                           openVirtualKeyboard({
                             title: isHu ? "Profil neve" : "Profile Name",
                             initialValue: editing.name,
+                            placeholder: isHu ? "Írd be a neved..." : "Enter your name...",
                             onSubmit: (v) => setEditing((p) => (p ? { ...p, name: v } : null)),
-                          })
-                        }
-                        className="h-11 px-4 rounded-xl bg-white/12 hover:bg-white/22 text-xs font-semibold text-white cursor-pointer"
+                          });
+                        }}
+                        className="flex-1 min-w-[12rem] h-11 px-4 rounded-xl bg-black/50 hover:bg-black/70 border border-white/20 text-left text-white text-base font-semibold cursor-pointer transition"
                       >
-                        {isHu ? "Billentyűzet" : "Keyboard"}
+                        {editing.name || (
+                          <span className="text-white/40">
+                            {isHu ? "Nyomj X-et a név megadásához..." : "Press to enter profile name..."}
+                          </span>
+                        )}
+                      </button>
+                      <button
+                        onClick={() => {
+                          ps5Audio.playSelect();
+                          openFileBrowser({
+                            title: isHu ? "Egyéni avatar kép" : "Custom Avatar Image",
+                            mode: "file",
+                            extensionFilter: "jpg,jpeg,png,webp",
+                            onSelect: (path) =>
+                              setEditing((p) => (p ? { ...p, customAvatarPath: path } : null)),
+                          });
+                        }}
+                        className="h-11 px-4 rounded-xl bg-white/12 hover:bg-white/22 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer transition"
+                      >
+                        <ImagePlus className="w-4 h-4 text-sky-300" />
+                        <span>{isHu ? "Saját kép" : "Custom Photo"}</span>
                       </button>
                     </div>
                   </div>
                 </div>
 
-                {/* Avatar Emoji */}
                 <div className="space-y-2">
                   <p className="text-xs font-bold uppercase tracking-wider text-white/60">
-                    {isHu ? "Avatar ikon (← / →)" : "Avatar Icon (← / →)"}
+                    {isHu ? "Konzol Avatarok (16 stílus)" : "Console Avatars (16 Designs)"}
                   </p>
-                  <div className="flex flex-wrap gap-2">
-                    {AVATAR_EMOJIS.map((em) => (
-                      <button
-                        key={em}
-                        onClick={() => {
-                          ps5Audio.playMove();
-                          setEditing({ ...editing, avatarEmoji: em });
-                        }}
-                        className={`w-12 h-12 rounded-2xl text-2xl flex items-center justify-center transition cursor-pointer ${
-                          editing.avatarEmoji === em
-                            ? "bg-white text-slate-950 ring-2 ring-sky-400 scale-110"
-                            : "bg-white/8 hover:bg-white/18"
-                        }`}
-                      >
-                        {em}
-                      </button>
-                    ))}
+                  <div className="grid grid-cols-4 sm:grid-cols-8 gap-2.5">
+                    {AVATAR_PRESETS.map((av) => {
+                      const active = !editing.customAvatarPath && editing.avatarEmoji === av.id;
+                      return (
+                        <button
+                          key={av.id}
+                          title={isHu ? av.labelHu : av.labelEn}
+                          onClick={() => {
+                            ps5Audio.playSelect();
+                            setEditing({
+                              ...editing,
+                              avatarEmoji: av.id,
+                              customAvatarPath: null,
+                            });
+                          }}
+                          className={`p-1.5 rounded-2xl flex flex-col items-center gap-1 transition cursor-pointer ${
+                            active
+                              ? "bg-white/20 ring-2 ring-white scale-105"
+                              : "bg-white/[0.04] hover:bg-white/12 border border-white/10"
+                          }`}
+                        >
+                          <ProfileAvatar
+                            avatarId={av.id}
+                            sizeClass="w-12 h-12"
+                            roundedClass="rounded-xl"
+                          />
+                          <span className="text-[9px] text-white/75 truncate w-full text-center font-medium">
+                            {isHu ? av.labelHu : av.labelEn}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
-                {/* Accent & Controller LED Color */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="p-4 rounded-2xl bg-white/[0.04] border border-white/10 space-y-2.5">
                     <p className="text-xs font-bold text-white flex items-center gap-2">
                       <Gamepad2 className="w-4 h-4 text-sky-400" />
                       <span>
-                        {isHu
-                          ? "Profil & Kontroller LED szín (↑ / ↓)"
-                          : "Profile & Controller LED Color (↑ / ↓)"}
+                        {isHu ? "Profil & Kontroller LED szín" : "Profile & Controller LED Color"}
                       </span>
                     </p>
                     <div className="flex flex-wrap gap-2.5">
@@ -381,7 +441,7 @@ export const ProfileSwitcherModal: React.FC = () => {
                         <button
                           key={hex}
                           onClick={() => {
-                            ps5Audio.playMove();
+                            ps5Audio.playSelect();
                             setEditing({
                               ...editing,
                               avatarColor: hex,
@@ -404,7 +464,7 @@ export const ProfileSwitcherModal: React.FC = () => {
                     <div className="flex items-center justify-between text-xs font-bold text-white">
                       <span className="flex items-center gap-2">
                         <Volume2 className="w-4 h-4 text-sky-400" />
-                        <span>{isHu ? "Kontroller hangszóró" : "Controller Speaker"}</span>
+                        <span>{isHu ? "Kontroller hangszóró hangerő" : "Controller Speaker Volume"}</span>
                       </span>
                       <span className="font-mono text-sky-300">
                         {editing.controllerSpeakerVolume}%
@@ -427,38 +487,66 @@ export const ProfileSwitcherModal: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Actions */}
-                <div className="flex items-center justify-between gap-3 pt-2">
+                <div className="flex items-center justify-between gap-3 pt-2 border-t border-white/10 flex-wrap">
                   <div>
-                    {profiles.length > 1 && profiles.some((p) => p.id === editing.id) && (
-                      <button
-                        onClick={() => {
-                          ps5Audio.playBack();
-                          void deleteUserProfile(editing.id);
-                          setEditing(null);
-                        }}
-                        className="h-11 px-4 rounded-full bg-rose-500/18 hover:bg-rose-500 text-rose-200 hover:text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                        <span>{isHu ? "Profil törlése" : "Delete Profile"}</span>
-                      </button>
-                    )}
+                    {!mustCreateFirstProfile &&
+                      profiles.length > 1 &&
+                      profiles.some((p) => p.id === editing.id) && (
+                        <button
+                          onClick={() => {
+                            ps5Audio.playBack();
+                            void deleteUserProfile(editing.id);
+                            setEditing(null);
+                          }}
+                          className="h-11 px-4 rounded-full bg-rose-500/18 hover:bg-rose-500 text-rose-200 hover:text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                          <span>{isHu ? "Profil törlése" : "Delete Profile"}</span>
+                        </button>
+                      )}
                   </div>
                   <div className="flex items-center gap-2.5">
-                    <button
-                      onClick={() => setEditing(null)}
-                      className="h-11 px-5 rounded-full bg-white/10 hover:bg-white/20 text-white text-xs font-semibold cursor-pointer"
-                    >
-                      {isHu ? "Mégse" : "Cancel"}
-                    </button>
+                    {!mustCreateFirstProfile && (
+                      <button
+                        onClick={() => setEditing(null)}
+                        className="h-11 px-5 rounded-full bg-white/10 hover:bg-white/20 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        {isHu ? "Mégse" : "Cancel"}
+                      </button>
+                    )}
                     <button
                       onClick={() => void handleSaveEdit()}
-                      className="h-11 px-6 rounded-full bg-white hover:bg-sky-100 text-slate-950 text-xs font-extrabold flex items-center gap-2 cursor-pointer"
+                      className="h-11 px-7 rounded-full bg-white hover:bg-sky-100 text-slate-950 text-xs font-extrabold flex items-center gap-2 cursor-pointer"
                     >
                       <Check className="w-4 h-4" />
-                      <span>{isHu ? "Profil mentése" : "Save Profile"}</span>
+                      <span>
+                        {mustCreateFirstProfile
+                          ? isHu
+                            ? "Profil létrehozása és belépés"
+                            : "Create Profile & Continue"
+                          : isHu
+                            ? "Profil mentése"
+                            : "Save Profile"}
+                      </span>
                     </button>
                   </div>
+                </div>
+
+                <div className="flex items-center flex-wrap gap-5 text-[11px] text-white/55">
+                  <span className="inline-flex items-center gap-1.5">
+                    <PSButtonGlyph button="dpad" size="sm" />
+                    <span>{isHu ? "Navigálás minden elemre" : "Navigate all fields"}</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <PSButtonGlyph button="cross" size="sm" />
+                    <span>{isHu ? "Kiválasztás" : "Select"}</span>
+                  </span>
+                  {!mustCreateFirstProfile && (
+                    <span className="inline-flex items-center gap-1.5">
+                      <PSButtonGlyph button="circle" size="sm" />
+                      <span>{isHu ? "Mégse" : "Cancel"}</span>
+                    </span>
+                  )}
                 </div>
               </div>
             ) : (
@@ -481,12 +569,14 @@ export const ProfileSwitcherModal: React.FC = () => {
                             : "bg-white/[0.05] text-white border-white/12 hover:bg-white/[0.1]"
                         }`}
                       >
-                        <div
-                          className="w-20 h-20 rounded-3xl flex items-center justify-center text-4xl shadow-lg border-2 border-white/35"
-                          style={{ backgroundColor: prof.avatarColor }}
-                        >
-                          {prof.avatarEmoji}
-                        </div>
+                        <ProfileAvatar
+                          avatarId={prof.avatarEmoji}
+                          color={prof.avatarColor}
+                          customImagePath={prof.customAvatarPath}
+                          name={prof.name}
+                          sizeClass="w-20 h-20"
+                          roundedClass="rounded-3xl"
+                        />
                         <div className="min-w-0 w-full">
                           <p className="font-bold text-base truncate">{prof.name}</p>
                           <p
@@ -525,7 +615,6 @@ export const ProfileSwitcherModal: React.FC = () => {
                     );
                   })}
 
-                  {/* Add New Profile Card */}
                   <button
                     onMouseEnter={() => setSelectedIdx(profiles.length)}
                     onClick={startCreate}

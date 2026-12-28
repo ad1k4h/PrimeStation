@@ -303,6 +303,8 @@ export const api = {
       gameId: gameId ?? null,
       gameTitle: gameTitle ?? null,
     }),
+  installFfmpeg: () => invoke<string>("install_ffmpeg_cmd"),
+  googleDriveSignIn: () => invoke<AppSettings>("google_drive_signin_cmd"),
   listCapturedMedia: (gameId?: string | null) =>
     invoke<import("../types").CapturedMediaItem[]>("list_captured_media_cmd", {
       gameId: gameId ?? null,

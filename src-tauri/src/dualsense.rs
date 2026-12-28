@@ -3177,7 +3177,11 @@ fn run_controller_loop(
                         slots[idx].pending_output = true;
                         slots[idx].urgent_haptic = true;
                         if let Some(st) = app.try_state::<crate::AppState>() {
-                            if st.launcher.get_running().is_some() {
+                            // Summon In-Game Overlay BOTH when PrimeStation is tracking a game AND whenever
+                            // any external fullscreen game (e.g. GOG Galaxy -> Cyberpunk 2077) is in foreground!
+                            if st.launcher.get_running().is_some()
+                                || !crate::launcher::is_primestation_foreground()
+                            {
                                 crate::summon_in_game_overlay(&app);
                             } else {
                                 crate::restore_main_window_from_taskbar(&app);

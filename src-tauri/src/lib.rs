@@ -190,11 +190,23 @@ async fn save_settings(
     }
     if !settings.capture.instant_replay_enabled {
         state.capture.stop_replay_buffer();
-    } else if state.launcher.get_running().is_some() && !state.capture.is_replay_running() {
+    } else if !state.capture.is_replay_running() {
         let cap_arc = Arc::clone(&state.capture);
         let cap_cfg = settings.capture.clone();
-        std::thread::spawn(move || {
-            let _ = cap_arc.start_replay_buffer(&cap_cfg);
+        let app_ff = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if capture::find_ffmpeg_binary().is_none() {
+                logger::info("capture", "Instant Replay enabled without FFmpeg — auto-installing FFmpeg...");
+                if let Err(e) = capture::install_ffmpeg_binary().await {
+                    logger::warn("capture", &format!("Auto FFmpeg install failed: {}", e));
+                    let _ = app_ff.emit("capture-replay-error", e);
+                    return;
+                }
+            }
+            if let Err(e) = cap_arc.start_replay_buffer(&cap_cfg) {
+                logger::warn("capture", &format!("Start replay buffer failed: {}", e));
+                let _ = app_ff.emit("capture-replay-error", e);
+            }
         });
     }
 
@@ -287,7 +299,7 @@ pub fn summon_in_game_overlay(app: &AppHandle) {
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(85));
         if let Some(st) = app_clone.try_state::<AppState>() {
-            if st.launcher.get_running().is_some() && st.launcher.is_overlay_active() {
+            if st.launcher.is_overlay_active() {
                 launcher::bring_primestation_over_game_overlay(&app_clone, &st.launcher);
                 hide_and_park_cursor_if_controller_mode(&app_clone);
             }
@@ -733,6 +745,7 @@ async fn install_driver_update_cmd(
             system::install_or_launch_dualsense_accessories(&app, force_reinstall.unwrap_or(false))
                 .await
         }
+        "ffmpeg" => capture::install_ffmpeg_binary().await,
         "xbox_accessories" => drivers::launch_xbox_accessories(&app),
         "nvidia" => {
             if let Some(url) = download_url.filter(|u| u.starts_with("https://")) {
@@ -1423,6 +1436,12 @@ fn launch_game_cmd(
                                 let newly = trophies::diff_newly_unlocked(prev.as_ref(), &curr);
                                 if !newly.is_empty() {
                                     for tr in newly {
+                                        overlay_hud::show_in_game_toast(
+                                            &format!("Trophy Unlocked: {}", tr.title),
+                                            &format!("{} ({}/{})", g_t.title, curr.unlocked, curr.total),
+                                            0x0024BFFA,
+                                            4200,
+                                        );
                                         let _ = app_t.emit(
                                             "trophy-unlocked",
                                             TrophyUnlockEvent {
@@ -2883,6 +2902,7 @@ async fn capture_screenshot_cmd(
         lock.insert(0, item.clone());
         let _ = Storage::new(base_dir).save_captured_media(&lock);
     }
+    overlay_hud::show_in_game_toast("4K Screenshot Saved", &item.game_title, 0x00F8BD38, 3200);
     let _ = app.emit("media-captured", item.clone());
     Ok(item)
 }
@@ -2941,8 +2961,43 @@ async fn save_instant_replay_cmd(
         lock.insert(0, item.clone());
         let _ = Storage::new(base_dir).save_captured_media(&lock);
     }
+    overlay_hud::show_in_game_toast(
+        &format!("Instant Replay Saved ({}s)", item.duration_secs.unwrap_or(30)),
+        &item.game_title,
+        0x00F472B6,
+        3600,
+    );
     let _ = app.emit("media-captured", item.clone());
     Ok(item)
+}
+
+#[tauri::command]
+async fn install_ffmpeg_cmd(state: State<'_, AppState>) -> Result<String, String> {
+    let msg = capture::install_ffmpeg_binary().await?;
+    let cap_cfg = state
+        .settings
+        .lock()
+        .map(|s| s.capture.clone())
+        .unwrap_or_default();
+    if cap_cfg.instant_replay_enabled && !state.capture.is_replay_running() {
+        let _ = state.capture.start_replay_buffer(&cap_cfg);
+    }
+    Ok(msg)
+}
+
+#[tauri::command]
+async fn google_drive_signin_cmd(state: State<'_, AppState>) -> Result<AppSettings, String> {
+    let (sync_dir, email_label) = save_vault::sign_in_google_drive().await?;
+    let updated = {
+        let mut lock = state.settings.lock().map_err(|e| e.to_string())?;
+        lock.save_vault.backend = "google_drive".to_string();
+        lock.save_vault.gdrive_local_sync_dir = sync_dir;
+        lock.save_vault.gdrive_account_email = email_label;
+        lock.save_vault.enabled = true;
+        let _ = state.storage.save_settings(&lock);
+        lock.clone()
+    };
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -3635,10 +3690,23 @@ pub fn run() {
                 });
             }
 
+            capture::set_tools_dir(storage.base_dir.join("tools"));
             let captured_media_list = storage.load_captured_media();
             let trophies_list = storage.load_trophies();
             let vault_records_list = storage.load_vault_records();
             let capture_mgr = Arc::new(CaptureManager::new());
+            {
+                let init_cap = settings_arc
+                    .lock()
+                    .map(|s| s.capture.clone())
+                    .unwrap_or_default();
+                if init_cap.instant_replay_enabled && capture::find_ffmpeg_binary().is_some() {
+                    let c = Arc::clone(&capture_mgr);
+                    std::thread::spawn(move || {
+                        let _ = c.start_replay_buffer(&init_cap);
+                    });
+                }
+            }
             let (init_discord_cfg, init_uname) = settings_arc
                 .lock()
                 .map(|s| (s.discord_rpc.clone(), s.user_name.clone()))
@@ -3874,6 +3942,8 @@ pub fn run() {
             get_capture_status_cmd,
             capture_screenshot_cmd,
             save_instant_replay_cmd,
+            install_ffmpeg_cmd,
+            google_drive_signin_cmd,
             list_captured_media_cmd,
             resolve_captured_media_path_cmd,
             delete_captured_media_cmd,

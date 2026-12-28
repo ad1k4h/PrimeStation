@@ -22,14 +22,17 @@ export const GameLaunchOverlay: React.FC = () => {
   const cancelGameLaunch = usePrimeStore((s) => s.cancelGameLaunch);
 
   const isLaunching = Boolean(runningGame && runningGame.phase === "launching");
+  const isClosing = Boolean(runningGame && runningGame.phase === "closing");
+  const isVisible = isLaunching || isClosing;
   const game = runningGame ? games.find((g) => g.id === runningGame.gameId) ?? null : null;
   const t = getTranslations(settings.language);
+  const isHu = settings.language === "hu";
 
   const [elapsedSec, setElapsedSec] = useState(0);
   const [cancelling, setCancelling] = useState(false);
 
   useEffect(() => {
-    if (!isLaunching) {
+    if (!isVisible) {
       setElapsedSec(0);
       setCancelling(false);
       return;
@@ -39,7 +42,7 @@ export const GameLaunchOverlay: React.FC = () => {
       setElapsedSec(Math.floor((Date.now() - started) / 1000));
     }, 500);
     return () => clearInterval(id);
-  }, [isLaunching, runningGame?.gameId]);
+  }, [isVisible, runningGame?.gameId, runningGame?.phase]);
 
   const handleCancel = useCallback(async () => {
     if (cancelling) return;
@@ -52,10 +55,10 @@ export const GameLaunchOverlay: React.FC = () => {
     }
   }, [cancelling, cancelGameLaunch]);
 
-  // Priority 88: ONLY Cross (X / A) cancels launch during launching phase (Circle is intentionally ignored!).
+  // Priority 88: ONLY Cross (X / A) cancels launch or force-closes during closing phase.
   useConsoleInput(
     88,
-    isLaunching,
+    isVisible,
     useCallback(
       (action) => {
         if (action === "cross") {
@@ -77,11 +80,13 @@ export const GameLaunchOverlay: React.FC = () => {
     timeoutSecs === 0
       ? "∞"
       : `${Math.floor(timeoutSecs / 60)}:${(timeoutSecs % 60).toString().padStart(2, "0")}`;
-  const timerStr = `${mins}:${secs.toString().padStart(2, "0")} / ${limitStr}`;
+  const timerStr = isClosing
+    ? `${mins}:${secs.toString().padStart(2, "0")}`
+    : `${mins}:${secs.toString().padStart(2, "0")} / ${limitStr}`;
 
   return (
     <AnimatePresence>
-      {isLaunching && runningGame && (
+      {isVisible && runningGame && (
         <motion.div
           key="game-launch-overlay"
           initial={{ opacity: 0 }}
@@ -130,10 +135,18 @@ export const GameLaunchOverlay: React.FC = () => {
               </div>
             </div>
 
-            {/* Launching Status Pill */}
+            {/* Launching / Closing Status Pill */}
             <div className="inline-flex items-center gap-2.5 px-4 py-1.5 rounded-full bg-white/10 border border-white/18 text-sky-200 text-xs font-semibold tracking-[0.14em] uppercase mb-3">
               <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-300" />
-              <span>{cancelling ? t.launchOverlay.cancelling : t.launchOverlay.launching}</span>
+              <span>
+                {cancelling
+                  ? t.launchOverlay.cancelling
+                  : isClosing
+                    ? isHu
+                      ? "Várakozás a program bezárására..."
+                      : "Waiting for Game to Close..."
+                    : t.launchOverlay.launching}
+              </span>
               <span className="font-mono text-white/60 ml-1 tabular-nums">{timerStr}</span>
             </div>
 
@@ -143,7 +156,11 @@ export const GameLaunchOverlay: React.FC = () => {
             </h1>
 
             <p className="mt-3 text-sm text-white/65 max-w-md leading-relaxed">
-              {t.launchOverlay.waitingForWindow}
+              {isClosing
+                ? isHu
+                  ? "A háttérfolyamatok leállnak és a mentések szinkronizálódnak — mindjárt visszatér a PrimeStation."
+                  : "Finishing background processes & syncing saves — returning to PrimeStation shortly."
+                : t.launchOverlay.waitingForWindow}
             </p>
 
             {/* Sleek Animated Indeterminate Bar */}
@@ -158,7 +175,7 @@ export const GameLaunchOverlay: React.FC = () => {
               />
             </div>
 
-            {/* Cancel Launch Action Button (Cross / X only — no Circle subtitle!) */}
+            {/* Cancel Launch / Force Close Action Button (single controller button glyph!) */}
             <div className="mt-9 flex flex-col items-center">
               <button
                 onClick={() => void handleCancel()}
@@ -166,7 +183,15 @@ export const GameLaunchOverlay: React.FC = () => {
                 className="ps5-pill-btn ps5-focus-ring h-12 px-7 rounded-full bg-white text-slate-950 hover:bg-rose-500 hover:text-white font-semibold text-sm flex items-center gap-2.5 cursor-pointer disabled:opacity-50 transition"
               >
                 <PSButtonGlyph button="cross" />
-                <span>{cancelling ? t.launchOverlay.cancelling : t.launchOverlay.cancelLaunch}</span>
+                <span>
+                  {cancelling
+                    ? t.launchOverlay.cancelling
+                    : isClosing
+                      ? isHu
+                        ? "Kényszerített bezárás"
+                        : "Force Close Now"
+                      : t.launchOverlay.cancelLaunch}
+                </span>
               </button>
             </div>
           </motion.div>

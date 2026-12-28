@@ -57,17 +57,14 @@ impl DiscordRpcManager {
         let _ = g.send_activity(&details, &state, None);
     }
 
-    pub fn set_game_presence(&self, game_title: &str, fps: Option<u32>, started_epoch: Option<i64>) {
+    pub fn set_game_presence(&self, game_title: &str, _fps: Option<u32>, started_epoch: Option<i64>) {
         let Ok(mut g) = self.inner.lock() else { return };
         if !g.settings.enabled {
             g.disconnect();
             return;
         }
         let details = format!("Playing {}", game_title);
-        let state = match (g.settings.show_fps, fps) {
-            (true, Some(f)) if f > 0 => format!("PrimeStation Console • {} FPS", f),
-            _ => "PrimeStation Living-Room Console".to_string(),
-        };
+        let state = "PrimeStation Living-Room Console".to_string();
         let _ = g.send_activity(&details, &state, started_epoch);
     }
 

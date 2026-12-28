@@ -269,6 +269,8 @@ export interface SaveVaultSettings {
   ftpPassword: string;
   ftpRemoteDir: string;
   gdriveAccessToken: string;
+  gdriveRefreshToken?: string;
+  gdriveAccountEmail?: string;
   gdriveFolderId: string;
   gdriveLocalSyncDir: string;
 }
@@ -1006,6 +1008,7 @@ export type ActiveScreen =
   | "library"
   | "browser"
   | "torrents"
+  | "media_gallery"
   | "settings"
   | "search";
 

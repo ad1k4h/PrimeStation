@@ -843,6 +843,32 @@ pub async fn check_all_driver_updates(
         });
     }
 
+    // 6. FFmpeg (Instant Replay NVENC / AMF Hardware Video Engine)
+    {
+        let ff_path = crate::capture::find_ffmpeg_binary();
+        let installed = ff_path.is_some();
+        items.push(DriverUpdateItem {
+            id: "ffmpeg".to_string(),
+            name: "FFmpeg (Instant Replay NVENC / AMF)".to_string(),
+            category: "system".to_string(),
+            vendor: "FFmpeg".to_string(),
+            installed,
+            installed_version: ff_path.map(|_| "Installed".to_string()),
+            latest_version: Some("Essentials x64".to_string()),
+            update_available: !installed,
+            release_date: None,
+            download_url: Some(
+                "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip".to_string(),
+            ),
+            info_url: Some("https://ffmpeg.org/".to_string()),
+            install_kind: "ffmpeg".to_string(),
+            summary_en: "Required hardware encoder runtime for 30–60s NVENC / AMF Instant Replay clips."
+                .to_string(),
+            summary_hu: "Hardveres kódoló motor a 30–60 mp-es NVENC / AMF Instant Replay videókhoz."
+                .to_string(),
+        });
+    }
+
     // 5. Xbox Accessories & Wireless Adapter Driver
     {
         let installed_ver = local

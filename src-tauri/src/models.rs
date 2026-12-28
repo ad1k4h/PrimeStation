@@ -874,6 +874,8 @@ pub struct SaveVaultSettings {
     pub ftp_password: String,
     pub ftp_remote_dir: String,
     pub gdrive_access_token: String,
+    pub gdrive_refresh_token: String,
+    pub gdrive_account_email: String,
     pub gdrive_folder_id: String,
     pub gdrive_local_sync_dir: String,
 }
@@ -896,6 +898,8 @@ impl Default for SaveVaultSettings {
             ftp_password: String::new(),
             ftp_remote_dir: "/PrimeStation".to_string(),
             gdrive_access_token: String::new(),
+            gdrive_refresh_token: String::new(),
+            gdrive_account_email: String::new(),
             gdrive_folder_id: String::new(),
             gdrive_local_sync_dir: String::new(),
         }

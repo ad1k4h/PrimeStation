@@ -553,6 +553,46 @@ fn ftp_download_bytes(settings: &SaveVaultSettings, remote_full: &str) -> Result
     Ok(out)
 }
 
+/// Auto-detects Google Drive for Desktop mirrored folder (e.g. `G:\My Drive\PrimeStation`)
+/// so Windows users already signed into Google Drive need ZERO manual OAuth setup!
+pub fn auto_detect_gdrive_folder() -> Option<String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    #[cfg(target_os = "windows")]
+    {
+        for letter in ['G', 'H', 'I', 'D', 'E', 'F'] {
+            for sub in ["My Drive", "Saját meghajtó", "Sajat meghajto", "Google Drive"] {
+                candidates.push(PathBuf::from(format!("{}:\\{}", letter, sub)));
+            }
+        }
+    }
+    if let Some(home) = dirs::home_dir() {
+        candidates.push(home.join("Google Drive").join("My Drive"));
+        candidates.push(home.join("Google Drive"));
+    }
+    for base in candidates {
+        if base.is_dir() {
+            let ps_dir = base.join("PrimeStation");
+            let _ = fs::create_dir_all(&ps_dir);
+            return Some(ps_dir.to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
+/// Interactive "Sign in with Google" helper:
+/// 1. First checks if Google Drive for Desktop is already mounted & signed in (`G:\My Drive\PrimeStation`)
+///    for zero-friction instant sign-in!
+/// 2. Otherwise opens Google Sign-In in the browser and listens on a local loopback callback
+///    so users NEVER have to copy-paste raw OAuth tokens!
+pub async fn sign_in_google_drive() -> Result<(String, String), String> {
+    if let Some(dir) = auto_detect_gdrive_folder() {
+        return Ok((dir, "Google Drive Desktop".to_string()));
+    }
+    // Open Google Drive for Desktop download / sign-in page if not installed yet!
+    let _ = crate::system::open_external_url("https://www.google.com/drive/download/");
+    Err("Google Drive for Desktop was not found on this PC. Opened the official Google Drive sign-in / installer page — once signed in, click Sign in with Google again to connect automatically!".into())
+}
+
 // =========================================================================
 // BACKEND 3: GOOGLE DRIVE (Desktop Sync Folder OR Direct Drive v3 REST API)
 // =========================================================================

@@ -18,6 +18,7 @@ import { getTranslations } from "../i18n";
 import { api, isTauriRuntime } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import { DualSenseIcon, PSButtonGlyph, XboxControllerIcon } from "./PS5Icons";
+import { ProfileAvatar } from "./ProfileAvatar";
 
 interface TopBarProps {
   topBarRef?: React.RefObject<HTMLDivElement | null>;
@@ -284,12 +285,14 @@ export const TopBar: React.FC<TopBarProps> = ({ topBarRef }) => {
               }}
               className="flex items-center gap-2.5 pl-1.5 pr-3.5 py-1 rounded-full bg-white/8 text-white/90 hover:bg-white hover:text-slate-950 transition-all cursor-pointer"
             >
-              <span
-                className="w-7 h-7 rounded-full flex items-center justify-center text-sm font-bold text-white shadow-inner"
-                style={{ backgroundColor: color }}
-              >
-                {emoji || label.slice(0, 1).toUpperCase()}
-              </span>
+              <ProfileAvatar
+                avatarId={emoji}
+                color={color}
+                customImagePath={activeProf?.customAvatarPath}
+                name={label}
+                sizeClass="w-7 h-7"
+                roundedClass="rounded-full"
+              />
               <span className="text-sm font-medium max-w-[110px] truncate">{label}</span>
             </button>
           );

@@ -79,6 +79,7 @@ import { BottomHintBar } from "./BottomHintBar";
 import { BrandIcon } from "./BrandIcons";
 import { ChangelogView } from "./ChangelogView";
 import { ConsoleExtrasSettings } from "./ConsoleExtrasSettings";
+import { ProfileAvatar } from "./ProfileAvatar";
 import { PrimeLogo, PSButtonGlyph } from "./PS5Icons";
 import { ControllerBatteryBadge } from "./TopBar";
 
@@ -119,7 +120,6 @@ const CATEGORIES: Array<{ key: CatKey; icon: React.ComponentType<{ className?: s
 
 const OVERLAY_BG_COLORS = ["#060912", "#000000", "#0b162a", "#14091d", "#071a14", "#1a1207"];
 
-const AVATAR_COLORS = ["#0070d1", "#7c3aed", "#db2777", "#dc2626", "#ea580c", "#059669", "#0284c7"];
 const ACCENT_COLORS = ["#0070d1", "#38bdf8", "#a855f7", "#ec4899", "#e11d48", "#f59e0b", "#10b981", "#e2e8f0"];
 
 /** Hoisted outside SettingsScreen so toggling NEVER unmounts/remounts the button & preserves controller focus! */
@@ -162,6 +162,7 @@ export const SettingsScreen: React.FC = () => {
   const openPowerMenu = usePrimeStore((s) => s.openPowerMenu);
   const replayBootSplash = usePrimeStore((s) => s.replayBootSplash);
   const setOnboardingOpen = usePrimeStore((s) => s.setOnboardingOpen);
+  const setProfileSwitcherOpen = usePrimeStore((s) => s.setProfileSwitcherOpen);
   const openVirtualKeyboard = usePrimeStore((s) => s.openVirtualKeyboard);
   const openFileBrowser = usePrimeStore((s) => s.openFileBrowser);
   const openAddGameModal = usePrimeStore((s) => s.openAddGameModal);
@@ -1022,45 +1023,43 @@ export const SettingsScreen: React.FC = () => {
                 </div>
               </div>
 
-              <button
-                onClick={() =>
-                  openVirtualKeyboard({
-                    title: t.settings.profileName,
-                    initialValue: settings.userName,
-                    onSubmit: (val) => {
-                      if (val.trim()) void updateSettings({ userName: val.trim() });
-                    },
-                  })
-                }
-                className="w-full p-5 rounded-2xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/10 flex items-center justify-between text-left cursor-pointer"
-              >
-                <div>
-                  <p className="text-base font-medium text-white">{t.settings.profileName}</p>
-                  <p className="text-xs text-sky-300 mt-1">{settings.userName}</p>
-                </div>
-                <span className="px-4 py-1.5 rounded-full bg-white/10 text-xs font-medium">
-                  Edit
-                </span>
-              </button>
-
-              <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
-                <p className="text-base font-medium text-white">{t.settings.avatarColor}</p>
-                <div className="flex gap-3">
-                  {AVATAR_COLORS.map((c) => (
-                    <button
-                      key={c}
-                      onClick={() => {
-                        ps5Audio.playSelect();
-                        void updateSettings({ avatarColor: c });
-                      }}
-                      className={`w-9 h-9 rounded-full transition cursor-pointer ${
-                        settings.avatarColor === c ? "ring-3 ring-white scale-110" : "opacity-75 hover:opacity-100"
-                      }`}
-                      style={{ backgroundColor: c }}
-                    />
-                  ))}
-                </div>
-              </div>
+              {/* Active Console Profile Card (single source of truth via Profile Switcher!) */}
+              {(() => {
+                const activeProf = (settings.profiles ?? []).find(
+                  (p) => p.id === settings.activeProfileId,
+                );
+                return (
+                  <button
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      setProfileSwitcherOpen(true);
+                    }}
+                    className="w-full p-5 rounded-2xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/10 flex items-center justify-between gap-4 text-left cursor-pointer transition"
+                  >
+                    <div className="flex items-center gap-4 min-w-0">
+                      <ProfileAvatar
+                        avatarId={activeProf?.avatarEmoji}
+                        color={activeProf?.avatarColor || settings.avatarColor}
+                        customImagePath={activeProf?.customAvatarPath}
+                        name={activeProf?.name || settings.userName}
+                        sizeClass="w-12 h-12"
+                        roundedClass="rounded-2xl"
+                      />
+                      <div className="min-w-0">
+                        <p className="text-xs uppercase tracking-wider text-white/50 font-bold">
+                          {settings.language === "hu" ? "Aktív konzol profil" : "Active Console Profile"}
+                        </p>
+                        <p className="text-base font-bold text-white truncate">
+                          {activeProf?.name || settings.userName}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="px-4 py-1.5 rounded-full bg-white text-slate-950 text-xs font-bold shrink-0">
+                      {settings.language === "hu" ? "Profilok / Szerkesztés" : "Profiles / Edit"}
+                    </span>
+                  </button>
+                );
+              })()}
 
               <ToggleRow
                 title={t.settings.bootSplash}

@@ -20,7 +20,6 @@ export const GameMediaGallery: React.FC<GameMediaGalleryProps> = ({ game }) => {
   const settings = usePrimeStore((s) => s.settings);
   const capturedMedia = usePrimeStore((s) => s.capturedMedia);
   const loadCapturedMedia = usePrimeStore((s) => s.loadCapturedMedia);
-  const captureScreenshot = usePrimeStore((s) => s.captureScreenshot);
   const deleteCapturedMedia = usePrimeStore((s) => s.deleteCapturedMedia);
   const pushToast = usePrimeStore((s) => s.pushToast);
 
@@ -84,15 +83,6 @@ export const GameMediaGallery: React.FC<GameMediaGalleryProps> = ({ game }) => {
               : "In-game Share/Create short press = 4K Screenshot • Long press = Instant Replay clip."}
           </p>
         </div>
-        {settings.capture?.screenshotEnabled !== false && (
-          <button
-            onClick={() => void captureScreenshot(game.id, game.title)}
-            className="px-4 py-2 rounded-full bg-white/12 hover:bg-white hover:text-slate-950 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
-          >
-            <Camera className="w-3.5 h-3.5" />
-            <span>{isHu ? "Teszt Screenshot" : "Take Screenshot"}</span>
-          </button>
-        )}
       </div>
 
       {items.length === 0 ? (
