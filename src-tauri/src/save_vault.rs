@@ -36,6 +36,90 @@ fn compute_content_hash(map: &serde_json::Map<String, serde_json::Value>) -> Str
     format!("{:016x}", h.finish())
 }
 
+/// Computes a stable content hash for PrimeStation's config bundle, ignoring volatile `stats.json`
+/// (which ticks uptime every minute) so synced state NEVER flips to false-conflict while idle!
+fn compute_config_hash(map: &serde_json::Map<String, serde_json::Value>) -> String {
+    let mut h = DefaultHasher::new();
+    let mut keys: Vec<&String> = map
+        .keys()
+        .filter(|k| k.as_str() != "stats.json")
+        .collect();
+    keys.sort();
+    for k in keys {
+        k.hash(&mut h);
+        if let Some(s) = map.get(k).and_then(|v| v.as_str()) {
+            s.hash(&mut h);
+        }
+    }
+    format!("{:016x}", h.finish())
+}
+
+const MAX_GAME_SAVE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Deterministic sorted list of files inside a game's save directory (capped at 64MB),
+/// guaranteeing 100% identical ordering & hashing between `backup_game_saves` and `check_sync_status`!
+fn collect_sorted_save_entries(save_dir: &Path) -> Vec<(String, PathBuf, Option<SystemTime>)> {
+    let mut entries: Vec<(String, PathBuf, u64, Option<SystemTime>)> = WalkDir::new(save_dir)
+        .max_depth(4)
+        .into_iter()
+        .flatten()
+        .filter(|e| e.file_type().is_file())
+        .filter_map(|e| {
+            let meta = e.metadata().ok()?;
+            let rel = e
+                .path()
+                .strip_prefix(save_dir)
+                .unwrap_or(e.path())
+                .to_string_lossy()
+                .replace('\\', "/");
+            Some((rel, e.path().to_path_buf(), meta.len(), meta.modified().ok()))
+        })
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut total = 0u64;
+    let mut out = Vec::with_capacity(entries.len());
+    for (rel, path, len, mtime) in entries {
+        if total + len > MAX_GAME_SAVE_BYTES {
+            break;
+        }
+        total += len;
+        out.push((rel, path, mtime));
+    }
+    out
+}
+
+/// Computes the exact same content hash as `compute_content_hash(&files_map)` directly from disk,
+/// returning `None` if the save folder has no readable files.
+fn compute_local_game_save_fingerprint(save_dir: &Path) -> Option<(String, Option<SystemTime>)> {
+    use base64::Engine;
+    let entries = collect_sorted_save_entries(save_dir);
+    if entries.is_empty() {
+        return None;
+    }
+    let mut h = DefaultHasher::new();
+    let mut newest_mtime: Option<SystemTime> = None;
+    let mut count = 0usize;
+    for (rel, path, mtime) in entries {
+        if let Ok(bytes) = fs::read(&path) {
+            rel.hash(&mut h);
+            let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+            encoded.hash(&mut h);
+            count += 1;
+            if let Some(mt) = mtime {
+                newest_mtime = Some(match newest_mtime {
+                    Some(prev) if prev >= mt => prev,
+                    _ => mt,
+                });
+            }
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    Some((format!("{:016x}", h.finish()), newest_mtime))
+}
+
 fn system_time_to_rfc3339(t: SystemTime) -> String {
     let dt: chrono::DateTime<Utc> = t.into();
     dt.to_rfc3339()
@@ -45,16 +129,6 @@ fn latest_mtime_in_files(paths: &[PathBuf]) -> Option<SystemTime> {
     paths
         .iter()
         .filter_map(|p| fs::metadata(p).ok()?.modified().ok())
-        .max()
-}
-
-fn latest_mtime_in_dir(dir: &Path) -> Option<SystemTime> {
-    WalkDir::new(dir)
-        .max_depth(4)
-        .into_iter()
-        .flatten()
-        .filter(|e| e.file_type().is_file())
-        .filter_map(|e| e.metadata().ok()?.modified().ok())
         .max()
 }
 
@@ -304,7 +378,7 @@ pub async fn backup_primestation_bundle(
             bundle.insert(file.to_string(), serde_json::Value::String(raw));
         }
     }
-    let hash = compute_content_hash(&bundle);
+    let hash = compute_config_hash(&bundle);
     let now_iso = Utc::now().to_rfc3339();
     let payload = serde_json::to_vec_pretty(&serde_json::json!({
         "version": 2,
@@ -387,31 +461,23 @@ pub async fn backup_game_saves(
         format!("Could not auto-detect local save folder for '{}'", game.title)
     })?;
 
+    let entries = collect_sorted_save_entries(&save_dir);
     let mut files_map = serde_json::Map::new();
-    let mut total_bytes = 0u64;
-    let max_bytes = 64 * 1024 * 1024u64;
+    let mut newest_mtime: Option<SystemTime> = None;
 
-    for entry in WalkDir::new(&save_dir).max_depth(4).into_iter().flatten() {
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        let Ok(meta) = entry.metadata() else { continue };
-        if total_bytes + meta.len() > max_bytes {
-            break;
-        }
-        if let Ok(bytes) = fs::read(entry.path()) {
+    for (rel, path, mtime) in entries {
+        if let Ok(bytes) = fs::read(&path) {
             use base64::Engine;
-            let rel = entry
-                .path()
-                .strip_prefix(&save_dir)
-                .unwrap_or(entry.path())
-                .to_string_lossy()
-                .replace('\\', "/");
-            total_bytes += bytes.len() as u64;
             files_map.insert(
                 rel,
                 serde_json::Value::String(base64::engine::general_purpose::STANDARD.encode(bytes)),
             );
+            if let Some(mt) = mtime {
+                newest_mtime = Some(match newest_mtime {
+                    Some(prev) if prev >= mt => prev,
+                    _ => mt,
+                });
+            }
         }
     }
 
@@ -421,12 +487,16 @@ pub async fn backup_game_saves(
 
     let hash = compute_content_hash(&files_map);
     let now_iso = Utc::now().to_rfc3339();
+    let save_mtime_iso = newest_mtime
+        .map(system_time_to_rfc3339)
+        .unwrap_or_else(|| now_iso.clone());
     let payload = serde_json::to_vec(&serde_json::json!({
         "gameId": game.id,
         "gameTitle": game.title,
         "profileId": profile_id,
         "sourceDir": save_dir.to_string_lossy(),
-        "updatedAt": now_iso,
+        "updatedAt": save_mtime_iso,
+        "uploadedAt": now_iso,
         "contentHash": hash,
         "files": files_map,
     }))
@@ -525,8 +595,15 @@ pub async fn check_sync_status(
             local_bundle.insert(name.to_string(), serde_json::Value::String(raw));
         }
     }
-    let local_hash = compute_content_hash(&local_bundle);
-    let local_ts = latest_mtime_in_files(&tracked_files).map(system_time_to_rfc3339);
+    let local_hash = compute_config_hash(&local_bundle);
+    let config_mtime_files: Vec<PathBuf> = tracked_files
+        .iter()
+        .filter(|p| p.file_name().and_then(|n| n.to_str()) != Some("stats.json"))
+        .cloned()
+        .collect();
+    let local_ts = latest_mtime_in_files(&config_mtime_files)
+        .or_else(|| latest_mtime_in_files(&tracked_files))
+        .map(system_time_to_rfc3339);
 
     // Quick connectivity check
     if let Err(reason) = test_connection(settings, false).await {
@@ -544,7 +621,12 @@ pub async fn check_sync_status(
     let (state, vault_ts) = match download_raw_bytes(None, settings, &sub_path, "Sync Check").await {
         Ok(raw) => {
             if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&raw) {
-                let v_hash = val["contentHash"].as_str().unwrap_or("");
+                // Recompute canonical config hash directly from the Vault's `files` object (ignoring
+                // volatile `stats.json`) so both newly uploaded AND legacy bundles match accurately!
+                let v_hash = val["files"]
+                    .as_object()
+                    .map(compute_config_hash)
+                    .unwrap_or_else(|| val["contentHash"].as_str().unwrap_or("").to_string());
                 let v_ts = val["updatedAt"]
                     .as_str()
                     .or_else(|| val["createdAt"].as_str())
@@ -576,30 +658,47 @@ pub async fn check_sync_status(
         Err(_) => ("not_synced".to_string(), None),
     };
 
-    // Check per-game saves (up to 12 detected games for snappy response)
+    // Check per-game saves using EXACT content-hash matching FIRST (so uploading a local save or
+    // restoring from Vault ALWAYS transitions straight to `synced`, regardless of mtime/clock skew!)
     let mut game_conflicts: Vec<GameVaultSyncStatus> = Vec::new();
-    for g in games.iter().filter(|x| !x.hidden).take(12) {
+    for g in games.iter().filter(|x| !x.hidden).take(48) {
         let Some(save_dir) = discover_game_save_dir(g) else { continue };
-        let l_ts = latest_mtime_in_dir(&save_dir).map(system_time_to_rfc3339);
+        let Some((local_g_hash, local_g_mtime)) = compute_local_game_save_fingerprint(&save_dir)
+        else {
+            continue;
+        };
+        let l_ts = local_g_mtime.map(system_time_to_rfc3339);
         let g_sub = canonical_game_save_subpath(profile_id, &g.title);
-        if let Ok(raw) = download_raw_bytes(None, settings, &g_sub, &g.title).await {
-            if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&raw) {
-                let v_ts = val["updatedAt"]
-                    .as_str()
-                    .or_else(|| val["createdAt"].as_str())
-                    .map(|s| s.to_string());
-                let l_dt = l_ts
-                    .as_deref()
-                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
-                let v_dt = v_ts
-                    .as_deref()
-                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
-                let g_state = match (l_dt, v_dt) {
-                    (Some(l), Some(v)) if l.timestamp() > v.timestamp() + 15 => "local_newer",
-                    (Some(l), Some(v)) if v.timestamp() > l.timestamp() + 15 => "vault_newer",
-                    _ => "synced",
-                };
-                if g_state != "synced" {
+        match download_raw_bytes(None, settings, &g_sub, &g.title).await {
+            Ok(raw) => {
+                if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&raw) {
+                    let v_hash = val["contentHash"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string())
+                        .or_else(|| val["files"].as_object().map(compute_content_hash))
+                        .unwrap_or_default();
+                    let v_ts = val["updatedAt"]
+                        .as_str()
+                        .or_else(|| val["uploadedAt"].as_str())
+                        .or_else(|| val["createdAt"].as_str())
+                        .map(|s| s.to_string());
+
+                    // Exact content match -> 100% synced!
+                    if !v_hash.is_empty() && v_hash == local_g_hash {
+                        continue;
+                    }
+
+                    let l_dt = l_ts
+                        .as_deref()
+                        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
+                    let v_dt = v_ts
+                        .as_deref()
+                        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
+                    let g_state = match (l_dt, v_dt) {
+                        (Some(l), Some(v)) if v.timestamp() > l.timestamp() + 15 => "vault_newer",
+                        _ => "local_newer",
+                    };
                     game_conflicts.push(GameVaultSyncStatus {
                         game_id: g.id.clone(),
                         game_title: g.title.clone(),
@@ -609,6 +708,17 @@ pub async fn check_sync_status(
                         save_dir: Some(save_dir.to_string_lossy().to_string()),
                     });
                 }
+            }
+            Err(_) => {
+                // Local save folder exists but has not been uploaded to Save Vault yet
+                game_conflicts.push(GameVaultSyncStatus {
+                    game_id: g.id.clone(),
+                    game_title: g.title.clone(),
+                    state: "not_synced".to_string(),
+                    local_updated_at: l_ts,
+                    vault_updated_at: None,
+                    save_dir: Some(save_dir.to_string_lossy().to_string()),
+                });
             }
         }
     }
@@ -1425,5 +1535,44 @@ fn sanitize_slug(raw: &str) -> String {
         "Game".to_string()
     } else {
         trimmed.chars().take(40).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn game_save_fingerprint_matches_uploaded_bundle_hash_identically() {
+        let dir = std::env::temp_dir().join(format!("ps_vault_test_{}", Uuid::new_v4()));
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("slot1.sav"), b"hello-save-data-1").unwrap();
+        fs::write(dir.join("sub").join("meta.bin"), b"\x01\x02\x03\x04").unwrap();
+
+        let (fp_hash, fp_mtime) = compute_local_game_save_fingerprint(&dir).unwrap();
+        assert!(fp_mtime.is_some());
+
+        // Simulate `backup_game_saves` map hashing
+        let mut files_map = serde_json::Map::new();
+        for (rel, path, _) in collect_sorted_save_entries(&dir) {
+            use base64::Engine;
+            let bytes = fs::read(path).unwrap();
+            files_map.insert(
+                rel,
+                serde_json::Value::String(base64::engine::general_purpose::STANDARD.encode(bytes)),
+            );
+        }
+        let map_hash = compute_content_hash(&files_map);
+        assert_eq!(fp_hash, map_hash);
+
+        // Verify config hash ignores volatile stats.json
+        let mut cfg_a = serde_json::Map::new();
+        cfg_a.insert("settings.json".into(), serde_json::Value::String("{\"a\":1}".into()));
+        cfg_a.insert("stats.json".into(), serde_json::Value::String("{\"uptime\":10}".into()));
+        let mut cfg_b = cfg_a.clone();
+        cfg_b.insert("stats.json".into(), serde_json::Value::String("{\"uptime\":999}".into()));
+        assert_eq!(compute_config_hash(&cfg_a), compute_config_hash(&cfg_b));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

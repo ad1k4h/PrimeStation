@@ -68,6 +68,9 @@ export const ConsoleExtrasSettings: React.FC = () => {
   const [vaultSavesBackingUp, setVaultSavesBackingUp] = useState(false);
   const [vaultSyncStatus, setVaultSyncStatus] = useState<VaultSyncStatus | null>(null);
   const [vaultSyncChecking, setVaultSyncChecking] = useState(false);
+  const [selectedConflictIds, setSelectedConflictIds] = useState<string[]>([]);
+  const [bulkSyncRunning, setBulkSyncRunning] = useState(false);
+  const [busyGameId, setBusyGameId] = useState<string | null>(null);
   const [vaultMsg, setVaultMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const cap = {
@@ -166,8 +169,14 @@ export const ConsoleExtrasSettings: React.FC = () => {
     try {
       const st = await api.checkVaultSyncStatus();
       setVaultSyncStatus(st);
+      setSelectedConflictIds((prev) => {
+        const validIds = st.gameConflicts.map((c) => c.gameId);
+        const kept = prev.filter((id) => validIds.includes(id));
+        return kept.length > 0 ? kept : validIds;
+      });
     } catch {
       setVaultSyncStatus(null);
+      setSelectedConflictIds([]);
     } finally {
       setVaultSyncChecking(false);
     }
@@ -237,7 +246,8 @@ export const ConsoleExtrasSettings: React.FC = () => {
     setVaultRestoring(true);
     try {
       const restored = await api.restorePrimeStationVault();
-      await updateSettings(restored);
+      // Sync Zustand in-memory without re-writing settings.json to disk (keeps exact Vault hash!)
+      usePrimeStore.setState({ settings: restored });
       await refreshSyncStatus();
       pushToast({
         title: isHu ? "Vault mentés visszaállítva!" : "Restored from Save Vault!",
@@ -254,6 +264,86 @@ export const ConsoleExtrasSettings: React.FC = () => {
       });
     } finally {
       setVaultRestoring(false);
+    }
+  };
+
+  const handleBulkUploadSelected = async () => {
+    if (bulkSyncRunning || !vaultSyncStatus) return;
+    const targets = vaultSyncStatus.gameConflicts.filter((c) =>
+      selectedConflictIds.includes(c.gameId),
+    );
+    if (targets.length === 0) return;
+    setBulkSyncRunning(true);
+    let okCount = 0;
+    let errCount = 0;
+    try {
+      for (const gc of targets) {
+        setBusyGameId(gc.gameId);
+        try {
+          await api.backupGameSavesVault(gc.gameId);
+          okCount += 1;
+        } catch {
+          errCount += 1;
+        }
+      }
+      await refreshSyncStatus();
+      pushToast({
+        title: isHu
+          ? `Tömeges feltöltés kész (${okCount}/${targets.length})`
+          : `Bulk Upload Complete (${okCount}/${targets.length})`,
+        subtitle:
+          errCount > 0
+            ? isHu
+              ? `${errCount} játék mentése sikertelen volt.`
+              : `${errCount} game saves failed.`
+            : isHu
+              ? "A kijelölt játékmentések szinkronizálva lettek a Vault-tal."
+              : "Selected game saves are now synced with Save Vault.",
+        kind: errCount > 0 && okCount === 0 ? "warning" : "success",
+      });
+    } finally {
+      setBusyGameId(null);
+      setBulkSyncRunning(false);
+    }
+  };
+
+  const handleBulkDownloadSelected = async () => {
+    if (bulkSyncRunning || !vaultSyncStatus) return;
+    const targets = vaultSyncStatus.gameConflicts.filter(
+      (c) => selectedConflictIds.includes(c.gameId) && c.state !== "not_synced",
+    );
+    if (targets.length === 0) return;
+    setBulkSyncRunning(true);
+    let okCount = 0;
+    let errCount = 0;
+    try {
+      for (const gc of targets) {
+        setBusyGameId(gc.gameId);
+        try {
+          await api.restoreGameSavesVault(gc.gameId);
+          okCount += 1;
+        } catch {
+          errCount += 1;
+        }
+      }
+      await refreshSyncStatus();
+      pushToast({
+        title: isHu
+          ? `Tömeges letöltés kész (${okCount}/${targets.length})`
+          : `Bulk Download Complete (${okCount}/${targets.length})`,
+        subtitle:
+          errCount > 0
+            ? isHu
+              ? `${errCount} játék visszaállítása sikertelen volt.`
+              : `${errCount} game restores failed.`
+            : isHu
+              ? "A kijelölt Vault mentések letöltve és szinkronizálva."
+              : "Selected Vault saves have been restored and synced.",
+        kind: errCount > 0 && okCount === 0 ? "warning" : "success",
+      });
+    } finally {
+      setBusyGameId(null);
+      setBulkSyncRunning(false);
     }
   };
 
@@ -1567,73 +1657,241 @@ export const ConsoleExtrasSettings: React.FC = () => {
                 </div>
               )}
 
-            {/* Per-Game Save Conflict Decisions */}
-            {vaultSyncStatus && vaultSyncStatus.gameConflicts.length > 0 && (
-              <div className="space-y-2 pt-2 border-t border-white/10">
-                <p className="text-[11px] font-bold text-amber-300">
-                  {isHu ? "Eltérő játékbeli mentések:" : "In-Game Save Differences:"}
-                </p>
-                {vaultSyncStatus.gameConflicts.map((gc) => (
-                  <div
-                    key={gc.gameId}
-                    className="rounded-xl bg-white/[0.05] border border-white/10 p-3 flex items-center justify-between gap-3 flex-wrap"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-white truncate">{gc.gameTitle}</p>
-                      <p className="text-[11px] text-white/65">
-                        {gc.state === "local_newer"
+            {/* Per-Game Save Conflict Decisions with Bulk Select & Bulk Upload / Download */}
+            {vaultSyncStatus && vaultSyncStatus.gameConflicts.length > 0 ? (
+              <div className="space-y-2.5 pt-2.5 border-t border-white/10">
+                <div className="flex items-center justify-between gap-2.5 flex-wrap">
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <p className="text-[11px] font-bold text-amber-300">
+                      {isHu
+                        ? `Játékbeli mentések (${vaultSyncStatus.gameConflicts.length} eltérés / feltöltendő):`
+                        : `In-Game Saves (${vaultSyncStatus.gameConflicts.length} pending):`}
+                    </p>
+                    <button
+                      disabled={bulkSyncRunning}
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        const allIds = vaultSyncStatus.gameConflicts.map((c) => c.gameId);
+                        const allSelected =
+                          allIds.length > 0 &&
+                          allIds.every((id) => selectedConflictIds.includes(id));
+                        setSelectedConflictIds(allSelected ? [] : allIds);
+                      }}
+                      className="px-2.5 py-1 rounded-full bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-white flex items-center gap-1.5 cursor-pointer transition"
+                    >
+                      <span
+                        className={`w-3.5 h-3.5 rounded border flex items-center justify-center ${
+                          vaultSyncStatus.gameConflicts.every((c) =>
+                            selectedConflictIds.includes(c.gameId),
+                          )
+                            ? "bg-sky-400 border-sky-300 text-slate-950"
+                            : "bg-black/40 border-white/35 text-transparent"
+                        }`}
+                      >
+                        <Check className="w-2.5 h-2.5 stroke-[3]" />
+                      </span>
+                      <span>
+                        {vaultSyncStatus.gameConflicts.every((c) =>
+                          selectedConflictIds.includes(c.gameId),
+                        )
                           ? isHu
-                            ? "A helyi mentés frissebb, mint a Vault-ban lévő"
-                            : "Local save is newer than Vault"
+                            ? "Kijelölés törlése"
+                            : "Deselect All"
                           : isHu
-                            ? "A Vault-ban lévő mentés frissebb, mint a helyi"
-                            : "Vault save is newer than local"}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        onClick={async () => {
-                          ps5Audio.playSelect();
-                          try {
-                            await api.backupGameSavesVault(gc.gameId);
-                            pushToast({
-                              title: isHu ? "Feltöltve a Vault-ba" : "Uploaded to Vault",
-                              subtitle: gc.gameTitle,
-                              kind: "success",
-                            });
-                            void refreshSyncStatus();
-                          } catch (e) {
-                            pushToast({ title: gc.gameTitle, subtitle: String(e), kind: "warning" });
-                          }
-                        }}
-                        className="px-3 py-1.5 rounded-full bg-sky-400 hover:bg-sky-300 text-slate-950 text-[11px] font-extrabold cursor-pointer transition"
-                      >
-                        {isHu ? "Helyi feltöltése" : "Upload Local"}
-                      </button>
-                      <button
-                        onClick={async () => {
-                          ps5Audio.playSelect();
-                          try {
-                            await api.restoreGameSavesVault(gc.gameId);
-                            pushToast({
-                              title: isHu ? "Letöltve a Vault-ból" : "Restored from Vault",
-                              subtitle: gc.gameTitle,
-                              kind: "success",
-                            });
-                            void refreshSyncStatus();
-                          } catch (e) {
-                            pushToast({ title: gc.gameTitle, subtitle: String(e), kind: "warning" });
-                          }
-                        }}
-                        className="px-3 py-1.5 rounded-full bg-amber-400/20 hover:bg-amber-400 text-amber-100 hover:text-slate-950 border border-amber-300/40 text-[11px] font-bold cursor-pointer transition"
-                      >
-                        {isHu ? "Letöltés Vault-ból" : "Download Vault"}
-                      </button>
-                    </div>
+                            ? "Mind kijelölése"
+                            : "Select All"}{" "}
+                        ({selectedConflictIds.length}/{vaultSyncStatus.gameConflicts.length})
+                      </span>
+                    </button>
                   </div>
-                ))}
+
+                  {/* Bulk Upload / Bulk Download Actions */}
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      disabled={bulkSyncRunning || selectedConflictIds.length === 0}
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        void handleBulkUploadSelected();
+                      }}
+                      className="h-8 px-3.5 rounded-full bg-sky-400 hover:bg-sky-300 disabled:opacity-40 text-slate-950 text-[11px] font-extrabold flex items-center gap-1.5 cursor-pointer transition"
+                    >
+                      <UploadCloud className="w-3.5 h-3.5" />
+                      <span>
+                        {bulkSyncRunning
+                          ? isHu
+                            ? "Szinkronizálás..."
+                            : "Syncing..."
+                          : isHu
+                            ? `Kijelöltek feltöltése (${selectedConflictIds.length})`
+                            : `Upload Selected (${selectedConflictIds.length})`}
+                      </span>
+                    </button>
+                    {(() => {
+                      const downloadableCount = vaultSyncStatus.gameConflicts.filter(
+                        (c) =>
+                          selectedConflictIds.includes(c.gameId) && c.state !== "not_synced",
+                      ).length;
+                      return (
+                        <button
+                          disabled={bulkSyncRunning || downloadableCount === 0}
+                          onClick={() => {
+                            ps5Audio.playSelect();
+                            void handleBulkDownloadSelected();
+                          }}
+                          className="h-8 px-3.5 rounded-full bg-amber-400/20 hover:bg-amber-400 disabled:opacity-35 text-amber-100 hover:text-slate-950 border border-amber-300/40 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer transition"
+                        >
+                          <DownloadCloud className="w-3.5 h-3.5" />
+                          <span>
+                            {isHu
+                              ? `Kijelöltek letöltése (${downloadableCount})`
+                              : `Download Selected (${downloadableCount})`}
+                          </span>
+                        </button>
+                      );
+                    })()}
+                  </div>
+                </div>
+
+                {vaultSyncStatus.gameConflicts.map((gc) => {
+                  const checked = selectedConflictIds.includes(gc.gameId);
+                  const rowBusy = bulkSyncRunning || busyGameId === gc.gameId;
+                  return (
+                    <div
+                      key={gc.gameId}
+                      className={`rounded-xl border p-3 flex items-center justify-between gap-3 flex-wrap transition ${
+                        checked
+                          ? "bg-sky-500/10 border-sky-400/35"
+                          : "bg-white/[0.04] border-white/10"
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <button
+                          disabled={bulkSyncRunning}
+                          onClick={() => {
+                            ps5Audio.playSelect();
+                            setSelectedConflictIds((prev) =>
+                              prev.includes(gc.gameId)
+                                ? prev.filter((id) => id !== gc.gameId)
+                                : [...prev, gc.gameId],
+                            );
+                          }}
+                          className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 cursor-pointer transition ${
+                            checked
+                              ? "bg-sky-400 border-sky-300 text-slate-950"
+                              : "bg-black/40 border-white/35 text-transparent hover:border-white/70"
+                          }`}
+                        >
+                          <Check className="w-3.5 h-3.5 stroke-[3]" />
+                        </button>
+
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <p className="text-xs font-bold text-white truncate">{gc.gameTitle}</p>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                gc.state === "vault_newer"
+                                  ? "bg-sky-500/20 text-sky-200 border border-sky-400/35"
+                                  : gc.state === "not_synced"
+                                    ? "bg-white/10 text-white/75 border border-white/15"
+                                    : "bg-amber-500/20 text-amber-200 border border-amber-400/35"
+                              }`}
+                            >
+                              {gc.state === "vault_newer"
+                                ? isHu
+                                  ? "Vault frissebb"
+                                  : "Vault newer"
+                                : gc.state === "not_synced"
+                                  ? isHu
+                                    ? "Nincs még a Vault-ban"
+                                    : "Not in Vault yet"
+                                  : isHu
+                                    ? "Helyi frissebb"
+                                    : "Local newer"}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-white/55 tabular-nums mt-0.5">
+                            {gc.localUpdatedAt
+                              ? `${isHu ? "Helyi" : "Local"}: ${new Date(gc.localUpdatedAt).toLocaleString()}`
+                              : ""}
+                            {gc.vaultUpdatedAt
+                              ? ` • Vault: ${new Date(gc.vaultUpdatedAt).toLocaleString()}`
+                              : ""}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          disabled={rowBusy}
+                          onClick={async () => {
+                            ps5Audio.playSelect();
+                            setBusyGameId(gc.gameId);
+                            try {
+                              await api.backupGameSavesVault(gc.gameId);
+                              pushToast({
+                                title: isHu ? "Feltöltve a Vault-ba" : "Uploaded to Vault",
+                                subtitle: gc.gameTitle,
+                                kind: "success",
+                              });
+                              await refreshSyncStatus();
+                            } catch (e) {
+                              pushToast({
+                                title: gc.gameTitle,
+                                subtitle: String(e),
+                                kind: "warning",
+                              });
+                            } finally {
+                              setBusyGameId(null);
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-full bg-sky-400 hover:bg-sky-300 disabled:opacity-45 text-slate-950 text-[11px] font-extrabold cursor-pointer transition"
+                        >
+                          {isHu ? "Helyi feltöltése" : "Upload Local"}
+                        </button>
+                        {gc.state !== "not_synced" && (
+                          <button
+                            disabled={rowBusy}
+                            onClick={async () => {
+                              ps5Audio.playSelect();
+                              setBusyGameId(gc.gameId);
+                              try {
+                                await api.restoreGameSavesVault(gc.gameId);
+                                pushToast({
+                                  title: isHu ? "Letöltve a Vault-ból" : "Restored from Vault",
+                                  subtitle: gc.gameTitle,
+                                  kind: "success",
+                                });
+                                await refreshSyncStatus();
+                              } catch (e) {
+                                pushToast({
+                                  title: gc.gameTitle,
+                                  subtitle: String(e),
+                                  kind: "warning",
+                                });
+                              } finally {
+                                setBusyGameId(null);
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-full bg-amber-400/20 hover:bg-amber-400 disabled:opacity-45 text-amber-100 hover:text-slate-950 border border-amber-300/40 text-[11px] font-bold cursor-pointer transition"
+                          >
+                            {isHu ? "Letöltés Vault-ból" : "Download Vault"}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-            )}
+            ) : vaultSyncStatus && vaultSyncStatus.state === "synced" ? (
+              <div className="pt-2 border-t border-white/10 text-xs text-emerald-300/90 font-semibold flex items-center gap-2">
+                <Check className="w-4 h-4 shrink-0" />
+                <span>
+                  {isHu
+                    ? "Minden PrimeStation beállítás és felismert játékmentés szinkronban van a Save Vault-tal."
+                    : "All PrimeStation settings and detected game saves match the Save Vault."}
+                </span>
+              </div>
+            ) : null}
           </div>
         )}
       </div>
