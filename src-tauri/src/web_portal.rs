@@ -702,13 +702,20 @@ async fn handle_connection(
 
     // --- LIVE DIAGNOSTICS, FPS & NOW-PLAYING API ---
     if req.path == "/api/diagnostics" && req.method == "GET" {
+        // Keep lightweight (<0.2ms) in-game hardware polling alive while Web Companion is open!
+        state.telemetry.touch_web_companion_lease();
+        let fast_tick = req.query_flag("fast");
         let running = state.launcher.get_running();
         let fps = state.diagnostic_hud.get_fps_snapshot();
         let telemetry = state.telemetry.snapshot();
         let controllers = state.dualsense.get_status();
-        let sys_info = tokio::task::spawn_blocking(crate::system::get_system_info)
-            .await
-            .ok();
+        let sys_info = if fast_tick {
+            None
+        } else {
+            tokio::task::spawn_blocking(crate::system::get_system_info)
+                .await
+                .ok()
+        };
 
         let running_game_detail = running.as_ref().map(|r| {
             let g_meta = state.games.lock().ok().and_then(|gs| {
@@ -763,18 +770,26 @@ async fn handle_connection(
             .unwrap_or((0, 0));
 
         let pause_during_game = perf_cfg.game_mode_enabled && perf_cfg.pause_torrents_in_game;
-        let audio_state = tokio::task::spawn_blocking(crate::connectivity::get_system_audio_state)
-            .await
-            .ok();
+        let audio_state = if fast_tick {
+            None
+        } else {
+            tokio::task::spawn_blocking(crate::connectivity::get_system_audio_state)
+                .await
+                .ok()
+        };
         let hist_all = state.telemetry.history_snapshot();
-        let history_tail: Vec<_> = hist_all
-            .into_iter()
-            .rev()
-            .take(45)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
+        let history_tail: Vec<_> = if fast_tick {
+            Vec::new()
+        } else {
+            hist_all
+                .into_iter()
+                .rev()
+                .take(75)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect()
+        };
         let activity = state.web_portal.recent_activity();
 
         let payload = serde_json::json!({
@@ -1604,6 +1619,18 @@ fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> Strin
   .fps-box small {{ display:block; font-size:.66rem; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); }}
   .fps-box strong {{ font-size:1.38rem; font-weight:900; font-variant-numeric:tabular-nums; }}
   .diag-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(270px,1fr)); gap:14px; margin-bottom:16px; }}
+  .rt-wrap {{ background:var(--card); border:1px solid var(--border); border-radius:22px; padding:16px 18px 18px; backdrop-filter:blur(16px); margin-bottom:16px; box-shadow:0 18px 40px -18px rgba(0,0,0,.7); }}
+  .rt-grid {{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; margin-top:14px; }}
+  .rt-grid.single {{ grid-template-columns:1fr; }}
+  @media (max-width:780px) {{ .rt-grid {{ grid-template-columns:1fr; }} }}
+  .rt-panel {{ background:rgba(4,8,20,.65); border:1px solid rgba(255,255,255,.09); border-radius:16px; padding:12px 14px 10px; display:flex; flex-direction:column; gap:8px; position:relative; }}
+  .rt-phead {{ display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }}
+  .rt-phead strong {{ font-size:.78rem; text-transform:uppercase; letter-spacing:.08em; color:#cbd5e1; }}
+  .rt-legend {{ display:flex; gap:10px; flex-wrap:wrap; font-size:.73rem; font-weight:700; font-variant-numeric:tabular-nums; }}
+  .rt-canvas {{ width:100%; height:148px; display:block; border-radius:10px; cursor:crosshair; touch-action:pan-y; }}
+  .rt-grid.single .rt-canvas {{ height:250px; }}
+  .rt-tip {{ position:absolute; top:38px; right:14px; pointer-events:none; background:rgba(3,7,18,.92); border:1px solid rgba(56,189,248,.38); border-radius:10px; padding:5px 9px; font-size:.72rem; font-variant-numeric:tabular-nums; color:#f8fafc; display:none; z-index:4; }}
+  .rt-tip.show {{ display:block; }}
   .diag-card {{ background:var(--card); border:1px solid var(--border); border-radius:20px; padding:16px; display:flex; flex-direction:column; gap:10px; }}
   .diag-head {{ display:flex; align-items:center; justify-content:space-between; gap:8px; }}
   .diag-head h3 {{ margin:0; font-size:.82rem; text-transform:uppercase; letter-spacing:.09em; color:var(--muted); }}
@@ -1711,9 +1738,60 @@ fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> Strin
       </div>
     </header>
 
-    <!-- TAB 1: LIVE DIAGNOSTICS, FPS, REMOTE CONTROLS & NOW PLAYING -->
+    <!-- TAB 1: LIVE DIAGNOSTICS, FPS, REALTIME CHARTS, REMOTE CONTROLS & NOW PLAYING -->
     <section id="sec-diag">
       <div id="now-playing-box"></div>
+      <div class="rt-wrap" id="rt-charts-card">
+        <div class="row" style="justify-content:space-between;">
+          <div class="row" style="gap:9px;">
+            <span class="dot" style="width:9px;height:9px;"></span>
+            <strong style="font-size:.95rem;letter-spacing:.01em;">{rt_title}</strong>
+            <span class="pill dl" id="rt-rate-badge">1s LIVE</span>
+          </div>
+          <div class="row" style="gap:6px;">
+            <button class="btn active" data-rtmode="all" style="padding:5px 11px;font-size:.75rem;">{f_all}</button>
+            <button class="btn" data-rtmode="temps" style="padding:5px 11px;font-size:.75rem;">🔥 °C</button>
+            <button class="btn" data-rtmode="usage" style="padding:5px 11px;font-size:.75rem;">⚡ %</button>
+            <button class="btn" data-rtmode="clocks" style="padding:5px 11px;font-size:.75rem;">🚀 MHz</button>
+            <button class="btn" data-rtmode="fps" style="padding:5px 11px;font-size:.75rem;">🎮 FPS</button>
+            <button class="btn" id="rt-pause-btn" style="padding:5px 11px;font-size:.75rem;">⏸</button>
+          </div>
+        </div>
+        <div class="rt-grid" id="rt-grid">
+          <div class="rt-panel" data-rtpanel="temps">
+            <div class="rt-phead">
+              <strong>🔥 {rt_temps}</strong>
+              <div class="rt-legend" id="leg-temps"></div>
+            </div>
+            <div class="rt-tip" id="tip-temps"></div>
+            <canvas class="rt-canvas" id="cv-temps"></canvas>
+          </div>
+          <div class="rt-panel" data-rtpanel="usage">
+            <div class="rt-phead">
+              <strong>⚡ {rt_usage}</strong>
+              <div class="rt-legend" id="leg-usage"></div>
+            </div>
+            <div class="rt-tip" id="tip-usage"></div>
+            <canvas class="rt-canvas" id="cv-usage"></canvas>
+          </div>
+          <div class="rt-panel" data-rtpanel="clocks">
+            <div class="rt-phead">
+              <strong>🚀 {rt_clocks}</strong>
+              <div class="rt-legend" id="leg-clocks"></div>
+            </div>
+            <div class="rt-tip" id="tip-clocks"></div>
+            <canvas class="rt-canvas" id="cv-clocks"></canvas>
+          </div>
+          <div class="rt-panel" data-rtpanel="fps">
+            <div class="rt-phead">
+              <strong>🎮 {rt_fps}</strong>
+              <div class="rt-legend" id="leg-fps"></div>
+            </div>
+            <div class="rt-tip" id="tip-fps"></div>
+            <canvas class="rt-canvas" id="cv-fps"></canvas>
+          </div>
+        </div>
+      </div>
       <div class="diag-grid" id="diag-cards"></div>
       <div class="diag-grid" id="diag-extra"></div>
     </section>
@@ -1960,36 +2038,330 @@ function setConnOnline(ok) {{
   dot.style.boxShadow = ok ? "0 0 12px var(--emerald)" : "0 0 12px var(--amber)";
 }}
 
-function buildTempSvg(history) {{
-  if (!history || history.length < 2) {{
-    return `<div class="muted" style="padding:24px 0;text-align:center;">${{IS_HU ? "Mérési adatok gyűjtése..." : "Collecting telemetry samples..."}}</div>`;
-  }}
-  const W = 420, H = 110, pad = 10;
-  const maxY = 100;
-  const mkPath = (vals) => {{
-    const pts = vals.map((v, i) => {{
-      if (v == null) return null;
-      const x = pad + (i / (vals.length - 1)) * (W - pad * 2);
-      const y = H - pad - (Math.min(maxY, Math.max(0, v)) / maxY) * (H - pad * 2);
-      return `${{x.toFixed(1)}},${{y.toFixed(1)}}`;
-    }}).filter(Boolean);
-    return pts.length > 1 ? "M" + pts.join(" L") : "";
-  }};
-  const cpuT = mkPath(history.map(p => p.cpuTempC));
-  const gpuT = mkPath(history.map(p => p.gpuTempC));
-  const cpuU = mkPath(history.map(p => p.cpuUsagePercent));
-  return `<svg viewBox="0 0 ${{W}} ${{H}}" style="width:100%;height:110px;display:block;overflow:visible;">
-    <line x1="${{pad}}" y1="${{H - pad - 0.5*(H-pad*2)}}" x2="${{W-pad}}" y2="${{H - pad - 0.5*(H-pad*2)}}" stroke="rgba(255,255,255,.08)" stroke-dasharray="3,4" />
-    <line x1="${{pad}}" y1="${{H - pad - 0.8*(H-pad*2)}}" x2="${{W-pad}}" y2="${{H - pad - 0.8*(H-pad*2)}}" stroke="rgba(251,113,133,.16)" stroke-dasharray="3,4" />
-    ${{cpuU ? `<path d="${{cpuU}}" fill="none" stroke="rgba(129,140,248,.45)" stroke-width="1.5" />` : ""}}
-    ${{cpuT ? `<path d="${{cpuT}}" fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round" />` : ""}}
-    ${{gpuT ? `<path d="${{gpuT}}" fill="none" stroke="#34d399" stroke-width="2.2" stroke-linecap="round" />` : ""}}
-  </svg>
-  <div class="row" style="justify-content:space-between;font-size:.73rem;color:var(--muted);">
-    <span><strong style="color:#38bdf8;">●</strong> CPU °C &nbsp; <strong style="color:#34d399;">●</strong> GPU °C &nbsp; <strong style="color:#818cf8;">●</strong> CPU %</span>
-    <span>${{history.length}} ${{IS_HU ? "minta" : "samples"}}</span>
-  </div>`;
+// --- 60FPS SMOOTH REAL-TIME TELEMETRY LINE CHART ENGINE (Zero dependencies!) ---
+const RT_MAX = 75;
+const rtBuf = [];
+let rtSeeded = false;
+let rtPaused = false;
+let rtLastPushMs = performance.now();
+let rtHoverFrac = null;
+let rtHoverPanel = null;
+let cachedSysInfo = null;
+let cachedAudioState = null;
+let diagTickCount = 0;
+
+function seedRtHistory(history, vramTotMb) {{
+  if (rtSeeded || !Array.isArray(history) || !history.length) return;
+  rtSeeded = true;
+  history.slice(-RT_MAX).forEach(p => {{
+    const vramPct = vramTotMb && p.gpuVramUsedMb != null ? Math.min(100, (p.gpuVramUsedMb / vramTotMb) * 100) : null;
+    rtBuf.push({{
+      t: p.timestampMs || Date.now(),
+      cpuTemp: p.cpuTempC ?? null,
+      gpuTemp: p.gpuTempC ?? null,
+      cpuPct: p.cpuUsagePercent ?? null,
+      gpuPct: p.gpuUsagePercent ?? null,
+      ramPct: p.ramPercent ?? null,
+      vramPct,
+      cpuMhz: p.cpuClockMhz ?? null,
+      gpuMhz: p.gpuClockMhz ?? null,
+      fps: null,
+      low1: null,
+      frameMs: null,
+    }});
+  }});
 }}
+
+function pushRtSample(tel, fps) {{
+  if (rtPaused) return;
+  const vramPct = tel.gpuVramTotalMb && tel.gpuVramUsedMb != null
+    ? Math.min(100, (tel.gpuVramUsedMb / tel.gpuVramTotalMb) * 100)
+    : null;
+  rtBuf.push({{
+    t: Date.now(),
+    cpuTemp: tel.cpuTempC ?? null,
+    gpuTemp: tel.gpuTempC ?? null,
+    cpuPct: tel.cpuUsagePercent ?? null,
+    gpuPct: tel.gpuUsagePercent ?? null,
+    ramPct: tel.ramPercent ?? null,
+    vramPct,
+    cpuMhz: tel.cpuBoostClockMhz ?? tel.cpuClockMhz ?? null,
+    gpuMhz: tel.gpuClockMhz ?? null,
+    fps: fps?.fps ?? null,
+    low1: fps?.low1Fps ?? null,
+    frameMs: fps?.frametimeMs ?? null,
+  }});
+  if (rtBuf.length > RT_MAX) rtBuf.shift();
+  rtLastPushMs = performance.now();
+  updateRtLegends();
+}}
+
+function updateRtLegends() {{
+  const last = rtBuf[rtBuf.length - 1];
+  if (!last) return;
+  const chip = (col, lbl, val) => `<span style="color:${{col}};">● ${{lbl}} ${{val}}</span>`;
+  const legT = document.getElementById("leg-temps");
+  if (legT) legT.innerHTML =
+    chip("#38bdf8", "CPU", last.cpuTemp != null ? Math.round(last.cpuTemp) + "°C" : "—") +
+    chip("#34d399", "GPU", last.gpuTemp != null ? Math.round(last.gpuTemp) + "°C" : "—");
+  const legU = document.getElementById("leg-usage");
+  if (legU) legU.innerHTML =
+    chip("#38bdf8", "CPU", last.cpuPct != null ? Math.round(last.cpuPct) + "%" : "—") +
+    chip("#34d399", "GPU", last.gpuPct != null ? Math.round(last.gpuPct) + "%" : "—") +
+    chip("#a78bfa", "RAM", last.ramPct != null ? Math.round(last.ramPct) + "%" : "—") +
+    chip("#fbbf24", "VRAM", last.vramPct != null ? Math.round(last.vramPct) + "%" : "—");
+  const legC = document.getElementById("leg-clocks");
+  if (legC) legC.innerHTML =
+    chip("#60a5fa", "CPU", last.cpuMhz != null ? Math.round(last.cpuMhz) + " MHz" : "—") +
+    chip("#f472b6", "GPU", last.gpuMhz != null ? Math.round(last.gpuMhz) + " MHz" : "—");
+  const legF = document.getElementById("leg-fps");
+  if (legF) legF.innerHTML =
+    chip("#34d399", "FPS", last.fps != null ? last.fps : "—") +
+    chip("#fbbf24", "1%", last.low1 != null ? last.low1 : "—") +
+    chip("#fb7185", "FT", last.frameMs != null ? last.frameMs.toFixed(1) + "ms" : "—");
+}}
+
+function drawSmoothChart(canvasId, panelKey, series, opts) {{
+  const cv = document.getElementById(canvasId);
+  if (!cv || cv.offsetParent === null) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = cv.clientWidth || 360;
+  const h = cv.clientHeight || 148;
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {{
+    cv.width = Math.round(w * dpr);
+    cv.height = Math.round(h * dpr);
+  }}
+  const ctx = cv.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  const padL = 40, padR = 12, padT = 10, padB = 16;
+  const plotW = Math.max(20, w - padL - padR);
+  const plotH = Math.max(20, h - padT - padB);
+
+  // Dynamic or fixed Y scale
+  let minY = opts.minY ?? 0;
+  let maxY = opts.maxY ?? 100;
+  if (opts.autoMax) {{
+    let peak = opts.minTop ?? 60;
+    for (const s of series) {{
+      if (s.secondary) continue;
+      for (const p of rtBuf) {{
+        const v = p[s.key];
+        if (v != null && v > peak) peak = v;
+      }}
+    }}
+    maxY = Math.ceil((peak * 1.15) / (opts.step || 10)) * (opts.step || 10);
+  }}
+
+  // Grid & Y labels
+  ctx.font = "600 10px Inter,system-ui,sans-serif";
+  ctx.fillStyle = "rgba(148,163,184,0.68)";
+  ctx.textAlign = "right";
+  ctx.textBaseline = "middle";
+  const ticks = 4;
+  for (let i = 0; i <= ticks; i++) {{
+    const f = i / ticks;
+    const y = padT + plotH * (1 - f);
+    const val = Math.round(minY + (maxY - minY) * f);
+    ctx.strokeStyle = i === 0 ? "rgba(255,255,255,0.12)" : "rgba(255,255,255,0.055)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(padL, y);
+    ctx.lineTo(padL + plotW, y);
+    ctx.stroke();
+    ctx.fillText(val + (opts.unit || ""), padL - 6, y);
+  }}
+
+  // Optional threshold guide (e.g. 80°C)
+  if (opts.warnY != null && opts.warnY > minY && opts.warnY < maxY) {{
+    const wy = padT + plotH * (1 - (opts.warnY - minY) / (maxY - minY));
+    ctx.save();
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = "rgba(251,113,133,0.34)";
+    ctx.beginPath();
+    ctx.moveTo(padL, wy);
+    ctx.lineTo(padL + plotW, wy);
+    ctx.stroke();
+    ctx.restore();
+  }}
+
+  const n = rtBuf.length;
+  if (n < 2) {{
+    ctx.fillStyle = "rgba(148,163,184,0.55)";
+    ctx.textAlign = "center";
+    ctx.fillText(IS_HU ? "Valós idejű adatok fogadása..." : "Streaming real-time samples...", padL + plotW / 2, padT + plotH / 2);
+    return;
+  }}
+
+  // Smooth horizontal glide between 1s ticks (clamped 0..1)
+  const elapsedFrac = rtPaused ? 0 : Math.min(1, Math.max(0, (performance.now() - rtLastPushMs) / 1000));
+  const stepX = plotW / (RT_MAX - 1);
+  const smoothShift = n >= RT_MAX ? elapsedFrac * stepX : 0;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(padL, padT - 4, plotW + 6, plotH + 8);
+  ctx.clip();
+
+  let anyDrawn = false;
+  for (const s of series) {{
+    const pts = [];
+    for (let i = 0; i < n; i++) {{
+      const raw = rtBuf[i][s.key];
+      if (raw == null || !isFinite(raw)) continue;
+      const x = padL + plotW - (n - 1 - i) * stepX - smoothShift;
+      const clamped = Math.min(s.maxY ?? maxY, Math.max(s.minY ?? minY, raw));
+      const norm = (clamped - (s.minY ?? minY)) / ((s.maxY ?? maxY) - (s.minY ?? minY) || 1);
+      const y = padT + plotH * (1 - norm);
+      pts.push({{ x, y, raw, i }});
+    }}
+    if (pts.length < 2) continue;
+    anyDrawn = true;
+
+    // Smooth quadratic midpoint Bezier curve
+    const trace = () => {{
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length - 1; i++) {{
+        const xc = (pts[i].x + pts[i + 1].x) * 0.5;
+        const yc = (pts[i].y + pts[i + 1].y) * 0.5;
+        ctx.quadraticCurveTo(pts[i].x, pts[i].y, xc, yc);
+      }}
+      const lastP = pts[pts.length - 1];
+      ctx.lineTo(lastP.x, lastP.y);
+    }};
+
+    // Gradient area fill for primary curves
+    if (s.fill) {{
+      trace();
+      ctx.lineTo(pts[pts.length - 1].x, padT + plotH);
+      ctx.lineTo(pts[0].x, padT + plotH);
+      ctx.closePath();
+      const grad = ctx.createLinearGradient(0, padT, 0, padT + plotH);
+      grad.addColorStop(0, s.fill);
+      grad.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = grad;
+      ctx.fill();
+    }}
+
+    ctx.save();
+    if (s.dashed) ctx.setLineDash([4, 3]);
+    trace();
+    ctx.strokeStyle = s.color;
+    ctx.lineWidth = s.width || 2.1;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.stroke();
+    ctx.restore();
+
+    // Glowing live endpoint dot
+    const tip = pts[pts.length - 1];
+    ctx.beginPath();
+    ctx.arc(tip.x, tip.y, 3.2, 0, Math.PI * 2);
+    ctx.fillStyle = s.color;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(tip.x, tip.y, 6.5, 0, Math.PI * 2);
+    ctx.fillStyle = s.glow || "rgba(56,189,248,0.25)";
+    ctx.fill();
+  }}
+
+  if (!anyDrawn && opts.emptyMsg) {{
+    ctx.fillStyle = "rgba(148,163,184,0.55)";
+    ctx.textAlign = "center";
+    ctx.fillText(opts.emptyMsg, padL + plotW / 2, padT + plotH / 2);
+  }}
+
+  // Interactive hover crosshair + readout
+  const tipEl = document.getElementById("tip-" + panelKey);
+  if (rtHoverPanel === panelKey && rtHoverFrac != null && n >= 2) {{
+    const hx = padL + rtHoverFrac * plotW;
+    const idx = Math.max(0, Math.min(n - 1, Math.round(n - 1 - ((padL + plotW - hx) / stepX))));
+    const sample = rtBuf[idx];
+    ctx.strokeStyle = "rgba(255,255,255,0.28)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(hx, padT);
+    ctx.lineTo(hx, padT + plotH);
+    ctx.stroke();
+    if (tipEl && sample) {{
+      const parts = series
+        .map(s => sample[s.key] != null ? `<span style="color:${{s.color}};">${{s.label}}: <strong>${{s.fmt ? s.fmt(sample[s.key]) : Math.round(sample[s.key]) + (s.unit || opts.unit || "")}}</strong></span>` : null)
+        .filter(Boolean);
+      if (parts.length) {{
+        tipEl.innerHTML = parts.join(" &nbsp; ");
+        tipEl.classList.add("show");
+      }} else tipEl.classList.remove("show");
+    }}
+  }} else if (tipEl) {{
+    tipEl.classList.remove("show");
+  }}
+
+  ctx.restore();
+}}
+
+function rtAnimLoop() {{
+  if (activeTab === "diag" && !document.hidden) {{
+    drawSmoothChart("cv-temps", "temps", [
+      {{ key: "cpuTemp", label: "CPU", color: "#38bdf8", fill: "rgba(56,189,248,0.22)", glow: "rgba(56,189,248,0.32)" }},
+      {{ key: "gpuTemp", label: "GPU", color: "#34d399", fill: "rgba(52,211,153,0.18)", glow: "rgba(52,211,153,0.3)" }},
+    ], {{ minY: 20, maxY: 100, warnY: 80, unit: "°C" }});
+
+    drawSmoothChart("cv-usage", "usage", [
+      {{ key: "cpuPct", label: "CPU", color: "#38bdf8", fill: "rgba(56,189,248,0.18)", glow: "rgba(56,189,248,0.28)" }},
+      {{ key: "gpuPct", label: "GPU", color: "#34d399", fill: "rgba(52,211,153,0.14)", glow: "rgba(52,211,153,0.28)" }},
+      {{ key: "ramPct", label: "RAM", color: "#a78bfa", width: 1.8, glow: "rgba(167,139,250,0.28)" }},
+      {{ key: "vramPct", label: "VRAM", color: "#fbbf24", width: 1.8, glow: "rgba(251,191,36,0.28)" }},
+    ], {{ minY: 0, maxY: 100, unit: "%" }});
+
+    drawSmoothChart("cv-clocks", "clocks", [
+      {{ key: "cpuMhz", label: "CPU", color: "#60a5fa", fill: "rgba(96,165,250,0.2)", glow: "rgba(96,165,250,0.3)" }},
+      {{ key: "gpuMhz", label: "GPU", color: "#f472b6", fill: "rgba(244,114,182,0.18)", glow: "rgba(244,114,182,0.3)" }},
+    ], {{ minY: 0, autoMax: true, minTop: 2500, step: 500, unit: "" }});
+
+    drawSmoothChart("cv-fps", "fps", [
+      {{ key: "fps", label: "FPS", color: "#34d399", fill: "rgba(52,211,153,0.24)", glow: "rgba(52,211,153,0.34)" }},
+      {{ key: "low1", label: "1% Low", color: "#fbbf24", width: 1.8, glow: "rgba(251,191,36,0.28)" }},
+      {{ key: "frameMs", label: "FT", color: "#fb7185", width: 1.5, dashed: true, secondary: true, minY: 0, maxY: 50, fmt: v => v.toFixed(1) + "ms", glow: "rgba(251,113,133,0.25)" }},
+    ], {{ minY: 0, autoMax: true, minTop: 120, step: 30, unit: "", emptyMsg: IS_HU ? "FPS mérés játék indításakor automatikusan indul" : "Live FPS chart starts automatically when a game runs" }});
+  }}
+  requestAnimationFrame(rtAnimLoop);
+}}
+
+["temps","usage","clocks","fps"].forEach(k => {{
+  const cv = document.getElementById("cv-" + k);
+  if (!cv) return;
+  const onMove = (clientX) => {{
+    const r = cv.getBoundingClientRect();
+    const frac = (clientX - r.left - 40) / Math.max(20, r.width - 52);
+    rtHoverPanel = k;
+    rtHoverFrac = Math.min(1, Math.max(0, frac));
+  }};
+  cv.addEventListener("mousemove", e => onMove(e.clientX));
+  cv.addEventListener("touchmove", e => {{ if (e.touches[0]) onMove(e.touches[0].clientX); }}, {{ passive: true }});
+  cv.addEventListener("mouseleave", () => {{ if (rtHoverPanel === k) rtHoverPanel = null; }});
+  cv.addEventListener("touchend", () => {{ if (rtHoverPanel === k) rtHoverPanel = null; }});
+}});
+
+document.querySelectorAll("[data-rtmode]").forEach(btn => {{
+  btn.addEventListener("click", () => {{
+    const mode = btn.getAttribute("data-rtmode");
+    document.querySelectorAll("[data-rtmode]").forEach(b => b.classList.toggle("active", b === btn));
+    const grid = document.getElementById("rt-grid");
+    grid?.classList.toggle("single", mode !== "all");
+    document.querySelectorAll("[data-rtpanel]").forEach(p => {{
+      p.classList.toggle("hidden", mode !== "all" && p.getAttribute("data-rtpanel") !== mode);
+    }});
+  }});
+}});
+
+document.getElementById("rt-pause-btn")?.addEventListener("click", e => {{
+  rtPaused = !rtPaused;
+  e.currentTarget.textContent = rtPaused ? "▶" : "⏸";
+  const b = document.getElementById("rt-rate-badge");
+  if (b) b.textContent = rtPaused ? (IS_HU ? "SZÜNET" : "PAUSED") : "1s LIVE";
+}});
 
 let volDebounce = null;
 async function sendAudio(payload, silent = false) {{
@@ -1999,8 +2371,12 @@ async function sendAudio(payload, silent = false) {{
       headers: {{ "Content-Type": "application/json" }},
       body: JSON.stringify(payload)
     }});
-    if (r.ok && !silent) showToast(IS_HU ? "Hangbeállítás alkalmazva" : "Audio updated");
-    if (r.ok) loadDiagnostics();
+    if (r.ok) {{
+      const j = await r.json().catch(() => ({{}}));
+      if (j.audio) cachedAudioState = j.audio;
+      if (!silent) showToast(IS_HU ? "Hangbeállítás alkalmazva" : "Audio updated");
+      loadDiagnostics(true);
+    }}
   }} catch {{}}
 }}
 function onVolSlide(val) {{
@@ -2078,22 +2454,28 @@ function askPower(action, label) {{
 }}
 
 // --- DIAGNOSTICS, FPS & NOW PLAYING ---
-async function loadDiagnostics() {{
+async function loadDiagnostics(forceFull = false) {{
   try {{
-    const r = await fetch("/api/diagnostics");
+    const isFast = !forceFull && cachedSysInfo != null && (diagTickCount % 5 !== 0);
+    diagTickCount++;
+    const r = await fetch(isFast ? "/api/diagnostics?fast=1" : "/api/diagnostics");
     if (r.status === 401) {{ location.reload(); return; }}
     const d = await r.json();
     setConnOnline(true);
     const rg = d.runningGame;
     const fps = d.fps || {{}};
     const tel = d.telemetry || {{}};
-    const sys = d.system || {{}};
+    if (d.system) cachedSysInfo = d.system;
+    if (d.audio) cachedAudioState = d.audio;
+    const sys = cachedSysInfo || {{}};
     const ctrl = d.controllers || {{}};
     const vault = d.vault || {{}};
     const counts = d.counts || {{}};
-    const audio = d.audio || {{}};
+    const audio = cachedAudioState || {{}};
     const history = d.history || [];
     const activity = d.activity || [];
+    seedRtHistory(history, tel.gpuVramTotalMb);
+    pushRtSample(tel, fps);
 
     // Update header live pill
     const pill = document.getElementById("hdr-live-pill");
@@ -2261,11 +2643,6 @@ async function loadDiagnostics() {{
             <button class="btn" style="flex:1;justify-content:center;" onclick="askPower('restart', '${{IS_HU ? "Újraindítás" : "Restart"}}')">↻ ${{IS_HU ? "Újraindít" : "Restart"}}</button>
             <button class="btn danger" style="flex:1;justify-content:center;" onclick="askPower('shutdown', '${{IS_HU ? "Kikapcsolás" : "Shutdown"}}')">⏻ ${{IS_HU ? "Ki" : "Off"}}</button>
           </div>
-        </div>
-
-        <div class="diag-card">
-          <div class="diag-head"><h3>${{IS_HU ? "Élő hőfok & terhelés grafikon" : "Live Thermal & Load Graph"}}</h3><span class="pill">LIVE</span></div>
-          ${{buildTempSvg(history)}}
         </div>
 
         <div class="diag-card">
@@ -2773,16 +3150,17 @@ document.querySelectorAll("[data-mf]").forEach(btn => {{
 document.getElementById("refresh-media-btn")?.addEventListener("click", loadMedia);
 
 if (!document.getElementById("app-view").classList.contains("hidden")) {{
-  loadDiagnostics();
+  loadDiagnostics(true);
+  requestAnimationFrame(rtAnimLoop);
   setInterval(() => {{
-    if (activeTab === "diag") loadDiagnostics();
-  }}, 2000);
+    if (activeTab === "diag") loadDiagnostics(false);
+  }}, 1000);
   setInterval(() => {{
     if (activeTab === "torrents" && ALLOW_T) loadTorrents();
   }}, 4000);
   setInterval(() => {{
-    if (activeTab !== "diag") loadDiagnostics();
-  }}, 7000);
+    if (activeTab !== "diag") loadDiagnostics(false);
+  }}, 6000);
 }}
 </script>
 </body>
@@ -2801,6 +3179,11 @@ if (!document.getElementById("app-view").classList.contains("hidden")) {{
         login_btn = if is_hu { "Bejelentkezés" } else { "Sign In" },
         tab_diag_lbl = if is_hu { "Állapot" } else { "Diagnostics" },
         tab_lib_lbl = if is_hu { "Könyvtár" } else { "Library" },
+        rt_title = if is_hu { "Valós idejű telemetria grafikonok" } else { "Real-Time Telemetry Line Charts" },
+        rt_temps = if is_hu { "Hőmérséklet (°C)" } else { "Temperatures (°C)" },
+        rt_usage = if is_hu { "CPU / GPU / RAM / VRAM (%)" } else { "CPU / GPU / RAM / VRAM (%)" },
+        rt_clocks = if is_hu { "Frekvenciák (MHz)" } else { "Frequencies (MHz)" },
+        rt_fps = if is_hu { "Élő FPS & Frametime" } else { "Live FPS & Frametime" },
         tab_torrents = if allow_torrents {
             r#"<button class="btn" id="tab-torrents">⬇ PrimeTorrent</button>"#.to_string()
         } else {

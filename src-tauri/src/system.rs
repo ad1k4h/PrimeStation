@@ -1127,6 +1127,7 @@ pub struct TelemetryMonitor {
     paused: Arc<AtomicBool>,
     diagnostic_hud_active: Arc<AtomicBool>,
     diagnostic_refresh_ms: Arc<AtomicU32>,
+    web_companion_until_secs: Arc<AtomicU64>,
     reprobe: Arc<AtomicBool>,
     lifetime_uptime_seconds: Arc<AtomicU64>,
     lifetime_playtime_minutes: Arc<AtomicU64>,
@@ -1145,6 +1146,7 @@ impl TelemetryMonitor {
         let paused = Arc::new(AtomicBool::new(false));
         let diagnostic_hud_active = Arc::new(AtomicBool::new(false));
         let diagnostic_refresh_ms = Arc::new(AtomicU32::new(500));
+        let web_companion_until_secs = Arc::new(AtomicU64::new(0));
         let reprobe = Arc::new(AtomicBool::new(false));
         let lifetime_uptime_seconds = Arc::new(AtomicU64::new(initial_lifetime_uptime_secs));
         let lifetime_playtime_minutes = Arc::new(AtomicU64::new(initial_lifetime_playtime_mins));
@@ -1180,6 +1182,7 @@ impl TelemetryMonitor {
         let paused_bg = Arc::clone(&paused);
         let hud_active_bg = Arc::clone(&diagnostic_hud_active);
         let hud_refresh_bg = Arc::clone(&diagnostic_refresh_ms);
+        let web_lease_bg = Arc::clone(&web_companion_until_secs);
         let reprobe_bg = Arc::clone(&reprobe);
         let uptime_bg = Arc::clone(&lifetime_uptime_seconds);
         let playtime_bg = Arc::clone(&lifetime_playtime_minutes);
@@ -1237,11 +1240,14 @@ impl TelemetryMonitor {
                 loop {
                     let is_in_game_paused = paused_bg.load(Ordering::Relaxed);
                     let hud_live = hud_active_bg.load(Ordering::Relaxed);
+                    let web_live = web_lease_bg.load(Ordering::Relaxed) >= (now_unix_ms() / 1000);
+                    let live_observer = hud_live || web_live;
                     // STRICT ZERO-RESOURCE IN-GAME HIBERNATION:
-                    // While a game is running (`paused == true`) AND Diagnostic HUD is OFF, sleep completely!
-                    // When Diagnostic HUD IS ON during gameplay, run ONLY ultra-light in-process native reads
-                    // (<0.2ms: GetSystemTimes + PDH + NVML/NVAPI + shared-memory sensors — ZERO process spawns!).
-                    if is_in_game_paused && !hud_live {
+                    // While a game is running (`paused == true`) AND neither Diagnostic HUD nor Web Companion
+                    // is watching, sleep completely!
+                    // When HUD or Web Companion IS active during gameplay, run ONLY ultra-light in-process
+                    // native reads (<0.2ms: GetSystemTimes + PDH + NVML/NVAPI + shared-memory sensors — ZERO process spawns!).
+                    if is_in_game_paused && !live_observer {
                         was_paused = true;
                         thread::sleep(Duration::from_secs(2));
                         continue;
@@ -1255,7 +1261,7 @@ impl TelemetryMonitor {
                         thread::sleep(Duration::from_millis(220));
                     }
 
-                    let fast_hud_only = is_in_game_paused && hud_live;
+                    let fast_hud_only = is_in_game_paused && live_observer;
 
                     if reprobe_bg.swap(false, Ordering::SeqCst) {
                         pawnio_installed = crate::sensors::is_pawnio_installed();
@@ -1655,8 +1661,10 @@ impl TelemetryMonitor {
                         top_gpu_process: cached_top_gpu.clone(),
                     };
 
-                    // Record into 1-hour rolling history buffer every ~5s (15s in-game)
-                    let min_history_gap = if is_in_game_paused {
+                    // Record into 1-hour rolling history buffer (every 1s when Web Companion is live!)
+                    let min_history_gap = if web_live {
+                        Duration::from_secs(1)
+                    } else if is_in_game_paused {
                         Duration::from_secs(15)
                     } else {
                         Duration::from_secs(5)
@@ -1689,6 +1697,8 @@ impl TelemetryMonitor {
 
                     let sleep_ms = if hud_live {
                         hud_refresh_bg.load(Ordering::Relaxed).clamp(250, 2000) as u64
+                    } else if web_live {
+                        900
                     } else if is_in_game_paused {
                         2000
                     } else {
@@ -1705,12 +1715,20 @@ impl TelemetryMonitor {
             paused,
             diagnostic_hud_active,
             diagnostic_refresh_ms,
+            web_companion_until_secs,
             reprobe,
             lifetime_uptime_seconds,
             lifetime_playtime_minutes,
             session_start,
             base_lifetime_uptime: initial_lifetime_uptime_secs,
         }
+    }
+
+    /// Extends a 12-second fast-poll lease while the LAN Web Companion is actively viewing
+    /// real-time telemetry charts (even during gameplay with on-screen HUD disabled).
+    pub fn touch_web_companion_lease(&self) {
+        let until = (now_unix_ms() / 1000).saturating_add(12);
+        self.web_companion_until_secs.store(until, Ordering::Relaxed);
     }
 
     pub fn set_paused(&self, paused: bool) {
