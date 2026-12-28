@@ -33,6 +33,7 @@ mod uninstaller;
 mod updater;
 mod wallpapers;
 mod web_portal;
+mod web_portal_html;
 
 use crate::capture::CaptureManager;
 use crate::connectivity::NetworkMonitor;
@@ -3482,8 +3483,8 @@ async fn save_instant_replay_cmd(
 
 /// Unified console notification for ANY remote LAN Web Portal action (login, failed login,
 /// logout, remote torrent queued/paused/removed, media deleted, remote game launch/stop,
-/// audio/power control). Fires BOTH the 0ms Win32 OSD toast over running games AND the
-/// sleek in-app toast when PrimeStation is in the foreground!
+/// audio/power control). Fires BOTH the 0ms Win32 OSD toast when a game is running or
+/// PrimeStation is not foreground AND the sleek in-app toast inside the main window!
 pub(crate) fn notify_web_portal_event(
     app: &AppHandle,
     title_hu: &str,
@@ -3496,11 +3497,16 @@ pub(crate) fn notify_web_portal_event(
     let (is_hu, glyph_family) = current_osd_context(app);
     let title = if is_hu { title_hu } else { title_en }.to_string();
     let subtitle = if is_hu { sub_hu } else { sub_en }.to_string();
+    logger::info(
+        "web_portal",
+        &format!("Notify [{}]: {} — {}", kind, title, subtitle),
+    );
 
     let running = app
         .try_state::<AppState>()
         .and_then(|s| s.launcher.get_running());
-    let show_osd = running.is_some() || !launcher::is_primestation_foreground();
+    let main_foreground = launcher::is_primestation_foreground();
+    let show_osd = running.is_some() || !main_foreground;
     if show_osd {
         toast_osd::show_toast(
             app,
@@ -3514,21 +3520,21 @@ pub(crate) fn notify_web_portal_event(
                 show_guide_hint: false,
                 glyph_family,
                 language: if is_hu { "hu".into() } else { "en".into() },
-                duration_ms: 4200,
+                duration_ms: 4500,
                 res_base_px: 0.0,
                 ui_scale: String::new(),
             },
         );
     }
 
-    let _ = app.emit(
-        "web-portal-event",
-        serde_json::json!({
-            "title": title,
-            "subtitle": subtitle,
-            "kind": kind,
-        }),
-    );
+    let payload = serde_json::json!({
+        "title": title,
+        "subtitle": subtitle,
+        "kind": kind,
+        "osdShown": show_osd,
+    });
+    let _ = app.emit_to("main", "web-portal-event", payload.clone());
+    let _ = app.emit("web-portal-event", payload);
 }
 
 pub(crate) fn notify_remote_torrent_added(

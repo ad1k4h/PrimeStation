@@ -546,12 +546,20 @@ export function App() {
       },
     ).then((u) => unlisteners.push(u));
 
-    void safeListen<{ title?: string; subtitle?: string; kind?: string }>(
+    let lastWebEventKey = "";
+    let lastWebEventAt = 0;
+    void safeListen<{ title?: string; subtitle?: string; kind?: string; osdShown?: boolean }>(
       "web-portal-event",
       (ev) => {
         const st = usePrimeStore.getState();
-        // If a game is running or app is hidden, `toast_osd` already showed the 0ms overlay toast
-        if (st.runningGame || document.hidden) return;
+        // Deduplicate emit_to("main") + broadcast emit()
+        const key = `${ev?.title ?? ""}|${ev?.subtitle ?? ""}|${ev?.kind ?? ""}`;
+        const now = Date.now();
+        if (key === lastWebEventKey && now - lastWebEventAt < 400) return;
+        lastWebEventKey = key;
+        lastWebEventAt = now;
+        // Skip in-app duplicate ONLY when a game is running or PrimeStation is minimized AND toast_osd already displayed it
+        if (ev?.osdShown && (st.runningGame || document.hidden)) return;
         const kind = (ev?.kind as "info" | "success" | "warning" | "screenshot" | "replay") || "info";
         if (kind === "warning") ps5Audio.playBack();
         else ps5Audio.playSelect();

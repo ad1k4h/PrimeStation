@@ -1,0 +1,2220 @@
+//! Ultra-Advanced Eyecandy LAN Web Companion UI (`web_portal_html.rs`).
+//!
+//! Pure self-contained HTML5/CSS3/Canvas2D single-page app (zero external CDN dependencies,
+//! works 100% offline over LAN) featuring:
+//! - Sticky frosted-glass header with always-visible Logout button & live Now-Playing indicator
+//! - Hero Row: Now-Playing / System Identity + 3 Animated Neon SVG Radial Gauges (CPU, GPU, Dual RAM/VRAM)
+//! - 60fps Glow-Canvas Real-Time Telemetry Studio (`30s / 60s / 2m / 5m`, MIN/AVG/MAX/LIVE stats,
+//!   time-axis ticks, right-edge value tags, pulsing radar tip, floating hover crosshair tooltip)
+//!   covering Temperatures/Wattage, System Load & Memory, CPU/GPU/VRAM Clocks, and Live FPS/1%/0.1%/Frametime
+//! - Live Per-Core CPU Equalizer Matrix (individual core % + GHz clock speed)
+//! - Hardware Sensors & Fans, Live Top Processes, Drives, Controllers & Save Vault
+//! - Remote Control Deck (Volume, Mute, Mic Mute, Audio Output Switcher, Screenshot/Replay, Power)
+//! - Live Remote Security & Activity Timeline
+//! - Searchable/Sortable Game Library with Remote Launch / Stop
+//! - PrimeTorrent Remote with In-Game Pause / ISO Status Banner & Default-Checked File Delete
+//! - Local + Save Vault Media Gallery with Custom Console Video Player & Zoomable Photo Lightbox
+
+use crate::models::WebPortalSettings;
+
+pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> String {
+    let is_hu = lang == "hu";
+    let allow_torrents = cfg.allow_torrents;
+    let allow_media = cfg.allow_media;
+    let has_password = !cfg.password.trim().is_empty();
+    let default_user = if cfg.username.trim().is_empty() {
+        "admin"
+    } else {
+        cfg.username.trim()
+    }
+    .replace(['"', '<', '>', '&'], "");
+
+    format!(
+        r##"<!doctype html>
+<html lang="{lang}">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<title>PrimeStation Web Companion</title>
+<style>
+  :root {{
+    --bg:#040712;
+    --card:linear-gradient(155deg,rgba(17,27,52,.86),rgba(9,15,32,.9));
+    --card-flat:rgba(12,20,40,.84);
+    --border:rgba(148,197,255,.14);
+    --border-hi:rgba(56,189,248,.38);
+    --sky:#38bdf8;
+    --cyan:#22d3ee;
+    --emerald:#34d399;
+    --amber:#fbbf24;
+    --orange:#fb923c;
+    --rose:#fb7185;
+    --violet:#a78bfa;
+    --pink:#f472b6;
+    --text:#f8fafc;
+    --muted:#8fa3c4;
+  }}
+  * {{ box-sizing:border-box; }}
+  html {{ scroll-behavior:smooth; }}
+  body {{
+    margin:0;
+    font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    background:
+      radial-gradient(1100px 580px at 14% -8%,rgba(14,165,233,.22),transparent 62%),
+      radial-gradient(900px 520px at 88% 4%,rgba(139,92,246,.17),transparent 60%),
+      radial-gradient(800px 500px at 50% 105%,rgba(16,185,129,.12),transparent 65%),
+      var(--bg);
+    color:var(--text);
+    min-height:100vh;
+    -webkit-font-smoothing:antialiased;
+  }}
+  /* Subtle grid overlay for cockpit feel */
+  body::before {{
+    content:"";
+    position:fixed;
+    inset:0;
+    pointer-events:none;
+    background-image:linear-gradient(rgba(148,197,255,.028) 1px,transparent 1px),linear-gradient(90deg,rgba(148,197,255,.028) 1px,transparent 1px);
+    background-size:48px 48px;
+    mask-image:radial-gradient(ellipse at 50% 15%,black 25%,transparent 78%);
+    z-index:0;
+  }}
+
+  /* Sticky Frosted Top Navigation */
+  .topbar {{
+    position:sticky;
+    top:0;
+    z-index:60;
+    background:rgba(5,9,22,.78);
+    backdrop-filter:blur(22px) saturate(160%);
+    -webkit-backdrop-filter:blur(22px) saturate(160%);
+    border-bottom:1px solid rgba(148,197,255,.12);
+  }}
+  .topbar-inner {{
+    max-width:1380px;
+    margin:0 auto;
+    padding:12px 18px;
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:12px;
+    flex-wrap:wrap;
+  }}
+  .wrap {{
+    position:relative;
+    z-index:1;
+    max-width:1380px;
+    margin:0 auto;
+    padding:20px 18px 80px;
+  }}
+
+  .brand {{
+    display:flex;
+    align-items:center;
+    gap:10px;
+    font-weight:900;
+    font-size:1.08rem;
+    letter-spacing:-.01em;
+  }}
+  .brand-emblem {{
+    width:34px;
+    height:34px;
+    border-radius:11px;
+    background:linear-gradient(135deg,rgba(56,189,248,.28),rgba(99,102,241,.32));
+    border:1px solid rgba(125,211,252,.42);
+    display:grid;
+    place-items:center;
+    box-shadow:0 0 20px rgba(56,189,248,.26);
+  }}
+  .dot {{
+    width:9px;
+    height:9px;
+    border-radius:999px;
+    background:var(--emerald);
+    box-shadow:0 0 12px var(--emerald);
+    animation:pulseDot 2.2s ease-in-out infinite;
+  }}
+  @keyframes pulseDot {{
+    0%,100% {{ transform:scale(1); opacity:1; }}
+    50% {{ transform:scale(1.3); opacity:.6; }}
+  }}
+  .live-pill {{
+    display:inline-flex;
+    align-items:center;
+    gap:7px;
+    padding:5px 12px;
+    border-radius:999px;
+    font-size:.75rem;
+    font-weight:800;
+    background:rgba(16,185,129,.16);
+    border:1px solid rgba(52,211,153,.42);
+    color:#a7f3d0;
+    box-shadow:0 0 18px rgba(16,185,129,.16);
+  }}
+  .live-pill.idle {{
+    background:rgba(255,255,255,.05);
+    border-color:var(--border);
+    color:var(--muted);
+    box-shadow:none;
+  }}
+
+  .nav-pills {{
+    display:flex;
+    align-items:center;
+    gap:5px;
+    padding:4px;
+    border-radius:999px;
+    background:rgba(255,255,255,.045);
+    border:1px solid var(--border);
+    flex-wrap:wrap;
+  }}
+  .btn {{
+    border:1px solid var(--border);
+    background:rgba(255,255,255,.07);
+    color:var(--text);
+    border-radius:999px;
+    padding:7px 14px;
+    font-weight:700;
+    font-size:.8rem;
+    cursor:pointer;
+    transition:all .18s cubic-bezier(.22,1,.36,1);
+    text-decoration:none;
+    display:inline-flex;
+    align-items:center;
+    gap:6px;
+    white-space:nowrap;
+  }}
+  .btn:hover {{ background:rgba(255,255,255,.15); border-color:rgba(148,197,255,.32); transform:translateY(-1px); }}
+  .btn:active {{ transform:scale(.97); }}
+  .nav-pills .btn {{ border-color:transparent; background:transparent; color:var(--muted); }}
+  .nav-pills .btn:hover {{ color:#fff; background:rgba(255,255,255,.08); transform:none; }}
+  .btn.active,.btn.primary {{
+    background:linear-gradient(135deg,#fff,#dbeafe);
+    color:#030712;
+    border-color:#fff;
+    box-shadow:0 6px 20px rgba(56,189,248,.26);
+  }}
+  .btn.sky {{
+    background:linear-gradient(135deg,#38bdf8,#0ea5e9);
+    color:#020617;
+    border-color:#7dd3fc;
+    box-shadow:0 6px 20px rgba(56,189,248,.28);
+  }}
+  .btn.danger {{
+    background:rgba(251,113,133,.14);
+    color:#fecdd3;
+    border-color:rgba(251,113,133,.36);
+  }}
+  .btn.danger:hover {{ background:rgba(251,113,133,.28); border-color:rgba(251,113,133,.65); color:#fff; }}
+
+  /* Glass Panels */
+  .glass {{
+    background:var(--card);
+    border:1px solid var(--border);
+    border-radius:24px;
+    padding:18px 20px;
+    backdrop-filter:blur(18px);
+    box-shadow:0 22px 50px -22px rgba(0,0,0,.8), inset 0 1px 0 rgba(255,255,255,.07);
+  }}
+  .sec-label {{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:10px;
+    margin-bottom:12px;
+    flex-wrap:wrap;
+  }}
+  .sec-label h2 {{
+    margin:0;
+    font-size:.8rem;
+    font-weight:800;
+    text-transform:uppercase;
+    letter-spacing:.12em;
+    color:#93c5fd;
+    display:inline-flex;
+    align-items:center;
+    gap:8px;
+  }}
+
+  /* 12-Col Hero Row */
+  .hero-row {{
+    display:grid;
+    grid-template-columns:minmax(0,7fr) minmax(0,5fr);
+    gap:16px;
+    margin-bottom:16px;
+  }}
+  @media (max-width:1060px) {{ .hero-row {{ grid-template-columns:1fr; }} }}
+
+  .hero-now {{
+    position:relative;
+    border-radius:24px;
+    overflow:hidden;
+    border:1px solid rgba(56,189,248,.28);
+    background:linear-gradient(135deg,rgba(14,34,68,.92),rgba(8,14,30,.96));
+    min-height:208px;
+    display:flex;
+    align-items:stretch;
+    box-shadow:0 24px 55px -24px rgba(0,0,0,.85), inset 0 1px 0 rgba(255,255,255,.08);
+  }}
+  .hero-bg {{ position:absolute; inset:0; width:100%; height:100%; object-fit:cover; opacity:.3; filter:blur(2px) saturate(1.25); pointer-events:none; }}
+  .hero-now-inner {{
+    position:relative;
+    z-index:2;
+    width:100%;
+    padding:22px;
+    display:flex;
+    flex-direction:column;
+    justify-content:space-between;
+    gap:16px;
+    background:linear-gradient(110deg,rgba(4,7,18,.92) 0%,rgba(4,7,18,.68) 55%,rgba(4,7,18,.88) 100%);
+  }}
+  .hero-cover {{ width:78px; height:78px; border-radius:16px; object-fit:cover; border:1px solid rgba(255,255,255,.24); flex-shrink:0; background:#0b1224; box-shadow:0 12px 26px rgba(0,0,0,.55); }}
+  .fps-strip {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(84px,1fr)); gap:8px; }}
+  .fps-box {{
+    background:rgba(3,7,18,.72);
+    border:1px solid rgba(255,255,255,.11);
+    border-radius:15px;
+    padding:9px 10px;
+    text-align:center;
+    backdrop-filter:blur(8px);
+  }}
+  .fps-box small {{ display:block; font-size:.63rem; font-weight:700; text-transform:uppercase; letter-spacing:.09em; color:var(--muted); margin-bottom:2px; }}
+  .fps-box strong {{ font-size:1.28rem; font-weight:900; font-variant-numeric:tabular-nums; }}
+
+  /* Radial Neon Gauges */
+  .gauges-card {{
+    display:grid;
+    grid-template-columns:repeat(3,minmax(0,1fr));
+    gap:10px;
+    align-items:center;
+    padding:16px 14px;
+  }}
+  @media (max-width:520px) {{ .gauges-card {{ grid-template-columns:1fr; }} }}
+  .gauge-item {{
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    gap:7px;
+    padding:8px 4px;
+    border-radius:18px;
+    background:rgba(3,7,18,.42);
+    border:1px solid rgba(255,255,255,.06);
+  }}
+  .gauge-ring {{ position:relative; width:114px; height:114px; display:grid; place-items:center; }}
+  .gauge-ring svg {{ width:114px; height:114px; transform:rotate(-90deg); overflow:visible; }}
+  .gauge-track {{ fill:none; stroke:rgba(255,255,255,.08); stroke-width:8.5; }}
+  .gauge-arc {{ fill:none; stroke-width:8.5; stroke-linecap:round; transition:stroke-dashoffset .55s cubic-bezier(.22,1,.36,1), stroke .35s; }}
+  .gauge-center {{ position:absolute; text-align:center; line-height:1.1; }}
+  .gauge-center strong {{ display:block; font-size:1.22rem; font-weight:900; font-variant-numeric:tabular-nums; }}
+  .gauge-center small {{ font-size:.63rem; font-weight:700; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); }}
+  .gauge-foot {{ font-size:.71rem; font-weight:700; color:#cbd5e1; font-variant-numeric:tabular-nums; text-align:center; }}
+
+  /* Advanced Real-Time Chart Studio */
+  .rt-studio {{ margin-bottom:16px; }}
+  .rt-toolbar {{ display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:14px; }}
+  .seg {{ display:inline-flex; gap:3px; padding:3px; border-radius:999px; background:rgba(3,7,18,.68); border:1px solid var(--border); flex-wrap:wrap; }}
+  .seg .btn {{ padding:5px 11px; font-size:.73rem; border-color:transparent; background:transparent; color:var(--muted); }}
+  .seg .btn:hover {{ color:#fff; background:rgba(255,255,255,.08); transform:none; }}
+  .seg .btn.active {{ background:#fff; color:#020617; box-shadow:0 3px 12px rgba(56,189,248,.25); }}
+
+  .rt-grid {{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }}
+  .rt-grid.single {{ grid-template-columns:1fr; }}
+  @media (max-width:860px) {{ .rt-grid {{ grid-template-columns:1fr; }} }}
+  .rt-panel {{
+    background:linear-gradient(180deg,rgba(5,10,24,.88),rgba(3,7,18,.94));
+    border:1px solid rgba(148,197,255,.12);
+    border-radius:20px;
+    padding:14px 16px 12px;
+    display:flex;
+    flex-direction:column;
+    gap:8px;
+    position:relative;
+    transition:border-color .2s;
+  }}
+  .rt-panel:hover {{ border-color:rgba(56,189,248,.34); }}
+  .rt-phead {{ display:flex; align-items:flex-start; justify-content:space-between; gap:8px; flex-wrap:wrap; }}
+  .rt-ptitle {{ font-size:.82rem; font-weight:800; letter-spacing:.04em; color:#e2e8f0; display:flex; align-items:center; gap:6px; }}
+  .rt-stats-row {{ display:flex; gap:8px; flex-wrap:wrap; font-size:.71rem; font-weight:700; font-variant-numeric:tabular-nums; color:var(--muted); }}
+  .rt-legend {{ display:flex; gap:8px; flex-wrap:wrap; font-size:.73rem; font-weight:800; font-variant-numeric:tabular-nums; }}
+  .leg-chip {{ display:inline-flex; align-items:center; gap:5px; padding:3px 9px; border-radius:999px; background:rgba(255,255,255,.05); border:1px solid rgba(255,255,255,.08); }}
+  .rt-canvas {{ width:100%; height:176px; display:block; border-radius:12px; cursor:crosshair; touch-action:pan-y; }}
+  .rt-grid.single .rt-canvas {{ height:290px; }}
+  .rt-tip {{
+    position:absolute;
+    top:54px;
+    left:56px;
+    pointer-events:none;
+    background:rgba(4,9,22,.94);
+    border:1px solid rgba(56,189,248,.45);
+    border-radius:12px;
+    padding:7px 11px;
+    font-size:.73rem;
+    font-variant-numeric:tabular-nums;
+    color:#f8fafc;
+    display:none;
+    z-index:8;
+    box-shadow:0 10px 28px rgba(0,0,0,.72);
+    backdrop-filter:blur(10px);
+  }}
+  .rt-tip.show {{ display:block; }}
+
+  /* Per-Core CPU Equalizer Matrix */
+  .core-grid {{
+    display:grid;
+    grid-template-columns:repeat(auto-fill,minmax(54px,1fr));
+    gap:8px;
+    margin-top:6px;
+  }}
+  .core-col {{
+    background:rgba(255,255,255,.04);
+    border:1px solid rgba(255,255,255,.08);
+    border-radius:12px;
+    padding:7px 5px 6px;
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    gap:4px;
+  }}
+  .core-bar-bg {{
+    width:16px;
+    height:58px;
+    border-radius:999px;
+    background:rgba(255,255,255,.08);
+    overflow:hidden;
+    display:flex;
+    align-items:flex-end;
+  }}
+  .core-bar-fill {{
+    width:100%;
+    border-radius:999px;
+    transition:height .4s ease, background .4s ease;
+  }}
+  .core-id {{ font-size:.64rem; font-weight:800; color:var(--muted); }}
+  .core-val {{ font-size:.68rem; font-weight:800; font-variant-numeric:tabular-nums; color:#e2e8f0; }}
+  .core-ghz {{ font-size:.61rem; color:#7dd3fc; font-variant-numeric:tabular-nums; }}
+
+  /* 3-Col Hardware & 2-Col Control Grids */
+  .grid-3 {{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; margin-bottom:16px; }}
+  .grid-2 {{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; margin-bottom:16px; }}
+  @media (max-width:1060px) {{ .grid-3 {{ grid-template-columns:repeat(2,minmax(0,1fr)); }} }}
+  @media (max-width:760px) {{ .grid-3,.grid-2 {{ grid-template-columns:1fr; }} }}
+
+  .sensor-chip-grid {{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }}
+  .sensor-chip {{
+    padding:9px 11px;
+    border-radius:13px;
+    background:rgba(3,7,18,.52);
+    border:1px solid rgba(255,255,255,.07);
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:6px;
+    font-size:.77rem;
+  }}
+  .sensor-chip span:first-child {{ color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
+  .sensor-chip strong {{ font-variant-numeric:tabular-nums; }}
+
+  .proc-row {{
+    display:grid;
+    grid-template-columns:minmax(0,1fr) auto auto;
+    align-items:center;
+    gap:10px;
+    padding:8px 11px;
+    border-radius:12px;
+    background:rgba(3,7,18,.48);
+    border:1px solid rgba(255,255,255,.06);
+    font-size:.78rem;
+  }}
+  .proc-name {{ font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
+
+  .meter {{ height:7px; background:rgba(255,255,255,.09); border-radius:999px; overflow:hidden; }}
+  .meter>div {{ height:100%; border-radius:999px; transition:width .4s ease; }}
+  .kv-row {{ display:flex; justify-content:space-between; gap:8px; font-size:.79rem; color:#cbd5e1; }}
+  .kv-row span:first-child {{ color:var(--muted); }}
+
+  /* Library, Torrents, Media */
+  .banner {{ border-radius:18px; padding:14px 18px; margin-bottom:16px; display:flex; align-items:center; gap:12px; font-size:.86rem; font-weight:600; border:1px solid rgba(251,191,36,.38); background:rgba(251,191,36,.12); color:#fef3c7; }}
+  .banner.info {{ border-color:rgba(56,189,248,.38); background:rgba(56,189,248,.12); color:#e0f2fe; }}
+  .lib-grid {{ display:grid; grid-template-columns:repeat(auto-fill,minmax(195px,1fr)); gap:14px; }}
+  .g-card {{ background:rgba(9,14,28,.88); border:1px solid var(--border); border-radius:18px; overflow:hidden; cursor:pointer; transition:.2s; display:flex; flex-direction:column; }}
+  .g-card:hover {{ transform:translateY(-3px); border-color:rgba(56,189,248,.52); box-shadow:0 16px 34px rgba(0,0,0,.6); }}
+  .g-card.running {{ border-color:var(--emerald); box-shadow:0 0 0 1px var(--emerald),0 14px 32px rgba(16,185,129,.22); }}
+  .g-art {{ aspect-ratio:1/1; background:#0b1224; position:relative; overflow:hidden; display:flex; align-items:center; justify-content:center; }}
+  .g-art img {{ width:100%; height:100%; object-fit:cover; }}
+  .g-body {{ padding:11px 12px; display:flex; flex-direction:column; gap:4px; flex:1; }}
+  .g-title {{ font-weight:800; font-size:.88rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
+  .g-meta {{ font-size:.73rem; color:var(--muted); display:flex; justify-content:space-between; gap:6px; }}
+  .tag-row {{ display:flex; flex-wrap:wrap; gap:5px; margin-top:4px; }}
+  .tag {{ font-size:.66rem; font-weight:700; padding:2px 8px; border-radius:999px; background:rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.12); color:#e2e8f0; }}
+  .tag.fps {{ background:rgba(52,211,153,.16); border-color:rgba(52,211,153,.35); color:#6ee7b7; }}
+  .tag.run {{ background:rgba(16,185,129,.92); border-color:#34d399; color:#022c22; }}
+
+  input[type=text],input[type=password],select {{
+    width:100%;
+    background:rgba(3,7,18,.68);
+    border:1px solid var(--border);
+    color:#fff;
+    border-radius:14px;
+    padding:10px 14px;
+    font-size:.86rem;
+    outline:none;
+    transition:.18s;
+  }}
+  input:focus,select:focus {{ border-color:var(--sky); box-shadow:0 0 0 3px rgba(56,189,248,.16); }}
+  .row {{ display:flex; gap:10px; flex-wrap:wrap; align-items:center; }}
+  .stats {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); gap:10px; margin-bottom:16px; }}
+  .stat {{ background:rgba(3,7,18,.55); border:1px solid var(--border); border-radius:18px; padding:13px 15px; }}
+  .stat small {{ display:block; color:var(--muted); font-size:.68rem; font-weight:700; text-transform:uppercase; letter-spacing:.08em; margin-bottom:2px; }}
+  .stat strong {{ font-size:1.18rem; font-variant-numeric:tabular-nums; }}
+  .dropzone {{ border:1.5px dashed rgba(56,189,248,.4); background:rgba(56,189,248,.06); border-radius:16px; padding:14px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; transition:.18s; }}
+  .dropzone.drag {{ background:rgba(56,189,248,.18); border-color:#38bdf8; }}
+  .t-item {{ background:rgba(12,20,40,.74); border:1px solid var(--border); border-radius:18px; padding:15px; margin-bottom:10px; }}
+  .pill {{ padding:3px 9px; border-radius:999px; font-size:.69rem; font-weight:800; border:1px solid var(--border); background:rgba(255,255,255,.06); }}
+  .pill.dl {{ color:#7dd3fc; border-color:rgba(56,189,248,.38); background:rgba(56,189,248,.14); }}
+  .pill.seed {{ color:#6ee7b7; border-color:rgba(52,211,153,.38); background:rgba(52,211,153,.14); }}
+  .pill.pause {{ color:#fcd34d; border-color:rgba(251,191,36,.38); background:rgba(251,191,36,.12); }}
+  .pill.hot {{ color:#fda4af; border-color:rgba(251,113,133,.4); background:rgba(251,113,133,.16); }}
+  .bar {{ height:7px; background:rgba(255,255,255,.1); border-radius:999px; overflow:hidden; margin:9px 0; }}
+  .bar>div {{ height:100%; background:linear-gradient(90deg,#38bdf8,#34d399); border-radius:999px; transition:width .35s; }}
+  .grid {{ display:grid; grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:14px; }}
+  .m-card {{ background:rgba(6,11,24,.78); border:1px solid var(--border); border-radius:18px; overflow:hidden; display:flex; flex-direction:column; transition:.2s; }}
+  .m-card:hover {{ border-color:rgba(56,189,248,.42); transform:translateY(-2px); }}
+  .m-thumb {{ aspect-ratio:16/9; background:#0b1224; position:relative; cursor:pointer; display:flex; align-items:center; justify-content:center; overflow:hidden; }}
+  .m-thumb img {{ width:100%; height:100%; object-fit:cover; }}
+  .badge {{ position:absolute; top:8px; left:8px; background:rgba(0,0,0,.78); padding:3px 9px; border-radius:999px; font-size:.7rem; font-weight:700; }}
+  .badge-right {{ position:absolute; top:8px; right:8px; display:flex; gap:5px; }}
+  .badge-vault {{ background:rgba(14,165,233,.92); color:#fff; padding:3px 8px; border-radius:999px; font-size:.66rem; font-weight:800; }}
+  .badge-local {{ background:rgba(16,185,129,.88); color:#022c22; padding:3px 8px; border-radius:999px; font-size:.66rem; font-weight:800; }}
+  .badge-wait {{ background:rgba(251,191,36,.92); color:#451a03; padding:3px 8px; border-radius:999px; font-size:.66rem; font-weight:800; }}
+  .m-meta {{ padding:10px 12px; display:flex; align-items:center; justify-content:space-between; gap:8px; }}
+  .m-meta .t {{ font-size:.83rem; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
+  .m-meta small {{ color:var(--muted); font-size:.71rem; display:block; margin-top:2px; }}
+
+  /* Login Box */
+  .login-box {{ max-width:410px; margin:11vh auto; padding:28px; }}
+
+  /* Modals & Custom Media Player */
+  .modal {{ position:fixed; inset:0; background:rgba(3,6,14,.94); backdrop-filter:blur(18px); display:none; align-items:center; justify-content:center; z-index:99; padding:18px; flex-direction:column; gap:12px; }}
+  .modal.open {{ display:flex; }}
+  .viewer-head {{ width:min(1080px,96vw); display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }}
+  .viewer-stage {{ position:relative; width:min(1080px,96vw); max-height:72vh; display:flex; align-items:center; justify-content:center; background:#02050c; border:1px solid rgba(255,255,255,.12); border-radius:20px; overflow:hidden; box-shadow:0 24px 60px rgba(0,0,0,.75); }}
+  .viewer-stage img {{ max-width:100%; max-height:72vh; object-fit:contain; transition:transform .24s cubic-bezier(.22,1,.36,1); cursor:zoom-in; }}
+  .viewer-stage img.zoomed {{ transform:scale(1.9); cursor:zoom-out; }}
+  .viewer-stage video {{ width:100%; max-height:72vh; background:#000; display:block; }}
+  .nav-arrow {{ position:absolute; top:50%; transform:translateY(-50%); width:44px; height:44px; border-radius:999px; border:1px solid rgba(255,255,255,.22); background:rgba(8,14,28,.78); color:#fff; font-size:1.25rem; cursor:pointer; display:flex; align-items:center; justify-content:center; z-index:4; transition:.16s; }}
+  .nav-arrow:hover {{ background:#fff; color:#020617; }}
+  .nav-arrow.prev {{ left:14px; }}
+  .nav-arrow.next {{ right:14px; }}
+  .v-bar {{ width:min(1080px,96vw); background:rgba(15,23,42,.88); border:1px solid rgba(255,255,255,.14); border-radius:18px; padding:12px 16px; display:flex; flex-direction:column; gap:10px; }}
+  .seek {{ width:100%; accent-color:#38bdf8; height:6px; cursor:pointer; }}
+  .confirm-card {{ width:min(440px,94vw); background:rgba(12,20,40,.98); border:1px solid rgba(148,197,255,.22); border-radius:24px; padding:24px; display:flex; flex-direction:column; gap:14px; box-shadow:0 28px 70px rgba(0,0,0,.88); }}
+  .game-modal-card {{ width:min(780px,96vw); max-height:88vh; overflow-y:auto; background:rgba(10,16,32,.97); border:1px solid rgba(148,197,255,.2); border-radius:24px; box-shadow:0 28px 70px rgba(0,0,0,.88); }}
+  .gm-hero {{ position:relative; height:215px; background:#050814; overflow:hidden; }}
+  .gm-hero img {{ width:100%; height:100%; object-fit:cover; opacity:.55; }}
+  .gm-hero-ov {{ position:absolute; inset:0; background:linear-gradient(180deg,rgba(10,16,32,.2),rgba(10,16,32,.97)); display:flex; align-items:flex-end; justify-content:space-between; padding:18px 22px; gap:12px; }}
+  .gm-body {{ padding:18px 22px 24px; display:flex; flex-direction:column; gap:14px; }}
+  .chk-row {{ display:flex; align-items:center; gap:10px; padding:11px 14px; border-radius:14px; background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.12); cursor:pointer; font-size:.86rem; font-weight:600; }}
+  .chk-row input {{ width:18px; height:18px; accent-color:#fb7185; cursor:pointer; }}
+  .toast {{ position:fixed; top:18px; right:18px; z-index:120; background:rgba(11,16,29,.96); border:1px solid rgba(56,189,248,.42); border-left:4px solid var(--emerald); color:#fff; padding:12px 18px; border-radius:15px; font-size:.84rem; font-weight:700; display:none; box-shadow:0 14px 36px rgba(0,0,0,.65); }}
+  .toast.show {{ display:block; }}
+  .muted {{ color:var(--muted); font-size:.82rem; }}
+  .hidden {{ display:none !important; }}
+</style>
+</head>
+<body>
+<div class="toast" id="web-toast"></div>
+
+<!-- LOGIN VIEW -->
+<div class="wrap {login_cls}" id="login-view">
+  <div class="glass login-box">
+    <div class="brand" style="margin-bottom:14px;">
+      <span class="brand-emblem">
+        <svg viewBox="0 0 80 80" width="20" height="20" fill="none"><path d="M40 6L70 23V57L40 74L10 57V23L40 6Z" stroke="rgba(125,211,252,.6)" stroke-width="3.5"/><path d="M24 62V19H43.5C52.8 19 58.5 24.4 58.5 32.8C58.5 41.2 52.8 46.6 43.5 46.6H24" stroke="#fff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/><path d="M41 48L60 62" stroke="#38bdf8" stroke-width="7.5" stroke-linecap="round"/></svg>
+      </span>
+      <div>
+        <div>PrimeStation</div>
+        <div class="muted" style="font-size:.73rem;font-weight:600;">Web Companion Portal</div>
+      </div>
+    </div>
+    <p class="muted" style="margin-top:0;line-height:1.5;">{login_sub}</p>
+    <form id="login-form" style="display:flex;flex-direction:column;gap:10px;margin-top:14px;">
+      <input id="u" type="text" placeholder="{user_ph}" autocomplete="username" value="{default_user}" />
+      <input id="p" type="password" placeholder="{pass_ph}" autocomplete="current-password" />
+      <button class="btn primary" type="submit" style="justify-content:center;padding:11px 16px;font-size:.88rem;">{login_btn}</button>
+      {no_pass_hint}
+      <p id="login-err" style="color:#fb7185;font-size:.82rem;margin:0;"></p>
+    </form>
+  </div>
+</div>
+
+<!-- MAIN COMPANION APP -->
+<div id="app-view" class="{app_cls}">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="row" style="gap:12px;">
+        <div class="brand">
+          <span class="brand-emblem">
+            <svg viewBox="0 0 80 80" width="19" height="19" fill="none"><path d="M40 6L70 23V57L40 74L10 57V23L40 6Z" stroke="rgba(125,211,252,.6)" stroke-width="3.5"/><path d="M24 62V19H43.5C52.8 19 58.5 24.4 58.5 32.8C58.5 41.2 52.8 46.6 43.5 46.6H24" stroke="#fff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/><path d="M41 48L60 62" stroke="#38bdf8" stroke-width="7.5" stroke-linecap="round"/></svg>
+          </span>
+          <span>PrimeStation</span>
+          <span class="dot" id="conn-dot" title="Connection"></span>
+        </div>
+        <span id="hdr-live-pill" class="live-pill idle">...</span>
+      </div>
+
+      <div class="row" style="gap:10px;">
+        <nav class="nav-pills">
+          <button class="btn active" id="tab-diag">📊 {tab_diag_lbl}</button>
+          <button class="btn" id="tab-library">🎮 {tab_lib_lbl}</button>
+          {tab_torrents}
+          {tab_media}
+        </nav>
+        <button class="btn danger" id="logout-btn" title="{logout_lbl}">🚪 {logout_lbl}</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <!-- TAB 1: ADVANCED TELEMETRY & COMMAND CENTER -->
+    <section id="sec-diag">
+      <!-- Row 1: Now Playing + Animated Radial Gauge Trio -->
+      <div class="hero-row">
+        <div id="now-playing-box"></div>
+        <div class="glass gauges-card" id="radial-gauges">
+          <div class="gauge-item">
+            <div class="gauge-ring">
+              <svg viewBox="0 0 120 120">
+                <circle class="gauge-track" cx="60" cy="60" r="48" />
+                <circle class="gauge-arc" id="arc-cpu" cx="60" cy="60" r="48" stroke="#38bdf8" stroke-dasharray="301.59" stroke-dashoffset="301.59" style="filter:drop-shadow(0 0 8px rgba(56,189,248,.65));" />
+              </svg>
+              <div class="gauge-center"><strong id="g-cpu-pct" style="color:#38bdf8;">0%</strong><small>CPU</small></div>
+            </div>
+            <div class="gauge-foot" id="g-cpu-foot">— °C • — GHz</div>
+          </div>
+
+          <div class="gauge-item">
+            <div class="gauge-ring">
+              <svg viewBox="0 0 120 120">
+                <circle class="gauge-track" cx="60" cy="60" r="48" />
+                <circle class="gauge-arc" id="arc-gpu" cx="60" cy="60" r="48" stroke="#34d399" stroke-dasharray="301.59" stroke-dashoffset="301.59" style="filter:drop-shadow(0 0 8px rgba(52,211,153,.65));" />
+              </svg>
+              <div class="gauge-center"><strong id="g-gpu-pct" style="color:#34d399;">—</strong><small>GPU</small></div>
+            </div>
+            <div class="gauge-foot" id="g-gpu-foot">— °C • — W</div>
+          </div>
+
+          <div class="gauge-item">
+            <div class="gauge-ring">
+              <svg viewBox="0 0 120 120">
+                <circle class="gauge-track" cx="60" cy="60" r="48" />
+                <circle class="gauge-arc" id="arc-ram" cx="60" cy="60" r="48" stroke="#a78bfa" stroke-dasharray="301.59" stroke-dashoffset="301.59" style="filter:drop-shadow(0 0 7px rgba(167,139,250,.6));" />
+                <circle class="gauge-track" cx="60" cy="60" r="36" style="stroke-width:6.5;" />
+                <circle class="gauge-arc" id="arc-vram" cx="60" cy="60" r="36" stroke="#fbbf24" stroke-dasharray="226.19" stroke-dashoffset="226.19" style="stroke-width:6.5;filter:drop-shadow(0 0 7px rgba(251,191,36,.6));" />
+              </svg>
+              <div class="gauge-center"><strong id="g-ram-pct" style="color:#a78bfa;font-size:1.05rem;">0%</strong><small>RAM / VRAM</small></div>
+            </div>
+            <div class="gauge-foot" id="g-ram-foot">— GB • — GB</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Row 2: Real-Time Telemetry Chart Studio -->
+      <div class="glass rt-studio">
+        <div class="rt-toolbar">
+          <div class="row" style="gap:10px;">
+            <span class="dot" style="width:8px;height:8px;"></span>
+            <strong style="font-size:.96rem;letter-spacing:.01em;">{rt_title}</strong>
+            <span class="pill dl" id="rt-rate-badge">60FPS • 1s LIVE</span>
+          </div>
+          <div class="row" style="gap:8px;">
+            <div class="seg" id="rt-win-seg">
+              <button class="btn" data-rtwin="30">30s</button>
+              <button class="btn active" data-rtwin="60">60s</button>
+              <button class="btn" data-rtwin="120">2m</button>
+              <button class="btn" data-rtwin="300">5m</button>
+            </div>
+            <div class="seg">
+              <button class="btn active" data-rtmode="all">{f_all}</button>
+              <button class="btn" data-rtmode="temps">🔥 °C/W</button>
+              <button class="btn" data-rtmode="usage">⚡ %</button>
+              <button class="btn" data-rtmode="clocks">🚀 MHz</button>
+              <button class="btn" data-rtmode="fps">🎮 FPS</button>
+            </div>
+            <button class="btn" id="rt-pause-btn" style="padding:6px 11px;font-size:.75rem;">⏸</button>
+            <button class="btn" id="rt-clear-btn" style="padding:6px 11px;font-size:.75rem;" title="Reset">↻</button>
+          </div>
+        </div>
+
+        <div class="rt-grid" id="rt-grid">
+          <div class="rt-panel" data-rtpanel="temps">
+            <div class="rt-phead">
+              <div>
+                <div class="rt-ptitle">🔥 {rt_temps}</div>
+                <div class="rt-stats-row" id="stat-temps"></div>
+              </div>
+              <div class="rt-legend" id="leg-temps"></div>
+            </div>
+            <div class="rt-tip" id="tip-temps"></div>
+            <canvas class="rt-canvas" id="cv-temps"></canvas>
+          </div>
+
+          <div class="rt-panel" data-rtpanel="usage">
+            <div class="rt-phead">
+              <div>
+                <div class="rt-ptitle">⚡ {rt_usage}</div>
+                <div class="rt-stats-row" id="stat-usage"></div>
+              </div>
+              <div class="rt-legend" id="leg-usage"></div>
+            </div>
+            <div class="rt-tip" id="tip-usage"></div>
+            <canvas class="rt-canvas" id="cv-usage"></canvas>
+          </div>
+
+          <div class="rt-panel" data-rtpanel="clocks">
+            <div class="rt-phead">
+              <div>
+                <div class="rt-ptitle">🚀 {rt_clocks}</div>
+                <div class="rt-stats-row" id="stat-clocks"></div>
+              </div>
+              <div class="rt-legend" id="leg-clocks"></div>
+            </div>
+            <div class="rt-tip" id="tip-clocks"></div>
+            <canvas class="rt-canvas" id="cv-clocks"></canvas>
+          </div>
+
+          <div class="rt-panel" data-rtpanel="fps">
+            <div class="rt-phead">
+              <div>
+                <div class="rt-ptitle">🎮 {rt_fps}</div>
+                <div class="rt-stats-row" id="stat-fps"></div>
+              </div>
+              <div class="rt-legend" id="leg-fps"></div>
+            </div>
+            <div class="rt-tip" id="tip-fps"></div>
+            <canvas class="rt-canvas" id="cv-fps"></canvas>
+          </div>
+        </div>
+
+        <!-- Live Per-Core CPU Equalizer Matrix -->
+        <div id="core-matrix-wrap" style="margin-top:14px;padding-top:14px;border-top:1px solid rgba(148,197,255,.1);" class="hidden">
+          <div class="sec-label" style="margin-bottom:8px;">
+            <h2>⚙ {core_title}</h2>
+            <span class="muted" id="core-summary" style="font-size:.74rem;font-variant-numeric:tabular-nums;"></span>
+          </div>
+          <div class="core-grid" id="core-grid"></div>
+        </div>
+      </div>
+
+      <!-- Row 3: Sensors & Fans | Top Processes | Drives, Controllers & Save Vault -->
+      <div class="grid-3" id="hw-details-row"></div>
+
+      <!-- Row 4: Remote Control Deck | Live Remote Security & Activity Timeline -->
+      <div class="grid-2" id="diag-extra"></div>
+    </section>
+
+    <!-- TAB 2: GAME LIBRARY -->
+    <section id="sec-library" class="hidden">
+      <div class="row" style="margin-bottom:14px;">
+        <input id="lib-search" type="text" placeholder="{lib_search_ph}" style="flex:1;min-width:200px;" />
+        <select id="lib-sort" style="width:auto;min-width:170px;">
+          <option value="recent">{sort_recent}</option>
+          <option value="title">{sort_title}</option>
+          <option value="playtime">{sort_play}</option>
+          <option value="fps">{sort_fps}</option>
+        </select>
+        <button class="btn" id="lib-fav-btn">★ {fav_lbl}</button>
+        <button class="btn" id="refresh-lib-btn">↻ {refresh_lbl}</button>
+      </div>
+      <div class="lib-grid" id="lib-grid"></div>
+    </section>
+
+    <!-- TAB 3: PRIMETORRENT -->
+    <section id="sec-torrents" class="hidden">
+      <div id="t-policy-banner"></div>
+      <div class="stats" id="t-stats"></div>
+      <div class="glass" style="margin-bottom:16px;">
+        <div style="font-weight:800;margin-bottom:10px;">{add_title}</div>
+        <div class="row" style="margin-bottom:12px;">
+          <input id="magnet-in" type="text" placeholder="magnet:?xt=urn:btih:..." style="flex:1;min-width:220px;" />
+          <button class="btn sky" id="add-magnet-btn">{add_magnet_lbl}</button>
+        </div>
+        <div class="dropzone" id="torrent-dropzone">
+          <input id="file-in" type="file" accept=".torrent" style="color:var(--muted);font-size:.84rem;max-width:100%;" />
+          <button class="btn" id="add-file-btn">{add_file_lbl}</button>
+        </div>
+      </div>
+      <div id="t-list"></div>
+    </section>
+
+    <!-- TAB 4: MEDIA GALLERY (LOCAL + SAVE VAULT) -->
+    <section id="sec-media" class="hidden">
+      <div class="row" style="margin-bottom:14px;">
+        <button class="btn active" data-mf="all">{f_all}</button>
+        <button class="btn" data-mf="screenshot">{f_shot}</button>
+        <button class="btn" data-mf="video">{f_vid}</button>
+        <button class="btn" data-mf="local">💾 {f_local}</button>
+        <button class="btn" data-mf="vault">☁ Vault</button>
+        <select id="game-filter" style="width:auto;min-width:170px;padding:8px 12px;border-radius:999px;">
+          <option value="all">{all_games_lbl}</option>
+        </select>
+        <button class="btn" id="refresh-media-btn" style="margin-left:auto;">↻ {refresh_lbl}</button>
+      </div>
+      <div class="grid" id="m-grid"></div>
+    </section>
+  </main>
+</div>
+
+<!-- Game Detail Modal -->
+<div class="modal" id="game-modal">
+  <div class="game-modal-card" id="game-modal-content"></div>
+</div>
+
+<!-- Sleek Console-Style Photo Viewer & Custom Video Player -->
+<div class="modal" id="preview-modal">
+  <div class="viewer-head">
+    <div style="min-width:0;flex:1;">
+      <div id="preview-title" style="font-weight:800;font-size:1rem;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></div>
+      <div id="preview-sub" class="muted" style="font-size:.78rem;"></div>
+    </div>
+    <div class="row">
+      <button class="btn hidden" id="preview-zoom-btn">🔍 Zoom</button>
+      <a id="preview-dl" class="btn sky" download>↓ {dl_lbl}</a>
+      <button class="btn danger" id="preview-del-btn">🗑 {del_lbl}</button>
+      <button class="btn" id="preview-close">✕ {close_lbl}</button>
+    </div>
+  </div>
+  <div class="viewer-stage" id="viewer-stage">
+    <button class="nav-arrow prev" id="preview-prev" title="Prev">‹</button>
+    <div id="preview-body" style="width:100%;display:flex;align-items:center;justify-content:center;"></div>
+    <button class="nav-arrow next" id="preview-next" title="Next">›</button>
+  </div>
+  <div class="v-bar hidden" id="v-controls">
+    <input type="range" class="seek" id="v-seek" min="0" max="1000" value="0" />
+    <div class="row" style="justify-content:space-between;">
+      <div class="row" style="gap:8px;">
+        <button class="btn primary" id="v-play" style="padding:7px 14px;">▶</button>
+        <button class="btn" id="v-back5" style="padding:7px 11px;">-5s</button>
+        <button class="btn" id="v-fwd5" style="padding:7px 11px;">+5s</button>
+        <span id="v-time" class="muted" style="font-variant-numeric:tabular-nums;font-weight:700;color:#e2e8f0;">0:00 / 0:00</span>
+      </div>
+      <div class="row" style="gap:8px;">
+        <button class="btn" id="v-mute" style="padding:7px 11px;">🔊</button>
+        <input type="range" id="v-vol" min="0" max="1" step="0.05" value="1" style="width:82px;accent-color:#38bdf8;" />
+        <button class="btn" id="v-speed" style="padding:7px 11px;">1×</button>
+        <button class="btn" id="v-fs" style="padding:7px 11px;">⛶</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Dark-Glass Confirmation Modal -->
+<div class="modal" id="confirm-modal" style="z-index:110;">
+  <div class="confirm-card">
+    <div id="confirm-title" style="font-weight:900;font-size:1.06rem;"></div>
+    <div id="confirm-desc" class="muted" style="line-height:1.45;"></div>
+    <label id="confirm-chk-wrap" class="chk-row hidden">
+      <input type="checkbox" id="confirm-chk" checked />
+      <span id="confirm-chk-lbl"></span>
+    </label>
+    <div class="row" style="justify-content:flex-end;margin-top:4px;">
+      <button class="btn" id="confirm-cancel">{cancel_lbl}</button>
+      <button class="btn danger" id="confirm-ok">{del_lbl}</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const IS_HU = {is_hu_js};
+const ALLOW_T = {allow_t_js};
+const ALLOW_M = {allow_m_js};
+let activeTab = "diag";
+let libraryItems = [];
+let libFavOnly = false;
+let mediaItems = [];
+let mediaFilter = "all";
+let gameFilter = "all";
+let activePreviewIdx = -1;
+let toastTimer = null;
+let pendingConfirm = null;
+
+function esc(s) {{
+  return String(s ?? "").replace(/[&<>"']/g, c => ({{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}})[c]);
+}}
+function showToast(msg) {{
+  const el = document.getElementById("web-toast");
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 3400);
+}}
+function fmtSpeed(b) {{
+  if (!b || b <= 0) return "0 B/s";
+  const u = ["B/s","KB/s","MB/s","GB/s"];
+  let i = 0, v = b;
+  while (v >= 1024 && i < u.length - 1) {{ v /= 1024; i++; }}
+  return v.toFixed(i > 1 ? 1 : 0) + " " + u[i];
+}}
+function fmtSize(b) {{
+  if (!b) return "";
+  const u = ["B","KB","MB","GB","TB"];
+  let i = 0, v = b;
+  while (v >= 1024 && i < u.length - 1) {{ v /= 1024; i++; }}
+  return v.toFixed(i > 1 ? 1 : 0) + " " + u[i];
+}}
+function fmtTime(sec) {{
+  if (!isFinite(sec) || sec < 0) return "0:00";
+  const m = Math.floor(sec / 60), s = Math.floor(sec % 60);
+  return m + ":" + (s < 10 ? "0" : "") + s;
+}}
+function fmtHours(mins) {{
+  if (!mins || mins <= 0) return IS_HU ? "Új" : "Unplayed";
+  if (mins < 60) return `${{mins}}${{IS_HU ? "p" : "m"}}`;
+  const h = Math.floor(mins / 60), m = mins % 60;
+  return m ? `${{h}}${{IS_HU ? "ó" : "h"}} ${{m}}${{IS_HU ? "p" : "m"}}` : `${{h}}${{IS_HU ? "ó" : "h"}}`;
+}}
+function fmtUptime(secs) {{
+  if (!secs) return "0m";
+  const h = Math.floor(secs / 3600), m = Math.floor((secs % 3600) / 60);
+  return h ? `${{h}}${{IS_HU ? "ó" : "h"}} ${{m}}${{IS_HU ? "p" : "m"}}` : `${{m}}${{IS_HU ? "p" : "m"}}`;
+}}
+function meterColor(pct) {{
+  if (pct >= 86) return "linear-gradient(90deg,#fb7185,#f43f5e)";
+  if (pct >= 68) return "linear-gradient(90deg,#fbbf24,#f97316)";
+  return "linear-gradient(90deg,#38bdf8,#34d399)";
+}}
+function tempPillCls(t) {{
+  if (t >= 82) return "hot";
+  if (t >= 68) return "pause";
+  return "seed";
+}}
+
+function openConfirm({{ title, desc, showCheck, checkLabel, checkDefault, onConfirm }}) {{
+  pendingConfirm = onConfirm;
+  document.getElementById("confirm-title").textContent = title;
+  document.getElementById("confirm-desc").textContent = desc;
+  const wrap = document.getElementById("confirm-chk-wrap");
+  const chk = document.getElementById("confirm-chk");
+  if (showCheck) {{
+    wrap.classList.remove("hidden");
+    chk.checked = Boolean(checkDefault);
+    document.getElementById("confirm-chk-lbl").textContent = checkLabel;
+  }} else wrap.classList.add("hidden");
+  document.getElementById("confirm-modal").classList.add("open");
+}}
+document.getElementById("confirm-cancel")?.addEventListener("click", () => {{
+  pendingConfirm = null;
+  document.getElementById("confirm-modal").classList.remove("open");
+}});
+document.getElementById("confirm-ok")?.addEventListener("click", async () => {{
+  const fn = pendingConfirm;
+  const checked = document.getElementById("confirm-chk").checked;
+  pendingConfirm = null;
+  document.getElementById("confirm-modal").classList.remove("open");
+  if (fn) await fn(checked);
+}});
+
+document.getElementById("login-form")?.addEventListener("submit", async (e) => {{
+  e.preventDefault();
+  const r = await fetch("/api/login", {{
+    method: "POST",
+    headers: {{ "Content-Type": "application/json" }},
+    body: JSON.stringify({{ username: document.getElementById("u").value, password: document.getElementById("p").value }})
+  }});
+  if (r.ok) location.reload();
+  else document.getElementById("login-err").textContent = IS_HU ? "Hibás felhasználónév vagy jelszó." : "Invalid username or password.";
+}});
+
+document.getElementById("logout-btn")?.addEventListener("click", async () => {{
+  await fetch("/api/logout", {{ method: "POST" }});
+  location.reload();
+}});
+
+function switchTab(name) {{
+  activeTab = name;
+  ["diag","library","torrents","media"].forEach(k => {{
+    document.getElementById("sec-" + k)?.classList.toggle("hidden", k !== name);
+    document.getElementById("tab-" + k)?.classList.toggle("active", k === name);
+  }});
+  if (name === "diag") loadDiagnostics(true);
+  if (name === "library") loadLibrary();
+  if (name === "torrents") loadTorrents();
+  if (name === "media") loadMedia();
+}}
+document.getElementById("tab-diag")?.addEventListener("click", () => switchTab("diag"));
+document.getElementById("tab-library")?.addEventListener("click", () => switchTab("library"));
+document.getElementById("tab-torrents")?.addEventListener("click", () => switchTab("torrents"));
+document.getElementById("tab-media")?.addEventListener("click", () => switchTab("media"));
+
+function setConnOnline(ok) {{
+  const dot = document.getElementById("conn-dot");
+  if (!dot) return;
+  dot.style.background = ok ? "var(--emerald)" : "var(--amber)";
+  dot.style.boxShadow = ok ? "0 0 12px var(--emerald)" : "0 0 12px var(--amber)";
+}}
+
+// === ADVANCED 60FPS GLOW-CANVAS REAL-TIME TELEMETRY ENGINE ===
+const RT_CAP = 320;
+let rtWindow = 60;
+const rtBuf = [];
+let rtSeeded = false;
+let rtPaused = false;
+let rtLastPushMs = performance.now();
+let rtHoverFrac = null;
+let rtHoverPanel = null;
+let cachedSysInfo = null;
+let cachedAudioState = null;
+let cachedTopProcs = [];
+let diagTickCount = 0;
+
+function seedRtHistory(history, vramTotMb) {{
+  if (rtSeeded || !Array.isArray(history) || !history.length) return;
+  rtSeeded = true;
+  history.slice(-RT_CAP).forEach(p => {{
+    const vramPct = vramTotMb && p.gpuVramUsedMb != null ? Math.min(100, (p.gpuVramUsedMb / vramTotMb) * 100) : null;
+    rtBuf.push({{
+      t: p.timestampMs || Date.now(),
+      cpuTemp: p.cpuTempC ?? null,
+      gpuTemp: p.gpuTempC ?? null,
+      gpuW: p.gpuPowerW ?? null,
+      cpuPct: p.cpuUsagePercent ?? null,
+      gpuPct: p.gpuUsagePercent ?? null,
+      ramPct: p.ramPercent ?? null,
+      vramPct,
+      cpuBoostMhz: p.cpuClockMhz ?? null,
+      cpuAvgMhz: p.cpuClockMhz ?? null,
+      gpuMhz: p.gpuClockMhz ?? null,
+      gpuMemMhz: null,
+      fps: null,
+      low1: null,
+      low01: null,
+      frameMs: null,
+    }});
+  }});
+}}
+
+function pushRtSample(tel, fps) {{
+  if (rtPaused) return;
+  const vramPct = tel.gpuVramTotalMb && tel.gpuVramUsedMb != null
+    ? Math.min(100, (tel.gpuVramUsedMb / tel.gpuVramTotalMb) * 100)
+    : null;
+  rtBuf.push({{
+    t: Date.now(),
+    cpuTemp: tel.cpuTempC ?? null,
+    gpuTemp: tel.gpuTempC ?? null,
+    gpuW: tel.gpuPowerW ?? null,
+    cpuPct: tel.cpuUsagePercent ?? null,
+    gpuPct: tel.gpuUsagePercent ?? null,
+    ramPct: tel.ramPercent ?? null,
+    vramPct,
+    cpuBoostMhz: tel.cpuBoostClockMhz ?? tel.cpuClockMhz ?? null,
+    cpuAvgMhz: tel.cpuClockMhz ?? null,
+    gpuMhz: tel.gpuClockMhz ?? null,
+    gpuMemMhz: tel.gpuMemClockMhz ?? null,
+    fps: fps?.fps ?? null,
+    low1: fps?.low1Fps ?? null,
+    low01: fps?.low01Fps ?? null,
+    frameMs: fps?.frametimeMs ?? null,
+  }});
+  if (rtBuf.length > RT_CAP) rtBuf.shift();
+  rtLastPushMs = performance.now();
+  updateRtLegends();
+}}
+
+function calcSeriesStats(slice, key) {{
+  let min = Infinity, max = -Infinity, sum = 0, cnt = 0;
+  for (const p of slice) {{
+    const v = p[key];
+    if (v != null && isFinite(v)) {{
+      if (v < min) min = v;
+      if (v > max) max = v;
+      sum += v;
+      cnt++;
+    }}
+  }}
+  return cnt ? {{ min: Math.round(min), avg: Math.round(sum / cnt), max: Math.round(max) }} : null;
+}}
+
+function updateRtLegends() {{
+  const slice = rtBuf.slice(-rtWindow);
+  const last = slice[slice.length - 1];
+  if (!last) return;
+  const chip = (col, lbl, val) => `<span class="leg-chip"><span style="color:${{col}};">●</span><span>${{lbl}}</span><strong style="color:${{col}};">${{val}}</strong></span>`;
+  const statStr = (st, lbl, u) => st ? `<span>${{lbl}} Min <b>${{st.min}}${{u}}</b> · Avg <b>${{st.avg}}${{u}}</b> · Max <b>${{st.max}}${{u}}</b></span>` : "";
+
+  document.getElementById("leg-temps").innerHTML =
+    chip("#38bdf8", "CPU", last.cpuTemp != null ? Math.round(last.cpuTemp) + "°C" : "—") +
+    chip("#34d399", "GPU", last.gpuTemp != null ? Math.round(last.gpuTemp) + "°C" : "—") +
+    (last.gpuW != null ? chip("#fb923c", "PWR", Math.round(last.gpuW) + "W") : "");
+  document.getElementById("stat-temps").innerHTML =
+    statStr(calcSeriesStats(slice, "cpuTemp"), "CPU", "°") + statStr(calcSeriesStats(slice, "gpuTemp"), "GPU", "°");
+
+  document.getElementById("leg-usage").innerHTML =
+    chip("#38bdf8", "CPU", last.cpuPct != null ? Math.round(last.cpuPct) + "%" : "—") +
+    chip("#34d399", "GPU", last.gpuPct != null ? Math.round(last.gpuPct) + "%" : "—") +
+    chip("#a78bfa", "RAM", last.ramPct != null ? Math.round(last.ramPct) + "%" : "—") +
+    chip("#fbbf24", "VRAM", last.vramPct != null ? Math.round(last.vramPct) + "%" : "—");
+  document.getElementById("stat-usage").innerHTML =
+    statStr(calcSeriesStats(slice, "cpuPct"), "CPU", "%") + statStr(calcSeriesStats(slice, "gpuPct"), "GPU", "%");
+
+  document.getElementById("leg-clocks").innerHTML =
+    chip("#60a5fa", "CPU", last.cpuBoostMhz != null ? Math.round(last.cpuBoostMhz) + " MHz" : "—") +
+    chip("#f472b6", "GPU", last.gpuMhz != null ? Math.round(last.gpuMhz) + " MHz" : "—") +
+    (last.gpuMemMhz != null ? chip("#c084fc", "MEM", Math.round(last.gpuMemMhz) + " MHz") : "");
+  document.getElementById("stat-clocks").innerHTML =
+    statStr(calcSeriesStats(slice, "cpuBoostMhz"), "CPU", "") + statStr(calcSeriesStats(slice, "gpuMhz"), "GPU", "");
+
+  document.getElementById("leg-fps").innerHTML =
+    chip("#34d399", "FPS", last.fps != null ? last.fps : "—") +
+    chip("#fbbf24", "1%", last.low1 != null ? last.low1 : "—") +
+    chip("#e879f9", "FT", last.frameMs != null ? last.frameMs.toFixed(1) + "ms" : "—");
+  document.getElementById("stat-fps").innerHTML = statStr(calcSeriesStats(slice, "fps"), "FPS", "");
+}}
+
+function drawGlowChart(canvasId, panelKey, series, opts) {{
+  const cv = document.getElementById(canvasId);
+  if (!cv || cv.offsetParent === null) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = cv.clientWidth || 400;
+  const h = cv.clientHeight || 176;
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {{
+    cv.width = Math.round(w * dpr);
+    cv.height = Math.round(h * dpr);
+  }}
+  const ctx = cv.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  const padL = 44, padR = 46, padT = 12, padB = 22;
+  const plotW = Math.max(30, w - padL - padR);
+  const plotH = Math.max(30, h - padT - padB);
+  const slice = rtBuf.slice(-rtWindow);
+
+  let minY = opts.minY ?? 0;
+  let maxY = opts.maxY ?? 100;
+  if (opts.autoMax) {{
+    let peak = opts.minTop ?? 60;
+    for (const s of series) {{
+      if (s.secondary) continue;
+      for (const p of slice) {{
+        const v = p[s.key];
+        if (v != null && v > peak) peak = v;
+      }}
+    }}
+    maxY = Math.ceil((peak * 1.15) / (opts.step || 10)) * (opts.step || 10);
+  }}
+
+  // Subtle vertical time-grid & horizontal value-grid
+  ctx.font = "600 10px Inter,system-ui,sans-serif";
+  ctx.textBaseline = "middle";
+  const yTicks = 4;
+  for (let i = 0; i <= yTicks; i++) {{
+    const f = i / yTicks;
+    const y = padT + plotH * (1 - f);
+    const val = Math.round(minY + (maxY - minY) * f);
+    ctx.strokeStyle = i === 0 ? "rgba(148,197,255,0.16)" : "rgba(148,197,255,0.065)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(padL, y);
+    ctx.lineTo(padL + plotW, y);
+    ctx.stroke();
+    ctx.fillStyle = "rgba(148,163,184,0.72)";
+    ctx.textAlign = "right";
+    ctx.fillText(val + (opts.unit || ""), padL - 7, y);
+  }}
+
+  const xTicks = 4;
+  ctx.textAlign = "center";
+  ctx.fillStyle = "rgba(148,163,184,0.52)";
+  for (let i = 0; i <= xTicks; i++) {{
+    const f = i / xTicks;
+    const x = padL + plotW * f;
+    ctx.strokeStyle = "rgba(148,197,255,0.045)";
+    ctx.beginPath();
+    ctx.moveTo(x, padT);
+    ctx.lineTo(x, padT + plotH);
+    ctx.stroke();
+    const secAgo = Math.round(rtWindow * (1 - f));
+    const lbl = secAgo === 0 ? (IS_HU ? "MOST" : "NOW") : `-${{secAgo}}s`;
+    ctx.fillText(lbl, x, padT + plotH + 12);
+  }}
+
+  // Thermal threshold warning line
+  if (opts.warnY != null && opts.warnY > minY && opts.warnY < maxY) {{
+    const wy = padT + plotH * (1 - (opts.warnY - minY) / (maxY - minY));
+    ctx.save();
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = "rgba(251,113,133,0.42)";
+    ctx.beginPath();
+    ctx.moveTo(padL, wy);
+    ctx.lineTo(padL + plotW, wy);
+    ctx.stroke();
+    ctx.fillStyle = "rgba(253,164,175,0.72)";
+    ctx.textAlign = "left";
+    ctx.fillText(opts.warnY + (opts.unit || ""), padL + 4, wy - 7);
+    ctx.restore();
+  }}
+
+  const n = slice.length;
+  if (n < 2) {{
+    ctx.fillStyle = "rgba(148,163,184,0.6)";
+    ctx.textAlign = "center";
+    ctx.fillText(IS_HU ? "Élő telemetria adatfolyam inicializálása..." : "Streaming real-time telemetry...", padL + plotW / 2, padT + plotH / 2);
+    return;
+  }}
+
+  const elapsedFrac = rtPaused ? 0 : Math.min(1, Math.max(0, (performance.now() - rtLastPushMs) / 1000));
+  const stepX = plotW / Math.max(1, rtWindow - 1);
+  const smoothShift = n >= rtWindow ? elapsedFrac * stepX : 0;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(padL, padT - 4, plotW + 4, plotH + 8);
+  ctx.clip();
+
+  let anyDrawn = false;
+  const edgeBadges = [];
+  const pulseR = 5.5 + Math.sin(performance.now() * 0.006) * 2.2;
+
+  for (const s of series) {{
+    const pts = [];
+    for (let i = 0; i < n; i++) {{
+      const raw = slice[i][s.key];
+      if (raw == null || !isFinite(raw)) continue;
+      const x = padL + plotW - (n - 1 - i) * stepX - smoothShift;
+      const sMin = s.minY ?? minY;
+      const sMax = s.maxY ?? maxY;
+      const clamped = Math.min(sMax, Math.max(sMin, raw));
+      const norm = (clamped - sMin) / (sMax - sMin || 1);
+      const y = padT + plotH * (1 - norm);
+      pts.push({{ x, y, raw }});
+    }}
+    if (pts.length < 2) continue;
+    anyDrawn = true;
+
+    const trace = () => {{
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length - 1; i++) {{
+        const xc = (pts[i].x + pts[i + 1].x) * 0.5;
+        const yc = (pts[i].y + pts[i + 1].y) * 0.5;
+        ctx.quadraticCurveTo(pts[i].x, pts[i].y, xc, yc);
+      }}
+      const lp = pts[pts.length - 1];
+      ctx.lineTo(lp.x, lp.y);
+    }};
+
+    if (s.fill) {{
+      trace();
+      ctx.lineTo(pts[pts.length - 1].x, padT + plotH);
+      ctx.lineTo(pts[0].x, padT + plotH);
+      ctx.closePath();
+      const grad = ctx.createLinearGradient(0, padT, 0, padT + plotH);
+      grad.addColorStop(0, s.fill);
+      grad.addColorStop(0.75, "rgba(0,0,0,0.03)");
+      grad.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = grad;
+      ctx.fill();
+    }}
+
+    ctx.save();
+    if (s.dashed) ctx.setLineDash([5, 3]);
+    ctx.shadowColor = s.color;
+    ctx.shadowBlur = s.dashed ? 0 : 9;
+    trace();
+    ctx.strokeStyle = s.color;
+    ctx.lineWidth = s.width || 2.3;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.stroke();
+    ctx.restore();
+
+    const tip = pts[pts.length - 1];
+    ctx.beginPath();
+    ctx.arc(tip.x, tip.y, pulseR, 0, Math.PI * 2);
+    ctx.fillStyle = s.glow || "rgba(56,189,248,0.22)";
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(tip.x, tip.y, 3.1, 0, Math.PI * 2);
+    ctx.fillStyle = "#fff";
+    ctx.fill();
+    ctx.strokeStyle = s.color;
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    if (!s.secondary) {{
+      edgeBadges.push({{ y: tip.y, color: s.color, txt: s.edgeFmt ? s.edgeFmt(tip.raw) : Math.round(tip.raw) + (s.unit || opts.unit || "") }});
+    }}
+  }}
+
+  if (!anyDrawn && opts.emptyMsg) {{
+    ctx.fillStyle = "rgba(148,163,184,0.58)";
+    ctx.textAlign = "center";
+    ctx.fillText(opts.emptyMsg, padL + plotW / 2, padT + plotH / 2);
+  }}
+  ctx.restore();
+
+  // Right-edge live value tags (de-overlapped cleanly!)
+  edgeBadges.sort((a, b) => a.y - b.y);
+  let prevY = -999;
+  for (const b of edgeBadges) {{
+    let yy = Math.max(padT + 8, Math.min(padT + plotH - 8, b.y));
+    if (yy - prevY < 16) yy = Math.min(padT + plotH - 6, prevY + 16);
+    prevY = yy;
+    ctx.fillStyle = "rgba(8,14,28,0.9)";
+    ctx.strokeStyle = b.color;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect?.(padL + plotW + 4, yy - 8, 40, 16, 5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = b.color;
+    ctx.font = "800 9.5px Inter,system-ui,sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(b.txt, padL + plotW + 24, yy + 0.5);
+  }}
+
+  // Interactive hover crosshair + glass readout
+  const tipEl = document.getElementById("tip-" + panelKey);
+  if (rtHoverPanel === panelKey && rtHoverFrac != null && n >= 2) {{
+    const hx = padL + rtHoverFrac * plotW;
+    const idx = Math.max(0, Math.min(n - 1, Math.round(n - 1 - ((padL + plotW - hx) / stepX))));
+    const sample = slice[idx];
+    ctx.save();
+    ctx.setLineDash([3, 3]);
+    ctx.strokeStyle = "rgba(255,255,255,0.38)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(hx, padT);
+    ctx.lineTo(hx, padT + plotH);
+    ctx.stroke();
+    ctx.restore();
+    if (tipEl && sample) {{
+      const ts = new Date(sample.t).toLocaleTimeString();
+      const parts = series
+        .map(s => sample[s.key] != null ? `<div><span style="color:${{s.color}};">●</span> ${{s.label}}: <strong style="color:${{s.color}};">${{s.fmt ? s.fmt(sample[s.key]) : Math.round(sample[s.key]) + (s.unit || opts.unit || "")}}</strong></div>` : null)
+        .filter(Boolean);
+      if (parts.length) {{
+        tipEl.innerHTML = `<div class="muted" style="font-size:.66rem;margin-bottom:3px;">${{ts}}</div>` + parts.join("");
+        tipEl.classList.add("show");
+      }} else tipEl.classList.remove("show");
+    }}
+  }} else if (tipEl) {{
+    tipEl.classList.remove("show");
+  }}
+}}
+
+function rtAnimLoop() {{
+  if (activeTab === "diag" && !document.hidden) {{
+    drawGlowChart("cv-temps", "temps", [
+      {{ key: "cpuTemp", label: "CPU", color: "#38bdf8", fill: "rgba(56,189,248,0.24)", glow: "rgba(56,189,248,0.28)" }},
+      {{ key: "gpuTemp", label: "GPU", color: "#34d399", fill: "rgba(52,211,153,0.2)", glow: "rgba(52,211,153,0.28)" }},
+      {{ key: "gpuW", label: "GPU W", color: "#fb923c", width: 1.5, dashed: true, secondary: true, minY: 0, maxY: 450, fmt: v => Math.round(v) + "W", glow: "rgba(251,146,60,0.2)" }},
+    ], {{ minY: 20, maxY: 100, warnY: 80, unit: "°C" }});
+
+    drawGlowChart("cv-usage", "usage", [
+      {{ key: "cpuPct", label: "CPU", color: "#38bdf8", fill: "rgba(56,189,248,0.2)", glow: "rgba(56,189,248,0.25)" }},
+      {{ key: "gpuPct", label: "GPU", color: "#34d399", fill: "rgba(52,211,153,0.16)", glow: "rgba(52,211,153,0.25)" }},
+      {{ key: "ramPct", label: "RAM", color: "#a78bfa", width: 1.9, glow: "rgba(167,139,250,0.25)" }},
+      {{ key: "vramPct", label: "VRAM", color: "#fbbf24", width: 1.9, glow: "rgba(251,191,36,0.25)" }},
+    ], {{ minY: 0, maxY: 100, unit: "%" }});
+
+    drawGlowChart("cv-clocks", "clocks", [
+      {{ key: "cpuBoostMhz", label: "CPU Boost", color: "#60a5fa", fill: "rgba(96,165,250,0.22)", glow: "rgba(96,165,250,0.28)", edgeFmt: v => (v/1000).toFixed(2) + "G" }},
+      {{ key: "gpuMhz", label: "GPU Core", color: "#f472b6", fill: "rgba(244,114,182,0.18)", glow: "rgba(244,114,182,0.28)", edgeFmt: v => Math.round(v) }},
+      {{ key: "gpuMemMhz", label: "VRAM MHz", color: "#c084fc", width: 1.4, dashed: true, secondary: true, minY: 0, maxY: 14000, fmt: v => Math.round(v) + " MHz" }},
+    ], {{ minY: 0, autoMax: true, minTop: 2500, step: 500, unit: "" }});
+
+    drawGlowChart("cv-fps", "fps", [
+      {{ key: "fps", label: "FPS", color: "#34d399", fill: "rgba(52,211,153,0.26)", glow: "rgba(52,211,153,0.32)" }},
+      {{ key: "low1", label: "1% Low", color: "#fbbf24", width: 1.9, glow: "rgba(251,191,36,0.28)" }},
+      {{ key: "low01", label: "0.1% Low", color: "#fb7185", width: 1.4, glow: "rgba(251,113,133,0.24)" }},
+      {{ key: "frameMs", label: "Frametime", color: "#e879f9", width: 1.5, dashed: true, secondary: true, minY: 0, maxY: 50, fmt: v => v.toFixed(1) + "ms" }},
+    ], {{ minY: 0, autoMax: true, minTop: 120, step: 30, unit: "", emptyMsg: IS_HU ? "Élő FPS görbe automatikusan elindul, amint játék fut" : "Live FPS curve starts automatically while playing a game" }});
+  }}
+  requestAnimationFrame(rtAnimLoop);
+}}
+
+["temps","usage","clocks","fps"].forEach(k => {{
+  const cv = document.getElementById("cv-" + k);
+  if (!cv) return;
+  const onMove = (clientX) => {{
+    const r = cv.getBoundingClientRect();
+    const frac = (clientX - r.left - 44) / Math.max(30, r.width - 90);
+    rtHoverPanel = k;
+    rtHoverFrac = Math.min(1, Math.max(0, frac));
+  }};
+  cv.addEventListener("mousemove", e => onMove(e.clientX));
+  cv.addEventListener("touchmove", e => {{ if (e.touches[0]) onMove(e.touches[0].clientX); }}, {{ passive: true }});
+  cv.addEventListener("mouseleave", () => {{ if (rtHoverPanel === k) rtHoverPanel = null; }});
+  cv.addEventListener("touchend", () => {{ if (rtHoverPanel === k) rtHoverPanel = null; }});
+}});
+
+document.querySelectorAll("[data-rtwin]").forEach(btn => {{
+  btn.addEventListener("click", () => {{
+    rtWindow = Number(btn.getAttribute("data-rtwin")) || 60;
+    document.querySelectorAll("[data-rtwin]").forEach(b => b.classList.toggle("active", b === btn));
+    updateRtLegends();
+  }});
+}});
+document.querySelectorAll("[data-rtmode]").forEach(btn => {{
+  btn.addEventListener("click", () => {{
+    const mode = btn.getAttribute("data-rtmode");
+    document.querySelectorAll("[data-rtmode]").forEach(b => b.classList.toggle("active", b === btn));
+    const grid = document.getElementById("rt-grid");
+    grid?.classList.toggle("single", mode !== "all");
+    document.querySelectorAll("[data-rtpanel]").forEach(p => {{
+      p.classList.toggle("hidden", mode !== "all" && p.getAttribute("data-rtpanel") !== mode);
+    }});
+  }});
+}});
+document.getElementById("rt-pause-btn")?.addEventListener("click", e => {{
+  rtPaused = !rtPaused;
+  e.currentTarget.textContent = rtPaused ? "▶" : "⏸";
+  const b = document.getElementById("rt-rate-badge");
+  if (b) b.textContent = rtPaused ? (IS_HU ? "SZÜNET" : "PAUSED") : "60FPS • 1s LIVE";
+}});
+document.getElementById("rt-clear-btn")?.addEventListener("click", () => {{
+  rtBuf.length = 0;
+  showToast(IS_HU ? "Grafikon előzmény törölve" : "Chart buffer cleared");
+}});
+
+function setRing(id, circ, pct) {{
+  const el = document.getElementById(id);
+  if (!el) return;
+  const clamped = Math.min(100, Math.max(0, pct || 0));
+  el.style.strokeDashoffset = (circ * (1 - clamped / 100)).toFixed(2);
+}}
+
+// === REMOTE ACTIONS ===
+let volDebounce = null;
+async function sendAudio(payload, silent = false) {{
+  try {{
+    const r = await fetch("/api/audio", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json" }},
+      body: JSON.stringify(payload)
+    }});
+    if (r.ok) {{
+      const j = await r.json().catch(() => ({{}}));
+      if (j.audio) cachedAudioState = j.audio;
+      if (!silent) showToast(IS_HU ? "Hangbeállítás alkalmazva" : "Audio updated");
+      loadDiagnostics(true);
+    }}
+  }} catch {{}}
+}}
+function onVolSlide(val) {{
+  const lbl = document.getElementById("rc-vol-lbl");
+  if (lbl) lbl.textContent = val + "%";
+  clearTimeout(volDebounce);
+  volDebounce = setTimeout(() => sendAudio({{ volume: Number(val) }}, true), 180);
+}}
+async function triggerRemoteCapture(kind) {{
+  showToast(kind === "screenshot"
+    ? (IS_HU ? "Screenshot készítése..." : "Capturing screenshot...")
+    : (IS_HU ? "Instant Replay mentése..." : "Saving Instant Replay..."));
+  try {{
+    const r = await fetch("/api/capture/" + kind, {{ method: "POST" }});
+    if (r.ok) {{
+      showToast(kind === "screenshot" ? (IS_HU ? "Screenshot elmentve!" : "Screenshot saved!") : (IS_HU ? "Instant Replay elmentve!" : "Instant Replay saved!"));
+      loadDiagnostics(true);
+    }} else {{
+      const j = await r.json().catch(() => ({{}}));
+      showToast(j.error || (IS_HU ? "Rögzítési hiba" : "Capture failed"));
+    }}
+  }} catch {{}}
+}}
+function askStopGame(title) {{
+  openConfirm({{
+    title: IS_HU ? "Futó játék leállítása" : "Stop Running Game",
+    desc: IS_HU ? `Biztosan bezárod ezt a játékot a PC-n: ${{title}}?` : `Are you sure you want to close ${{title}} on your PC?`,
+    showCheck: false,
+    onConfirm: async () => {{
+      const r = await fetch("/api/game/stop", {{ method: "POST" }});
+      if (r.ok) {{
+        showToast(IS_HU ? "Játék leállítva!" : "Game stopped!");
+        document.getElementById("game-modal")?.classList.remove("open");
+        loadDiagnostics(true);
+        if (activeTab === "library") loadLibrary();
+      }}
+    }}
+  }});
+}}
+async function launchGameRemote(gameId, title) {{
+  showToast((IS_HU ? "Indítás PC-n: " : "Launching on PC: ") + title);
+  const r = await fetch(`/api/library/${{encodeURIComponent(gameId)}}/launch`, {{ method: "POST" }});
+  if (r.ok) {{
+    showToast((IS_HU ? "Elindítva: " : "Launched: ") + title);
+    document.getElementById("game-modal")?.classList.remove("open");
+    loadDiagnostics(true);
+    loadLibrary();
+  }} else {{
+    const j = await r.json().catch(() => ({{}}));
+    showToast(j.error || (IS_HU ? "Indítási hiba" : "Launch failed"));
+  }}
+}}
+function askPower(action, label) {{
+  openConfirm({{
+    title: `PC — ${{label}}`,
+    desc: IS_HU ? `Biztosan végrehajtod ezt a távoli energia-parancsot: ${{label}}?` : `Are you sure you want to send remote power command: ${{label}}?`,
+    showCheck: false,
+    onConfirm: async () => {{
+      const r = await fetch("/api/power", {{
+        method: "POST",
+        headers: {{ "Content-Type": "application/json" }},
+        body: JSON.stringify({{ action }})
+      }});
+      if (r.ok) showToast((IS_HU ? "Parancs elküldve: " : "Command sent: ") + label);
+    }}
+  }});
+}}
+
+// === LIVE DIAGNOSTICS POLLING ===
+async function loadDiagnostics(forceFull = false) {{
+  try {{
+    const isFast = !forceFull && cachedSysInfo != null && (diagTickCount % 5 !== 0);
+    diagTickCount++;
+    const r = await fetch(isFast ? "/api/diagnostics?fast=1" : "/api/diagnostics");
+    if (r.status === 401) {{ location.reload(); return; }}
+    const d = await r.json();
+    setConnOnline(true);
+
+    const rg = d.runningGame;
+    const fps = d.fps || {{}};
+    const tel = d.telemetry || {{}};
+    if (d.system) cachedSysInfo = d.system;
+    if (d.audio) cachedAudioState = d.audio;
+    if (Array.isArray(d.topProcesses)) cachedTopProcs = d.topProcesses;
+    const sys = cachedSysInfo || {{}};
+    const audio = cachedAudioState || {{}};
+    const ctrl = d.controllers || {{}};
+    const vault = d.vault || {{}};
+    const counts = d.counts || {{}};
+    const activity = d.activity || [];
+
+    seedRtHistory(d.history || [], tel.gpuVramTotalMb);
+    pushRtSample(tel, fps);
+
+    // Header Live Pill
+    const pill = document.getElementById("hdr-live-pill");
+    if (pill) {{
+      if (rg) {{
+        pill.className = "live-pill";
+        pill.textContent = `🎮 ${{rg.title}}${{fps.fps ? " • " + fps.fps + " FPS" : ""}}`;
+      }} else {{
+        pill.className = "live-pill idle";
+        pill.textContent = IS_HU ? "● Készenlét (Menü)" : "● Idle (Menu)";
+      }}
+    }}
+    if (activeTab !== "diag") return;
+
+    // 1. Update Radial Gauges smoothly (ZERO DOM wipe -> smooth SVG transitions!)
+    const cpuPct = Math.round(tel.cpuUsagePercent || 0);
+    const gpuPct = tel.gpuUsagePercent != null ? Math.round(tel.gpuUsagePercent) : null;
+    const ramPct = Math.round(tel.ramPercent || 0);
+    const vramPct = tel.gpuVramTotalMb && tel.gpuVramUsedMb != null ? Math.min(100, Math.round((tel.gpuVramUsedMb / tel.gpuVramTotalMb) * 100)) : 0;
+    const vramUsedGb = tel.gpuVramUsedMb != null ? (tel.gpuVramUsedMb / 1024).toFixed(1) : "—";
+    const vramTotGb = tel.gpuVramTotalMb != null ? (tel.gpuVramTotalMb / 1024).toFixed(1) : "—";
+
+    setRing("arc-cpu", 301.59, cpuPct);
+    setRing("arc-gpu", 301.59, gpuPct ?? 0);
+    setRing("arc-ram", 301.59, ramPct);
+    setRing("arc-vram", 226.19, vramPct);
+
+    document.getElementById("g-cpu-pct").textContent = cpuPct + "%";
+    document.getElementById("g-cpu-foot").textContent = `${{tel.cpuTempC != null ? Math.round(tel.cpuTempC) + "°C" : "—"}} • ${{tel.cpuClockMhz ? (tel.cpuClockMhz / 1000).toFixed(2) + " GHz" : "—"}}`;
+    document.getElementById("g-gpu-pct").textContent = gpuPct != null ? gpuPct + "%" : "—";
+    document.getElementById("g-gpu-foot").textContent = `${{tel.gpuTempC != null ? Math.round(tel.gpuTempC) + "°C" : "—"}} • ${{tel.gpuPowerW != null ? Math.round(tel.gpuPowerW) + " W" : (tel.gpuClockMhz ? tel.gpuClockMhz + " MHz" : "—")}}`;
+    document.getElementById("g-ram-pct").textContent = ramPct + "%";
+    document.getElementById("g-ram-foot").textContent = `RAM ${{(tel.ramUsedGb || 0).toFixed(1)}}G • VRAM ${{vramUsedGb}}/${{vramTotGb}}G`;
+
+    // 2. Hero Now Playing Card
+    const nowBox = document.getElementById("now-playing-box");
+    if (rg) {{
+      const gIdEnc = encodeURIComponent(rg.gameId);
+      const elapsedSec = rg.startedAt ? Math.max(0, Math.floor((Date.now() - new Date(rg.startedAt).getTime()) / 1000)) : 0;
+      const techTags = (rg.detectedTech || []).concat(rg.graphicsApi ? [rg.graphicsApi] : []).slice(0, 6);
+      nowBox.innerHTML = `<div class="hero-now">
+        ${{rg.hasHero ? `<img class="hero-bg" src="/api/games/${{gIdEnc}}/art?kind=hero" onerror="this.style.display='none'" />` : ""}}
+        <div class="hero-now-inner">
+          <div class="row" style="gap:15px;align-items:center;">
+            ${{rg.hasCover ? `<img class="hero-cover" src="/api/games/${{gIdEnc}}/art?kind=cover" onerror="this.style.display='none'" />` : ""}}
+            <div style="flex:1;min-width:190px;">
+              <div class="row" style="gap:7px;margin-bottom:5px;">
+                <span class="tag run">${{rg.phase === "launching" ? (IS_HU ? "INDÍTÁS..." : "LAUNCHING...") : (IS_HU ? "ÉPPEN FUT" : "NOW PLAYING")}}</span>
+                ${{rg.source ? `<span class="tag">${{esc(String(rg.source).toUpperCase())}}</span>` : ""}}
+                <span class="muted" style="font-size:.75rem;">⏱ ${{fmtUptime(elapsedSec)}}</span>
+                <button class="btn danger" style="margin-left:auto;padding:4px 11px;font-size:.73rem;" onclick='askStopGame(${{JSON.stringify(rg.title)}})'>⏹ ${{IS_HU ? "Leállítás" : "Stop"}}</button>
+              </div>
+              <div style="font-size:1.42rem;font-weight:900;line-height:1.15;">${{esc(rg.title)}}</div>
+              <div class="muted" style="margin-top:3px;font-size:.78rem;">${{esc(rg.developer || "")}} ${{rg.playtimeMinutes ? "• " + fmtHours(rg.playtimeMinutes) : ""}}</div>
+              ${{techTags.length ? `<div class="tag-row" style="margin-top:6px;">${{techTags.map(t => `<span class="tag">${{esc(t)}}</span>`).join("")}}</div>` : ""}}
+            </div>
+          </div>
+          <div class="fps-strip">
+            <div class="fps-box"><small>LIVE FPS</small><strong style="color:#34d399;">${{fps.fps ?? "—"}}</strong></div>
+            <div class="fps-box"><small>AVG</small><strong style="color:#38bdf8;">${{fps.avgFps ?? "—"}}</strong></div>
+            <div class="fps-box"><small>1% LOW</small><strong style="color:#fbbf24;">${{fps.low1Fps ?? "—"}}</strong></div>
+            <div class="fps-box"><small>0.1% LOW</small><strong style="color:#fb7185;">${{fps.low01Fps ?? "—"}}</strong></div>
+            <div class="fps-box"><small>FRAME</small><strong style="color:#e879f9;">${{fps.frametimeMs ? fps.frametimeMs.toFixed(1) + "ms" : "—"}}</strong></div>
+          </div>
+        </div>
+      </div>`;
+    }} else {{
+      nowBox.innerHTML = `<div class="hero-now">
+        <div class="hero-now-inner">
+          <div>
+            <div class="row" style="gap:8px;margin-bottom:6px;">
+              <span class="pill seed">● ${{IS_HU ? "PRIMESTATION AKTÍV" : "PRIMESTATION ONLINE"}}</span>
+              ${{tel.gpuDriver ? `<span class="tag">Driver v${{esc(tel.gpuDriver)}}</span>` : ""}}
+            </div>
+            <div style="font-size:1.42rem;font-weight:900;letter-spacing:-.02em;">${{esc(sys.hostname || "PrimeStation PC")}}</div>
+            <div class="muted" style="margin-top:3px;">${{esc(sys.cpuBrand || "—")}} &nbsp;•&nbsp; ${{esc(tel.gpuName || "—")}}</div>
+          </div>
+          <div class="fps-strip">
+            <div class="fps-box"><small>${{IS_HU ? "JÁTÉKOK" : "GAMES"}}</small><strong style="color:#38bdf8;">${{counts.games || 0}}</strong></div>
+            <div class="fps-box"><small>${{IS_HU ? "MÉDIA" : "MEDIA"}}</small><strong style="color:#a78bfa;">${{counts.media || 0}}</strong></div>
+            <div class="fps-box"><small>${{IS_HU ? "TRÓFEÁK" : "TROPHIES"}}</small><strong style="color:#fbbf24;">${{counts.trophiesUnlocked || 0}}</strong></div>
+            <div class="fps-box"><small>${{IS_HU ? "ÜZEMIDŐ" : "UPTIME"}}</small><strong>${{fmtUptime(tel.uptimeSeconds)}}</strong></div>
+            <div class="fps-box"><small>${{IS_HU ? "JÁTÉKIDŐ" : "PLAYED"}}</small><strong style="color:#34d399;">${{fmtHours(tel.lifetimePlaytimeMinutes)}}</strong></div>
+          </div>
+        </div>
+      </div>`;
+    }}
+
+    // 3. Per-Core CPU Equalizer Matrix
+    const coreUsages = tel.cpuCoreUsages || [];
+    const coreClocks = tel.cpuCoreClocksMhz || [];
+    const coreWrap = document.getElementById("core-matrix-wrap");
+    if (coreWrap && (coreUsages.length > 1 || coreClocks.length > 1)) {{
+      coreWrap.classList.remove("hidden");
+      const cnt = Math.max(coreUsages.length, coreClocks.length);
+      document.getElementById("core-summary").textContent =
+        `${{cnt}} ${{IS_HU ? "szál" : "threads"}} • Boost ${{tel.cpuBoostClockMhz ? (tel.cpuBoostClockMhz/1000).toFixed(2) + " GHz" : "—"}} • Avg ${{tel.cpuClockMhz ? (tel.cpuClockMhz/1000).toFixed(2) + " GHz" : "—"}}`;
+      document.getElementById("core-grid").innerHTML = Array.from({{ length: Math.min(cnt, 24) }}, (_, i) => {{
+        const u = Math.round(coreUsages[i] ?? cpuPct);
+        const mhz = coreClocks[i] ?? tel.cpuClockMhz ?? 0;
+        return `<div class="core-col">
+          <div class="core-val">${{u}}%</div>
+          <div class="core-bar-bg"><div class="core-bar-fill" style="height:${{Math.max(4, Math.min(100, u))}}%;background:${{meterColor(u)}};"></div></div>
+          <div class="core-id">C${{i}}</div>
+          ${{mhz ? `<div class="core-ghz">${{(mhz/1000).toFixed(1)}}G</div>` : ""}}
+        </div>`;
+      }}).join("");
+    }}
+
+    // 4. Hardware Details Row (Sensors & Fans | Top Processes | Drives, Controllers & Save Vault)
+    const sensors = tel.sensors || [];
+    const fans = tel.fans || [];
+    const drives = sys.drives || [];
+    const pads = ctrl.connectedControllers || [];
+
+    const fanChips = [];
+    if (tel.gpuFanRpm != null || tel.gpuFanPercent != null) {{
+      fanChips.push(`<div class="sensor-chip"><span>GPU Fan</span><strong style="color:#38bdf8;">${{tel.gpuFanRpm ? tel.gpuFanRpm + " RPM" : tel.gpuFanPercent + "%"}}</strong></div>`);
+    }}
+    fans.slice(0, 5).forEach(f => {{
+      fanChips.push(`<div class="sensor-chip"><span>${{esc(f.label)}}</span><strong style="color:#38bdf8;">${{f.rpm}} RPM</strong></div>`);
+    }});
+
+    const sensorChips = sensors.slice(0, 6).map(s => `<div class="sensor-chip">
+      <span>${{esc(s.label)}}</span>
+      <span class="pill ${{tempPillCls(s.tempC)}}">${{Math.round(s.tempC)}}°C</span>
+    </div>`).join("");
+
+    document.getElementById("hw-details-row").innerHTML = `
+      <div class="glass">
+        <div class="sec-label"><h2>🌡 ${{IS_HU ? "Szenzorok & Ventilátorok" : "Sensors & Cooling"}}</h2><span class="pill">${{sensors.length + fans.length}}</span></div>
+        <div class="sensor-chip-grid" style="margin-bottom:10px;">
+          <div class="sensor-chip"><span>CPU Temp</span><span class="pill ${{tel.cpuTempC != null ? tempPillCls(tel.cpuTempC) : ""}}">${{tel.cpuTempC != null ? Math.round(tel.cpuTempC) + "°C" : "—"}}</span></div>
+          <div class="sensor-chip"><span>GPU Temp</span><span class="pill ${{tel.gpuTempC != null ? tempPillCls(tel.gpuTempC) : ""}}">${{tel.gpuTempC != null ? Math.round(tel.gpuTempC) + "°C" : "—"}}</span></div>
+          ${{sensorChips}}
+          ${{fanChips.join("")}}
+        </div>
+        <div class="kv-row"><span>${{IS_HU ? "GPU Teljesítmény" : "GPU Power"}}</span><strong>${{tel.gpuPowerW != null ? Math.round(tel.gpuPowerW) + " W" : "—"}}</strong></div>
+        <div class="kv-row" style="margin-top:4px;"><span>${{IS_HU ? "GPU / VRAM órajel" : "GPU / VRAM Clock"}}</span><strong>${{tel.gpuClockMhz ? tel.gpuClockMhz + " MHz" : "—"}}${{tel.gpuMemClockMhz ? " / " + tel.gpuMemClockMhz + " MHz" : ""}}</strong></div>
+      </div>
+
+      <div class="glass">
+        <div class="sec-label"><h2>🔥 ${{IS_HU ? "Top Folyamatok" : "Top Processes"}}</h2><span class="pill dl">LIVE</span></div>
+        <div style="display:flex;flex-direction:column;gap:7px;">
+          ${{cachedTopProcs.length ? cachedTopProcs.map(p => `<div class="proc-row">
+            <span class="proc-name">${{esc(p.name)}}</span>
+            <span class="pill ${{p.cpuPercent >= 25 ? "pause" : "dl"}}">CPU ${{p.cpuPercent.toFixed(1)}}%</span>
+            <span class="muted" style="font-size:.73rem;font-variant-numeric:tabular-nums;">${{p.memoryMb >= 1024 ? (p.memoryMb/1024).toFixed(1) + " GB" : p.memoryMb + " MB"}}</span>
+          </div>`).join("") : `<div class="muted">${{IS_HU ? "Folyamatlista betöltése..." : "Loading processes..."}}</div>`}}
+        </div>
+      </div>
+
+      <div class="glass" style="display:flex;flex-direction:column;gap:12px;">
+        <div>
+          <div class="sec-label" style="margin-bottom:8px;"><h2>🎮 ${{IS_HU ? "Kontrollerek" : "Controllers"}}</h2><span class="pill">${{pads.length}}</span></div>
+          ${{pads.length ? pads.map(c => `<div style="padding:8px 11px;border-radius:12px;background:rgba(3,7,18,.5);border:1px solid rgba(255,255,255,.07);display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+            <div class="row" style="gap:8px;min-width:0;">
+              <span style="width:9px;height:9px;border-radius:999px;background:${{esc(c.lightbarColor || "#38bdf8")}};box-shadow:0 0 8px ${{esc(c.lightbarColor || "#38bdf8")}};"></span>
+              <div style="min-width:0;">
+                <div style="font-weight:700;font-size:.8rem;">P${{c.slot}} • ${{esc(c.name)}}</div>
+                <div class="muted" style="font-size:.69rem;">${{esc(c.connectionType.toUpperCase())}}</div>
+              </div>
+            </div>
+            <span class="pill ${{c.charging ? "seed" : "dl"}}">${{c.charging ? "⚡ " : ""}}${{c.batteryPercent != null ? c.batteryPercent + "%" : "—"}}</span>
+          </div>`).join("") : `<div class="muted" style="font-size:.78rem;">${{IS_HU ? "Nincs aktív kontroller." : "No controller connected."}}</div>`}}
+        </div>
+
+        <div>
+          <div class="sec-label" style="margin-bottom:8px;"><h2>💾 ${{IS_HU ? "Meghajtók & Vault" : "Storage & Vault"}}</h2><span class="pill ${{!vault.enabled ? "" : vault.online ? "seed" : "pause"}}">Vault: ${{!vault.enabled ? "OFF" : vault.online ? "ON" : "LOCAL"}}</span></div>
+          ${{drives.slice(0, 4).map(dr => {{
+            const used = Math.max(0, dr.totalGb - dr.availableGb);
+            const pct = dr.totalGb ? Math.round((used / dr.totalGb) * 100) : 0;
+            return `<div style="margin-bottom:7px;">
+              <div class="kv-row" style="margin-bottom:3px;font-size:.75rem;"><span>${{esc(dr.mountPoint)}} ${{esc(dr.name || "")}}</span><span>${{dr.availableGb.toFixed(0)}} / ${{dr.totalGb.toFixed(0)}} GB</span></div>
+              <div class="meter"><div style="width:${{pct}}%;background:${{meterColor(pct)}};"></div></div>
+            </div>`;
+          }}).join("")}}
+        </div>
+      </div>
+    `;
+
+    // 5. Remote Control Deck + Live Security & Activity Log
+    const activeEl = document.activeElement;
+    const interacting = activeEl && (activeEl.id === "rc-vol" || activeEl.id === "rc-dev");
+    const extraEl = document.getElementById("diag-extra");
+    if (extraEl && !interacting) {{
+      const devs = audio.devices || [];
+      const vol = audio.volumePercent != null ? audio.volumePercent : 50;
+      extraEl.innerHTML = `
+        <div class="glass" style="display:flex;flex-direction:column;gap:12px;">
+          <div class="sec-label" style="margin-bottom:0;"><h2>🎛 ${{IS_HU ? "Távoli Vezérlőközpont" : "Remote Control Deck"}}</h2><span class="pill dl" id="rc-vol-lbl">${{audio.muted ? (IS_HU ? "Némítva" : "Muted") : vol + "%"}}</span></div>
+          <div class="row" style="gap:8px;flex-wrap:nowrap;">
+            <button class="btn" style="padding:8px 12px;" onclick="sendAudio({{ muted: ${{!audio.muted}} }})">${{audio.muted ? "🔇" : "🔊"}}</button>
+            <input id="rc-vol" type="range" min="0" max="100" value="${{vol}}" oninput="onVolSlide(this.value)" style="flex:1;accent-color:#38bdf8;" />
+            <button class="btn ${{audio.micMuted ? "danger" : ""}}" style="padding:8px 12px;" onclick="sendAudio({{ toggleMic: true }})" title="${{IS_HU ? "Mikrofon némítás (DualSense LED)" : "Toggle Mic Mute (DualSense LED)"}}">${{audio.micMuted ? "🎙✕" : "🎙"}}</button>
+          </div>
+          ${{devs.length ? `<select id="rc-dev" onchange="sendAudio({{ deviceId: this.value }})" style="padding:9px 12px;font-size:.82rem;">
+            ${{devs.map(dv => `<option value="${{esc(dv.id)}}" ${{dv.isDefault ? "selected" : ""}}>${{esc(dv.name)}}</option>`).join("")}}
+          </select>` : ""}}
+          <div class="row" style="gap:8px;">
+            <button class="btn sky" style="flex:1;justify-content:center;" onclick="triggerRemoteCapture('screenshot')">📷 Screenshot</button>
+            <button class="btn" style="flex:1;justify-content:center;" onclick="triggerRemoteCapture('replay')">🎬 Instant Replay</button>
+          </div>
+          <div class="row" style="gap:8px;">
+            <button class="btn" style="flex:1;justify-content:center;" onclick="askPower('sleep', '${{IS_HU ? "Alvó mód" : "Sleep"}}')">💤 ${{IS_HU ? "Alvás" : "Sleep"}}</button>
+            <button class="btn" style="flex:1;justify-content:center;" onclick="askPower('restart', '${{IS_HU ? "Újraindítás" : "Restart"}}')">↻ ${{IS_HU ? "Újraindítás" : "Restart"}}</button>
+            <button class="btn danger" style="flex:1;justify-content:center;" onclick="askPower('shutdown', '${{IS_HU ? "Kikapcsolás" : "Shutdown"}}')">⏻ ${{IS_HU ? "Kikapcsolás" : "Shutdown"}}</button>
+          </div>
+        </div>
+
+        <div class="glass" style="display:flex;flex-direction:column;gap:10px;">
+          <div class="sec-label" style="margin-bottom:0;"><h2>🛡 ${{IS_HU ? "Élő Távoli Napló" : "Live Remote Activity Log"}}</h2><span class="pill">${{activity.length}}</span></div>
+          <div style="display:flex;flex-direction:column;gap:7px;max-height:210px;overflow-y:auto;padding-right:4px;">
+            ${{activity.length ? activity.slice(0, 12).map(a => `<div style="padding:8px 11px;border-radius:12px;background:rgba(3,7,18,.52);border:1px solid rgba(255,255,255,.06);border-left:3px solid ${{a.kind === "warning" ? "#fbbf24" : a.kind === "success" ? "#34d399" : "#38bdf8"}};">
+              <div style="display:flex;justify-content:space-between;gap:8px;font-size:.79rem;font-weight:700;">
+                <span>${{esc(a.title)}}</span>
+                <span class="muted" style="font-size:.69rem;font-variant-numeric:tabular-nums;">${{new Date(a.timestamp).toLocaleTimeString()}}</span>
+              </div>
+              <div class="muted" style="font-size:.72rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${{esc(a.subtitle)}}</div>
+            </div>`).join("") : `<div class="muted">${{IS_HU ? "Még nincs naplózott távoli esemény." : "No remote activity recorded yet."}}</div>`}}
+          </div>
+        </div>
+      `;
+    }}
+  }} catch {{
+    setConnOnline(false);
+  }}
+}}
+
+// === GAME LIBRARY ===
+async function loadLibrary() {{
+  const grid = document.getElementById("lib-grid");
+  if (grid && !libraryItems.length) grid.innerHTML = `<div class="glass muted" style="grid-column:1/-1;text-align:center;">${{IS_HU ? "Könyvtár betöltése..." : "Loading library..."}}</div>`;
+  try {{
+    const r = await fetch("/api/library");
+    if (r.status === 401) {{ location.reload(); return; }}
+    libraryItems = await r.json();
+    renderLibrary();
+  }} catch {{}}
+}}
+function renderLibrary() {{
+  const grid = document.getElementById("lib-grid");
+  if (!grid) return;
+  const q = (document.getElementById("lib-search")?.value || "").trim().toLowerCase();
+  const sort = document.getElementById("lib-sort")?.value || "recent";
+  let list = libraryItems.filter(g => {{
+    if (libFavOnly && !g.favorite) return false;
+    if (q && !(g.title || "").toLowerCase().includes(q) && !(g.developer || "").toLowerCase().includes(q)) return false;
+    return true;
+  }});
+  list.sort((a, b) => {{
+    if (a.isRunning !== b.isRunning) return a.isRunning ? -1 : 1;
+    if (sort === "title") return (a.sortTitle || a.title).localeCompare(b.sortTitle || b.title);
+    if (sort === "playtime") return (b.playtimeMinutes || 0) - (a.playtimeMinutes || 0);
+    if (sort === "fps") return (b.latestPerf?.avgFps || 0) - (a.latestPerf?.avgFps || 0);
+    return (b.lastPlayed || "").localeCompare(a.lastPlayed || "");
+  }});
+  window.__filteredLib = list;
+  if (!list.length) {{
+    grid.innerHTML = `<div class="glass muted" style="grid-column:1/-1;text-align:center;">${{IS_HU ? "Nincs találat a könyvtárban." : "No games match your filter."}}</div>`;
+    return;
+  }}
+  grid.innerHTML = list.map((g, idx) => {{
+    const idEnc = encodeURIComponent(g.id);
+    const avgFps = g.latestPerf?.avgFps ? Math.round(g.latestPerf.avgFps) : null;
+    return `<div class="g-card ${{g.isRunning ? "running" : ""}}" onclick="openGameDetail(${{idx}})">
+      <div class="g-art">
+        ${{g.hasCover ? `<img src="/api/games/${{idEnc}}/art?kind=cover" loading="lazy" onerror="this.style.display='none'" />` : `<span style="font-size:2rem;opacity:.35;">🎮</span>`}}
+        <span class="badge">${{esc(String(g.source || "pc").toUpperCase())}}</span>
+        ${{g.isRunning ? `<span class="badge-right"><span class="tag run">${{IS_HU ? "FUT" : "LIVE"}}</span></span>` : g.favorite ? `<span class="badge-right"><span class="tag" style="background:rgba(251,191,36,.85);color:#451a03;">★</span></span>` : ""}}
+      </div>
+      <div class="g-body">
+        <div class="g-title">${{esc(g.title)}}</div>
+        <div class="g-meta"><span>${{fmtHours(g.playtimeMinutes)}}</span><span>${{g.installSizeBytes ? fmtSize(g.installSizeBytes) : ""}}</span></div>
+        <div class="tag-row">
+          ${{avgFps ? `<span class="tag fps">${{avgFps}} FPS</span>` : ""}}
+          ${{g.trophies && g.trophies.total ? `<span class="tag">🏆 ${{g.trophies.unlocked}}/${{g.trophies.total}}</span>` : ""}}
+          ${{g.mediaCount ? `<span class="tag">📷 ${{g.mediaCount}}</span>` : ""}}
+        </div>
+      </div>
+    </div>`;
+  }}).join("");
+}}
+function openGameDetail(idx) {{
+  const g = (window.__filteredLib || [])[idx];
+  if (!g) return;
+  const idEnc = encodeURIComponent(g.id);
+  const perfRows = (g.perfHistory || []).map(p => `<div class="stat" style="padding:10px 12px;">
+    <small>${{esc(p.gpuName || "GPU")}} • ${{p.sessions}}× ${{IS_HU ? "mérés" : "runs"}}</small>
+    <div class="row" style="gap:14px;margin-top:4px;">
+      <span><strong style="color:#34d399;">${{Math.round(p.avgFps)}}</strong> <small style="display:inline;">AVG</small></span>
+      <span><strong style="color:#fbbf24;">${{Math.round(p.low1Fps)}}</strong> <small style="display:inline;">1%</small></span>
+      <span><strong style="color:#fb7185;">${{Math.round(p.low01Fps)}}</strong> <small style="display:inline;">0.1%</small></span>
+    </div>
+  </div>`).join("");
+  const tech = (g.detectedTech || []).concat(g.graphicsApi ? [g.graphicsApi] : []);
+  document.getElementById("game-modal-content").innerHTML = `
+    <div class="gm-hero">
+      ${{g.hasHero ? `<img src="/api/games/${{idEnc}}/art?kind=hero" onerror="this.style.display='none'" />` : ""}}
+      <div class="gm-hero-ov">
+        <div>
+          <div class="tag-row" style="margin-bottom:6px;">
+            <span class="tag">${{esc(String(g.source || "pc").toUpperCase())}}</span>
+            ${{g.releaseDate ? `<span class="tag">${{esc(g.releaseDate)}}</span>` : ""}}
+            ${{g.installSizeBytes ? `<span class="tag">${{fmtSize(g.installSizeBytes)}}</span>` : ""}}
+          </div>
+          <div style="font-size:1.5rem;font-weight:900;">${{esc(g.title)}}</div>
+          <div class="muted">${{esc(g.developer || "")}}${{g.genres?.length ? " • " + esc(g.genres.slice(0,3).join(", ")) : ""}}</div>
+        </div>
+        <div class="row" style="gap:8px;">
+          ${{g.isRunning
+            ? `<button class="btn danger" onclick='askStopGame(${{JSON.stringify(g.title)}})'>⏹ ${{IS_HU ? "Leállítás" : "Stop"}}</button>`
+            : `<button class="btn sky" onclick='launchGameRemote(${{JSON.stringify(g.id)}}, ${{JSON.stringify(g.title)}})'>▶ ${{IS_HU ? "Indítás PC-n" : "Launch on PC"}}</button>`}}
+          <button class="btn" onclick="document.getElementById('game-modal').classList.remove('open')">✕</button>
+        </div>
+      </div>
+    </div>
+    <div class="gm-body">
+      <div class="stats" style="margin-bottom:0;">
+        <div class="stat"><small>${{IS_HU ? "Játékidő" : "Playtime"}}</small><strong>${{fmtHours(g.playtimeMinutes)}}</strong></div>
+        <div class="stat"><small>HowLongToBeat</small><strong>${{g.hltb?.mainHours ? g.hltb.mainHours.toFixed(0) + (IS_HU ? " óra" : " hrs") : "—"}}</strong></div>
+        <div class="stat"><small>${{IS_HU ? "Trófeák" : "Trophies"}}</small><strong>${{g.trophies ? g.trophies.unlocked + " / " + g.trophies.total : "—"}}</strong></div>
+        <div class="stat"><small>${{IS_HU ? "Mentett média" : "Captures"}}</small><strong>${{g.mediaCount || 0}}</strong></div>
+      </div>
+      ${{tech.length ? `<div class="tag-row">${{tech.map(t => `<span class="tag">${{esc(t)}}</span>`).join("")}}</div>` : ""}}
+      ${{perfRows ? `<div><div class="muted" style="font-weight:700;margin-bottom:8px;">${{IS_HU ? "Mért FPS teljesítmény" : "Recorded FPS Performance"}}</div><div class="stats" style="margin-bottom:0;">${{perfRows}}</div></div>` : ""}}
+      ${{g.description ? `<p class="muted" style="margin:0;line-height:1.55;">${{esc(g.description)}}</p>` : ""}}
+    </div>
+  `;
+  document.getElementById("game-modal").classList.add("open");
+}}
+document.getElementById("game-modal")?.addEventListener("click", e => {{ if (e.target.id === "game-modal") e.target.classList.remove("open"); }});
+document.getElementById("lib-search")?.addEventListener("input", renderLibrary);
+document.getElementById("lib-sort")?.addEventListener("change", renderLibrary);
+document.getElementById("lib-fav-btn")?.addEventListener("click", e => {{ libFavOnly = !libFavOnly; e.currentTarget.classList.toggle("active", libFavOnly); renderLibrary(); }});
+document.getElementById("refresh-lib-btn")?.addEventListener("click", loadLibrary);
+
+// === PRIMETORRENT ===
+async function loadTorrents() {{
+  if (!ALLOW_T) return;
+  try {{
+    const r = await fetch("/api/torrents");
+    if (r.status === 401) {{ location.reload(); return; }}
+    const d = await r.json();
+    const notice = d.portalNotice || {{}};
+    const bannerEl = document.getElementById("t-policy-banner");
+    if (bannerEl) {{
+      if (notice.suspendedForIso) {{
+        bannerEl.innerHTML = `<div class="banner">💿 <span>${{IS_HU ? "ISO lemezkép csatolva — A PrimeTorrent átmenetileg fel van függesztve, amíg a telepítő / ISO aktív." : "ISO image mounted — PrimeTorrent is temporarily suspended while the ISO is mounted."}}</span></div>`;
+      }} else if (notice.gameRunning && notice.pauseDuringGameSetting) {{
+        bannerEl.innerHTML = `<div class="banner">🎮 <span>${{IS_HU
+          ? `Játék fut: <strong>${{esc(notice.runningGameTitle || "")}}</strong> — A torrent letöltés játék közben szüneteltetve van a beállítások alapján (az újonnan hozzáadott torrentek sorba kerülnek, és a játék bezárásakor automatikusan elindulnak).`
+          : `Game running: <strong>${{esc(notice.runningGameTitle || "")}}</strong> — Torrent downloads are paused during gameplay per settings (new torrents will queue and resume automatically when the game exits).`}}</span></div>`;
+      }} else if (notice.gameRunning) {{
+        bannerEl.innerHTML = `<div class="banner info">🎮 <span>${{IS_HU
+          ? `Játék fut: <strong>${{esc(notice.runningGameTitle || "")}}</strong> — A torrentezés játék közben is engedélyezve van.`
+          : `Game running: <strong>${{esc(notice.runningGameTitle || "")}}</strong> — Torrenting is enabled during gameplay.`}}</span></div>`;
+      }} else bannerEl.innerHTML = "";
+    }}
+    document.getElementById("t-stats").innerHTML = `
+      <div class="stat"><small>${{IS_HU ? "Letöltés" : "Download"}}</small><strong style="color:#38bdf8">↓ ${{fmtSpeed(d.downloadSpeed)}}</strong></div>
+      <div class="stat"><small>${{IS_HU ? "Feltöltés" : "Upload"}}</small><strong style="color:#34d399">↑ ${{fmtSpeed(d.uploadSpeed)}}</strong></div>
+      <div class="stat"><small>${{IS_HU ? "Aktív" : "Active"}}</small><strong>${{d.activeCount || 0}}</strong></div>
+      <div class="stat"><small>${{IS_HU ? "Összes" : "Total"}}</small><strong>${{(d.torrents || []).length}}</strong></div>
+    `;
+    const list = d.torrents || [];
+    window.__torrentsList = list;
+    const el = document.getElementById("t-list");
+    if (!list.length) {{
+      el.innerHTML = `<div class="glass muted" style="text-align:center;">${{IS_HU ? "Nincs aktív torrent. Illessz be egy magnet linket vagy tölts fel .torrent fájlt fent!" : "No torrents yet. Paste a magnet link or upload a .torrent file above!"}}</div>`;
+      return;
+    }}
+    el.innerHTML = list.map((t, idx) => {{
+      const pct = Math.min(100, Math.round((t.percentDone || 0) * 100));
+      const paused = t.status === 0;
+      const seeding = t.status === 6 || pct >= 100;
+      const badgeCls = paused ? "pause" : seeding ? "seed" : "dl";
+      const badgeTxt = paused ? (IS_HU ? "Szünet" : "Paused") : seeding ? (IS_HU ? "Seedelés" : "Seeding") : (IS_HU ? "Letöltés" : "Downloading");
+      return `<div class="t-item">
+        <div class="row" style="justify-content:space-between;">
+          <strong style="word-break:break-word;flex:1;min-width:180px;">${{esc(t.name)}}</strong>
+          <div class="row" style="gap:6px;">
+            <span class="pill ${{badgeCls}}">${{badgeTxt}}</span>
+            <span class="muted">${{pct}}% • ${{fmtSize(t.totalSize)}}</span>
+          </div>
+        </div>
+        <div class="bar"><div style="width:${{pct}}%"></div></div>
+        <div class="row" style="justify-content:space-between;">
+          <span class="muted">↓ ${{fmtSpeed(t.rateDownload)}} • ↑ ${{fmtSpeed(t.rateUpload)}}</span>
+          <div class="row">
+            <button class="btn" onclick="ctrlT(${{t.id}}, '${{paused ? "start" : "stop"}}', false)">${{paused ? (IS_HU ? "Indítás" : "Resume") : (IS_HU ? "Szünet" : "Pause")}}</button>
+            <button class="btn danger" onclick="askDeleteTorrent(${{idx}})">🗑 ${{IS_HU ? "Törlés" : "Remove"}}</button>
+          </div>
+        </div>
+      </div>`;
+    }}).join("");
+  }} catch {{}}
+}}
+function askDeleteTorrent(idx) {{
+  const t = (window.__torrentsList || [])[idx];
+  if (!t) return;
+  openConfirm({{
+    title: IS_HU ? "Torrent törlése" : "Remove Torrent",
+    desc: t.name,
+    showCheck: true,
+    checkDefault: true,
+    checkLabel: IS_HU ? "Letöltött fájlok törlése is a lemezről (ajánlott)" : "Also delete downloaded files from disk (default)",
+    onConfirm: async (delFiles) => {{ await ctrlT(t.id, "remove", delFiles); }}
+  }});
+}}
+async function ctrlT(id, action, del) {{
+  const r = await fetch("/api/torrents/control", {{
+    method: "POST",
+    headers: {{ "Content-Type": "application/json" }},
+    body: JSON.stringify({{ id, action, deleteLocalData: del }})
+  }});
+  if (r.ok) showToast(action === "remove" ? (IS_HU ? "Torrent törölve" : "Torrent removed") : (IS_HU ? "Művelet végrehajtva" : "Action completed"));
+  setTimeout(loadTorrents, 400);
+}}
+document.getElementById("add-magnet-btn")?.addEventListener("click", async () => {{
+  const m = document.getElementById("magnet-in").value.trim();
+  if (!m) return;
+  showToast(IS_HU ? "Torrent hozzáadása..." : "Adding torrent...");
+  const r = await fetch("/api/torrents/magnet", {{
+    method: "POST",
+    headers: {{ "Content-Type": "application/json" }},
+    body: JSON.stringify({{ magnet: m }})
+  }});
+  if (r.ok) {{
+    const res = await r.json().catch(() => ({{}}));
+    document.getElementById("magnet-in").value = "";
+    showToast(res.pausedForGame
+      ? (IS_HU ? "Torrent sorba állítva (szüneteltetve a játék végéig)!" : "Torrent queued (paused until game exits)!")
+      : (IS_HU ? "Magnet torrent hozzáadva!" : "Magnet torrent added!"));
+    loadTorrents();
+  }} else showToast(IS_HU ? "Hiba történt a hozzáadáskor." : "Failed to add magnet.");
+}});
+async function uploadTorrentFile(file) {{
+  if (!file) return;
+  showToast(IS_HU ? ".torrent feltöltése..." : "Uploading .torrent...");
+  const buf = await file.arrayBuffer();
+  const r = await fetch("/api/torrents/file", {{
+    method: "POST",
+    headers: {{ "Content-Type": "application/octet-stream", "X-Filename": file.name }},
+    body: buf
+  }});
+  if (r.ok) {{
+    const res = await r.json().catch(() => ({{}}));
+    const fi = document.getElementById("file-in");
+    if (fi) fi.value = "";
+    showToast(res.pausedForGame
+      ? (IS_HU ? ".torrent sorba állítva (szüneteltetve a játék végéig)!" : ".torrent queued (paused until game exits)!")
+      : (IS_HU ? ".torrent hozzáadva a PrimeTorrenthez!" : ".torrent added to PrimeTorrent!"));
+    loadTorrents();
+  }} else showToast(IS_HU ? "Feltöltési hiba." : "Upload failed.");
+}}
+document.getElementById("add-file-btn")?.addEventListener("click", () => {{
+  const fi = document.getElementById("file-in");
+  if (fi && fi.files && fi.files[0]) uploadTorrentFile(fi.files[0]);
+}});
+const dz = document.getElementById("torrent-dropzone");
+dz?.addEventListener("dragover", e => {{ e.preventDefault(); dz.classList.add("drag"); }});
+dz?.addEventListener("dragleave", () => dz.classList.remove("drag"));
+dz?.addEventListener("drop", e => {{ e.preventDefault(); dz.classList.remove("drag"); if (e.dataTransfer?.files?.[0]) uploadTorrentFile(e.dataTransfer.files[0]); }});
+
+// === MEDIA GALLERY (LOCAL + SAVE VAULT) ===
+async function loadMedia() {{
+  if (!ALLOW_M) return;
+  const grid = document.getElementById("m-grid");
+  if (grid && !mediaItems.length) grid.innerHTML = `<div class="glass muted" style="grid-column:1/-1;text-align:center;">${{IS_HU ? "Betöltés (helyi + Save Vault)..." : "Loading (local + Save Vault)..."}}</div>`;
+  try {{
+    const r = await fetch("/api/media");
+    if (r.status === 401) {{ location.reload(); return; }}
+    mediaItems = await r.json();
+    const sel = document.getElementById("game-filter");
+    if (sel) {{
+      const games = [...new Set(mediaItems.map(m => m.gameTitle || "PrimeStation"))].sort();
+      const prev = gameFilter;
+      sel.innerHTML = `<option value="all">${{IS_HU ? "Összes játék" : "All Games"}} (${{mediaItems.length}})</option>` +
+        games.map(g => `<option value="${{esc(g)}}">${{esc(g)}}</option>`).join("");
+      sel.value = games.includes(prev) ? prev : "all";
+      gameFilter = sel.value;
+    }}
+    renderMedia();
+  }} catch {{}}
+}}
+document.getElementById("game-filter")?.addEventListener("change", e => {{ gameFilter = e.target.value; renderMedia(); }});
+function renderMedia() {{
+  const grid = document.getElementById("m-grid");
+  const filtered = mediaItems.filter(m => {{
+    if (mediaFilter === "screenshot" && m.kind !== "screenshot") return false;
+    if (mediaFilter === "video" && m.kind !== "video") return false;
+    if (mediaFilter === "local" && !m.hasLocal) return false;
+    if (mediaFilter === "vault" && !m.hasVault) return false;
+    if (gameFilter !== "all" && (m.gameTitle || "PrimeStation") !== gameFilter) return false;
+    return true;
+  }});
+  window.__filteredMedia = filtered;
+  if (!filtered.length) {{
+    grid.innerHTML = `<div class="glass muted" style="grid-column:1/-1;text-align:center;">${{IS_HU ? "Nincs megjeleníthető kép vagy videó." : "No screenshots or clips yet."}}</div>`;
+    return;
+  }}
+  grid.innerHTML = filtered.map((m, idx) => {{
+    const isVid = m.kind === "video";
+    const idEnc = encodeURIComponent(m.id);
+    const badges = [];
+    if (m.hasVault) badges.push(`<span class="badge-vault">☁ Vault</span>`);
+    if (m.pendingUpload) badges.push(`<span class="badge-wait">⏳ ${{IS_HU ? "Feltöltésre vár" : "Pending"}}</span>`);
+    else if (m.hasLocal) badges.push(`<span class="badge-local">💾 ${{IS_HU ? "Helyi" : "Local"}}</span>`);
+    return `<div class="m-card">
+      <div class="m-thumb" onclick="openPreviewIdx(${{idx}})">
+        <img src="/api/media/${{idEnc}}/thumb" onerror="this.style.display='none'" loading="lazy" />
+        <span class="badge">${{isVid ? "▶ " + (m.durationSecs || 30) + "s" : "📷 IMG"}}</span>
+        <div class="badge-right">${{badges.join("")}}</div>
+      </div>
+      <div class="m-meta">
+        <div style="min-width:0;flex:1;">
+          <div class="t">${{esc(m.gameTitle || "PrimeStation")}}</div>
+          <small>${{fmtSize(m.sizeBytes)}} • ${{new Date(m.createdAt).toLocaleString()}}</small>
+        </div>
+        <div class="row" style="gap:6px;flex-wrap:nowrap;">
+          <a class="btn sky" style="padding:6px 10px;font-size:.76rem;" href="/api/media/${{idEnc}}/file?download=1" download>↓</a>
+          <button class="btn danger" style="padding:6px 10px;font-size:.76rem;" onclick="askDeleteMedia(${{idx}})">🗑</button>
+        </div>
+      </div>
+    </div>`;
+  }}).join("");
+}}
+function askDeleteMedia(idx, closePreviewAfter = false) {{
+  const m = (window.__filteredMedia || [])[idx];
+  if (!m) return;
+  openConfirm({{
+    title: IS_HU ? "Média végleges törlése" : "Delete Media Permanently",
+    desc: `${{m.gameTitle || "PrimeStation"}} — ${{m.fileName}}${{m.hasVault ? (IS_HU ? " (helyben és a Save Vault-ból is törlődik)" : " (deletes locally and from Save Vault)") : ""}}`,
+    showCheck: false,
+    onConfirm: async () => {{
+      const r = await fetch(`/api/media/${{encodeURIComponent(m.id)}}/delete`, {{ method: "POST" }});
+      if (r.ok) {{
+        showToast(IS_HU ? "Média sikeresen törölve!" : "Media deleted!");
+        if (closePreviewAfter) closePreview();
+        await loadMedia();
+      }} else showToast(IS_HU ? "Törlés sikertelen." : "Delete failed.");
+    }}
+  }});
+}}
+
+let activeVideoEl = null;
+const SPEEDS = [0.5, 1, 1.5, 2];
+let speedIdx = 1;
+function bindVideoControls(vid) {{
+  activeVideoEl = vid;
+  speedIdx = 1;
+  const bar = document.getElementById("v-controls");
+  const playBtn = document.getElementById("v-play");
+  const seek = document.getElementById("v-seek");
+  const timeEl = document.getElementById("v-time");
+  const muteBtn = document.getElementById("v-mute");
+  const volIn = document.getElementById("v-vol");
+  const speedBtn = document.getElementById("v-speed");
+  bar.classList.remove("hidden");
+  speedBtn.textContent = "1×";
+  const sync = () => {{
+    if (!vid) return;
+    playBtn.textContent = vid.paused ? "▶" : "❚❚";
+    const dur = vid.duration || 0, cur = vid.currentTime || 0;
+    if (dur > 0) seek.value = String(Math.round((cur / dur) * 1000));
+    timeEl.textContent = `${{fmtTime(cur)}} / ${{fmtTime(dur)}}`;
+    muteBtn.textContent = vid.muted || vid.volume === 0 ? "🔇" : "🔊";
+  }};
+  vid.addEventListener("timeupdate", sync);
+  vid.addEventListener("loadedmetadata", sync);
+  vid.addEventListener("play", sync);
+  vid.addEventListener("pause", sync);
+  vid.addEventListener("click", () => (vid.paused ? vid.play() : vid.pause()));
+  playBtn.onclick = () => (vid.paused ? vid.play() : vid.pause());
+  document.getElementById("v-back5").onclick = () => {{ vid.currentTime = Math.max(0, vid.currentTime - 5); }};
+  document.getElementById("v-fwd5").onclick = () => {{ vid.currentTime = Math.min(vid.duration || 9999, vid.currentTime + 5); }};
+  seek.oninput = () => {{ if (vid.duration) vid.currentTime = (Number(seek.value) / 1000) * vid.duration; }};
+  muteBtn.onclick = () => {{ vid.muted = !vid.muted; sync(); }};
+  volIn.oninput = () => {{ vid.volume = Number(volIn.value); vid.muted = vid.volume === 0; sync(); }};
+  speedBtn.onclick = () => {{ speedIdx = (speedIdx + 1) % SPEEDS.length; vid.playbackRate = SPEEDS[speedIdx]; speedBtn.textContent = SPEEDS[speedIdx] + "×"; }};
+  document.getElementById("v-fs").onclick = () => {{ const st = document.getElementById("viewer-stage"); if (document.fullscreenElement) document.exitFullscreen(); else st.requestFullscreen?.(); }};
+  sync();
+}}
+function openPreviewIdx(idx) {{
+  const list = window.__filteredMedia || [];
+  if (!list.length) return;
+  activePreviewIdx = ((idx % list.length) + list.length) % list.length;
+  const m = list[activePreviewIdx];
+  const idEnc = encodeURIComponent(m.id);
+  const modal = document.getElementById("preview-modal");
+  const body = document.getElementById("preview-body");
+  const zoomBtn = document.getElementById("preview-zoom-btn");
+  activeVideoEl = null;
+  document.getElementById("preview-title").textContent = `${{m.gameTitle || "PrimeStation"}} (${{activePreviewIdx + 1}} / ${{list.length}})`;
+  document.getElementById("preview-sub").textContent = `${{m.fileName}}${{m.sizeBytes ? " • " + fmtSize(m.sizeBytes) : ""}}${{m.hasVault ? " • Save Vault" : ""}}${{m.hasLocal ? (IS_HU ? " • Helyi" : " • Local") : ""}}`;
+  const dl = document.getElementById("preview-dl");
+  dl.href = `/api/media/${{idEnc}}/file?download=1`;
+  dl.download = m.fileName;
+  document.getElementById("preview-del-btn").onclick = () => askDeleteMedia(activePreviewIdx, true);
+  if (m.kind === "video") {{
+    zoomBtn.classList.add("hidden");
+    body.innerHTML = `<video id="active-player" src="/api/media/${{idEnc}}/file" autoplay playsinline></video>`;
+    const vid = document.getElementById("active-player");
+    if (vid) bindVideoControls(vid);
+  }} else {{
+    document.getElementById("v-controls").classList.add("hidden");
+    zoomBtn.classList.remove("hidden");
+    body.innerHTML = `<img id="active-photo" src="/api/media/${{idEnc}}/file" alt="" />`;
+    const img = document.getElementById("active-photo");
+    const toggleZoom = () => img?.classList.toggle("zoomed");
+    img?.addEventListener("click", toggleZoom);
+    zoomBtn.onclick = toggleZoom;
+  }}
+  modal.classList.add("open");
+}}
+function closePreview() {{
+  activeVideoEl = null;
+  activePreviewIdx = -1;
+  document.getElementById("preview-body").innerHTML = "";
+  document.getElementById("v-controls").classList.add("hidden");
+  document.getElementById("preview-modal").classList.remove("open");
+}}
+document.getElementById("preview-close")?.addEventListener("click", closePreview);
+document.getElementById("preview-prev")?.addEventListener("click", () => openPreviewIdx(activePreviewIdx - 1));
+document.getElementById("preview-next")?.addEventListener("click", () => openPreviewIdx(activePreviewIdx + 1));
+document.addEventListener("keydown", e => {{
+  if (document.getElementById("confirm-modal").classList.contains("open")) {{ if (e.key === "Escape") document.getElementById("confirm-cancel").click(); return; }}
+  if (document.getElementById("game-modal").classList.contains("open")) {{ if (e.key === "Escape") document.getElementById("game-modal").classList.remove("open"); return; }}
+  if (!document.getElementById("preview-modal").classList.contains("open")) return;
+  if (e.key === "Escape") closePreview();
+  else if (e.key === "ArrowLeft") openPreviewIdx(activePreviewIdx - 1);
+  else if (e.key === "ArrowRight") openPreviewIdx(activePreviewIdx + 1);
+  else if (e.key === " " && activeVideoEl) {{ e.preventDefault(); activeVideoEl.paused ? activeVideoEl.play() : activeVideoEl.pause(); }}
+}});
+document.querySelectorAll("[data-mf]").forEach(btn => {{
+  btn.addEventListener("click", () => {{
+    mediaFilter = btn.getAttribute("data-mf");
+    document.querySelectorAll("[data-mf]").forEach(b => b.classList.toggle("active", b === btn));
+    renderMedia();
+  }});
+}});
+document.getElementById("refresh-media-btn")?.addEventListener("click", loadMedia);
+
+if (!document.getElementById("app-view").classList.contains("hidden")) {{
+  loadDiagnostics(true);
+  requestAnimationFrame(rtAnimLoop);
+  setInterval(() => {{ if (activeTab === "diag") loadDiagnostics(false); }}, 1000);
+  setInterval(() => {{ if (activeTab === "torrents" && ALLOW_T) loadTorrents(); }}, 4000);
+  setInterval(() => {{ if (activeTab !== "diag") loadDiagnostics(false); }}, 6000);
+}}
+</script>
+</body>
+</html>"##,
+        lang = if is_hu { "hu" } else { "en" },
+        default_user = default_user,
+        login_cls = if authed { "hidden" } else { "" },
+        app_cls = if authed { "" } else { "hidden" },
+        login_sub = if is_hu {
+            "Jelentkezz be a valós idejű diagnosztika, játékkönyvtár, PrimeTorrent és Médiatár távoli eléréséhez."
+        } else {
+            "Sign in to access live diagnostics, game library, PrimeTorrent & your Media Gallery remotely."
+        },
+        no_pass_hint = if !has_password {
+            format!(
+                r#"<div class="muted" style="font-size:.74rem;text-align:center;">{}</div>"#,
+                if is_hu {
+                    "Tipp: nincs jelszó beállítva — kattints a Bejelentkezés gombra, vagy állíts be jelszót a PrimeStation Beállításokban."
+                } else {
+                    "Tip: no password set — click Sign In or configure a password in PrimeStation Settings."
+                }
+            )
+        } else {
+            String::new()
+        },
+        user_ph = if is_hu { "Felhasználónév" } else { "Username" },
+        pass_ph = if is_hu { "Jelszó" } else { "Password" },
+        login_btn = if is_hu { "Bejelentkezés" } else { "Sign In" },
+        tab_diag_lbl = if is_hu { "Diagnosztika" } else { "Diagnostics" },
+        tab_lib_lbl = if is_hu { "Könyvtár" } else { "Library" },
+        logout_lbl = if is_hu { "Kijelentkezés" } else { "Logout" },
+        rt_title = if is_hu { "Valós idejű telemetria stúdió" } else { "Real-Time Telemetry Studio" },
+        rt_temps = if is_hu { "Hőmérséklet & Teljesítmény (°C / W)" } else { "Temperatures & Power (°C / W)" },
+        rt_usage = if is_hu { "Rendszerterhelés & Memória (%)" } else { "System Load & Memory (%)" },
+        rt_clocks = if is_hu { "Processzor & GPU Órajelek (MHz)" } else { "CPU & GPU Frequencies (MHz)" },
+        rt_fps = if is_hu { "Élő FPS, 1% / 0.1% Low & Frametime" } else { "Live FPS, 1% / 0.1% Low & Frametime" },
+        core_title = if is_hu { "Magonkénti CPU Terhelés & Órajel" } else { "Per-Core CPU Load & Clock Matrix" },
+        tab_torrents = if allow_torrents {
+            r#"<button class="btn" id="tab-torrents">⬇ PrimeTorrent</button>"#.to_string()
+        } else {
+            String::new()
+        },
+        tab_media = if allow_media {
+            format!(
+                r#"<button class="btn" id="tab-media">🎬 {}</button>"#,
+                if is_hu { "Médiatár" } else { "Media" }
+            )
+        } else {
+            String::new()
+        },
+        lib_search_ph = if is_hu { "Játék vagy fejlesztő keresése..." } else { "Search game or developer..." },
+        sort_recent = if is_hu { "Legutóbb játszott" } else { "Recently Played" },
+        sort_title = if is_hu { "Név (A–Z)" } else { "Title (A–Z)" },
+        sort_play = if is_hu { "Legtöbb játékidő" } else { "Most Played" },
+        sort_fps = if is_hu { "Legjobb Átlag FPS" } else { "Highest Avg FPS" },
+        fav_lbl = if is_hu { "Kedvencek" } else { "Favorites" },
+        add_title = if is_hu { "Új torrent hozzáadása" } else { "Add New Torrent" },
+        add_magnet_lbl = if is_hu { "Magnet hozzáadása" } else { "Add Magnet" },
+        add_file_lbl = if is_hu { ".torrent feltöltése" } else { "Upload .torrent" },
+        f_all = if is_hu { "Összes" } else { "All" },
+        f_shot = if is_hu { "Screenshotok" } else { "Screenshots" },
+        f_vid = if is_hu { "Videók" } else { "Videos" },
+        f_local = if is_hu { "Helyi" } else { "Local" },
+        all_games_lbl = if is_hu { "Összes játék" } else { "All Games" },
+        refresh_lbl = if is_hu { "Frissítés" } else { "Refresh" },
+        dl_lbl = if is_hu { "Letöltés" } else { "Download" },
+        del_lbl = if is_hu { "Törlés" } else { "Delete" },
+        cancel_lbl = if is_hu { "Mégse" } else { "Cancel" },
+        close_lbl = if is_hu { "Bezárás" } else { "Close" },
+        is_hu_js = if is_hu { "true" } else { "false" },
+        allow_t_js = if allow_torrents { "true" } else { "false" },
+        allow_m_js = if allow_media { "true" } else { "false" },
+    )
+}
