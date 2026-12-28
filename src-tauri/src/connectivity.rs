@@ -1577,7 +1577,28 @@ pub fn remove_bluetooth_device(
 const WIN_AUDIO_CSHARP: &str = r#"
 Add-Type -TypeDefinition @"
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
+
+[StructLayout(LayoutKind.Sequential)]
+public struct PROPERTYKEY {
+  public Guid fmtid;
+  public uint pid;
+}
+
+[StructLayout(LayoutKind.Explicit)]
+public struct PROPVARIANT {
+  [FieldOffset(0)] public ushort vt;
+  [FieldOffset(8)] public IntPtr pwszVal;
+}
+
+[Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IPropertyStore {
+  int GetCount(out uint cProps);
+  int GetAt(uint iProp, out PROPERTYKEY pkey);
+  int GetValue(ref PROPERTYKEY key, out PROPVARIANT pv);
+}
+
 [Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IAudioEndpointVolume {
   int f(); int g(); int h(); int i();
@@ -1588,30 +1609,144 @@ interface IAudioEndpointVolume {
   int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, Guid pguidEventContext);
   int GetMute(out bool pbMute);
 }
+
 [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IMMDevice {
-  int Activate(ref Guid id, int clsCtx, int activationParams, out IAudioEndpointVolume aev);
+  int Activate(ref Guid id, int clsCtx, IntPtr activationParams, out IAudioEndpointVolume aev);
+  int OpenPropertyStore(int stgmAccess, out IPropertyStore props);
+  int GetId([MarshalAs(UnmanagedType.LPWStr)] out string ppstrId);
+  int GetState(out int pdwState);
 }
+
+[Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDeviceCollection {
+  int GetCount(out uint pcDevices);
+  int Item(uint nDevice, out IMMDevice ppDevice);
+}
+
 [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IMMDeviceEnumerator {
-  int f();
+  int EnumAudioEndpoints(int dataFlow, int dwStateMask, out IMMDeviceCollection ppDevices);
   int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice endpoint);
 }
+
+[Guid("F8679F50-850A-41CF-9C72-430F290290C8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IPolicyConfig {
+  int GetMixFormat(string pszDeviceName, IntPtr ppFormat);
+  int GetDeviceFormat(string pszDeviceName, int bDefault, IntPtr ppFormat);
+  int ResetDeviceFormat(string pszDeviceName);
+  int SetDeviceFormat(string pszDeviceName, IntPtr pEndpointFormat, IntPtr mixFormat);
+  int GetProcessingPeriod(string pszDeviceName, int bDefault, IntPtr pmftDefaultPeriod, IntPtr pmftMinimumPeriod);
+  int SetProcessingPeriod(string pszDeviceName, IntPtr pmftPeriod);
+  int GetShareMode(string pszDeviceName, IntPtr pMode);
+  int SetShareMode(string pszDeviceName, IntPtr mode);
+  int GetPropertyValue(string pszDeviceName, int bFxStore, IntPtr key, IntPtr pv);
+  int SetPropertyValue(string pszDeviceName, int bFxStore, IntPtr key, IntPtr pv);
+  int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string pszDeviceName, int role);
+  int SetEndpointVisibility(string pszDeviceName, int bVisible);
+}
+
 [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumeratorComObject {}
+[ComImport, Guid("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9")] class PolicyConfigClientComObject {}
+
+public class PrimeAudioDev {
+  public string id;
+  public string name;
+  public bool isDefault;
+}
+
 public class PrimeAudio {
-  static IAudioEndpointVolume Vol() {
+  static PROPERTYKEY PKEY_Device_FriendlyName = new PROPERTYKEY {
+    fmtid = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"),
+    pid = 14
+  };
+
+  static IAudioEndpointVolume EndpointVol(int flow, int role) {
     var enumerator = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator;
     IMMDevice dev;
-    enumerator.GetDefaultAudioEndpoint(0, 1, out dev);
+    int hr = enumerator.GetDefaultAudioEndpoint(flow, role, out dev);
+    if (hr != 0 || dev == null) return null;
     Guid iid = typeof(IAudioEndpointVolume).GUID;
     IAudioEndpointVolume aev;
-    dev.Activate(ref iid, 23, 0, out aev);
+    dev.Activate(ref iid, 23, IntPtr.Zero, out aev);
     return aev;
   }
-  public static int GetVol() { float v; Vol().GetMasterVolumeLevelScalar(out v); return (int)Math.Round(v * 100); }
-  public static bool GetMute() { bool m; Vol().GetMute(out m); return m; }
-  public static void SetVol(int pct) { Vol().SetMasterVolumeLevelScalar(Math.Max(0, Math.Min(100, pct)) / 100f, Guid.Empty); }
-  public static void SetMute(bool m) { Vol().SetMute(m, Guid.Empty); }
+
+  static string GetDeviceName(IMMDevice dev) {
+    try {
+      IPropertyStore ps;
+      if (dev.OpenPropertyStore(0, out ps) == 0 && ps != null) {
+        PROPVARIANT pv;
+        if (ps.GetValue(ref PKEY_Device_FriendlyName, out pv) == 0 && pv.vt == 31 && pv.pwszVal != IntPtr.Zero) {
+          return Marshal.PtrToStringUni(pv.pwszVal);
+        }
+      }
+    } catch {}
+    return "Audio Output";
+  }
+
+  public static int GetVol() { var a = EndpointVol(0, 1); if (a == null) return 75; float v; a.GetMasterVolumeLevelScalar(out v); return (int)Math.Round(v * 100); }
+  public static bool GetMute() { var a = EndpointVol(0, 1); if (a == null) return false; bool m; a.GetMute(out m); return m; }
+  public static void SetVol(int pct) { var a = EndpointVol(0, 1); if (a != null) a.SetMasterVolumeLevelScalar(Math.Max(0, Math.Min(100, pct)) / 100f, Guid.Empty); }
+  public static void SetMute(bool m) { var a = EndpointVol(0, 1); if (a != null) a.SetMute(m, Guid.Empty); }
+
+  public static bool GetMicMute() {
+    var a = EndpointVol(1, 2) ?? EndpointVol(1, 0);
+    if (a == null) return false;
+    bool m; a.GetMute(out m); return m;
+  }
+
+  public static bool SetMicMute(bool muted) {
+    // Mute/unmute BOTH default Communications (Discord/Voice) AND Console (Windows/Games) capture devices!
+    bool any = false;
+    foreach (int role in new int[] { 2, 0, 1 }) {
+      try {
+        var a = EndpointVol(1, role);
+        if (a != null) { a.SetMute(muted, Guid.Empty); any = true; }
+      } catch {}
+    }
+    return any ? muted : GetMicMute();
+  }
+
+  public static bool ToggleMicMute() {
+    bool next = !GetMicMute();
+    return SetMicMute(next);
+  }
+
+  public static List<PrimeAudioDev> ListOutputs() {
+    var list = new List<PrimeAudioDev>();
+    var enumerator = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator;
+    string defId = "";
+    try {
+      IMMDevice defDev;
+      if (enumerator.GetDefaultAudioEndpoint(0, 0, out defDev) == 0 && defDev != null) {
+        defDev.GetId(out defId);
+      }
+    } catch {}
+    IMMDeviceCollection col;
+    if (enumerator.EnumAudioEndpoints(0, 1, out col) == 0 && col != null) {
+      uint count;
+      col.GetCount(out count);
+      for (uint i = 0; i < count; i++) {
+        IMMDevice dev;
+        if (col.Item(i, out dev) == 0 && dev != null) {
+          string id;
+          dev.GetId(out id);
+          string name = GetDeviceName(dev);
+          list.Add(new PrimeAudioDev { id = id, name = name, isDefault = (id == defId) });
+        }
+      }
+    }
+    return list;
+  }
+
+  public static void SetDefaultOutput(string deviceId) {
+    var policy = new PolicyConfigClientComObject() as IPolicyConfig;
+    if (policy == null || string.IsNullOrEmpty(deviceId)) return;
+    policy.SetDefaultEndpoint(deviceId, 0); // eConsole
+    policy.SetDefaultEndpoint(deviceId, 1); // eMultimedia
+    policy.SetDefaultEndpoint(deviceId, 2); // eCommunications
+  }
 }
 "@ -ErrorAction SilentlyContinue
 "#;
@@ -1621,14 +1756,17 @@ pub fn get_system_audio_state() -> SystemAudioState {
     {
         let script = format!(
             r#"{}
-$vol = 75; $muted = $false
+$vol = 75; $muted = $false; $micMuted = $false; $devs = @()
 try {{ $vol = [PrimeAudio]::GetVol(); $muted = [PrimeAudio]::GetMute() }} catch {{}}
-$devs = @(Get-PnpDevice -Class AudioEndpoint -Status OK -ErrorAction SilentlyContinue | Where-Object {{ $_.FriendlyName -notmatch 'Microphone|Mic|Line In|Input' }} | Select-Object -First 8 | ForEach-Object {{
-  [PSCustomObject]@{{ id = $_.InstanceId; name = $_.FriendlyName; isDefault = $false }}
-}})
-if ($devs.Count -gt 0) {{ $devs[0].isDefault = $true }}
-$defName = if ($devs.Count -gt 0) {{ $devs[0].name }} else {{ 'Default Audio Output' }}
-[PSCustomObject]@{{ volumePercent = $vol; muted = $muted; defaultDevice = $defName; devices = $devs }} | ConvertTo-Json -Depth 4 -Compress
+try {{ $micMuted = [PrimeAudio]::GetMicMute() }} catch {{}}
+try {{
+  $devs = @([PrimeAudio]::ListOutputs() | ForEach-Object {{
+    [PSCustomObject]@{{ id = $_.id; name = $_.name; isDefault = $_.isDefault }}
+  }})
+}} catch {{}}
+$defDev = $devs | Where-Object {{ $_.isDefault }} | Select-Object -First 1
+$defName = if ($defDev) {{ $defDev.name }} elseif ($devs.Count -gt 0) {{ $devs[0].name }} else {{ 'Default Audio Output' }}
+[PSCustomObject]@{{ volumePercent = $vol; muted = $muted; micMuted = $micMuted; defaultDevice = $defName; devices = $devs }} | ConvertTo-Json -Depth 4 -Compress
 "#,
             WIN_AUDIO_CSHARP
         );
@@ -1640,6 +1778,7 @@ $defName = if ($devs.Count -gt 0) {{ $devs[0].name }} else {{ 'Default Audio Out
         SystemAudioState {
             volume_percent: 80,
             muted: false,
+            mic_muted: false,
             default_device: "Windows Audio".to_string(),
             devices: Vec::new(),
         }
@@ -1714,6 +1853,7 @@ $defName = if ($devs.Count -gt 0) {{ $devs[0].name }} else {{ 'Default Audio Out
         SystemAudioState {
             volume_percent,
             muted,
+            mic_muted: false,
             default_device,
             devices,
         }
@@ -1722,6 +1862,57 @@ $defName = if ($devs.Count -gt 0) {{ $devs[0].name }} else {{ 'Default Audio Out
     #[cfg(target_os = "linux")]
     {
         SystemAudioState::default()
+    }
+}
+
+pub fn set_default_audio_output(device_id: &str) -> Result<SystemAudioState, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let escaped = device_id.replace('\'', "''");
+        let script = format!(
+            "{}\n[PrimeAudio]::SetDefaultOutput('{}')",
+            WIN_AUDIO_CSHARP, escaped
+        );
+        run_hidden_ps(&script).ok_or_else(|| "Failed to switch audio output device".to_string())?;
+        Ok(get_system_audio_state())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = device_id;
+        Ok(get_system_audio_state())
+    }
+}
+
+pub fn get_system_mic_muted() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        let script = format!(
+            "{}\nif ([PrimeAudio]::GetMicMute()) {{ 'true' }} else {{ 'false' }}",
+            WIN_AUDIO_CSHARP
+        );
+        return run_hidden_ps(&script)
+            .map(|s| s.trim().eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+pub fn toggle_system_mic_mute() -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let script = format!(
+            "{}\nif ([PrimeAudio]::ToggleMicMute()) {{ 'true' }} else {{ 'false' }}",
+            WIN_AUDIO_CSHARP
+        );
+        let raw = run_hidden_ps(&script).ok_or_else(|| "Failed to toggle mic mute".to_string())?;
+        return Ok(raw.trim().eq_ignore_ascii_case("true"));
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(false)
     }
 }
 

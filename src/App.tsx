@@ -503,6 +503,28 @@ export function App() {
       });
     }).then((u) => unlisteners.push(u));
 
+    void safeListen<boolean>("mic-mute-changed", (muted) => {
+      const st = usePrimeStore.getState();
+      usePrimeStore.setState((s) => ({
+        systemAudio: s.systemAudio ? { ...s.systemAudio, micMuted: muted } : s.systemAudio,
+      }));
+      if (st.runningGame || document.hidden) return;
+      const isHu = st.settings.language === "hu";
+      st.pushToast({
+        title: muted
+          ? isHu
+            ? "Mikrofon némítva"
+            : "Microphone Muted"
+          : isHu
+            ? "Mikrofon aktív"
+            : "Microphone Active",
+        subtitle: isHu
+          ? "Windows / Discord mikrofon + DualSense LED szinkronizálva"
+          : "Windows / Discord mic + DualSense LED synced",
+        kind: muted ? "warning" : "success",
+      });
+    }).then((u) => unlisteners.push(u));
+
     void safeListen<import("./types").SaveBackupRecord>("vault-backup-completed", (rec) => {
       const st = usePrimeStore.getState();
       const isHu = st.settings.language === "hu";

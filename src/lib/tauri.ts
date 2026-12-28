@@ -243,6 +243,11 @@ export const api = {
   getSystemAudio: () => invoke<SystemAudioState>("get_system_audio_cmd"),
   setSystemVolume: (percent: number) => invoke<void>("set_system_volume_cmd", { percent }),
   setSystemMuted: (muted: boolean) => invoke<void>("set_system_muted_cmd", { muted }),
+  setDefaultAudioOutput: (deviceId: string) =>
+    invoke<SystemAudioState>("set_default_audio_output_cmd", { deviceId }),
+  toggleSystemMicMute: () => invoke<boolean>("toggle_system_mic_mute_cmd"),
+  getWebPortalStatus: () =>
+    invoke<import("../types").WebPortalStatus>("get_web_portal_status_cmd"),
   setControllerSpeakerVolume: (volume: number, playTest = false) =>
     invoke<void>("set_controller_speaker_volume_cmd", { volume, playTest }),
   getDisplayModes: () => invoke<DisplaySettingsInfo>("get_display_modes_cmd"),

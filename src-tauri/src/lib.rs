@@ -32,6 +32,7 @@ mod true_console_boot;
 mod uninstaller;
 mod updater;
 mod wallpapers;
+mod web_portal;
 
 use crate::capture::CaptureManager;
 use crate::connectivity::NetworkMonitor;
@@ -74,6 +75,7 @@ pub struct AppState {
     pub hardware_history: Arc<Mutex<HardwareProfileHistory>>,
     pub capture: Arc<CaptureManager>,
     pub discord_rpc: Arc<DiscordRpcManager>,
+    pub web_portal: Arc<web_portal::WebPortalManager>,
 }
 
 #[tauri::command]
@@ -182,11 +184,14 @@ async fn save_settings(
         *lock = settings.clone();
     }
 
-    // Apply live Diagnostic Overlay (OSD), Discord Rich Presence, Instant Replay & True Console Boot policies!
+    // Apply live Diagnostic Overlay (OSD), Discord Rich Presence, Web Portal, Instant Replay & True Console Boot!
     state
         .diagnostic_hud
         .apply_settings(settings.diagnostic_overlay.clone(), &state.telemetry);
     state.discord_rpc.update_settings(settings.discord_rpc.clone());
+    state
+        .web_portal
+        .apply_settings(app.clone(), settings.web_portal.clone());
     if state.launcher.get_running().is_none() {
         let game_cnt = state.games.lock().map(|g| g.len()).unwrap_or(0);
         let prof_name = settings.user_name.clone();
@@ -919,6 +924,7 @@ fn exit_app(app: AppHandle, state: State<AppState>) {
     // Guaranteed unstoppable exit (<= 300ms): close embedded browser, drop Always-on-Top,
     // dismiss any hidden game error dialogs, shut down torrent daemon non-blockingly, and guarantee process exit!
     state.capture.stop_replay_buffer();
+    state.web_portal.stop();
     state.discord_rpc.clear_presence();
     if let Ok(s) = state.settings.lock() {
         if s.true_console_boot.enabled && s.true_console_boot.auto_launch_explorer_on_exit {
@@ -2629,6 +2635,80 @@ async fn set_system_muted_cmd(muted: bool) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || connectivity::set_system_muted(muted))
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn set_default_audio_output_cmd(device_id: String) -> Result<SystemAudioState, String> {
+    tauri::async_runtime::spawn_blocking(move || connectivity::set_default_audio_output(&device_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Shared handler called BOTH by the physical DualSense Mute button (in-game & in-menu) AND by
+/// the Overlay Mic Mute button: toggles Windows/Discord microphone mute, syncs the DualSense
+/// orange Mute LED, emits `"mic-mute-changed"`, and shows a crisp console toast!
+pub fn toggle_system_mic_from_controller(app: &AppHandle) {
+    let Ok(muted) = connectivity::toggle_system_mic_mute() else {
+        return;
+    };
+    if let Some(st) = app.try_state::<AppState>() {
+        st.dualsense.send(DualSenseCommand::SetMicMutedLed(muted));
+        let (is_hu, glyph_family) = current_osd_context(app);
+        let in_game =
+            st.launcher.get_running().is_some() || !launcher::is_primestation_foreground();
+        let _ = app.emit("mic-mute-changed", muted);
+        if in_game {
+            toast_osd::show_toast(
+                app,
+                toast_osd::OsdToastPayload {
+                    id: 0,
+                    title: if muted {
+                        if is_hu { "Mikrofon némítva".into() } else { "Microphone Muted".into() }
+                    } else if is_hu {
+                        "Mikrofon aktív".into()
+                    } else {
+                        "Microphone Active".into()
+                    },
+                    subtitle: if is_hu {
+                        "Windows / Discord mikrofon szinkronizálva".into()
+                    } else {
+                        "Windows / Discord microphone synced".into()
+                    },
+                    tag: if is_hu { "MIKROFON".into() } else { "MICROPHONE".into() },
+                    kind: if muted { "warning".into() } else { "success".into() },
+                    tier: None,
+                    show_guide_hint: false,
+                    glyph_family,
+                    language: if is_hu { "hu".into() } else { "en".into() },
+                    duration_ms: 2600,
+                    res_base_px: 0.0,
+                    ui_scale: String::new(),
+                },
+            );
+        }
+    }
+}
+
+#[tauri::command]
+async fn toggle_system_mic_mute_cmd(app: AppHandle) -> Result<bool, String> {
+    let muted = tauri::async_runtime::spawn_blocking(connectivity::toggle_system_mic_mute)
+        .await
+        .map_err(|e| e.to_string())??;
+    if let Some(st) = app.try_state::<AppState>() {
+        st.dualsense.send(DualSenseCommand::SetMicMutedLed(muted));
+    }
+    let _ = app.emit("mic-mute-changed", muted);
+    Ok(muted)
+}
+
+#[tauri::command]
+fn get_web_portal_status_cmd(state: State<AppState>) -> web_portal::WebPortalStatus {
+    let cfg = state
+        .settings
+        .lock()
+        .map(|s| s.web_portal.clone())
+        .unwrap_or_default();
+    state.web_portal.status(&cfg)
 }
 
 #[tauri::command]
@@ -4417,17 +4497,32 @@ pub fn run() {
             let vault_records_list = storage.load_vault_records();
             let capture_mgr = Arc::new(CaptureManager::new());
             // DVR starts cleanly when a game window enters gameplay (never recording idle menus!)
-            let (init_discord_cfg, init_uname) = settings_arc
+            let (init_discord_cfg, init_uname, init_portal_cfg) = settings_arc
                 .lock()
-                .map(|s| (s.discord_rpc.clone(), s.user_name.clone()))
+                .map(|s| (s.discord_rpc.clone(), s.user_name.clone(), s.web_portal.clone()))
                 .unwrap_or_default();
             let discord_mgr = Arc::new(DiscordRpcManager::new(init_discord_cfg));
+            let web_portal_mgr = Arc::new(web_portal::WebPortalManager::new());
+            if init_portal_cfg.enabled {
+                web_portal_mgr.apply_settings(app.handle().clone(), init_portal_cfg);
+            }
             {
                 let rpc = Arc::clone(&discord_mgr);
                 let gcount = games_arc.lock().map(|g| g.len()).unwrap_or(0);
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_secs(3));
                     rpc.set_menu_presence(gcount, &init_uname);
+                });
+            }
+            // Sync initial Windows microphone mute state into DualSense orange Mute LED cleanly!
+            {
+                let app_mic = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1400));
+                    let mic_muted = connectivity::get_system_mic_muted();
+                    if let Some(st) = app_mic.try_state::<AppState>() {
+                        st.dualsense.send(DualSenseCommand::SetMicMutedLed(mic_muted));
+                    }
                 });
             }
 
@@ -4448,6 +4543,7 @@ pub fn run() {
                 hardware_history,
                 capture: capture_mgr,
                 discord_rpc: discord_mgr,
+                web_portal: web_portal_mgr,
             });
 
             // Start lightweight Console Z-Order Guardian so stray OS/background windows cannot
@@ -4509,6 +4605,14 @@ pub fn run() {
                     let _ = window.hide();
                     if let Some(state) = window.try_state::<AppState>() {
                         state.capture.stop_replay_buffer();
+                        state.web_portal.stop();
+                        if let Ok(s) = state.settings.lock() {
+                            if s.true_console_boot.enabled
+                                && s.true_console_boot.auto_launch_explorer_on_exit
+                            {
+                                let _ = true_console_boot::launch_windows_desktop();
+                            }
+                        }
                         launcher::cleanup_on_app_exit(&state.launcher);
                         state.telemetry.persist_lifetime_stats_now(&state.storage.base_dir);
                         state.dualsense.send(DualSenseCommand::SetGameTranslation {
@@ -4632,6 +4736,9 @@ pub fn run() {
             get_system_audio_cmd,
             set_system_volume_cmd,
             set_system_muted_cmd,
+            set_default_audio_output_cmd,
+            toggle_system_mic_mute_cmd,
+            get_web_portal_status_cmd,
             set_controller_speaker_volume_cmd,
             get_display_modes_cmd,
             apply_display_mode_cmd,

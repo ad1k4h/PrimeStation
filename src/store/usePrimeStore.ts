@@ -73,7 +73,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     p2LightbarColor: "#e11d48",
     primaryControllerMode: "both",
     hapticsEnabled: true,
-    adaptiveTriggersEnabled: true,
+    adaptiveTriggersEnabled: false,
     touchpadMouseEnabled: true,
     speakerVolume: 50,
     mouseModeCombo: ["dpad_down", "touchpad", "r2"],
@@ -234,6 +234,14 @@ const DEFAULT_SETTINGS: AppSettings = {
   trueConsoleBoot: {
     enabled: false,
     autoLaunchExplorerOnExit: true,
+  },
+  webPortal: {
+    enabled: false,
+    port: 8787,
+    username: "admin",
+    password: "",
+    allowTorrents: true,
+    allowMedia: true,
   },
   profiles: [
     {
@@ -489,6 +497,8 @@ interface PrimeStore {
   pollSystemAudio: () => Promise<void>;
   setSystemVolume: (percent: number) => Promise<void>;
   setSystemMuted: (muted: boolean) => Promise<void>;
+  setDefaultAudioOutput: (deviceId: string) => Promise<void>;
+  toggleSystemMicMute: () => Promise<void>;
   addMagnetToTransmission: (magnet: string, downloadDir?: string) => Promise<void>;
   addFileToTransmission: (filePath: string, downloadDir?: string, onlyFiles?: number[]) => Promise<void>;
   checkForUpdates: (silent?: boolean, isStartup?: boolean) => Promise<void>;
@@ -1485,6 +1495,14 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
             } as NonNullable<AppSettings["trueConsoleBoot"]>,
           }
         : {}),
+      ...(patch.webPortal
+        ? {
+            webPortal: {
+              ...get().settings.webPortal,
+              ...patch.webPortal,
+            } as NonNullable<AppSettings["webPortal"]>,
+          }
+        : {}),
     };
     ps5Audio.configure(
       merged.uiSoundsEnabled,
@@ -2085,6 +2103,38 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
       } catch (e) {
         console.error(e);
       }
+    }
+  },
+
+  setDefaultAudioOutput: async (deviceId) => {
+    if (!isTauriRuntime()) return;
+    try {
+      const updated = await api.setDefaultAudioOutput(deviceId);
+      set({ systemAudio: updated });
+      const isHu = get().settings.language === "hu";
+      get().pushToast({
+        title: isHu ? "Hangkimenet átváltva" : "Audio Output Switched",
+        subtitle: updated.defaultDevice,
+        kind: "success",
+      });
+    } catch (e) {
+      get().pushToast({
+        title: get().settings.language === "hu" ? "Hangkimenet hiba" : "Audio Switch Error",
+        subtitle: String(e),
+        kind: "warning",
+      });
+    }
+  },
+
+  toggleSystemMicMute: async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const muted = await api.toggleSystemMicMute();
+      set((s) => ({
+        systemAudio: s.systemAudio ? { ...s.systemAudio, micMuted: muted } : null,
+      }));
+    } catch (e) {
+      console.error(e);
     }
   },
 

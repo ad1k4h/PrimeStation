@@ -361,6 +361,24 @@ export interface DiscordRpcSettings {
   clientId: string;
 }
 
+export interface WebPortalSettings {
+  enabled: boolean;
+  port: number;
+  username: string;
+  password: string;
+  allowTorrents: boolean;
+  allowMedia: boolean;
+}
+
+export interface WebPortalStatus {
+  running: boolean;
+  port: number;
+  lanIp: string;
+  url: string;
+  authEnabled: boolean;
+  error?: string | null;
+}
+
 export interface TrueConsoleBootSettings {
   enabled: boolean;
   autoLaunchExplorerOnExit: boolean;
@@ -652,6 +670,7 @@ export interface AppSettings {
   saveVault?: SaveVaultSettings;
   discordRpc?: DiscordRpcSettings;
   trueConsoleBoot?: TrueConsoleBootSettings;
+  webPortal?: WebPortalSettings;
   profiles?: UserProfile[];
   activeProfileId?: string;
   showProfilePickerOnBoot?: boolean;
@@ -917,6 +936,7 @@ export interface AudioDevice {
 export interface SystemAudioState {
   volumePercent: number;
   muted: boolean;
+  micMuted?: boolean;
   defaultDevice: string;
   devices: AudioDevice[];
 }

@@ -380,6 +380,8 @@ pub enum DualSenseCommand {
     SetPrimaryControllerMode(String),
     TriggerHaptic { left: u8, right: u8, duration_ms: u64 },
     SetAdaptiveTriggers(bool),
+    /// Controls the physical orange Microphone Mute LED on DualSense / DualSense Edge controllers.
+    SetMicMutedLed(bool),
     /// Sets the DualSense / DualShock internal speaker volume (0–100%, default 50%).
     SetSpeakerVolume(u8),
     SetEnabled(bool),
@@ -1521,38 +1523,33 @@ fn send_dualsense_output(
     is_bt: bool,
     rgb: (u8, u8, u8),
     rumble: (u8, u8),
-    adaptive_triggers: bool,
+    release_triggers: bool,
+    mic_muted_led: bool,
     speaker_volume: u8,
     player_slot: u8,
 ) {
     let mut payload = [0u8; 47];
     let vol_pct = speaker_volume.min(100);
-    // Apply hardware speaker amplifier gain (0x20 + payload[5]) on BOTH USB and Bluetooth!
-    // Also apply audio-path routing/mute (0x80 + payload[7]) on USB and whenever muted (0%).
+    // NEVER stiffen L2/R2 triggers! Only clear trigger resistance (`0x05` Off) when explicitly
+    // requested on connect, and omit `0x04 | 0x08` otherwise so games have 100% native control.
+    let trig_bits: u8 = if release_triggers { 0x04 | 0x08 } else { 0x00 };
     payload[0] = if !is_bt || vol_pct == 0 {
-        0x03 | 0x04 | 0x08 | 0x20 | 0x80
+        0x03 | trig_bits | 0x20 | 0x80
     } else {
-        0x03 | 0x04 | 0x08 | 0x20
+        0x03 | trig_bits | 0x20
     };
     payload[5] = dualsense_speaker_hw_gain(vol_pct);
     payload[7] = if vol_pct == 0 { 0x00 } else { 0x20 };
-    payload[1] = 0x04 | 0x10 | 0x20;
+    // Bit 0x01 = Mic Mute LED, 0x04 = Lightbar, 0x10 = Player LEDs, 0x20 = Brightness
+    payload[1] = 0x01 | 0x04 | 0x10 | 0x20;
     payload[2] = rumble.1;
     payload[3] = rumble.0;
+    // Physical orange Mute button LED: 0x01 = Solid Orange (Mic Muted), 0x00 = Off (Mic Live)
+    payload[8] = if mic_muted_led { 0x01 } else { 0x00 };
 
-    if adaptive_triggers {
-        payload[10] = 0x02;
-        payload[11] = 0x22;
-        payload[12] = 0x44;
-        payload[13] = 0x60;
-
-        payload[21] = 0x02;
-        payload[22] = 0x22;
-        payload[23] = 0x44;
-        payload[24] = 0x60;
-    } else {
-        payload[10] = 0x05;
-        payload[21] = 0x05;
+    if release_triggers {
+        payload[10] = 0x05; // Right trigger Off / Free
+        payload[21] = 0x05; // Left trigger Off / Free
     }
 
     payload[38] = 0x02;
@@ -1628,7 +1625,8 @@ fn send_output(
     is_bt: bool,
     rgb: (u8, u8, u8),
     rumble: (u8, u8),
-    adaptive_triggers: bool,
+    release_triggers: bool,
+    mic_muted_led: bool,
     speaker_volume: u8,
     player_slot: u8,
 ) {
@@ -1638,7 +1636,8 @@ fn send_output(
             is_bt,
             rgb,
             rumble,
-            adaptive_triggers,
+            release_triggers,
+            mic_muted_led,
             speaker_volume,
             player_slot,
         );
@@ -2314,7 +2313,7 @@ fn run_controller_loop(
     let mut p2_lightbar_rgb: (u8, u8, u8) = (225, 29, 72); // P2 default Crimson Red (#e11d48)
     let mut primary_controller_mode = "both".to_string(); // "both" | "p1" | "p2" | "p3" | "p4"
     let mut active_input_family: &'static str = "playstation"; // "playstation" | "xbox"
-    let mut adaptive_triggers = true;
+    let mut mic_muted_led = false;
     let mut speaker_volume: u8 = 50;
 
     let mut api = match HidApi::new() {
@@ -2439,13 +2438,15 @@ fn run_controller_loop(
                         }
                     }
                 }
-                DualSenseCommand::SetAdaptiveTriggers(v) => {
-                    if adaptive_triggers != v {
-                        adaptive_triggers = v;
-                        for s in &mut slots {
-                            if s.verified_alive {
-                                s.pending_output = true;
-                            }
+                DualSenseCommand::SetAdaptiveTriggers(_v) => {
+                    // Adaptive triggers are left completely free/native for games!
+                }
+                DualSenseCommand::SetMicMutedLed(muted) => {
+                    mic_muted_led = muted;
+                    for s in &mut slots {
+                        if s.verified_alive && s.kind.is_dualsense() {
+                            s.pending_output = true;
+                            s.urgent_haptic = true;
                         }
                     }
                 }
@@ -3445,7 +3446,8 @@ fn run_controller_loop(
                         slots[idx].is_bt,
                         effective_rgb,
                         rumble,
-                        adaptive_triggers,
+                        !game_locked,
+                        mic_muted_led,
                         speaker_volume,
                         slot_num,
                     );
@@ -3658,6 +3660,17 @@ fn run_controller_loop(
                             ..Default::default()
                         };
                         translator.update_from_sony(&raw_in);
+                    }
+
+                    // Physical DualSense / DualSense Edge Mute Button -> Global Windows / Discord Mic Mute + Orange LED!
+                    if slots[idx].kind.is_dualsense()
+                        && parsed.buttons.mute
+                        && !slots[idx].prev_buttons.mute
+                    {
+                        let app_mic = app.clone();
+                        std::thread::spawn(move || {
+                            crate::toggle_system_mic_from_controller(&app_mic);
+                        });
                     }
 
                     if !controls_ui {
@@ -4009,6 +4022,7 @@ fn run_controller_loop(
                         slot_rgb,
                         v_rumble,
                         false,
+                        mic_muted_led,
                         speaker_volume,
                         slot_num,
                     );

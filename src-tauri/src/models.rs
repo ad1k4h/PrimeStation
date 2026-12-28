@@ -354,7 +354,7 @@ impl Default for DualSenseSettings {
             lightbar_mode: "game_sync".to_string(),
             lightbar_color: "#0070d1".to_string(),
             haptics_enabled: true,
-            adaptive_triggers_enabled: true,
+            adaptive_triggers_enabled: false,
             touchpad_mouse_enabled: true,
             speaker_volume: 50,
             mouse_mode_combo: vec![
@@ -1058,6 +1058,34 @@ pub struct TrueConsoleBootSettings {
     pub auto_launch_explorer_on_exit: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WebPortalSettings {
+    /// Enables the embedded LAN Web Portal (PrimeTorrent remote + Screenshot/Video gallery & download)
+    pub enabled: bool,
+    /// HTTP port (default: 8787)
+    pub port: u16,
+    /// Optional login username (default: "admin")
+    pub username: String,
+    /// Optional login password (empty = open on LAN; non-empty = login screen + HTTP Basic Auth)
+    pub password: String,
+    pub allow_torrents: bool,
+    pub allow_media: bool,
+}
+
+impl Default for WebPortalSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: 8787,
+            username: "admin".to_string(),
+            password: String::new(),
+            allow_torrents: true,
+            allow_media: true,
+        }
+    }
+}
+
 impl Default for TrueConsoleBootSettings {
     fn default() -> Self {
         Self {
@@ -1110,6 +1138,7 @@ pub struct AppSettings {
     pub save_vault: SaveVaultSettings,
     pub discord_rpc: DiscordRpcSettings,
     pub true_console_boot: TrueConsoleBootSettings,
+    pub web_portal: WebPortalSettings,
     pub profiles: Vec<UserProfile>,
     pub active_profile_id: String,
     pub show_profile_picker_on_boot: bool,
@@ -1178,6 +1207,7 @@ impl Default for AppSettings {
             save_vault: SaveVaultSettings::default(),
             discord_rpc: DiscordRpcSettings::default(),
             true_console_boot: TrueConsoleBootSettings::default(),
+            web_portal: WebPortalSettings::default(),
             profiles: vec![default_user_profile()],
             active_profile_id: "default".to_string(),
             show_profile_picker_on_boot: true,
@@ -1581,6 +1611,8 @@ pub struct AudioDevice {
 pub struct SystemAudioState {
     pub volume_percent: u8,
     pub muted: bool,
+    #[serde(default)]
+    pub mic_muted: bool,
     pub default_device: String,
     pub devices: Vec<AudioDevice>,
 }

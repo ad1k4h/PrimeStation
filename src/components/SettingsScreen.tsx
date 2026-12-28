@@ -5446,19 +5446,6 @@ export const SettingsScreen: React.FC = () => {
               />
 
               <ToggleRow
-                title={t.settings.adaptiveTriggers}
-                checked={settings.dualsense.adaptiveTriggersEnabled}
-                onToggle={() =>
-                  void updateSettings({
-                    dualsense: {
-                      ...settings.dualsense,
-                      adaptiveTriggersEnabled: !settings.dualsense.adaptiveTriggersEnabled,
-                    },
-                  })
-                }
-              />
-
-              <ToggleRow
                 title={t.settings.touchpadMouse}
                 checked={settings.dualsense.touchpadMouseEnabled}
                 onToggle={() =>

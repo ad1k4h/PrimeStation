@@ -14,12 +14,15 @@ import {
   Gauge,
   Globe,
   HardDriveDownload,
+  Headphones,
   Home,
   Info,
   LayoutDashboard,
   Layers,
   LogOut,
   Maximize2,
+  Mic,
+  MicOff,
   Minimize2,
   Monitor,
   Moon,
@@ -110,6 +113,8 @@ export const ControlCenter: React.FC = () => {
   const pollSystemAudio = usePrimeStore((s) => s.pollSystemAudio);
   const setSystemVolume = usePrimeStore((s) => s.setSystemVolume);
   const setSystemMuted = usePrimeStore((s) => s.setSystemMuted);
+  const setDefaultAudioOutput = usePrimeStore((s) => s.setDefaultAudioOutput);
+  const toggleSystemMicMute = usePrimeStore((s) => s.toggleSystemMicMute);
   const runningGame = usePrimeStore((s) => s.runningGame);
   const runningInstaller = usePrimeStore((s) => s.runningInstaller);
   const browserRunning = usePrimeStore((s) => s.browserRunning);
@@ -867,8 +872,54 @@ export const ControlCenter: React.FC = () => {
                   className="w-full max-w-xl ps5-glass rounded-3xl p-6 space-y-5"
                 >
                   {systemAudio && (
-                    <div className="pb-4 border-b border-white/10 space-y-3">
-                      <div className="flex items-center justify-between gap-3">
+                    <div className="pb-4 border-b border-white/10 space-y-3.5">
+                      {/* Quick 1-Click Audio Output Switcher (TV HDMI <-> Headset <-> Speakers) */}
+                      {systemAudio.devices && systemAudio.devices.length > 0 && (
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
+                              <Headphones className="w-3.5 h-3.5" />
+                              <span>
+                                {settings.language === "hu"
+                                  ? "Hangkimenet váltása (TV / Headset)"
+                                  : "Quick Audio Output Switcher"}
+                              </span>
+                            </span>
+                            <button
+                              onClick={() => {
+                                ps5Audio.playSelect();
+                                void pollSystemAudio();
+                              }}
+                              className="text-[11px] text-white/55 hover:text-white cursor-pointer"
+                            >
+                              ↻
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {systemAudio.devices.map((dev) => (
+                              <button
+                                key={dev.id}
+                                onClick={() => {
+                                  ps5Audio.playSelect();
+                                  void setDefaultAudioOutput(dev.id);
+                                }}
+                                className={`px-3.5 py-2.5 rounded-2xl border text-left text-xs font-semibold flex items-center justify-between gap-2 transition cursor-pointer ${
+                                  dev.isDefault
+                                    ? "bg-emerald-500/20 border-emerald-400/55 text-emerald-100"
+                                    : "bg-white/[0.06] border-white/12 text-white/80 hover:bg-white/16 hover:text-white"
+                                }`}
+                              >
+                                <span className="truncate">{dev.name}</span>
+                                {dev.isDefault && (
+                                  <Check className="w-4 h-4 text-emerald-300 shrink-0" />
+                                )}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-between gap-3 pt-1">
                         <span className="text-sm font-semibold text-white flex items-center gap-2">
                           {systemAudio.muted ? (
                             <VolumeX className="w-4 h-4 text-rose-400" />
@@ -877,7 +928,7 @@ export const ControlCenter: React.FC = () => {
                           )}
                           {t.controlCenter.systemMasterVolume}
                         </span>
-                        <div className="flex items-center gap-2.5">
+                        <div className="flex items-center gap-2">
                           <span className="text-sky-300 font-semibold text-sm tabular-nums">
                             {systemAudio.muted ? "Muted" : `${systemAudio.volumePercent}%`}
                           </span>
@@ -890,6 +941,37 @@ export const ControlCenter: React.FC = () => {
                             }`}
                           >
                             {systemAudio.muted ? t.common.on : t.common.off}
+                          </button>
+                          <button
+                            onClick={() => {
+                              ps5Audio.playSelect();
+                              void toggleSystemMicMute();
+                            }}
+                            title={
+                              settings.language === "hu"
+                                ? "Mikrofon némítás (DualSense Mute gombbal is szinkronban)"
+                                : "Toggle Microphone Mute (synced with DualSense Mute button)"
+                            }
+                            className={`px-3 py-1 rounded-full text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition ${
+                              systemAudio.micMuted
+                                ? "bg-amber-500 text-slate-950"
+                                : "bg-white/10 text-white/85 hover:bg-white/20"
+                            }`}
+                          >
+                            {systemAudio.micMuted ? (
+                              <MicOff className="w-3.5 h-3.5" />
+                            ) : (
+                              <Mic className="w-3.5 h-3.5 text-emerald-300" />
+                            )}
+                            <span>
+                              {systemAudio.micMuted
+                                ? settings.language === "hu"
+                                  ? "Mic némítva"
+                                  : "Mic Muted"
+                                : settings.language === "hu"
+                                  ? "Mic aktív"
+                                  : "Mic Live"}
+                            </span>
                           </button>
                         </div>
                       </div>
