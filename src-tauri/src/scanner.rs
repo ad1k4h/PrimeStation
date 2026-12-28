@@ -14,7 +14,7 @@ static RE_VERSION: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)(?:^|[\s._-])v\d+(?:[\s._]\d+)*(?:$|[\s._-])").unwrap());
 static RE_RELEASE_TAGS: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
-        r"(?i)(\b(build[\s._-]?\d+|repack|fitgirl|dodi|elamigos|codex|rune|empress|flt|tenoke|plaza|skidrow|cpy|gog|portable|multi\d*|win64|win32|x64|x86|shipping|rwdi|dx11|dx12|vulkan|retail|deluxe|ultimate|goty|complete|definitive|director'?s?\s*cut|edition|crackfix|update|dlc)\b|\[[^\]]*\]|\([^\)]*\))",
+        r"(?i)(\b(build[\s._-]?\d+|repack|fitgirl|dodi|elamigos|codex|rune|empress|flt|tenoke|plaza|skidrow|cpy|gog|portable|insaneramzes|steamrip|xatab|chovka|kaos|p2p|reloaded|hoodlum|goldberg|online[\s._-]?fix|multi\d*|win64|win32|x64|x86|shipping|rwdi|dx11|dx12|vulkan|retail|deluxe|ultimate|goty|complete|definitive|director'?s?\s*cut|edition|crackfix|update|all[\s._-]?dlcs?|dlc)\b|\[[^\]]*\]|\([^\)]*\))",
     )
     .unwrap()
 });
@@ -168,10 +168,24 @@ const IGNORED_DIR_NAMES: &[&str] = &[
     "node_modules",
     "$recycle.bin",
     "system volume information",
+    "nodvd",
+    "crack",
+    "cracks",
+    "bonus",
+    "bonus content",
+    "soundtrack",
+    "ost",
+    "artbook",
+    "wallpapers",
+    "extras",
+    "goodies",
+    "modtools",
+    "sdk",
+    "devtools",
 ];
 
-/// Transparent container folders that HOLD multiple games (never a game title themselves!).
-const CONTAINER_DIR_NAMES: &[&str] = &[
+/// Outer multi-game library containers that HOLD multiple games (never a game title themselves!).
+const LIBRARY_CONTAINER_DIR_NAMES: &[&str] = &[
     "steamlibrary",
     "steamapps",
     "common",
@@ -214,17 +228,46 @@ const CONTAINER_DIR_NAMES: &[&str] = &[
     "co-op",
     "multiplayer",
     "singleplayer",
+];
+
+/// Internal engine / architecture / build subdirectories inside a game's installation tree.
+/// Walking UP past these from any `.exe` always lands on the real Game Root folder!
+const INTERNAL_ENGINE_SUBDIRS: &[&str] = &[
     "bin",
     "binaries",
     "win64",
     "win32",
     "x64",
     "x86",
-    "content",
-    "data",
+    "x86_64",
+    "amd64",
+    "shipping",
+    "retail",
+    "release",
+    "debug",
+    "work",
     "engine",
     "game",
+    "content",
+    "data",
     "client",
+    "app",
+    "runtime",
+    "system",
+    "sys",
+    "pc",
+    "windows",
+    "windowsnoeditor",
+    "dx11",
+    "dx12",
+    "vulkan",
+    "build",
+    "dist",
+    "exe",
+    "exec",
+    "program",
+    "code",
+    "launcher",
 ];
 
 fn is_ignored_dir_name(name: &str) -> bool {
@@ -235,9 +278,27 @@ fn is_ignored_dir_name(name: &str) -> bool {
     IGNORED_DIR_NAMES.iter().any(|&ig| lower == ig)
 }
 
-fn is_container_dir_name(name: &str) -> bool {
+fn is_library_container_name(name: &str) -> bool {
     let lower = name.trim().to_lowercase();
-    CONTAINER_DIR_NAMES.iter().any(|&c| lower == c)
+    LIBRARY_CONTAINER_DIR_NAMES.iter().any(|&c| lower == c)
+}
+
+fn is_internal_engine_subdir(name: &str) -> bool {
+    let lower = name.trim().to_lowercase();
+    if INTERNAL_ENGINE_SUBDIRS.iter().any(|&s| lower == s) {
+        return true;
+    }
+    // Short cryptic engine workspace folders like `ph_ft`, `ph`, `dw`, `ww`, `sub` (<=5 chars with underscore or <=2 chars)
+    if lower.len() <= 2 && lower.chars().all(|c| c.is_ascii_alphabetic()) {
+        return true;
+    }
+    if lower.len() <= 6
+        && lower.contains('_')
+        && lower.split('_').all(|part| part.len() <= 3 && part.chars().all(|c| c.is_ascii_alphabetic()))
+    {
+        return true;
+    }
+    false
 }
 
 fn is_banned_game_title(title: &str) -> bool {
@@ -246,7 +307,8 @@ fn is_banned_game_title(title: &str) -> bool {
         return true;
     }
     is_ignored_dir_name(&lower)
-        || is_container_dir_name(&lower)
+        || is_library_container_name(&lower)
+        || is_internal_engine_subdir(&lower)
         || lower.contains("gog galaxy")
         || lower.contains("epic games launcher")
         || lower.contains("ubisoft connect")
@@ -1029,194 +1091,342 @@ fn scan_ubisoft_and_ea() -> Vec<Game> {
 }
 
 // =========================================================================
-// 6. INTELLIGENT HIERARCHICAL STANDALONE / MULTI-LIBRARY GAME SCANNER
+// 6. GENERAL-PURPOSE BOTTOM-UP EXE-FIRST MULTI-LIBRARY GAME SCANNER
 // =========================================================================
-/// Checks whether `dir` itself looks like a single installed game root (direct launchable `.exe`
-/// or recognizable engine layout such as `Binaries/Win64`, `bin/x64`, `*_Data`, `Engine`,
-/// `steam_api64.dll`, `EOSSDK`, `Galaxy64.dll`, `.pak`, `.rpf`, etc.).
-fn dir_has_direct_game_signature(dir: &Path) -> bool {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return false;
-    };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        let name = p
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("")
-            .to_lowercase();
-        if p.is_file() {
-            if name.ends_with(".exe") && !is_ignored_exe(&p) {
-                return true;
-            }
-            if name == "unityplayer.dll"
-                || name == "steam_api64.dll"
-                || name == "steam_api.dll"
-                || name.starts_with("eossdk")
-                || name == "galaxy64.dll"
-                || name == "galaxy.dll"
-                || name.ends_with(".pak")
-                || name.ends_with(".rpf")
-                || name.ends_with(".pck")
-            {
-                return true;
-            }
-        } else if p.is_dir() {
-            if name == "binaries"
-                || name == "bin"
-                || name == "engine"
-                || name.ends_with("_data")
-                || (name == "content" && p.join("Paks").exists())
-            {
-                return true;
-            }
-        }
-    }
-    false
-}
+// Handles EVERY real-world PC & torrent folder layout automatically without hardcoding:
+// - Deep engine trees (`D:\Games\Dying Light The Beast\ph_ft\work\bin\x64\DyingLightGame_TheBeast_x64_rwdi.exe`)
+// - Unreal Engine (`...\Dead by Daylight\DeadByDaylight\Binaries\Win64\*-Win64-Shipping.exe`)
+// - Arbitrary nested archives (`E:\MyArchive\Favorites\CyberGame\Binaries\Win64\CyberGame.exe`)
+// - Double-nested repacks (`E:\Torrents\Forza.Horizon.6-SteamRIP\ForzaHorizon6\ForzaHorizon6.exe`)
+// - Generic exe names (`E:\Torrents\Hollow.Knight.Silksong-RUNE\game\bin\win64\start.exe`)
+// - Direct standalone `.exe` in scan root (`C:\Games\Pragmata.exe`)
 
-/// Checks recursively (up to `max_levels` deep) whether `dir` contains any real Game Root folder
-/// underneath it — allows unwrapping arbitrarily nested user folders like `MyArchive/Favorites/CyberGame`!
-fn dir_has_game_root_descendant(dir: &Path, max_levels: usize) -> bool {
-    if max_levels == 0 {
-        return false;
+fn path_is_within_known_dir(path: &Path, known_dirs: &HashSet<String>) -> bool {
+    let key = normalize_path_key(&path.to_string_lossy());
+    if known_dirs.contains(&key) {
+        return true;
     }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return false;
-    };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if !p.is_dir() {
-            continue;
-        }
-        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if is_ignored_dir_name(name) {
-            continue;
-        }
-        if is_container_dir_name(name)
-            || dir_has_direct_game_signature(&p)
-            || dir_has_game_root_descendant(&p, max_levels - 1)
-        {
+    for anc in path.ancestors().skip(1) {
+        let ak = normalize_path_key(&anc.to_string_lossy());
+        if known_dirs.contains(&ak) {
             return true;
         }
     }
     false
 }
 
-/// Checks if a Steam `appmanifest_*.acf` exists alongside `steamapps` — if so, Steam's native
-/// manifest scanner already covers it, while any orphaned/non-manifest subfolder still gets scanned!
-fn scan_directory_recursive(
-    dir: &Path,
-    depth: usize,
-    known_dirs: &mut HashSet<String>,
-    found: &mut Vec<Game>,
-) {
-    if depth > 4 {
-        return;
+/// Measures token overlap between a folder name and an executable filename so the resolver
+/// pinpoints the true Game Root even across deep arbitrary engine folders (`ph_ft/work/bin/x64`).
+fn folder_exe_match_score(folder_name: &str, exe_tokens: &[String], exe_compact: &str) -> i32 {
+    let f_tokens = normalize_alnum_tokens(folder_name);
+    if f_tokens.is_empty() || exe_tokens.is_empty() {
+        return 0;
     }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let key = normalize_path_key(&path.to_string_lossy());
-        if known_dirs.contains(&key) {
-            continue;
+    let f_compact: String = f_tokens.concat();
+    if f_compact.len() >= 3 && exe_compact.len() >= 3 {
+        if f_compact == exe_compact {
+            return 100;
         }
-
-        // Direct standalone .exe sitting in the scanned root (depth == 0 only, e.g. C:\Games\Pragmata.exe)
-        if path.is_file() {
-            if depth == 0 {
-                let ext = path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .unwrap_or("")
-                    .to_lowercase();
-                if ext == "exe" && !is_ignored_exe(&path) {
-                    let title = infer_title_from_exe(&path);
-                    if !is_banned_game_title(&title) {
-                        known_dirs.insert(key);
-                        found.push(make_game_entry(
-                            title,
-                            GameSource::Standalone,
-                            None,
-                            Some(path.to_string_lossy().to_string()),
-                            path.parent().map(|p| p.to_string_lossy().to_string()),
-                            None,
-                        ));
-                    }
-                }
-            }
-            continue;
-        }
-
-        if !path.is_dir() {
-            continue;
-        }
-
-        let folder_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("");
-        if is_ignored_dir_name(folder_name) {
-            continue;
-        }
-
-        // 1. Known container folder (SteamLibrary, steamapps, common, Games, Downloads, GOG Games, etc.):
-        //    NEVER treat as a game — always unwrap into its children!
-        if is_container_dir_name(folder_name) {
-            scan_directory_recursive(&path, depth + 1, known_dirs, found);
-            continue;
-        }
-
-        // 2. Structural multi-game / arbitrary-nesting container detection (works for ANY user folder
-        //    hierarchy like `E:\MyArchive\Favorites\CyberGame`): if this folder has NO direct game
-        //    executable / engine signature at its own root, unwrap straight down to the real game root!
-        if !dir_has_direct_game_signature(&path)
-            && depth < 4
-            && dir_has_game_root_descendant(&path, 4 - depth)
-        {
-            scan_directory_recursive(&path, depth + 1, known_dirs, found);
-            continue;
-        }
-
-        // 3. Real Game Root Folder: pick the single strongest launchable executable inside it!
-        if let Some(best_exe) = pick_primary_executable(&path) {
-            let exe_key = normalize_path_key(&best_exe.to_string_lossy());
-            if known_dirs.contains(&exe_key) {
-                continue;
-            }
-
-            let cleaned_folder = clean_game_title(folder_name);
-            let title = if !is_banned_game_title(&cleaned_folder) {
-                cleaned_folder
-            } else {
-                infer_title_from_exe(&best_exe)
-            };
-
-            if is_banned_game_title(&title) {
-                continue;
-            }
-
-            known_dirs.insert(key);
-            known_dirs.insert(exe_key);
-            found.push(make_game_entry(
-                title,
-                GameSource::Standalone,
-                None,
-                Some(best_exe.to_string_lossy().to_string()),
-                Some(path.to_string_lossy().to_string()),
-                None,
-            ));
+        if exe_compact.contains(&f_compact) || f_compact.contains(exe_compact) {
+            return 75;
         }
     }
+    let mut matched = 0i32;
+    for ft in &f_tokens {
+        if ft == "the" || ft == "of" || ft == "and" || ft == "game" {
+            continue;
+        }
+        if exe_tokens.iter().any(|et| {
+            et == ft
+                || (ft.len() >= 4 && et.contains(ft.as_str()))
+                || (et.len() >= 4 && ft.contains(et.as_str()))
+        }) {
+            matched += 1;
+        }
+    }
+    matched * 28
+}
+
+/// Resolves the true Game Root folder for any discovered `.exe` under `scan_root`.
+fn resolve_game_root_for_exe(scan_root: &Path, exe_path: &Path) -> Option<PathBuf> {
+    let rel = exe_path.strip_prefix(scan_root).ok()?;
+    let rel_dirs: Vec<String> = rel
+        .parent()
+        .map(|p| {
+            p.components()
+                .filter_map(|c| c.as_os_str().to_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    // Direct standalone `.exe` directly inside `scan_root` (e.g. `C:\Games\Pragmata.exe`)
+    if rel_dirs.is_empty() {
+        return None;
+    }
+
+    // Build concrete PathBuf for each directory level strictly below `scan_root`
+    let mut dir_paths: Vec<PathBuf> = Vec::with_capacity(rel_dirs.len());
+    let mut cur = scan_root.to_path_buf();
+    for seg in &rel_dirs {
+        cur = cur.join(seg);
+        dir_paths.push(cur.clone());
+    }
+
+    // Step A: Skip leading outer multi-game library containers (`SteamLibrary/steamapps/common/...`)
+    let mut start_idx = 0usize;
+    while start_idx < rel_dirs.len() && is_library_container_name(&rel_dirs[start_idx]) {
+        start_idx += 1;
+    }
+    if start_idx >= rel_dirs.len() {
+        return None;
+    }
+
+    let exe_stem = exe_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    let exe_tokens = normalize_alnum_tokens(exe_stem);
+    let exe_compact: String = exe_tokens.concat();
+
+    // Step B: Score every non-container, non-engine ancestor folder for name overlap with the exe.
+    // Prefer the OUTERMOST strong match so double-nested folders like
+    // `Dead by Daylight/DeadByDaylight/Binaries/Win64/...` or
+    // `Forza.Horizon.6-SteamRIP/ForzaHorizon6/ForzaHorizon6.exe` resolve cleanly to the outer game root!
+    let mut best_match_idx: Option<usize> = None;
+    let mut best_match_score: i32 = 0;
+    for i in start_idx..rel_dirs.len() {
+        let name = &rel_dirs[i];
+        if is_library_container_name(name) || is_internal_engine_subdir(name) {
+            continue;
+        }
+        let sc = folder_exe_match_score(name, &exe_tokens, &exe_compact);
+        if sc >= 28 && sc > best_match_score {
+            best_match_score = sc;
+            best_match_idx = Some(i);
+            // If the outermost matching folder already matches strongly, prefer it over deeper duplicates!
+            if sc >= 56 {
+                break;
+            }
+        }
+    }
+    if let Some(idx) = best_match_idx {
+        return Some(dir_paths[idx].clone());
+    }
+
+    // Step C: Generic exe name (e.g. `start.exe` / `game.exe` / `main.exe`) with no name overlap:
+    // Walk UP from the exe's parent past ALL internal engine/arch subdirs (`bin`, `x64`, `work`, `ph_ft`, `game`)
+    // and pick the remaining folder!
+    let mut end_idx = rel_dirs.len();
+    while end_idx > start_idx + 1 {
+        let candidate = &rel_dirs[end_idx - 1];
+        if is_internal_engine_subdir(candidate) || is_library_container_name(candidate) {
+            end_idx -= 1;
+        } else {
+            break;
+        }
+    }
+    let chosen_idx = (end_idx - 1).max(start_idx);
+    Some(dir_paths[chosen_idx].clone())
+}
+
+fn score_exe_for_game_root(game_root: &Path, exe_path: &Path, size_bytes: u64, has_anticheat: bool) -> i64 {
+    let dir_name = game_root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    let dir_tokens = normalize_alnum_tokens(dir_name);
+    let dir_compact: String = dir_tokens.concat();
+
+    let depth = exe_path
+        .strip_prefix(game_root)
+        .map(|r| r.components().count() as i64)
+        .unwrap_or(5);
+
+    // Binary size bonus capped so main binaries beat tiny stubs without overpowering exact name match
+    let mut score: i64 = ((size_bytes / 65_536) as i64).min(1200);
+    if size_bytes < 120_000 {
+        score -= 240;
+    }
+
+    if depth == 1 {
+        score += 480;
+    } else if depth == 2 {
+        score += 220;
+    } else if depth == 3 {
+        score += 110;
+    }
+
+    let stem = exe_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    let stem_tokens = normalize_alnum_tokens(&stem);
+    let stem_compact: String = stem_tokens.concat();
+
+    if stem.ends_with("-win64-shipping") || stem.ends_with("_win64_shipping") {
+        score += if has_anticheat { 420 } else { 920 };
+    }
+    if stem.ends_with("_x64_rwdi") || stem.ends_with("_x64") || stem.ends_with("win64") {
+        score += 360;
+    }
+
+    let name_overlap = folder_exe_match_score(dir_name, &stem_tokens, &stem_compact) as i64;
+    score += name_overlap * 12;
+
+    if !dir_compact.is_empty() && stem_compact == dir_compact {
+        score += 450;
+    }
+
+    for bad in [
+        "launcher",
+        "config",
+        "settings",
+        "benchmark",
+        "server",
+        "editor",
+        "tool",
+        "mod",
+        "report",
+        "console",
+        "viewer",
+    ] {
+        if stem.contains(bad) {
+            score -= 520;
+        }
+    }
+
+    score
 }
 
 fn scan_standalone_folder(root: &Path, known_dirs: &HashSet<String>) -> Vec<Game> {
     let mut found = Vec::new();
-    let mut known = known_dirs.clone();
-    scan_directory_recursive(root, 0, &mut known, &mut found);
+    let mut direct_exes: Vec<PathBuf> = Vec::new();
+    // Group all candidate executables by their resolved Game Root directory!
+    let mut grouped: HashMap<PathBuf, Vec<(PathBuf, u64)>> = HashMap::new();
+
+    let walker = WalkDir::new(root)
+        .max_depth(7)
+        .into_iter()
+        .filter_entry(|entry| {
+            if entry.depth() == 0 {
+                return true;
+            }
+            if entry.file_type().is_dir() {
+                let name = entry.file_name().to_str().unwrap_or("");
+                if is_ignored_dir_name(name) {
+                    return false;
+                }
+                let p_key = normalize_path_key(&entry.path().to_string_lossy());
+                if known_dirs.contains(&p_key) {
+                    return false;
+                }
+            }
+            true
+        });
+
+    for entry in walker.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        if ext != "exe" || is_ignored_exe(p) {
+            continue;
+        }
+        if path_is_within_known_dir(p, known_dirs) {
+            continue;
+        }
+        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+
+        match resolve_game_root_for_exe(root, p) {
+            Some(game_root) => {
+                grouped.entry(game_root).or_default().push((p.to_path_buf(), size));
+            }
+            None => {
+                // Direct standalone `.exe` in scan root
+                direct_exes.push(p.to_path_buf());
+            }
+        }
+    }
+
+    // 1. Add direct root-level standalone executables (e.g. `C:\Games\Pragmata.exe`)
+    for exe in direct_exes {
+        let title = infer_title_from_exe(&exe);
+        if is_banned_game_title(&title) {
+            continue;
+        }
+        found.push(make_game_entry(
+            title,
+            GameSource::Standalone,
+            None,
+            Some(exe.to_string_lossy().to_string()),
+            exe.parent().map(|p| p.to_string_lossy().to_string()),
+            None,
+        ));
+    }
+
+    // 2. Collapse nested game roots if a resolved root is strictly inside another resolved root
+    //    that already covers the same game (e.g. an inner subfolder with an unrelated tool exe).
+    let mut roots: Vec<PathBuf> = grouped.keys().cloned().collect();
+    roots.sort_by_key(|p| p.components().count());
+    let mut merged: HashMap<PathBuf, Vec<(PathBuf, u64)>> = HashMap::new();
+    for r in roots {
+        let Some(exes) = grouped.remove(&r) else {
+            continue;
+        };
+        if let Some(parent_root) = merged
+            .keys()
+            .find(|existing| r.starts_with(existing) && r != **existing)
+            .cloned()
+        {
+            merged.entry(parent_root).or_default().extend(exes);
+        } else {
+            merged.insert(r, exes);
+        }
+    }
+
+    // 3. Pick the single winning launch `.exe` for each resolved Game Root!
+    for (game_root, exes) in merged {
+        let has_anticheat =
+            game_root.join("EasyAntiCheat").exists() || game_root.join("BattlEye").exists();
+        let mut scored: Vec<(i64, PathBuf)> = exes
+            .into_iter()
+            .map(|(p, sz)| (score_exe_for_game_root(&game_root, &p, sz, has_anticheat), p))
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0));
+        let Some((_, best_exe)) = scored.into_iter().next() else {
+            continue;
+        };
+
+        let folder_name = game_root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        let cleaned_folder = clean_game_title(folder_name);
+        let title = if !is_banned_game_title(&cleaned_folder) {
+            cleaned_folder
+        } else {
+            infer_title_from_exe(&best_exe)
+        };
+        if is_banned_game_title(&title) {
+            continue;
+        }
+
+        found.push(make_game_entry(
+            title,
+            GameSource::Standalone,
+            None,
+            Some(best_exe.to_string_lossy().to_string()),
+            Some(game_root.to_string_lossy().to_string()),
+            None,
+        ));
+    }
+
     found
 }
 
@@ -1230,29 +1440,27 @@ fn normalize_alnum_tokens(s: &str) -> Vec<String> {
 }
 
 fn pick_primary_executable(game_dir: &Path) -> Option<PathBuf> {
-    let dir_name = game_dir
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("");
-    let dir_tokens = normalize_alnum_tokens(dir_name);
-    let dir_compact: String = dir_tokens.concat();
-
-    // Detect if EasyAntiCheat or BattlEye is present in this game folder: if so, a root-level
-    // game-named `.exe` is the required anti-cheat launcher and should beat inner Shipping binaries!
     let has_anticheat = game_dir.join("EasyAntiCheat").exists()
         || game_dir.join("BattlEye").exists();
 
     let mut candidates: Vec<(i64, PathBuf)> = Vec::new();
 
-    for entry in WalkDir::new(game_dir).max_depth(5).into_iter().flatten() {
-        let p = entry.path();
-        if p.is_dir() && entry.depth() > 0 {
-            if let Some(dn) = p.file_name().and_then(|n| n.to_str()) {
-                if is_ignored_dir_name(dn) {
-                    continue;
-                }
+    let walker = WalkDir::new(game_dir)
+        .max_depth(6)
+        .into_iter()
+        .filter_entry(|entry| {
+            if entry.depth() == 0 {
+                return true;
             }
-        }
+            if entry.file_type().is_dir() {
+                let dn = entry.file_name().to_str().unwrap_or("");
+                return !is_ignored_dir_name(dn);
+            }
+            true
+        });
+
+    for entry in walker.flatten() {
+        let p = entry.path();
         if !p.is_file() {
             continue;
         }
@@ -1261,77 +1469,11 @@ fn pick_primary_executable(game_dir: &Path) -> Option<PathBuf> {
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_lowercase();
-        if ext != "exe" {
+        if ext != "exe" || is_ignored_exe(p) {
             continue;
         }
-        if is_ignored_exe(p) {
-            continue;
-        }
-        // Skip executables inside ignored subdirectories
-        if p.ancestors()
-            .skip(1)
-            .take_while(|a| *a != game_dir)
-            .any(|a| {
-                a.file_name()
-                    .and_then(|n| n.to_str())
-                    .map(is_ignored_dir_name)
-                    .unwrap_or(false)
-            })
-        {
-            continue;
-        }
-
         let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-        // Binary size bonus capped so huge binaries still win over tiny stubs without overpowering name match
-        let mut score: i64 = ((size / 65_536) as i64).min(1200);
-        if size < 120_000 {
-            score -= 220;
-        }
-
-        let depth = entry.depth() as i64;
-        if depth == 1 {
-            score += 480;
-        } else if depth == 2 {
-            score += 220;
-        } else if depth == 3 {
-            score += 80;
-        }
-
-        let stem = p
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_lowercase();
-        let stem_tokens = normalize_alnum_tokens(&stem);
-        let stem_compact: String = stem_tokens.concat();
-
-        // Unreal Engine Shipping binary bonus (unless EAC needs the root launcher!)
-        if stem.ends_with("-win64-shipping") || stem.ends_with("_win64_shipping") {
-            score += if has_anticheat { 420 } else { 920 };
-        }
-
-        // Exact / strong overlap with the Game Root folder name
-        if !dir_compact.is_empty() && !stem_compact.is_empty() {
-            if stem_compact == dir_compact {
-                score += 1100;
-            } else if stem_compact.contains(&dir_compact) || dir_compact.contains(&stem_compact) {
-                score += 750;
-            } else {
-                let overlap = stem_tokens
-                    .iter()
-                    .filter(|t| dir_tokens.contains(t))
-                    .count() as i64;
-                score += overlap * 260;
-            }
-        }
-
-        // Penalize secondary tools / launchers / config apps when a real game binary is present
-        for bad in ["launcher", "config", "settings", "benchmark", "server", "editor", "tool", "mod", "report"] {
-            if stem.contains(bad) {
-                score -= 480;
-            }
-        }
-
+        let score = score_exe_for_game_root(game_dir, p, size, has_anticheat);
         candidates.push((score, p.to_path_buf()));
     }
 
@@ -1494,13 +1636,41 @@ mod tests {
             vec![0u8; 900_000],
         ).unwrap();
 
+        // 4. Deep Techland / Torrent layout: `Dying Light The Beast/ph_ft/work/bin/x64/DyingLightGame_TheBeast_x64_rwdi.exe`
+        let dltb_dir = root.join("Dying Light The Beast");
+        let dltb_bin = dltb_dir.join("ph_ft").join("work").join("bin").join("x64");
+        fs::create_dir_all(&dltb_bin).unwrap();
+        let dltb_exe = dltb_bin.join("DyingLightGame_TheBeast_x64_rwdi.exe");
+        fs::write(&dltb_exe, vec![0u8; 1_200_000]).unwrap();
+        // Extra crash / bonus exe inside NoDVD that must NOT hijack the title or duplicate the game
+        fs::create_dir_all(dltb_dir.join("NoDVD").join("RUNE")).unwrap();
+        fs::write(dltb_dir.join("NoDVD").join("RUNE").join("DyingLightGame_TheBeast_x64_rwdi.exe"), vec![0u8; 500_000]).unwrap();
+
+        // 5. Generic exe name inside torrent repack (`Torrents/Hollow.Knight.Silksong.v1.0-RUNE/game/bin/win64/start.exe`)
+        let hk_dir = root.join("Torrents").join("Hollow.Knight.Silksong.v1.0-RUNE");
+        fs::create_dir_all(hk_dir.join("game").join("bin").join("win64")).unwrap();
+        fs::write(hk_dir.join("game").join("bin").join("win64").join("start.exe"), vec![0u8; 700_000]).unwrap();
+
+        // 6. Double-nested repack (`Torrents/Forza.Horizon.6.Deluxe.Edition.SteamRIP/ForzaHorizon6/ForzaHorizon6.exe`)
+        let fh_dir = root.join("Torrents").join("Forza.Horizon.6.Deluxe.Edition.SteamRIP").join("ForzaHorizon6");
+        fs::create_dir_all(&fh_dir).unwrap();
+        fs::write(fh_dir.join("ForzaHorizon6.exe"), vec![0u8; 1_100_000]).unwrap();
+
         let found = scan_standalone_folder(&root, &HashSet::new());
         let titles: Vec<String> = found.iter().map(|g| g.title.clone()).collect();
         assert!(titles.iter().any(|t| t == "Dead by Daylight"), "expected Dead by Daylight, got {:?}", titles);
         assert!(titles.iter().any(|t| t == "Cyber Game"), "expected Cyber Game, got {:?}", titles);
+        assert!(titles.iter().any(|t| t == "Dying Light The Beast"), "expected Dying Light The Beast, got {:?}", titles);
+        assert!(titles.iter().any(|t| t == "Hollow Knight Silksong"), "expected Hollow Knight Silksong, got {:?}", titles);
+        assert!(titles.iter().any(|t| t == "Forza Horizon 6"), "expected Forza Horizon 6, got {:?}", titles);
         assert!(!titles.iter().any(|t| t.to_lowercase().contains("common")), "must never import Common: {:?}", titles);
         assert!(!titles.iter().any(|t| t.to_lowercase().contains("galaxy")), "must never import GOG Galaxy: {:?}", titles);
-        assert_eq!(found.len(), 2);
+        assert!(!titles.iter().any(|t| t.to_lowercase().contains("ph_ft")), "must never import ph_ft: {:?}", titles);
+        assert_eq!(found.len(), 5, "expected exact 5 unique games, got {:?}", titles);
+
+        // Verify Dying Light: The Beast picked the exact deep x64 rwdi exe!
+        let dltb = found.iter().find(|g| g.title == "Dying Light The Beast").unwrap();
+        assert_eq!(dltb.executable_path.as_deref(), Some(dltb_exe.to_string_lossy().as_ref()));
 
         let _ = fs::remove_dir_all(&root);
     }
