@@ -21,6 +21,10 @@ use walkdir::WalkDir;
 /// resets the latch the moment connectivity returns!
 static VAULT_OFFLINE_NOTIFIED: AtomicBool = AtomicBool::new(false);
 
+pub fn is_vault_offline() -> bool {
+    VAULT_OFFLINE_NOTIFIED.load(Ordering::SeqCst)
+}
+
 pub fn mark_vault_online() {
     VAULT_OFFLINE_NOTIFIED.store(false, Ordering::SeqCst);
 }

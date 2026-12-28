@@ -3464,6 +3464,187 @@ async fn save_instant_replay_cmd(
     perform_instant_replay_save(app, game_id, game_title).await
 }
 
+/// Emits a unified console notification (both in-game Win32 OSD toast when a game is running
+/// and in-app toast when PrimeStation is visible) whenever a torrent is queued remotely via
+/// the LAN Web Portal.
+pub(crate) fn notify_remote_torrent_added(app: &AppHandle, label: &str, paused_for_game: bool) {
+    let (is_hu, glyph_family) = current_osd_context(app);
+    let clean_label = if label.trim().is_empty() {
+        if is_hu {
+            "Új torrent".to_string()
+        } else {
+            "New torrent".to_string()
+        }
+    } else {
+        label.trim().to_string()
+    };
+
+    let running = app
+        .try_state::<AppState>()
+        .and_then(|s| s.launcher.get_running());
+    let show_osd = running.is_some() || !launcher::is_primestation_foreground();
+    if show_osd {
+        let title = if is_hu {
+            "Távoli torrent a sorban".to_string()
+        } else {
+            "Remote Torrent Queued".to_string()
+        };
+        let subtitle = if paused_for_game {
+            if is_hu {
+                format!("{} • Szüneteltetve a játék végéig", clean_label)
+            } else {
+                format!("{} • Paused until game exits", clean_label)
+            }
+        } else {
+            clean_label.clone()
+        };
+        toast_osd::show_toast(
+            app,
+            toast_osd::OsdToastPayload {
+                id: 0,
+                title,
+                subtitle,
+                tag: "PRIMETORRENT WEB".into(),
+                kind: "info".into(),
+                tier: None,
+                show_guide_hint: false,
+                glyph_family,
+                language: if is_hu { "hu".into() } else { "en".into() },
+                duration_ms: 4200,
+                res_base_px: 0.0,
+                ui_scale: String::new(),
+            },
+        );
+    }
+
+    let _ = app.emit(
+        "web-portal-torrent-added",
+        serde_json::json!({
+            "name": clean_label,
+            "pausedForGame": paused_for_game,
+        }),
+    );
+}
+
+/// Background worker that watches for Save Vault reconnection and automatically uploads any
+/// locally captured screenshots/replays that were saved locally while the Vault was offline
+/// (and deletes the local originals afterward when `delete_local_media_after_upload` is enabled).
+fn start_vault_media_sync_worker(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        // Give startup a brief breather before first check
+        tokio::time::sleep(std::time::Duration::from_secs(12)).await;
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+            let Some(state) = app.try_state::<AppState>() else {
+                continue;
+            };
+            let vault_cfg = match state.settings.lock() {
+                Ok(s) => s.save_vault.clone(),
+                Err(_) => continue,
+            };
+            if !vault_cfg.enabled || !vault_cfg.upload_captured_media {
+                continue;
+            }
+
+            // Collect local-only captures that have not been uploaded to Save Vault yet
+            let pending: Vec<CapturedMediaItem> = state
+                .captured_media
+                .lock()
+                .map(|list| {
+                    list.iter()
+                        .filter(|m| {
+                            m.remote_ref.is_none()
+                                && m.local_path
+                                    .as_deref()
+                                    .map(|p| std::path::Path::new(p).exists())
+                                    .unwrap_or(false)
+                        })
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let was_offline = save_vault::is_vault_offline();
+            if pending.is_empty() && !was_offline {
+                continue;
+            }
+
+            // Probe Vault reachability & writability without spamming notifications
+            if save_vault::test_connection(&vault_cfg, false).await.is_err() {
+                continue;
+            }
+
+            if was_offline {
+                save_vault::mark_vault_online();
+                logger::info(
+                    "save_vault",
+                    &format!(
+                        "Save Vault ({}) reconnected — {} pending local media file(s) to sync",
+                        vault_cfg.backend,
+                        pending.len()
+                    ),
+                );
+                let _ = app.emit(
+                    "vault-connection-restored",
+                    serde_json::json!({
+                        "backend": vault_cfg.backend,
+                        "pendingCount": pending.len(),
+                    }),
+                );
+            }
+
+            if pending.is_empty() {
+                continue;
+            }
+
+            let base_dir = state.storage.base_dir.clone();
+            let mut uploaded = 0usize;
+            for item in pending {
+                let Some(lp) = item.local_path.clone() else {
+                    continue;
+                };
+                let path = PathBuf::from(&lp);
+                if !path.exists() {
+                    continue;
+                }
+                match save_vault::upload_media_file(Some(&app), &vault_cfg, &item, &path).await {
+                    Ok((remote_ref, backend)) => {
+                        let mut updated_item = item.clone();
+                        updated_item.remote_ref = Some(remote_ref);
+                        updated_item.remote_backend = Some(backend);
+                        if vault_cfg.delete_local_media_after_upload {
+                            let _ = std::fs::remove_file(&path);
+                            updated_item.local_path = None;
+                        }
+                        if let Ok(mut lock) = state.captured_media.lock() {
+                            if let Some(slot) = lock.iter_mut().find(|m| m.id == updated_item.id) {
+                                *slot = updated_item.clone();
+                            }
+                            let _ = Storage::new(base_dir.clone()).save_captured_media(&lock);
+                        }
+                        uploaded += 1;
+                    }
+                    Err(_) => {
+                        // Connection dropped again mid-batch; wait for next cycle
+                        break;
+                    }
+                }
+            }
+
+            if uploaded > 0 {
+                let _ = app.emit(
+                    "vault-media-synced",
+                    serde_json::json!({
+                        "uploadedCount": uploaded,
+                        "deletedLocal": vault_cfg.delete_local_media_after_upload,
+                        "backend": vault_cfg.backend,
+                    }),
+                );
+            }
+        }
+    });
+}
+
 #[tauri::command]
 async fn install_ffmpeg_cmd(state: State<'_, AppState>) -> Result<String, String> {
     let msg = capture::install_ffmpeg_binary().await?;
@@ -4580,6 +4761,12 @@ pub fn run() {
                 std::sync::atomic::Ordering::SeqCst,
             );
             start_physical_mouse_watcher(app.handle().clone());
+
+            // Start Save Vault Auto-Reconnect & Pending Media Upload/Cleanup Worker:
+            // Whenever the Save Vault temporarily disconnects, captures fall back locally; the moment
+            // connectivity returns, pending local screenshots & replays are uploaded automatically
+            // and cleaned up locally (when `delete_local_media_after_upload` is enabled)!
+            start_vault_media_sync_worker(app.handle().clone());
 
             Ok(())
         })

@@ -503,6 +503,72 @@ export function App() {
       });
     }).then((u) => unlisteners.push(u));
 
+    void safeListen<{ backend?: string; pendingCount?: number }>(
+      "vault-connection-restored",
+      (ev) => {
+        const st = usePrimeStore.getState();
+        const isHu = st.settings.language === "hu";
+        const pending = ev?.pendingCount ?? 0;
+        st.pushToast({
+          title: isHu ? "Save Vault kapcsolat helyreállt" : "Save Vault Reconnected",
+          subtitle:
+            pending > 0
+              ? isHu
+                ? `${pending} helyben tárolt média automatikus feltöltése indult...`
+                : `Automatically uploading ${pending} pending local capture(s)...`
+              : isHu
+                ? "A távoli médiatár újra elérhető."
+                : "Remote media storage is back online.",
+          kind: "success",
+        });
+      },
+    ).then((u) => unlisteners.push(u));
+
+    void safeListen<{ uploadedCount?: number; deletedLocal?: boolean }>(
+      "vault-media-synced",
+      (ev) => {
+        const st = usePrimeStore.getState();
+        const isHu = st.settings.language === "hu";
+        const count = ev?.uploadedCount ?? 0;
+        void st.loadCapturedMedia();
+        if (count <= 0) return;
+        st.pushToast({
+          title: isHu ? "Save Vault média szinkronizálva" : "Save Vault Media Synced",
+          subtitle: ev?.deletedLocal
+            ? isHu
+              ? `${count} fájl feltöltve és helyben felszabadítva.`
+              : `${count} file(s) uploaded and cleaned up locally.`
+            : isHu
+              ? `${count} helyi fájl sikeresen feltöltve.`
+              : `${count} local file(s) uploaded successfully.`,
+          kind: "success",
+        });
+      },
+    ).then((u) => unlisteners.push(u));
+
+    void safeListen<{ name?: string; pausedForGame?: boolean }>(
+      "web-portal-torrent-added",
+      (ev) => {
+        const st = usePrimeStore.getState();
+        const isHu = st.settings.language === "hu";
+        // If a game is running or app is hidden, `toast_osd` already showed the 0ms overlay toast
+        if (st.runningGame || document.hidden) return;
+        const name = ev?.name || (isHu ? "Új torrent" : "New torrent");
+        ps5Audio.playSelect();
+        st.pushToast({
+          title: isHu ? "Távoli torrent a sorban" : "Remote Torrent Queued",
+          subtitle: ev?.pausedForGame
+            ? isHu
+              ? `${name} • Szüneteltetve játék közben`
+              : `${name} • Paused while gaming`
+            : isHu
+              ? `Web Portálról hozzáadva: ${name}`
+              : `Added remotely via Web Portal: ${name}`,
+          kind: "info",
+        });
+      },
+    ).then((u) => unlisteners.push(u));
+
     void safeListen<boolean>("mic-mute-changed", (muted) => {
       const st = usePrimeStore.getState();
       usePrimeStore.setState((s) => ({

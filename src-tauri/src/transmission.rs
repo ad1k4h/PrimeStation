@@ -32,6 +32,7 @@ pub struct TransmissionManager {
     rpc_session_id: Arc<Mutex<String>>,
     completed_hashes: Arc<Mutex<HashSet<String>>>,
     paused_for_game_ids: Arc<Mutex<Vec<usize>>>,
+    paused_for_game_active: Arc<AtomicBool>,
     suspended_for_iso: Arc<AtomicBool>,
     last_cached_state: Arc<Mutex<Option<TransmissionState>>>,
     client: Client,
@@ -63,6 +64,7 @@ impl TransmissionManager {
             rpc_session_id: Arc::new(Mutex::new(String::new())),
             completed_hashes: Arc::new(Mutex::new(HashSet::new())),
             paused_for_game_ids: Arc::new(Mutex::new(Vec::new())),
+            paused_for_game_active: Arc::new(AtomicBool::new(false)),
             suspended_for_iso: Arc::new(AtomicBool::new(false)),
             last_cached_state: Arc::new(Mutex::new(None)),
             client,
@@ -262,7 +264,16 @@ impl TransmissionManager {
         Ok(())
     }
 
+    pub fn is_paused_for_game(&self) -> bool {
+        self.paused_for_game_active.load(Ordering::SeqCst)
+    }
+
+    pub fn is_suspended_for_iso(&self) -> bool {
+        self.suspended_for_iso.load(Ordering::SeqCst)
+    }
+
     pub async fn pause_active_for_game(&self, settings: &TransmissionSettings) {
+        self.paused_for_game_active.store(true, Ordering::SeqCst);
         if settings.engine_mode == "external_rpc" {
             let _ = self
                 .rpc_call(settings, "torrent-stop", serde_json::json!({}))
@@ -305,6 +316,7 @@ impl TransmissionManager {
     }
 
     pub async fn resume_paused_for_game(&self, settings: &TransmissionSettings) {
+        self.paused_for_game_active.store(false, Ordering::SeqCst);
         let ids: Vec<usize> = self
             .paused_for_game_ids
             .lock()

@@ -6,7 +6,7 @@
 //! by optional username + password authentication (sleek login UI + HTTP Basic Auth), running on
 //! any user-configured TCP port!
 
-use crate::models::{CapturedMediaItem, WebPortalSettings};
+use crate::models::WebPortalSettings;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
@@ -514,7 +514,7 @@ async fn handle_connection(app: AppHandle, mut stream: TcpStream) -> std::io::Re
         return write_response(&mut stream, "503 Service Unavailable", "text/plain", &[], b"Starting").await;
     };
 
-    let (portal_cfg, tx_cfg, vault_cfg, lang, profile_id) = state
+    let (portal_cfg, tx_cfg, vault_cfg, perf_cfg, lang, profile_id) = state
         .settings
         .lock()
         .map(|s| {
@@ -522,6 +522,7 @@ async fn handle_connection(app: AppHandle, mut stream: TcpStream) -> std::io::Re
                 s.web_portal.clone(),
                 s.transmission.clone(),
                 s.save_vault.clone(),
+                s.performance.clone(),
                 s.language.clone(),
                 s.active_profile_id.clone(),
             )
@@ -591,6 +592,231 @@ async fn handle_connection(app: AppHandle, mut stream: TcpStream) -> std::io::Re
         .await;
     }
 
+    // --- LIVE DIAGNOSTICS, FPS & NOW-PLAYING API ---
+    if req.path == "/api/diagnostics" && req.method == "GET" {
+        let running = state.launcher.get_running();
+        let fps = state.diagnostic_hud.get_fps_snapshot();
+        let telemetry = state.telemetry.snapshot();
+        let controllers = state.dualsense.get_status();
+        let sys_info = tokio::task::spawn_blocking(crate::system::get_system_info)
+            .await
+            .ok();
+
+        let running_game_detail = running.as_ref().map(|r| {
+            let g_meta = state.games.lock().ok().and_then(|gs| {
+                gs.iter().find(|g| g.id == r.game_id).cloned()
+            });
+            serde_json::json!({
+                "gameId": r.game_id,
+                "title": r.title,
+                "pid": r.pid,
+                "startedAt": r.started_at,
+                "phase": r.phase,
+                "source": g_meta.as_ref().map(|g| &g.source),
+                "developer": g_meta.as_ref().map(|g| g.developer.clone()).unwrap_or_default(),
+                "graphicsApi": g_meta.as_ref().and_then(|g| g.graphics_api.clone()),
+                "detectedTech": g_meta.as_ref().map(|g| g.detected_tech.clone()).unwrap_or_default(),
+                "playtimeMinutes": g_meta.as_ref().map(|g| g.playtime_minutes).unwrap_or(0),
+                "hasHero": g_meta.as_ref().map(|g| g.hero_path.is_some() || g.cover_path.is_some()).unwrap_or(false),
+                "hasCover": g_meta.as_ref().map(|g| g.tile_path.is_some() || g.cover_path.is_some()).unwrap_or(false),
+            })
+        });
+
+        let games_count = state
+            .games
+            .lock()
+            .map(|gs| gs.iter().filter(|g| !g.hidden).count())
+            .unwrap_or(0);
+        let (media_count, pending_vault_count) = state
+            .captured_media
+            .lock()
+            .map(|list| {
+                let pend = list
+                    .iter()
+                    .filter(|m| {
+                        m.remote_ref.is_none()
+                            && m.local_path
+                                .as_deref()
+                                .map(|p| std::path::Path::new(p).exists())
+                                .unwrap_or(false)
+                    })
+                    .count();
+                (list.len(), pend)
+            })
+            .unwrap_or((0, 0));
+        let (trophies_unlocked, trophies_total) = state
+            .trophies
+            .lock()
+            .map(|t| {
+                let u: usize = t.iter().map(|x| x.unlocked).sum();
+                let tot: usize = t.iter().map(|x| x.total).sum();
+                (u, tot)
+            })
+            .unwrap_or((0, 0));
+
+        let pause_during_game = perf_cfg.game_mode_enabled && perf_cfg.pause_torrents_in_game;
+        let payload = serde_json::json!({
+            "runningGame": running_game_detail,
+            "fps": {
+                "fps": fps.fps,
+                "frametimeMs": fps.frametime_ms,
+                "low1Fps": fps.low_1_fps,
+                "low01Fps": fps.low_01_fps,
+                "avgFps": fps.avg_fps,
+                "maxFps": fps.max_fps,
+                "minFps": fps.min_fps,
+            },
+            "telemetry": telemetry,
+            "system": sys_info,
+            "controllers": controllers,
+            "vault": {
+                "enabled": vault_cfg.enabled,
+                "backend": vault_cfg.backend,
+                "online": !crate::save_vault::is_vault_offline(),
+                "pendingMediaCount": pending_vault_count,
+                "deleteLocalAfterUpload": vault_cfg.delete_local_media_after_upload,
+            },
+            "torrentPolicy": {
+                "gameRunning": running.is_some(),
+                "runningGameTitle": running.as_ref().map(|r| r.title.clone()),
+                "pauseDuringGame": pause_during_game,
+                "pausedForGame": state.transmission.is_paused_for_game(),
+                "suspendedForIso": state.transmission.is_suspended_for_iso(),
+            },
+            "counts": {
+                "games": games_count,
+                "media": media_count,
+                "trophiesUnlocked": trophies_unlocked,
+                "trophiesTotal": trophies_total,
+            }
+        });
+        return write_json(&mut stream, "200 OK", payload).await;
+    }
+
+    // --- GAME LIBRARY API ---
+    if req.path == "/api/library" && req.method == "GET" {
+        let is_hu = lang == "hu";
+        let games = state
+            .games
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let trophies = state
+            .trophies
+            .lock()
+            .map(|t| t.clone())
+            .unwrap_or_default();
+        let media = state
+            .captured_media
+            .lock()
+            .map(|m| m.clone())
+            .unwrap_or_default();
+        let running_id = state.launcher.get_running().map(|r| r.game_id);
+
+        let mut out: Vec<serde_json::Value> = games
+            .into_iter()
+            .filter(|g| !g.hidden)
+            .map(|g| {
+                let tr = trophies.iter().find(|t| t.game_id == g.id);
+                let mc = media.iter().filter(|m| m.game_id == g.id).count();
+                let desc = if is_hu && !g.description_hu.trim().is_empty() {
+                    g.description_hu.clone()
+                } else if !g.description_en.trim().is_empty() {
+                    g.description_en.clone()
+                } else if is_hu {
+                    g.short_description_hu.clone()
+                } else {
+                    g.short_description_en.clone()
+                };
+                let latest_perf = g.perf_history.iter().max_by(|a, b| a.updated_at.cmp(&b.updated_at));
+                let has_cover = g
+                    .tile_path
+                    .as_deref()
+                    .or(g.cover_path.as_deref())
+                    .or(g.hero_path.as_deref())
+                    .map(|p| std::path::Path::new(p).exists())
+                    .unwrap_or(false);
+                let has_hero = g
+                    .hero_path
+                    .as_deref()
+                    .or(g.cover_path.as_deref())
+                    .map(|p| std::path::Path::new(p).exists())
+                    .unwrap_or(false);
+                serde_json::json!({
+                    "id": g.id,
+                    "title": g.title,
+                    "sortTitle": g.sort_title,
+                    "source": g.source,
+                    "developer": g.developer,
+                    "publisher": g.publisher,
+                    "releaseDate": g.release_date,
+                    "genres": g.genres,
+                    "metacritic": g.metacritic,
+                    "accentColor": g.accent_color,
+                    "playtimeMinutes": g.playtime_minutes,
+                    "lastPlayed": g.last_played,
+                    "favorite": g.favorite,
+                    "installSizeBytes": g.install_size_bytes,
+                    "description": desc,
+                    "graphicsApi": g.graphics_api,
+                    "detectedTech": g.detected_tech,
+                    "hltb": g.hltb,
+                    "perfHistory": g.perf_history,
+                    "latestPerf": latest_perf,
+                    "hasCover": has_cover,
+                    "hasHero": has_hero,
+                    "isRunning": running_id.as_deref() == Some(g.id.as_str()),
+                    "mediaCount": mc,
+                    "trophies": tr.map(|t| serde_json::json!({
+                        "unlocked": t.unlocked,
+                        "total": t.total,
+                        "bronze": t.bronze,
+                        "silver": t.silver,
+                        "gold": t.gold,
+                        "platinum": t.platinum,
+                    })),
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            let ra = a.get("isRunning").and_then(|v| v.as_bool()).unwrap_or(false);
+            let rb = b.get("isRunning").and_then(|v| v.as_bool()).unwrap_or(false);
+            rb.cmp(&ra).then_with(|| {
+                let la = a.get("lastPlayed").and_then(|v| v.as_str()).unwrap_or("");
+                let lb = b.get("lastPlayed").and_then(|v| v.as_str()).unwrap_or("");
+                lb.cmp(la)
+            })
+        });
+        return write_json(&mut stream, "200 OK", serde_json::Value::Array(out)).await;
+    }
+
+    // --- GAME ARTWORK STREAMING (/api/games/<id>/art?kind=cover|hero) ---
+    if let Some(rest) = req.path.strip_prefix("/api/games/") {
+        if let Some((raw_id, action)) = rest.rsplit_once('/') {
+            if action == "art" && req.method == "GET" {
+                let gid = url_decode(raw_id);
+                let want_hero = req.query.contains("kind=hero");
+                let art_path = state.games.lock().ok().and_then(|gs| {
+                    let g = gs.iter().find(|x| x.id == gid)?;
+                    let candidates: Vec<&Option<String>> = if want_hero {
+                        vec![&g.hero_path, &g.cover_path, &g.tile_path]
+                    } else {
+                        vec![&g.tile_path, &g.cover_path, &g.hero_path]
+                    };
+                    candidates
+                        .into_iter()
+                        .flatten()
+                        .map(PathBuf::from)
+                        .find(|p| p.exists())
+                });
+                if let Some(path) = art_path {
+                    return stream_file_with_range(&mut stream, &path, None, None).await;
+                }
+                return write_response(&mut stream, "404 Not Found", "text/plain", &[], b"No art").await;
+            }
+        }
+    }
+
     // --- PRIMETORRENT REMOTE API ---
     if req.path == "/api/torrents" && req.method == "GET" {
         if !portal_cfg.allow_torrents {
@@ -602,12 +828,22 @@ async fn handle_connection(app: AppHandle, mut stream: TcpStream) -> std::io::Re
             .await;
         }
         let (tx_state, _) = state.transmission.fetch_state(&app, &tx_cfg).await;
-        return write_json(
-            &mut stream,
-            "200 OK",
-            serde_json::to_value(tx_state).unwrap_or_default(),
-        )
-        .await;
+        let running = state.launcher.get_running();
+        let pause_during_game = perf_cfg.game_mode_enabled && perf_cfg.pause_torrents_in_game;
+        let mut val = serde_json::to_value(tx_state).unwrap_or_else(|_| serde_json::json!({}));
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert(
+                "portalNotice".to_string(),
+                serde_json::json!({
+                    "gameRunning": running.is_some(),
+                    "runningGameTitle": running.as_ref().map(|r| r.title.clone()),
+                    "pauseDuringGameSetting": pause_during_game,
+                    "pausedForGame": state.transmission.is_paused_for_game(),
+                    "suspendedForIso": state.transmission.is_suspended_for_iso(),
+                }),
+            );
+        }
+        return write_json(&mut stream, "200 OK", val).await;
     }
 
     if req.path == "/api/torrents/magnet" && req.method == "POST" {
@@ -620,12 +856,27 @@ async fn handle_connection(app: AppHandle, mut stream: TcpStream) -> std::io::Re
         if body.magnet.trim().is_empty() {
             return write_json(&mut stream, "400 Bad Request", serde_json::json!({ "error": "Empty magnet" })).await;
         }
+        let display_name = extract_magnet_name(body.magnet.trim());
         return match state
             .transmission
             .add_magnet(&tx_cfg, body.magnet.trim(), body.download_dir)
             .await
         {
-            Ok(()) => write_json(&mut stream, "200 OK", serde_json::json!({ "ok": true })).await,
+            Ok(()) => {
+                let paused_for_game = state.launcher.get_running().is_some()
+                    && perf_cfg.game_mode_enabled
+                    && perf_cfg.pause_torrents_in_game;
+                if paused_for_game {
+                    state.transmission.pause_active_for_game(&tx_cfg).await;
+                }
+                crate::notify_remote_torrent_added(&app, &display_name, paused_for_game);
+                write_json(
+                    &mut stream,
+                    "200 OK",
+                    serde_json::json!({ "ok": true, "pausedForGame": paused_for_game }),
+                )
+                .await
+            }
             Err(e) => write_json(&mut stream, "500 Internal Server Error", serde_json::json!({ "error": e })).await,
         };
     }
@@ -641,6 +892,10 @@ async fn handle_connection(app: AppHandle, mut stream: TcpStream) -> std::io::Re
             .header("x-filename")
             .unwrap_or("remote.torrent")
             .replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_");
+        let display_name = fname
+            .strip_suffix(".torrent")
+            .unwrap_or(&fname)
+            .to_string();
         let dl_dir = req
             .header("x-download-dir")
             .filter(|s| !s.trim().is_empty())
@@ -655,7 +910,21 @@ async fn handle_connection(app: AppHandle, mut stream: TcpStream) -> std::io::Re
             .await;
         let _ = fs::remove_file(&tmp_path);
         return match res {
-            Ok(()) => write_json(&mut stream, "200 OK", serde_json::json!({ "ok": true })).await,
+            Ok(()) => {
+                let paused_for_game = state.launcher.get_running().is_some()
+                    && perf_cfg.game_mode_enabled
+                    && perf_cfg.pause_torrents_in_game;
+                if paused_for_game {
+                    state.transmission.pause_active_for_game(&tx_cfg).await;
+                }
+                crate::notify_remote_torrent_added(&app, &display_name, paused_for_game);
+                write_json(
+                    &mut stream,
+                    "200 OK",
+                    serde_json::json!({ "ok": true, "pausedForGame": paused_for_game }),
+                )
+                .await
+            }
             Err(e) => write_json(&mut stream, "500 Internal Server Error", serde_json::json!({ "error": e })).await,
         };
     }
@@ -728,17 +997,34 @@ async fn handle_connection(app: AppHandle, mut stream: TcpStream) -> std::io::Re
                 }
             }
         }
-        let items: Vec<CapturedMediaItem> = state
+        let items: Vec<serde_json::Value> = state
             .captured_media
             .lock()
-            .map(|m| m.clone())
+            .map(|m| {
+                m.iter()
+                    .map(|it| {
+                        let has_local = it
+                            .local_path
+                            .as_deref()
+                            .map(|p| std::path::Path::new(p).exists())
+                            .unwrap_or(false);
+                        let has_vault = it.remote_ref.is_some();
+                        let pending_upload = vault_cfg.enabled
+                            && vault_cfg.upload_captured_media
+                            && has_local
+                            && !has_vault;
+                        let mut v = serde_json::to_value(it).unwrap_or_else(|_| serde_json::json!({}));
+                        if let Some(obj) = v.as_object_mut() {
+                            obj.insert("hasLocal".to_string(), serde_json::json!(has_local));
+                            obj.insert("hasVault".to_string(), serde_json::json!(has_vault));
+                            obj.insert("pendingUpload".to_string(), serde_json::json!(pending_upload));
+                        }
+                        v
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
-        return write_json(
-            &mut stream,
-            "200 OK",
-            serde_json::to_value(items).unwrap_or_default(),
-        )
-        .await;
+        return write_json(&mut stream, "200 OK", serde_json::Value::Array(items)).await;
     }
 
     if let Some(rest) = req.path.strip_prefix("/api/media/") {
@@ -885,6 +1171,20 @@ fn url_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
+fn extract_magnet_name(magnet: &str) -> String {
+    if let Some((_, query)) = magnet.split_once('?') {
+        for kv in query.split('&') {
+            if let Some(raw) = kv.strip_prefix("dn=") {
+                let decoded = url_decode(&raw.replace('+', " "));
+                if !decoded.trim().is_empty() {
+                    return decoded.trim().to_string();
+                }
+            }
+        }
+    }
+    "Magnet torrent".to_string()
+}
+
 fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> String {
     let is_hu = lang == "hu";
     let allow_torrents = cfg.allow_torrents;
@@ -905,22 +1205,56 @@ fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> Strin
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
 <title>PrimeStation Web Portal</title>
 <style>
-  :root {{ --bg:#050814; --card:rgba(15,23,42,.84); --border:rgba(255,255,255,.12); --sky:#38bdf8; --emerald:#34d399; --amber:#fbbf24; --rose:#fb7185; --text:#f8fafc; --muted:#94a3b8; }}
+  :root {{ --bg:#050814; --card:rgba(15,23,42,.84); --border:rgba(255,255,255,.12); --sky:#38bdf8; --emerald:#34d399; --amber:#fbbf24; --rose:#fb7185; --indigo:#818cf8; --text:#f8fafc; --muted:#94a3b8; }}
   * {{ box-sizing:border-box; }}
   body {{ margin:0; font-family:Inter,system-ui,-apple-system,sans-serif; background:radial-gradient(circle at 20% 0%,#0f224a,#050814 58%); color:var(--text); min-height:100vh; }}
-  .wrap {{ max-width:1160px; margin:0 auto; padding:20px 16px 72px; }}
+  .wrap {{ max-width:1240px; margin:0 auto; padding:20px 16px 76px; }}
   header {{ display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:20px; padding-bottom:14px; border-bottom:1px solid rgba(255,255,255,.08); }}
-  .brand {{ display:flex; align-items:center; gap:10px; font-weight:800; font-size:1.18rem; letter-spacing:.02em; }}
+  .brand {{ display:flex; align-items:center; gap:10px; font-weight:800; font-size:1.15rem; letter-spacing:.02em; }}
   .dot {{ width:11px; height:11px; border-radius:999px; background:var(--emerald); box-shadow:0 0 12px var(--emerald); }}
+  .live-pill {{ display:inline-flex; align-items:center; gap:7px; padding:5px 12px; border-radius:999px; font-size:.76rem; font-weight:700; background:rgba(52,211,153,.14); border:1px solid rgba(52,211,153,.38); color:#a7f3d0; }}
+  .live-pill.idle {{ background:rgba(255,255,255,.06); border-color:var(--border); color:var(--muted); }}
   .tabs {{ display:flex; gap:8px; flex-wrap:wrap; }}
-  .btn {{ border:1px solid var(--border); background:rgba(255,255,255,.08); color:var(--text); border-radius:999px; padding:9px 16px; font-weight:700; font-size:.84rem; cursor:pointer; transition:.18s; text-decoration:none; display:inline-flex; align-items:center; gap:6px; }}
+  .btn {{ border:1px solid var(--border); background:rgba(255,255,255,.08); color:var(--text); border-radius:999px; padding:8px 15px; font-weight:700; font-size:.82rem; cursor:pointer; transition:.18s; text-decoration:none; display:inline-flex; align-items:center; gap:6px; }}
   .btn:hover {{ background:rgba(255,255,255,.18); }}
   .btn:active {{ transform:scale(.97); }}
   .btn.active,.btn.primary {{ background:#fff; color:#020617; border-color:#fff; }}
   .btn.sky {{ background:var(--sky); color:#020617; border-color:var(--sky); }}
   .btn.danger {{ background:rgba(251,113,133,.18); color:#fecdd3; border-color:rgba(251,113,133,.35); }}
   .card {{ background:var(--card); border:1px solid var(--border); border-radius:22px; padding:18px; backdrop-filter:blur(16px); margin-bottom:16px; box-shadow:0 18px 40px -18px rgba(0,0,0,.7); }}
-  input[type=text],input[type=password],select {{ width:100%; background:rgba(0,0,0,.42); border:1px solid var(--border); color:#fff; border-radius:14px; padding:11px 14px; font-size:.9rem; outline:none; transition:.18s; }}
+  .banner {{ border-radius:18px; padding:14px 18px; margin-bottom:16px; display:flex; align-items:center; gap:12px; font-size:.86rem; font-weight:600; border:1px solid rgba(251,191,36,.38); background:rgba(251,191,36,.12); color:#fef3c7; }}
+  .banner.info {{ border-color:rgba(56,189,248,.38); background:rgba(56,189,248,.12); color:#e0f2fe; }}
+  .hero-now {{ position:relative; border-radius:24px; overflow:hidden; border:1px solid rgba(56,189,248,.28); background:linear-gradient(135deg,rgba(14,34,68,.92),rgba(8,14,30,.94)); margin-bottom:16px; min-height:170px; display:flex; align-items:stretch; }}
+  .hero-bg {{ position:absolute; inset:0; width:100%; height:100%; object-fit:cover; opacity:.26; filter:blur(2px) saturate(1.2); pointer-events:none; }}
+  .hero-now-inner {{ position:relative; z-index:2; width:100%; padding:22px; display:flex; align-items:center; justify-content:space-between; gap:18px; flex-wrap:wrap; background:linear-gradient(90deg,rgba(5,8,20,.88) 0%,rgba(5,8,20,.62) 60%,rgba(5,8,20,.84) 100%); }}
+  .hero-cover {{ width:86px; height:86px; border-radius:16px; object-fit:cover; border:1px solid rgba(255,255,255,.22); flex-shrink:0; background:#0b1224; }}
+  .fps-strip {{ display:flex; gap:10px; flex-wrap:wrap; }}
+  .fps-box {{ background:rgba(2,6,23,.72); border:1px solid rgba(255,255,255,.14); border-radius:16px; padding:10px 14px; min-width:86px; text-align:center; }}
+  .fps-box small {{ display:block; font-size:.66rem; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); }}
+  .fps-box strong {{ font-size:1.38rem; font-weight:900; font-variant-numeric:tabular-nums; }}
+  .diag-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(270px,1fr)); gap:14px; margin-bottom:16px; }}
+  .diag-card {{ background:var(--card); border:1px solid var(--border); border-radius:20px; padding:16px; display:flex; flex-direction:column; gap:10px; }}
+  .diag-head {{ display:flex; align-items:center; justify-content:space-between; gap:8px; }}
+  .diag-head h3 {{ margin:0; font-size:.82rem; text-transform:uppercase; letter-spacing:.09em; color:var(--muted); }}
+  .diag-big {{ font-size:1.55rem; font-weight:900; font-variant-numeric:tabular-nums; }}
+  .meter {{ height:7px; background:rgba(255,255,255,.1); border-radius:999px; overflow:hidden; }}
+  .meter>div {{ height:100%; border-radius:999px; transition:width .4s ease; }}
+  .kv-row {{ display:flex; justify-content:space-between; gap:8px; font-size:.8rem; color:#cbd5e1; }}
+  .kv-row span:first-child {{ color:var(--muted); }}
+  .lib-grid {{ display:grid; grid-template-columns:repeat(auto-fill,minmax(195px,1fr)); gap:14px; }}
+  .g-card {{ background:rgba(9,14,28,.86); border:1px solid var(--border); border-radius:18px; overflow:hidden; cursor:pointer; transition:.2s; display:flex; flex-direction:column; }}
+  .g-card:hover {{ transform:translateY(-3px); border-color:rgba(56,189,248,.48); box-shadow:0 14px 32px rgba(0,0,0,.55); }}
+  .g-card.running {{ border-color:var(--emerald); box-shadow:0 0 0 1px var(--emerald),0 14px 32px rgba(16,185,129,.22); }}
+  .g-art {{ aspect-ratio:1/1; background:#0b1224; position:relative; overflow:hidden; display:flex; align-items:center; justify-content:center; }}
+  .g-art img {{ width:100%; height:100%; object-fit:cover; }}
+  .g-body {{ padding:11px 12px; display:flex; flex-direction:column; gap:4px; flex:1; }}
+  .g-title {{ font-weight:800; font-size:.88rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
+  .g-meta {{ font-size:.73rem; color:var(--muted); display:flex; justify-content:space-between; gap:6px; }}
+  .tag-row {{ display:flex; flex-wrap:wrap; gap:5px; margin-top:4px; }}
+  .tag {{ font-size:.66rem; font-weight:700; padding:2px 7px; border-radius:999px; background:rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.12); color:#e2e8f0; }}
+  .tag.fps {{ background:rgba(52,211,153,.16); border-color:rgba(52,211,153,.35); color:#6ee7b7; }}
+  .tag.run {{ background:rgba(16,185,129,.88); border-color:#34d399; color:#022c22; }}
+  input[type=text],input[type=password],select {{ width:100%; background:rgba(0,0,0,.42); border:1px solid var(--border); color:#fff; border-radius:14px; padding:10px 14px; font-size:.88rem; outline:none; transition:.18s; }}
   input:focus,select:focus {{ border-color:var(--sky); box-shadow:0 0 0 3px rgba(56,189,248,.16); }}
   .row {{ display:flex; gap:10px; flex-wrap:wrap; align-items:center; }}
   .stats {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); gap:10px; margin-bottom:16px; }}
@@ -942,11 +1276,15 @@ fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> Strin
   .m-thumb {{ aspect-ratio:16/9; background:#0b1224; position:relative; cursor:pointer; display:flex; align-items:center; justify-content:center; overflow:hidden; }}
   .m-thumb img {{ width:100%; height:100%; object-fit:cover; }}
   .badge {{ position:absolute; top:8px; left:8px; background:rgba(0,0,0,.78); padding:3px 9px; border-radius:999px; font-size:.7rem; font-weight:700; }}
+  .badge-right {{ position:absolute; top:8px; right:8px; display:flex; gap:5px; }}
+  .badge-vault {{ background:rgba(14,165,233,.92); color:#fff; padding:3px 8px; border-radius:999px; font-size:.66rem; font-weight:800; }}
+  .badge-local {{ background:rgba(16,185,129,.88); color:#022c22; padding:3px 8px; border-radius:999px; font-size:.66rem; font-weight:800; }}
+  .badge-wait {{ background:rgba(251,191,36,.92); color:#451a03; padding:3px 8px; border-radius:999px; font-size:.66rem; font-weight:800; }}
   .m-meta {{ padding:10px 12px; display:flex; align-items:center; justify-content:space-between; gap:8px; }}
   .m-meta .t {{ font-size:.83rem; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
   .m-meta small {{ color:var(--muted); font-size:.71rem; display:block; margin-top:2px; }}
   .login-box {{ max-width:390px; margin:12vh auto; }}
-  .modal {{ position:fixed; inset:0; background:rgba(3,6,14,.95); backdrop-filter:blur(18px); display:none; align-items:center; justify-content:center; z-index:99; padding:18px; flex-direction:column; gap:12px; }}
+  .modal {{ position:fixed; inset:0; background:rgba(3,6,14,.94); backdrop-filter:blur(18px); display:none; align-items:center; justify-content:center; z-index:99; padding:18px; flex-direction:column; gap:12px; }}
   .modal.open {{ display:flex; }}
   .viewer-head {{ width:min(1080px,96vw); display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }}
   .viewer-stage {{ position:relative; width:min(1080px,96vw); max-height:72vh; display:flex; align-items:center; justify-content:center; background:#02050c; border:1px solid rgba(255,255,255,.12); border-radius:20px; overflow:hidden; box-shadow:0 24px 60px rgba(0,0,0,.75); }}
@@ -959,10 +1297,14 @@ fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> Strin
   .nav-arrow.next {{ right:14px; }}
   .v-bar {{ width:min(1080px,96vw); background:rgba(15,23,42,.88); border:1px solid rgba(255,255,255,.14); border-radius:18px; padding:12px 16px; display:flex; flex-direction:column; gap:10px; }}
   .seek {{ width:100%; accent-color:#38bdf8; height:6px; cursor:pointer; }}
-  .confirm-card {{ width:min(430px,94vw); background:rgba(15,23,42,.96); border:1px solid rgba(255,255,255,.16); border-radius:22px; padding:22px; display:flex; flex-direction:column; gap:14px; box-shadow:0 24px 60px rgba(0,0,0,.8); }}
+  .confirm-card {{ width:min(440px,94vw); background:rgba(15,23,42,.96); border:1px solid rgba(255,255,255,.16); border-radius:22px; padding:22px; display:flex; flex-direction:column; gap:14px; box-shadow:0 24px 60px rgba(0,0,0,.8); }}
+  .game-modal-card {{ width:min(780px,96vw); max-height:88vh; overflow-y:auto; background:rgba(10,16,32,.97); border:1px solid rgba(255,255,255,.16); border-radius:24px; box-shadow:0 28px 70px rgba(0,0,0,.85); }}
+  .gm-hero {{ position:relative; height:210px; background:#050814; overflow:hidden; }}
+  .gm-hero img {{ width:100%; height:100%; object-fit:cover; opacity:.55; }}
+  .gm-hero-ov {{ position:absolute; inset:0; background:linear-gradient(180deg,rgba(10,16,32,.2),rgba(10,16,32,.97)); display:flex; align-items:flex-end; justify-content:space-between; padding:18px 22px; gap:12px; }}
+  .gm-body {{ padding:18px 22px 24px; display:flex; flex-direction:column; gap:14px; }}
   .chk-row {{ display:flex; align-items:center; gap:10px; padding:11px 14px; border-radius:14px; background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.12); cursor:pointer; font-size:.86rem; font-weight:600; }}
   .chk-row input {{ width:18px; height:18px; accent-color:#fb7185; cursor:pointer; }}
-  .badge-vault {{ position:absolute; top:8px; right:8px; background:rgba(14,165,233,.9); color:#fff; padding:3px 8px; border-radius:999px; font-size:.66rem; font-weight:800; }}
   .toast {{ position:fixed; top:18px; right:18px; z-index:120; background:rgba(11,16,29,.96); border:1px solid rgba(56,189,248,.4); border-left:4px solid var(--emerald); color:#fff; padding:11px 16px; border-radius:14px; font-size:.84rem; font-weight:600; display:none; box-shadow:0 12px 30px rgba(0,0,0,.6); }}
   .toast.show {{ display:block; }}
   .muted {{ color:var(--muted); font-size:.84rem; }}
@@ -985,15 +1327,44 @@ fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> Strin
 
   <div id="app-view" class="{app_cls}">
     <header>
-      <div class="brand"><span class="dot"></span><span>PrimeStation Web Portal</span></div>
+      <div class="row" style="gap:12px;">
+        <div class="brand"><span class="dot"></span><span>PrimeStation</span></div>
+        <span id="hdr-live-pill" class="live-pill idle">...</span>
+      </div>
       <div class="tabs">
+        <button class="btn active" id="tab-diag">📊 {tab_diag_lbl}</button>
+        <button class="btn" id="tab-library">🎮 {tab_lib_lbl}</button>
         {tab_torrents}
         {tab_media}
         {logout_btn}
       </div>
     </header>
 
-    <section id="sec-torrents" class="{sec_t_cls}">
+    <!-- TAB 1: LIVE DIAGNOSTICS, FPS & NOW PLAYING -->
+    <section id="sec-diag">
+      <div id="now-playing-box"></div>
+      <div class="diag-grid" id="diag-cards"></div>
+    </section>
+
+    <!-- TAB 2: GAME LIBRARY -->
+    <section id="sec-library" class="hidden">
+      <div class="row" style="margin-bottom:14px;">
+        <input id="lib-search" type="text" placeholder="{lib_search_ph}" style="flex:1;min-width:200px;" />
+        <select id="lib-sort" style="width:auto;min-width:170px;">
+          <option value="recent">{sort_recent}</option>
+          <option value="title">{sort_title}</option>
+          <option value="playtime">{sort_play}</option>
+          <option value="fps">{sort_fps}</option>
+        </select>
+        <button class="btn" id="lib-fav-btn">★ {fav_lbl}</button>
+        <button class="btn" id="refresh-lib-btn">↻ {refresh_lbl}</button>
+      </div>
+      <div class="lib-grid" id="lib-grid"></div>
+    </section>
+
+    <!-- TAB 3: PRIMETORRENT -->
+    <section id="sec-torrents" class="hidden">
+      <div id="t-policy-banner"></div>
       <div class="stats" id="t-stats"></div>
       <div class="card">
         <div style="font-weight:700;margin-bottom:10px;">{add_title}</div>
@@ -1009,11 +1380,14 @@ fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> Strin
       <div id="t-list"></div>
     </section>
 
-    <section id="sec-media" class="{sec_m_cls}">
+    <!-- TAB 4: MEDIA GALLERY (LOCAL + SAVE VAULT) -->
+    <section id="sec-media" class="hidden">
       <div class="row" style="margin-bottom:14px;">
         <button class="btn active" data-mf="all">{f_all}</button>
         <button class="btn" data-mf="screenshot">{f_shot}</button>
         <button class="btn" data-mf="video">{f_vid}</button>
+        <button class="btn" data-mf="local">💾 {f_local}</button>
+        <button class="btn" data-mf="vault">☁ Vault</button>
         <select id="game-filter" style="width:auto;min-width:170px;padding:8px 12px;border-radius:999px;">
           <option value="all">{all_games_lbl}</option>
         </select>
@@ -1022,6 +1396,11 @@ fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> Strin
       <div class="grid" id="m-grid"></div>
     </section>
   </div>
+</div>
+
+<!-- Game Detail Modal -->
+<div class="modal" id="game-modal">
+  <div class="game-modal-card" id="game-modal-content"></div>
 </div>
 
 <!-- Sleek Console-Style Photo Viewer & Custom Video Player -->
@@ -1085,6 +1464,9 @@ fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> Strin
 const IS_HU = {is_hu_js};
 const ALLOW_T = {allow_t_js};
 const ALLOW_M = {allow_m_js};
+let activeTab = "diag";
+let libraryItems = [];
+let libFavOnly = false;
 let mediaItems = [];
 let mediaFilter = "all";
 let gameFilter = "all";
@@ -1101,7 +1483,7 @@ function showToast(msg) {{
   el.textContent = msg;
   el.classList.add("show");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove("show"), 3200);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 3500);
 }}
 function fmtSpeed(b) {{
   if (!b || b <= 0) return "0 B/s";
@@ -1112,7 +1494,7 @@ function fmtSpeed(b) {{
 }}
 function fmtSize(b) {{
   if (!b) return "";
-  const u = ["B","KB","MB","GB"];
+  const u = ["B","KB","MB","GB","TB"];
   let i = 0, v = b;
   while (v >= 1024 && i < u.length - 1) {{ v /= 1024; i++; }}
   return v.toFixed(i > 1 ? 1 : 0) + " " + u[i];
@@ -1122,6 +1504,22 @@ function fmtTime(sec) {{
   const m = Math.floor(sec / 60);
   const s = Math.floor(sec % 60);
   return m + ":" + (s < 10 ? "0" : "") + s;
+}}
+function fmtHours(mins) {{
+  if (!mins || mins <= 0) return IS_HU ? "Új" : "Unplayed";
+  if (mins < 60) return `${{mins}}${{IS_HU ? "p" : "m"}}`;
+  const h = Math.floor(mins / 60), m = mins % 60;
+  return m ? `${{h}}${{IS_HU ? "ó" : "h"}} ${{m}}${{IS_HU ? "p" : "m"}}` : `${{h}}${{IS_HU ? "ó" : "h"}}`;
+}}
+function fmtUptime(secs) {{
+  if (!secs) return "0m";
+  const h = Math.floor(secs / 3600), m = Math.floor((secs % 3600) / 60);
+  return h ? `${{h}}${{IS_HU ? "ó" : "h"}} ${{m}}${{IS_HU ? "p" : "m"}}` : `${{m}}${{IS_HU ? "p" : "m"}}`;
+}}
+function meterColor(pct) {{
+  if (pct >= 88) return "linear-gradient(90deg,#fb7185,#f43f5e)";
+  if (pct >= 68) return "linear-gradient(90deg,#fbbf24,#f97316)";
+  return "linear-gradient(90deg,#38bdf8,#34d399)";
 }}
 
 function openConfirm({{ title, desc, showCheck, checkLabel, checkDefault, onConfirm }}) {{
@@ -1158,11 +1556,8 @@ document.getElementById("login-form")?.addEventListener("submit", async (e) => {
     headers: {{ "Content-Type": "application/json" }},
     body: JSON.stringify({{ username: document.getElementById("u").value, password: document.getElementById("p").value }})
   }});
-  if (r.ok) {{
-    location.reload();
-  }} else {{
-    document.getElementById("login-err").textContent = IS_HU ? "Hibás felhasználónév vagy jelszó." : "Invalid username or password.";
-  }}
+  if (r.ok) location.reload();
+  else document.getElementById("login-err").textContent = IS_HU ? "Hibás felhasználónév vagy jelszó." : "Invalid username or password.";
 }});
 
 document.getElementById("logout-btn")?.addEventListener("click", async () => {{
@@ -1171,22 +1566,316 @@ document.getElementById("logout-btn")?.addEventListener("click", async () => {{
 }});
 
 function switchTab(name) {{
-  document.getElementById("sec-torrents")?.classList.toggle("hidden", name !== "torrents");
-  document.getElementById("sec-media")?.classList.toggle("hidden", name !== "media");
-  document.getElementById("tab-torrents")?.classList.toggle("active", name === "torrents");
-  document.getElementById("tab-media")?.classList.toggle("active", name === "media");
-  if (name === "media") loadMedia();
+  activeTab = name;
+  ["diag","library","torrents","media"].forEach(k => {{
+    document.getElementById("sec-" + k)?.classList.toggle("hidden", k !== name);
+    document.getElementById("tab-" + k)?.classList.toggle("active", k === name);
+  }});
+  if (name === "diag") loadDiagnostics();
+  if (name === "library") loadLibrary();
   if (name === "torrents") loadTorrents();
+  if (name === "media") loadMedia();
 }}
+document.getElementById("tab-diag")?.addEventListener("click", () => switchTab("diag"));
+document.getElementById("tab-library")?.addEventListener("click", () => switchTab("library"));
 document.getElementById("tab-torrents")?.addEventListener("click", () => switchTab("torrents"));
 document.getElementById("tab-media")?.addEventListener("click", () => switchTab("media"));
 
+// --- DIAGNOSTICS, FPS & NOW PLAYING ---
+async function loadDiagnostics() {{
+  try {{
+    const r = await fetch("/api/diagnostics");
+    if (r.status === 401) {{ location.reload(); return; }}
+    const d = await r.json();
+    const rg = d.runningGame;
+    const fps = d.fps || {{}};
+    const tel = d.telemetry || {{}};
+    const sys = d.system || {{}};
+    const ctrl = d.controllers || {{}};
+    const vault = d.vault || {{}};
+    const counts = d.counts || {{}};
+
+    // Update header live pill
+    const pill = document.getElementById("hdr-live-pill");
+    if (pill) {{
+      if (rg) {{
+        pill.className = "live-pill";
+        pill.textContent = `🎮 ${{rg.title}}${{fps.fps ? " • " + fps.fps + " FPS" : ""}}`;
+      }} else {{
+        pill.className = "live-pill idle";
+        pill.textContent = IS_HU ? "● Készenlét (Menü)" : "● Idle (Menu)";
+      }}
+    }}
+
+    if (activeTab !== "diag") return;
+
+    // Hero Now Playing Card
+    const nowBox = document.getElementById("now-playing-box");
+    if (rg) {{
+      const gIdEnc = encodeURIComponent(rg.gameId);
+      const elapsedSec = rg.startedAt ? Math.max(0, Math.floor((Date.now() - new Date(rg.startedAt).getTime()) / 1000)) : 0;
+      const techTags = (rg.detectedTech || []).concat(rg.graphicsApi ? [rg.graphicsApi] : []).slice(0, 6);
+      nowBox.innerHTML = `<div class="hero-now">
+        ${{rg.hasHero ? `<img class="hero-bg" src="/api/games/${{gIdEnc}}/art?kind=hero" onerror="this.style.display='none'" />` : ""}}
+        <div class="hero-now-inner">
+          <div class="row" style="gap:16px;flex:1;min-width:240px;">
+            ${{rg.hasCover ? `<img class="hero-cover" src="/api/games/${{gIdEnc}}/art?kind=cover" onerror="this.style.display='none'" />` : ""}}
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">
+                <span class="tag run">${{rg.phase === "launching" ? (IS_HU ? "INDÍTÁS..." : "LAUNCHING...") : (IS_HU ? "ÉPPEN FUT" : "NOW PLAYING")}}</span>
+                ${{rg.source ? `<span class="tag">${{esc(String(rg.source).toUpperCase())}}</span>` : ""}}
+                <span class="muted" style="font-size:.76rem;">⏱ ${{fmtUptime(elapsedSec)}}</span>
+              </div>
+              <div style="font-size:1.5rem;font-weight:900;line-height:1.15;">${{esc(rg.title)}}</div>
+              <div class="muted" style="margin-top:3px;">${{esc(rg.developer || "")}} ${{rg.playtimeMinutes ? "• " + (IS_HU ? "Összes: " : "Total: ") + fmtHours(rg.playtimeMinutes) : ""}}</div>
+              ${{techTags.length ? `<div class="tag-row" style="margin-top:8px;">${{techTags.map(t => `<span class="tag">${{esc(t)}}</span>`).join("")}}</div>` : ""}}
+            </div>
+          </div>
+          <div class="fps-strip">
+            <div class="fps-box"><small>FPS</small><strong style="color:#34d399;">${{fps.fps ?? "—"}}</strong></div>
+            <div class="fps-box"><small>AVG</small><strong style="color:#38bdf8;">${{fps.avgFps ?? "—"}}</strong></div>
+            <div class="fps-box"><small>1% LOW</small><strong style="color:#fbbf24;">${{fps.low1Fps ?? "—"}}</strong></div>
+            <div class="fps-box"><small>0.1% LOW</small><strong style="color:#fb7185;">${{fps.low01Fps ?? "—"}}</strong></div>
+            <div class="fps-box"><small>FRAME</small><strong>${{fps.frametimeMs ? fps.frametimeMs.toFixed(1) + "ms" : "—"}}</strong></div>
+          </div>
+        </div>
+      </div>`;
+    }} else {{
+      nowBox.innerHTML = `<div class="hero-now" style="min-height:120px;">
+        <div class="hero-now-inner">
+          <div>
+            <span class="tag">${{IS_HU ? "PRIMESTATION AKTÍV" : "PRIMESTATION READY"}}</span>
+            <div style="font-size:1.35rem;font-weight:900;margin-top:6px;">${{esc(sys.hostname || "PrimeStation PC")}}</div>
+            <div class="muted">${{esc(sys.cpuBrand || "")}} • ${{esc(tel.gpuName || "")}}</div>
+          </div>
+          <div class="fps-strip">
+            <div class="fps-box"><small>${{IS_HU ? "JÁTÉKOK" : "GAMES"}}</small><strong style="color:#38bdf8;">${{counts.games || 0}}</strong></div>
+            <div class="fps-box"><small>${{IS_HU ? "MÉDIA" : "MEDIA"}}</small><strong style="color:#818cf8;">${{counts.media || 0}}</strong></div>
+            <div class="fps-box"><small>${{IS_HU ? "TRÓFEÁK" : "TROPHIES"}}</small><strong style="color:#fbbf24;">${{counts.trophiesUnlocked || 0}}</strong></div>
+            <div class="fps-box"><small>${{IS_HU ? "ÜZEMIDŐ" : "UPTIME"}}</small><strong>${{fmtUptime(tel.uptimeSeconds)}}</strong></div>
+          </div>
+        </div>
+      </div>`;
+    }}
+
+    const cpuPct = Math.round(tel.cpuUsagePercent || 0);
+    const gpuPct = tel.gpuUsagePercent != null ? Math.round(tel.gpuUsagePercent) : null;
+    const vramUsedGb = tel.gpuVramUsedMb != null ? (tel.gpuVramUsedMb / 1024).toFixed(1) : null;
+    const vramTotGb = tel.gpuVramTotalMb != null ? (tel.gpuVramTotalMb / 1024).toFixed(1) : null;
+    const vramPct = tel.gpuVramTotalMb ? Math.min(100, Math.round((tel.gpuVramUsedMb / tel.gpuVramTotalMb) * 100)) : 0;
+    const ramPct = Math.round(tel.ramPercent || 0);
+    const pads = ctrl.connectedControllers || [];
+    const drives = sys.drives || [];
+
+    document.getElementById("diag-cards").innerHTML = `
+      <div class="diag-card">
+        <div class="diag-head"><h3>CPU</h3><span class="pill">${{tel.cpuTempC != null ? Math.round(tel.cpuTempC) + " °C" : "—"}}</span></div>
+        <div class="row" style="justify-content:space-between;align-items:baseline;">
+          <span class="diag-big" style="color:#38bdf8;">${{cpuPct}}%</span>
+          <span class="muted">${{tel.cpuClockMhz ? (tel.cpuClockMhz / 1000).toFixed(2) + " GHz" : ""}}</span>
+        </div>
+        <div class="meter"><div style="width:${{cpuPct}}%;background:${{meterColor(cpuPct)}};"></div></div>
+        <div class="kv-row"><span>${{IS_HU ? "Processzor" : "Processor"}}</span><span style="text-align:right;">${{esc(sys.cpuBrand || "—")}}</span></div>
+        ${{tel.topCpuProcess ? `<div class="kv-row"><span>Top</span><span>${{esc(tel.topCpuProcess.name)}} (${{Math.round(tel.topCpuProcess.cpuPercent)}}%)</span></div>` : ""}}
+      </div>
+
+      <div class="diag-card">
+        <div class="diag-head"><h3>GPU</h3><span class="pill">${{tel.gpuTempC != null ? Math.round(tel.gpuTempC) + " °C" : "—"}}</span></div>
+        <div class="row" style="justify-content:space-between;align-items:baseline;">
+          <span class="diag-big" style="color:#34d399;">${{gpuPct != null ? gpuPct + "%" : "—"}}</span>
+          <span class="muted">${{tel.gpuClockMhz ? tel.gpuClockMhz + " MHz" : ""}}${{tel.gpuPowerW ? " • " + Math.round(tel.gpuPowerW) + " W" : ""}}</span>
+        </div>
+        <div class="meter"><div style="width:${{gpuPct ?? 0}}%;background:${{meterColor(gpuPct ?? 0)}};"></div></div>
+        <div class="kv-row"><span>VRAM</span><span>${{vramUsedGb && vramTotGb ? vramUsedGb + " / " + vramTotGb + " GB (" + vramPct + "%)" : "—"}}</span></div>
+        <div class="kv-row"><span>${{IS_HU ? "Kártya" : "Card"}}</span><span style="text-align:right;">${{esc(tel.gpuName || "—")}}</span></div>
+        ${{tel.gpuFanPercent != null || tel.gpuDriver ? `<div class="kv-row"><span>${{IS_HU ? "Ventilátor / Driver" : "Fan / Driver"}}</span><span>${{tel.gpuFanPercent != null ? tel.gpuFanPercent + "%" : "—"}}${{tel.gpuDriver ? " • v" + esc(tel.gpuDriver) : ""}}</span></div>` : ""}}
+      </div>
+
+      <div class="diag-card">
+        <div class="diag-head"><h3>RAM</h3><span class="pill">${{ramPct}}%</span></div>
+        <div class="row" style="justify-content:space-between;align-items:baseline;">
+          <span class="diag-big" style="color:#818cf8;">${{(tel.ramUsedGb || 0).toFixed(1)}} GB</span>
+          <span class="muted">/ ${{(tel.ramTotalGb || 0).toFixed(1)}} GB</span>
+        </div>
+        <div class="meter"><div style="width:${{ramPct}}%;background:${{meterColor(ramPct)}};"></div></div>
+        <div class="kv-row"><span>${{IS_HU ? "Összes üzemidő" : "Lifetime Uptime"}}</span><span>${{fmtUptime(tel.lifetimeUptimeSeconds)}}</span></div>
+        <div class="kv-row"><span>${{IS_HU ? "Összes játékidő" : "Lifetime Playtime"}}</span><span>${{fmtHours(tel.lifetimePlaytimeMinutes)}}</span></div>
+      </div>
+
+      <div class="diag-card">
+        <div class="diag-head"><h3>${{IS_HU ? "Kontrollerek" : "Controllers"}}</h3><span class="pill">${{pads.length}}</span></div>
+        ${{pads.length ? pads.map(c => `<div style="padding:8px 10px;border-radius:12px;background:rgba(255,255,255,.05);display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <div style="min-width:0;">
+            <div style="font-weight:700;font-size:.82rem;">P${{c.slot}} • ${{esc(c.name)}}</div>
+            <div class="muted" style="font-size:.72rem;">${{esc(c.connectionType.toUpperCase())}}</div>
+          </div>
+          <span class="pill ${{c.charging ? "seed" : "dl"}}">${{c.charging ? "⚡ " : ""}}${{c.batteryPercent != null ? c.batteryPercent + "%" : "—"}}</span>
+        </div>`).join("") : `<div class="muted">${{IS_HU ? "Nincs csatlakoztatott kontroller." : "No controller connected."}}</div>`}}
+      </div>
+
+      <div class="diag-card">
+        <div class="diag-head"><h3>${{IS_HU ? "Meghajtók" : "Storage Drives"}}</h3><span class="pill">${{drives.length}}</span></div>
+        ${{drives.length ? drives.slice(0, 5).map(dr => {{
+          const used = Math.max(0, dr.totalGb - dr.availableGb);
+          const pct = dr.totalGb ? Math.round((used / dr.totalGb) * 100) : 0;
+          return `<div>
+            <div class="kv-row" style="margin-bottom:4px;"><span>${{esc(dr.mountPoint)}} ${{esc(dr.name || "")}}</span><span>${{dr.availableGb.toFixed(0)}} GB ${{IS_HU ? "szabad" : "free"}}</span></div>
+            <div class="meter"><div style="width:${{pct}}%;background:${{meterColor(pct)}};"></div></div>
+          </div>`;
+        }}).join("") : `<div class="muted">—</div>`}}
+      </div>
+
+      <div class="diag-card">
+        <div class="diag-head"><h3>Save Vault</h3><span class="pill ${{!vault.enabled ? "" : vault.online ? "seed" : "pause"}}">${{!vault.enabled ? (IS_HU ? "Kikapcsolva" : "Disabled") : vault.online ? (IS_HU ? "Online" : "Online") : (IS_HU ? "Offline (Helyi mód)" : "Offline (Local Fallback)")}}</span></div>
+        <div class="kv-row"><span>Backend</span><span>${{esc((vault.backend || "—").toUpperCase())}}</span></div>
+        <div class="kv-row"><span>${{IS_HU ? "Feltöltésre váró média" : "Pending Media Uploads"}}</span><span>${{vault.pendingMediaCount || 0}}</span></div>
+        <div class="kv-row"><span>${{IS_HU ? "Helyi törlés feltöltés után" : "Delete Local After Upload"}}</span><span>${{vault.deleteLocalAfterUpload ? (IS_HU ? "Igen" : "Yes") : (IS_HU ? "Nem" : "No")}}</span></div>
+      </div>
+    `;
+  }} catch {{}}
+}}
+
+// --- GAME LIBRARY ---
+async function loadLibrary() {{
+  const grid = document.getElementById("lib-grid");
+  if (grid && !libraryItems.length) {{
+    grid.innerHTML = `<div class="card muted" style="grid-column:1/-1;text-align:center;">${{IS_HU ? "Könyvtár betöltése..." : "Loading library..."}}</div>`;
+  }}
+  try {{
+    const r = await fetch("/api/library");
+    if (r.status === 401) {{ location.reload(); return; }}
+    libraryItems = await r.json();
+    renderLibrary();
+  }} catch {{}}
+}}
+
+function renderLibrary() {{
+  const grid = document.getElementById("lib-grid");
+  if (!grid) return;
+  const q = (document.getElementById("lib-search")?.value || "").trim().toLowerCase();
+  const sort = document.getElementById("lib-sort")?.value || "recent";
+  let list = libraryItems.filter(g => {{
+    if (libFavOnly && !g.favorite) return false;
+    if (q && !(g.title || "").toLowerCase().includes(q) && !(g.developer || "").toLowerCase().includes(q)) return false;
+    return true;
+  }});
+  list.sort((a, b) => {{
+    if (a.isRunning !== b.isRunning) return a.isRunning ? -1 : 1;
+    if (sort === "title") return (a.sortTitle || a.title).localeCompare(b.sortTitle || b.title);
+    if (sort === "playtime") return (b.playtimeMinutes || 0) - (a.playtimeMinutes || 0);
+    if (sort === "fps") return (b.latestPerf?.avgFps || 0) - (a.latestPerf?.avgFps || 0);
+    return (b.lastPlayed || "").localeCompare(a.lastPlayed || "");
+  }});
+  window.__filteredLib = list;
+  if (!list.length) {{
+    grid.innerHTML = `<div class="card muted" style="grid-column:1/-1;text-align:center;">${{IS_HU ? "Nincs találat a könyvtárban." : "No games match your filter."}}</div>`;
+    return;
+  }}
+  grid.innerHTML = list.map((g, idx) => {{
+    const idEnc = encodeURIComponent(g.id);
+    const avgFps = g.latestPerf?.avgFps ? Math.round(g.latestPerf.avgFps) : null;
+    return `<div class="g-card ${{g.isRunning ? "running" : ""}}" onclick="openGameDetail(${{idx}})">
+      <div class="g-art">
+        ${{g.hasCover ? `<img src="/api/games/${{idEnc}}/art?kind=cover" loading="lazy" onerror="this.style.display='none'" />` : `<span style="font-size:2rem;opacity:.35;">🎮</span>`}}
+        <span class="badge">${{esc(String(g.source || "pc").toUpperCase())}}</span>
+        ${{g.isRunning ? `<span class="badge-right"><span class="tag run">${{IS_HU ? "FUT" : "LIVE"}}</span></span>` : g.favorite ? `<span class="badge-right"><span class="tag" style="background:rgba(251,191,36,.85);color:#451a03;">★</span></span>` : ""}}
+      </div>
+      <div class="g-body">
+        <div class="g-title">${{esc(g.title)}}</div>
+        <div class="g-meta">
+          <span>${{fmtHours(g.playtimeMinutes)}}</span>
+          <span>${{g.installSizeBytes ? fmtSize(g.installSizeBytes) : ""}}</span>
+        </div>
+        <div class="tag-row">
+          ${{avgFps ? `<span class="tag fps">${{avgFps}} FPS</span>` : ""}}
+          ${{g.trophies && g.trophies.total ? `<span class="tag">🏆 ${{g.trophies.unlocked}}/${{g.trophies.total}}</span>` : ""}}
+          ${{g.mediaCount ? `<span class="tag">📷 ${{g.mediaCount}}</span>` : ""}}
+        </div>
+      </div>
+    </div>`;
+  }}).join("");
+}}
+
+function openGameDetail(idx) {{
+  const g = (window.__filteredLib || [])[idx];
+  if (!g) return;
+  const idEnc = encodeURIComponent(g.id);
+  const perfRows = (g.perfHistory || []).map(p => `<div class="stat" style="padding:10px 12px;">
+    <small>${{esc(p.gpuName || "GPU")}} • ${{p.sessions}}× ${{IS_HU ? "mérés" : "runs"}}</small>
+    <div class="row" style="gap:14px;margin-top:4px;">
+      <span><strong style="color:#34d399;">${{Math.round(p.avgFps)}}</strong> <small style="display:inline;">AVG</small></span>
+      <span><strong style="color:#fbbf24;">${{Math.round(p.low1Fps)}}</strong> <small style="display:inline;">1%</small></span>
+      <span><strong style="color:#fb7185;">${{Math.round(p.low01Fps)}}</strong> <small style="display:inline;">0.1%</small></span>
+    </div>
+  </div>`).join("");
+  const tech = (g.detectedTech || []).concat(g.graphicsApi ? [g.graphicsApi] : []);
+  document.getElementById("game-modal-content").innerHTML = `
+    <div class="gm-hero">
+      ${{g.hasHero ? `<img src="/api/games/${{idEnc}}/art?kind=hero" onerror="this.style.display='none'" />` : ""}}
+      <div class="gm-hero-ov">
+        <div>
+          <div class="tag-row" style="margin-bottom:6px;">
+            <span class="tag">${{esc(String(g.source || "pc").toUpperCase())}}</span>
+            ${{g.releaseDate ? `<span class="tag">${{esc(g.releaseDate)}}</span>` : ""}}
+            ${{g.installSizeBytes ? `<span class="tag">${{fmtSize(g.installSizeBytes)}}</span>` : ""}}
+          </div>
+          <div style="font-size:1.5rem;font-weight:900;">${{esc(g.title)}}</div>
+          <div class="muted">${{esc(g.developer || "")}}${{g.genres?.length ? " • " + esc(g.genres.slice(0,3).join(", ")) : ""}}</div>
+        </div>
+        <button class="btn" onclick="document.getElementById('game-modal').classList.remove('open')">✕</button>
+      </div>
+    </div>
+    <div class="gm-body">
+      <div class="stats" style="margin-bottom:0;">
+        <div class="stat"><small>${{IS_HU ? "Játékidő" : "Playtime"}}</small><strong>${{fmtHours(g.playtimeMinutes)}}</strong></div>
+        <div class="stat"><small>HowLongToBeat</small><strong>${{g.hltb?.mainHours ? g.hltb.mainHours.toFixed(0) + (IS_HU ? " óra" : " hrs") : "—"}}</strong></div>
+        <div class="stat"><small>${{IS_HU ? "Trófeák" : "Trophies"}}</small><strong>${{g.trophies ? g.trophies.unlocked + " / " + g.trophies.total : "—"}}</strong></div>
+        <div class="stat"><small>${{IS_HU ? "Mentett média" : "Captures"}}</small><strong>${{g.mediaCount || 0}}</strong></div>
+      </div>
+      ${{tech.length ? `<div class="tag-row">${{tech.map(t => `<span class="tag">${{esc(t)}}</span>`).join("")}}</div>` : ""}}
+      ${{perfRows ? `<div><div class="muted" style="font-weight:700;margin-bottom:8px;">${{IS_HU ? "Mért FPS teljesítmény" : "Recorded FPS Performance"}}</div><div class="stats" style="margin-bottom:0;">${{perfRows}}</div></div>` : ""}}
+      ${{g.description ? `<p class="muted" style="margin:0;line-height:1.55;">${{esc(g.description)}}</p>` : ""}}
+    </div>
+  `;
+  document.getElementById("game-modal").classList.add("open");
+}}
+document.getElementById("game-modal")?.addEventListener("click", e => {{
+  if (e.target.id === "game-modal") e.target.classList.remove("open");
+}});
+document.getElementById("lib-search")?.addEventListener("input", renderLibrary);
+document.getElementById("lib-sort")?.addEventListener("change", renderLibrary);
+document.getElementById("lib-fav-btn")?.addEventListener("click", e => {{
+  libFavOnly = !libFavOnly;
+  e.currentTarget.classList.toggle("active", libFavOnly);
+  renderLibrary();
+}});
+document.getElementById("refresh-lib-btn")?.addEventListener("click", loadLibrary);
+
+// --- PRIMETORRENT ---
 async function loadTorrents() {{
   if (!ALLOW_T) return;
   try {{
     const r = await fetch("/api/torrents");
     if (r.status === 401) {{ location.reload(); return; }}
     const d = await r.json();
+    const notice = d.portalNotice || {{}};
+    const bannerEl = document.getElementById("t-policy-banner");
+    if (bannerEl) {{
+      if (notice.suspendedForIso) {{
+        bannerEl.innerHTML = `<div class="banner">💿 <span>${{IS_HU ? "ISO lemezkép csatolva — A PrimeTorrent átmenetileg fel van függesztve, amíg a telepítő / ISO aktív." : "ISO image mounted — PrimeTorrent is temporarily suspended while the ISO is mounted."}}</span></div>`;
+      }} else if (notice.gameRunning && notice.pauseDuringGameSetting) {{
+        bannerEl.innerHTML = `<div class="banner">🎮 <span>${{IS_HU
+          ? `Játék fut: <strong>${{esc(notice.runningGameTitle || "")}}</strong> — A torrent letöltés játék közben szüneteltetve van a beállítások alapján (az újonnan hozzáadott torrentek sorba kerülnek, és a játék bezárásakor automatikusan elindulnak).`
+          : `Game running: <strong>${{esc(notice.runningGameTitle || "")}}</strong> — Torrent downloads are paused during gameplay per settings (new torrents will queue and resume automatically when the game exits).`}}</span></div>`;
+      }} else if (notice.gameRunning) {{
+        bannerEl.innerHTML = `<div class="banner info">🎮 <span>${{IS_HU
+          ? `Játék fut: <strong>${{esc(notice.runningGameTitle || "")}}</strong> — A torrentezés játék közben is engedélyezve van.`
+          : `Game running: <strong>${{esc(notice.runningGameTitle || "")}}</strong> — Torrenting is enabled during gameplay.`}}</span></div>`;
+      }} else {{
+        bannerEl.innerHTML = "";
+      }}
+    }}
+
     document.getElementById("t-stats").innerHTML = `
       <div class="stat"><small>${{IS_HU ? "Letöltés" : "Download"}}</small><strong style="color:#38bdf8">↓ ${{fmtSpeed(d.downloadSpeed)}}</strong></div>
       <div class="stat"><small>${{IS_HU ? "Feltöltés" : "Upload"}}</small><strong style="color:#34d399">↑ ${{fmtSpeed(d.uploadSpeed)}}</strong></div>
@@ -1262,8 +1951,11 @@ document.getElementById("add-magnet-btn")?.addEventListener("click", async () =>
     body: JSON.stringify({{ magnet: m }})
   }});
   if (r.ok) {{
+    const res = await r.json().catch(() => ({{}}));
     document.getElementById("magnet-in").value = "";
-    showToast(IS_HU ? "Magnet torrent hozzáadva!" : "Magnet torrent added!");
+    showToast(res.pausedForGame
+      ? (IS_HU ? "Torrent sorba állítva (szüneteltetve a játék végéig)!" : "Torrent queued (paused until game exits)!")
+      : (IS_HU ? "Magnet torrent hozzáadva!" : "Magnet torrent added!"));
     loadTorrents();
   }} else {{
     showToast(IS_HU ? "Hiba történt a hozzáadáskor." : "Failed to add magnet.");
@@ -1280,9 +1972,12 @@ async function uploadTorrentFile(file) {{
     body: buf
   }});
   if (r.ok) {{
+    const res = await r.json().catch(() => ({{}}));
     const fi = document.getElementById("file-in");
     if (fi) fi.value = "";
-    showToast(IS_HU ? ".torrent hozzáadva a PrimeTorrenthez!" : ".torrent added to PrimeTorrent!");
+    showToast(res.pausedForGame
+      ? (IS_HU ? ".torrent sorba állítva (szüneteltetve a játék végéig)!" : ".torrent queued (paused until game exits)!")
+      : (IS_HU ? ".torrent hozzáadva a PrimeTorrenthez!" : ".torrent added to PrimeTorrent!"));
     loadTorrents();
   }} else {{
     showToast(IS_HU ? "Feltöltési hiba." : "Upload failed.");
@@ -1302,6 +1997,7 @@ dz?.addEventListener("drop", e => {{
   if (e.dataTransfer?.files?.[0]) uploadTorrentFile(e.dataTransfer.files[0]);
 }});
 
+// --- MEDIA GALLERY (LOCAL + SAVE VAULT) ---
 async function loadMedia() {{
   if (!ALLOW_M) return;
   const grid = document.getElementById("m-grid");
@@ -1332,10 +2028,14 @@ document.getElementById("game-filter")?.addEventListener("change", e => {{
 
 function renderMedia() {{
   const grid = document.getElementById("m-grid");
-  const filtered = mediaItems.filter(m =>
-    (mediaFilter === "all" || m.kind === mediaFilter) &&
-    (gameFilter === "all" || (m.gameTitle || "PrimeStation") === gameFilter)
-  );
+  const filtered = mediaItems.filter(m => {{
+    if (mediaFilter === "screenshot" && m.kind !== "screenshot") return false;
+    if (mediaFilter === "video" && m.kind !== "video") return false;
+    if (mediaFilter === "local" && !m.hasLocal) return false;
+    if (mediaFilter === "vault" && !m.hasVault) return false;
+    if (gameFilter !== "all" && (m.gameTitle || "PrimeStation") !== gameFilter) return false;
+    return true;
+  }});
   window.__filteredMedia = filtered;
   if (!filtered.length) {{
     grid.innerHTML = `<div class="card muted" style="grid-column:1/-1;text-align:center;">${{IS_HU ? "Nincs megjeleníthető kép vagy videó." : "No screenshots or clips yet."}}</div>`;
@@ -1344,12 +2044,15 @@ function renderMedia() {{
   grid.innerHTML = filtered.map((m, idx) => {{
     const isVid = m.kind === "video";
     const idEnc = encodeURIComponent(m.id);
-    const isVault = Boolean(m.remoteRef);
+    const badges = [];
+    if (m.hasVault) badges.push(`<span class="badge-vault">☁ Vault</span>`);
+    if (m.pendingUpload) badges.push(`<span class="badge-wait">⏳ ${{IS_HU ? "Feltöltésre vár" : "Pending"}}</span>`);
+    else if (m.hasLocal) badges.push(`<span class="badge-local">💾 ${{IS_HU ? "Helyi" : "Local"}}</span>`);
     return `<div class="m-card">
       <div class="m-thumb" onclick="openPreviewIdx(${{idx}})">
         <img src="/api/media/${{idEnc}}/thumb" onerror="this.style.display='none'" loading="lazy" />
         <span class="badge">${{isVid ? "▶ " + (m.durationSecs || 30) + "s" : "📷 IMG"}}</span>
-        ${{isVault ? `<span class="badge-vault">☁ Vault</span>` : ""}}
+        <div class="badge-right">${{badges.join("")}}</div>
       </div>
       <div class="m-meta">
         <div style="min-width:0;flex:1;">
@@ -1370,7 +2073,7 @@ function askDeleteMedia(idx, closePreviewAfter = false) {{
   if (!m) return;
   openConfirm({{
     title: IS_HU ? "Média végleges törlése" : "Delete Media Permanently",
-    desc: `${{m.gameTitle || "PrimeStation"}} — ${{m.fileName}}${{m.remoteRef ? (IS_HU ? " (helyben és a Save Vault-ból is törlődik)" : " (deletes locally and from Save Vault)") : ""}}`,
+    desc: `${{m.gameTitle || "PrimeStation"}} — ${{m.fileName}}${{m.hasVault ? (IS_HU ? " (helyben és a Save Vault-ból is törlődik)" : " (deletes locally and from Save Vault)") : ""}}`,
     showCheck: false,
     onConfirm: async () => {{
       const r = await fetch(`/api/media/${{encodeURIComponent(m.id)}}/delete`, {{ method: "POST" }});
@@ -1451,7 +2154,7 @@ function openPreviewIdx(idx) {{
   activeVideoEl = null;
 
   title.textContent = `${{m.gameTitle || "PrimeStation"}} (${{activePreviewIdx + 1}} / ${{list.length}})`;
-  sub.textContent = `${{m.fileName}}${{m.sizeBytes ? " • " + fmtSize(m.sizeBytes) : ""}}${{m.remoteRef ? " • Save Vault" : ""}}`;
+  sub.textContent = `${{m.fileName}}${{m.sizeBytes ? " • " + fmtSize(m.sizeBytes) : ""}}${{m.hasVault ? " • Save Vault" : ""}}${{m.hasLocal ? (IS_HU ? " • Helyi" : " • Local") : ""}}`;
   dl.href = `/api/media/${{idEnc}}/file?download=1`;
   dl.download = m.fileName;
   document.getElementById("preview-del-btn").onclick = () => askDeleteMedia(activePreviewIdx, true);
@@ -1489,6 +2192,10 @@ document.addEventListener("keydown", e => {{
     if (e.key === "Escape") document.getElementById("confirm-cancel").click();
     return;
   }}
+  if (document.getElementById("game-modal").classList.contains("open")) {{
+    if (e.key === "Escape") document.getElementById("game-modal").classList.remove("open");
+    return;
+  }}
   if (!document.getElementById("preview-modal").classList.contains("open")) return;
   if (e.key === "Escape") closePreview();
   else if (e.key === "ArrowLeft") openPreviewIdx(activePreviewIdx - 1);
@@ -1509,8 +2216,16 @@ document.querySelectorAll("[data-mf]").forEach(btn => {{
 document.getElementById("refresh-media-btn")?.addEventListener("click", loadMedia);
 
 if (!document.getElementById("app-view").classList.contains("hidden")) {{
-  if (ALLOW_T) {{ loadTorrents(); setInterval(loadTorrents, 4000); }}
-  if (ALLOW_M && !ALLOW_T) loadMedia();
+  loadDiagnostics();
+  setInterval(() => {{
+    if (activeTab === "diag") loadDiagnostics();
+  }}, 2000);
+  setInterval(() => {{
+    if (activeTab === "torrents" && ALLOW_T) loadTorrents();
+  }}, 4000);
+  setInterval(() => {{
+    if (activeTab !== "diag") loadDiagnostics();
+  }}, 7000);
 }}
 </script>
 </body>
@@ -1520,23 +2235,24 @@ if (!document.getElementById("app-view").classList.contains("hidden")) {{
         login_cls = if authed { "hidden" } else { "" },
         app_cls = if authed { "" } else { "hidden" },
         login_sub = if is_hu {
-            "Jelentkezz be a PrimeTorrent és a Médiatár távoli eléréséhez."
+            "Jelentkezz be a diagnosztika, játékkönyvtár, PrimeTorrent és a Médiatár távoli eléréséhez."
         } else {
-            "Sign in to access PrimeTorrent & your Media Gallery remotely."
+            "Sign in to access live diagnostics, game library, PrimeTorrent & your Media Gallery remotely."
         },
         user_ph = if is_hu { "Felhasználónév" } else { "Username" },
         pass_ph = if is_hu { "Jelszó" } else { "Password" },
         login_btn = if is_hu { "Bejelentkezés" } else { "Sign In" },
+        tab_diag_lbl = if is_hu { "Állapot" } else { "Diagnostics" },
+        tab_lib_lbl = if is_hu { "Könyvtár" } else { "Library" },
         tab_torrents = if allow_torrents {
-            r#"<button class="btn active" id="tab-torrents">PrimeTorrent</button>"#.to_string()
+            r#"<button class="btn" id="tab-torrents">⬇ PrimeTorrent</button>"#.to_string()
         } else {
             String::new()
         },
         tab_media = if allow_media {
             format!(
-                r#"<button class="btn {}" id="tab-media">{}</button>"#,
-                if !allow_torrents { "active" } else { "" },
-                if is_hu { "Médiatár" } else { "Media Gallery" }
+                r#"<button class="btn" id="tab-media">🎬 {}</button>"#,
+                if is_hu { "Médiatár" } else { "Media" }
             )
         } else {
             String::new()
@@ -1549,14 +2265,19 @@ if (!document.getElementById("app-view").classList.contains("hidden")) {{
         } else {
             String::new()
         },
-        sec_t_cls = if allow_torrents { "" } else { "hidden" },
-        sec_m_cls = if !allow_torrents && allow_media { "" } else { "hidden" },
+        lib_search_ph = if is_hu { "Játék vagy fejlesztő keresése..." } else { "Search game or developer..." },
+        sort_recent = if is_hu { "Legutóbb játszott" } else { "Recently Played" },
+        sort_title = if is_hu { "Név (A–Z)" } else { "Title (A–Z)" },
+        sort_play = if is_hu { "Legtöbb játékidő" } else { "Most Played" },
+        sort_fps = if is_hu { "Legjobb Átlag FPS" } else { "Highest Avg FPS" },
+        fav_lbl = if is_hu { "Kedvencek" } else { "Favorites" },
         add_title = if is_hu { "Új torrent hozzáadása" } else { "Add New Torrent" },
         add_magnet_lbl = if is_hu { "Magnet hozzáadása" } else { "Add Magnet" },
         add_file_lbl = if is_hu { ".torrent feltöltése" } else { "Upload .torrent" },
         f_all = if is_hu { "Összes" } else { "All" },
         f_shot = if is_hu { "Screenshotok" } else { "Screenshots" },
         f_vid = if is_hu { "Videók" } else { "Videos" },
+        f_local = if is_hu { "Helyi" } else { "Local" },
         all_games_lbl = if is_hu { "Összes játék" } else { "All Games" },
         refresh_lbl = if is_hu { "Frissítés" } else { "Refresh" },
         dl_lbl = if is_hu { "Letöltés" } else { "Download" },
