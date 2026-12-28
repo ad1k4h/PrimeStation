@@ -20,6 +20,7 @@ import {
   Thermometer,
   Trash2,
   TrendingUp,
+  Trophy,
   Zap,
 } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
@@ -44,6 +45,7 @@ import type { Game } from "../types";
 import { BottomHintBar } from "./BottomHintBar";
 import { BrandIcon } from "./BrandIcons";
 import { DashboardHub } from "./DashboardHub";
+import { GameMediaGallery } from "./GameMediaGallery";
 import { SourceBadge } from "./PS5Icons";
 import { formatSpeed, TopBar } from "./TopBar";
 
@@ -176,6 +178,9 @@ export const HomeScreen: React.FC = () => {
   const videoPlayer = usePrimeStore((s) => s.videoPlayer);
   const openVideoPlayer = usePrimeStore((s) => s.openVideoPlayer);
   const ensureGameVideos = usePrimeStore((s) => s.ensureGameVideos);
+  const fetchGameHltb = usePrimeStore((s) => s.fetchGameHltb);
+  const loadGameTrophies = usePrimeStore((s) => s.loadGameTrophies);
+  const trophiesByGame = usePrimeStore((s) => s.trophiesByGame);
   const hardwareHistory = usePrimeStore((s) => s.hardwareHistory);
   const hardwareChangeModalOpen = usePrimeStore((s) => s.hardwareChangeModalOpen);
   const openHardwareChangeModal = usePrimeStore((s) => s.openHardwareChangeModal);
@@ -261,22 +266,40 @@ export const HomeScreen: React.FC = () => {
   const clampedMediaIdx = Math.max(0, Math.min(selectedMediaIndex, mediaTiles.length - 1));
   const activeMediaTile = mediaTiles[clampedMediaIdx] ?? mediaTiles[0];
 
-  // Lazily fetch official HD trailers for the highlighted game if not populated yet!
+  // Lazily fetch official HD trailers, HowLongToBeat times, and local Trophies for the highlighted game!
   const requestedVideosRef = useRef<Set<string>>(new Set());
+  const requestedHltbRef = useRef<Set<string>>(new Set());
   useEffect(() => {
+    if (homeTab !== "games" || !activeGame) return;
+    const timers: number[] = [];
     if (
-      homeTab === "games" &&
-      activeGame &&
       (!activeGame.videos || activeGame.videos.length === 0) &&
       !requestedVideosRef.current.has(activeGame.id)
     ) {
       requestedVideosRef.current.add(activeGame.id);
-      const id = window.setTimeout(() => {
-        void ensureGameVideos(activeGame.id);
-      }, 450);
-      return () => window.clearTimeout(id);
+      timers.push(
+        window.setTimeout(() => {
+          void ensureGameVideos(activeGame.id);
+        }, 450),
+      );
     }
-  }, [homeTab, activeGame, ensureGameVideos]);
+    if (!activeGame.hltb && !requestedHltbRef.current.has(activeGame.id)) {
+      requestedHltbRef.current.add(activeGame.id);
+      timers.push(
+        window.setTimeout(() => {
+          void fetchGameHltb(activeGame.id);
+        }, 650),
+      );
+    }
+    if (settings.trophies?.enabled !== false) {
+      timers.push(
+        window.setTimeout(() => {
+          void loadGameTrophies(activeGame.id);
+        }, 350),
+      );
+    }
+    return () => timers.forEach((id) => window.clearTimeout(id));
+  }, [homeTab, activeGame, ensureGameVideos, fetchGameHltb, loadGameTrophies, settings.trophies?.enabled]);
 
   const activeGamePerf = useMemo(
     () => (activeGame ? analyzeGamePerformance(activeGame, hardwareHistory) : null),
@@ -2043,6 +2066,149 @@ export const HomeScreen: React.FC = () => {
                     </div>
                   </div>
                 )}
+
+                {/* HOWLONGTOBEAT + LOCAL TROPHIES ROW */}
+                {(activeGame.hltb ||
+                  (settings.trophies?.enabled !== false && trophiesByGame[activeGame.id])) && (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    {/* HowLongToBeat Card */}
+                    {activeGame.hltb && (
+                      <div className="ps5-glass rounded-3xl p-5 space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <h4 className="text-xs font-bold uppercase tracking-widest text-sky-300 flex items-center gap-2">
+                            <Clock className="w-4 h-4" />
+                            <span>HowLongToBeat</span>
+                          </h4>
+                          <span className="text-[11px] text-white/50 truncate">
+                            {activeGame.hltb.matchedName}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-3 gap-2.5 text-center">
+                          <div className="rounded-2xl bg-white/[0.05] border border-white/10 p-3">
+                            <p className="text-[10px] uppercase text-white/50 font-semibold">
+                              {settings.language === "hu" ? "Fő sztori" : "Main Story"}
+                            </p>
+                            <p className="text-lg font-extrabold text-white mt-0.5 tabular-nums">
+                              {activeGame.hltb.mainHours != null
+                                ? `${activeGame.hltb.mainHours}h`
+                                : "—"}
+                            </p>
+                          </div>
+                          <div className="rounded-2xl bg-white/[0.05] border border-white/10 p-3">
+                            <p className="text-[10px] uppercase text-white/50 font-semibold">
+                              {settings.language === "hu" ? "Fő + Extra" : "Main + Extra"}
+                            </p>
+                            <p className="text-lg font-extrabold text-sky-300 mt-0.5 tabular-nums">
+                              {activeGame.hltb.mainExtraHours != null
+                                ? `${activeGame.hltb.mainExtraHours}h`
+                                : "—"}
+                            </p>
+                          </div>
+                          <div className="rounded-2xl bg-white/[0.05] border border-white/10 p-3">
+                            <p className="text-[10px] uppercase text-white/50 font-semibold">
+                              100%
+                            </p>
+                            <p className="text-lg font-extrabold text-amber-300 mt-0.5 tabular-nums">
+                              {activeGame.hltb.completionistHours != null
+                                ? `${activeGame.hltb.completionistHours}h`
+                                : "—"}
+                            </p>
+                          </div>
+                        </div>
+                        {activeGame.hltb.mainHours && activeGame.hltb.mainHours > 0 && (
+                          <div className="space-y-1">
+                            <div className="flex justify-between text-[11px] text-white/60 tabular-nums">
+                              <span>
+                                {settings.language === "hu"
+                                  ? "Saját haladás (Fő sztorihoz képest)"
+                                  : "Your Progress vs Main Story"}
+                              </span>
+                              <span className="font-bold text-white">
+                                {Math.min(
+                                  100,
+                                  Math.round(
+                                    (activeGame.playtimeMinutes / 60 / activeGame.hltb.mainHours) *
+                                      100,
+                                  ),
+                                )}
+                                % ({(activeGame.playtimeMinutes / 60).toFixed(1)}h /{" "}
+                                {activeGame.hltb.mainHours}h)
+                              </span>
+                            </div>
+                            <div className="h-2 rounded-full bg-white/10 overflow-hidden">
+                              <div
+                                className="h-full rounded-full bg-gradient-to-r from-sky-400 to-indigo-400"
+                                style={{
+                                  width: `${Math.min(
+                                    100,
+                                    (activeGame.playtimeMinutes / 60 / activeGame.hltb.mainHours) *
+                                      100,
+                                  )}%`,
+                                }}
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Local Trophies Showcase Card */}
+                    {settings.trophies?.enabled !== false &&
+                      trophiesByGame[activeGame.id] &&
+                      (() => {
+                        const tp = trophiesByGame[activeGame.id];
+                        const pct = tp.total > 0 ? Math.round((tp.unlocked / tp.total) * 100) : 0;
+                        return (
+                          <div className="ps5-glass rounded-3xl p-5 space-y-3">
+                            <div className="flex items-center justify-between gap-2">
+                              <h4 className="text-xs font-bold uppercase tracking-widest text-amber-300 flex items-center gap-2">
+                                <Trophy className="w-4 h-4" />
+                                <span>
+                                  {settings.language === "hu" ? "Trófeák" : "Trophies"} ({tp.unlocked}/
+                                  {tp.total})
+                                </span>
+                              </h4>
+                              <span className="text-sm font-extrabold text-white tabular-nums">
+                                {pct}%
+                              </span>
+                            </div>
+                            <div className="h-2 rounded-full bg-white/10 overflow-hidden">
+                              <div
+                                className="h-full rounded-full bg-gradient-to-r from-amber-400 to-yellow-300"
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                            <div className="flex items-center gap-4 text-xs font-bold tabular-nums">
+                              <span className="text-sky-200">💎 {tp.platinum}</span>
+                              <span className="text-amber-300">🥇 {tp.gold}</span>
+                              <span className="text-slate-300">🥈 {tp.silver}</span>
+                              <span className="text-orange-300">🥉 {tp.bronze}</span>
+                              <span className="ml-auto text-[10px] uppercase text-white/45 font-mono">
+                                {tp.source}
+                              </span>
+                            </div>
+                            <div className="space-y-1 max-h-24 overflow-y-auto no-scrollbar">
+                              {tp.trophies
+                                .filter((x) => x.unlocked)
+                                .slice(0, 4)
+                                .map((trItem) => (
+                                  <div
+                                    key={trItem.id}
+                                    className="text-xs text-white/80 flex items-center gap-2 truncate"
+                                  >
+                                    <span className="text-amber-300">🏆</span>
+                                    <span className="truncate font-medium">{trItem.title}</span>
+                                  </div>
+                                ))}
+                            </div>
+                          </div>
+                        );
+                      })()}
+                  </div>
+                )}
+
+                {/* PER-GAME CAPTURED MEDIA GALLERY (4K Screenshots + Instant Replays + Save Vault Streaming!) */}
+                <GameMediaGallery game={activeGame} />
 
                 {/* TRAILERS & VIDEOS SECTION (Right next to Screenshots inside every Game's Hub!) */}
                 {activeGame.videos && activeGame.videos.length > 0 && (

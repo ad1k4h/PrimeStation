@@ -194,6 +194,23 @@ pub struct Game {
     /// True once the user explicitly confirmed / picked the launch executable (never re-prompt).
     #[serde(default)]
     pub exe_confirmed: bool,
+    /// Cached HowLongToBeat completion time estimates (Main / Main+Extra / Completionist).
+    #[serde(default)]
+    pub hltb: Option<HowLongToBeatInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HowLongToBeatInfo {
+    pub main_hours: Option<f32>,
+    pub main_extra_hours: Option<f32>,
+    pub completionist_hours: Option<f32>,
+    #[serde(default)]
+    pub matched_name: String,
+    #[serde(default)]
+    pub source_url: Option<String>,
+    #[serde(default)]
+    pub fetched_at: String,
 }
 
 /// One selectable launch executable for the "Choose the real launcher" picker.
@@ -702,6 +719,285 @@ pub struct NewsPortalInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct CaptureSettings {
+    /// Screenshot capture on Share/Create short press (default: ON)
+    pub screenshot_enabled: bool,
+    /// Instant Replay rolling hardware-encoded video buffer (default: OFF — asked on install/patch!)
+    pub instant_replay_enabled: bool,
+    /// Buffer length in seconds: 30 or 60
+    pub replay_duration_secs: u32,
+    /// Target capture resolution/framerate: "1080p60" | "1440p60" | "4k60"
+    pub replay_quality: String,
+    /// Hardware encoder preference: "auto" | "nvenc" | "amf" | "qsv" | "cpu"
+    pub replay_encoder: String,
+    /// Optional custom output directory (empty -> <AppData>/media)
+    pub media_dir: String,
+}
+
+impl Default for CaptureSettings {
+    fn default() -> Self {
+        Self {
+            screenshot_enabled: true,
+            instant_replay_enabled: false,
+            replay_duration_secs: 30,
+            replay_quality: "1080p60".to_string(),
+            replay_encoder: "auto".to_string(),
+            media_dir: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapturedMediaItem {
+    pub id: String,
+    pub game_id: String,
+    pub game_title: String,
+    #[serde(default = "default_profile_id")]
+    pub profile_id: String,
+    pub kind: String, // "screenshot" | "video"
+    pub created_at: String,
+    pub file_name: String,
+    pub local_path: Option<String>,
+    pub thumb_path: Option<String>,
+    pub remote_ref: Option<String>,
+    pub remote_backend: Option<String>, // "smb" | "ftp" | "google_drive"
+    #[serde(default)]
+    pub size_bytes: u64,
+    pub duration_secs: Option<u32>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TrophySettings {
+    /// Local + storefront trophy/achievement tracking (default: ON — with non-guarantee disclaimer!)
+    pub enabled: bool,
+    pub sound_enabled: bool,
+    pub show_toast: bool,
+}
+
+impl Default for TrophySettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            sound_enabled: true,
+            show_toast: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrophyItem {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub tier: String, // "bronze" | "silver" | "gold" | "platinum"
+    pub unlocked: bool,
+    pub unlocked_at: Option<String>,
+    pub icon_url: Option<String>,
+    #[serde(default)]
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameTrophyProgress {
+    pub game_id: String,
+    pub game_title: String,
+    #[serde(default = "default_profile_id")]
+    pub profile_id: String,
+    pub total: usize,
+    pub unlocked: usize,
+    pub bronze: usize,
+    pub silver: usize,
+    pub gold: usize,
+    pub platinum: usize,
+    pub source: String,
+    pub trophies: Vec<TrophyItem>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrophyUnlockEvent {
+    pub game_id: String,
+    pub game_title: String,
+    pub trophy: TrophyItem,
+    pub total_unlocked: usize,
+    pub total_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OledProtectionSettings {
+    /// OLED burn-in dimmer / screensaver (default: OFF — asked on install/patch!)
+    pub enabled: bool,
+    pub idle_minutes: u32,
+    pub mode: String, // "screensaver" | "dim"
+    pub dim_opacity: u8,
+    pub pixel_shift: bool,
+}
+
+impl Default for OledProtectionSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            idle_minutes: 5,
+            mode: "screensaver".to_string(),
+            dim_opacity: 84,
+            pixel_shift: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SaveVaultSettings {
+    pub enabled: bool,
+    /// "smb" | "ftp" | "google_drive"
+    pub backend: String,
+    pub auto_backup_on_game_exit: bool,
+    pub backup_settings_and_trophies: bool,
+    pub upload_captured_media: bool,
+    /// When true, once a screenshot/video uploads to the Vault, the local original is deleted
+    /// (a tiny thumbnail stays locally & full file streams on demand from the Vault!).
+    pub delete_local_media_after_upload: bool,
+    pub smb_path: String,
+    pub smb_username: String,
+    pub smb_password: String,
+    pub ftp_host: String,
+    pub ftp_port: u16,
+    pub ftp_username: String,
+    pub ftp_password: String,
+    pub ftp_remote_dir: String,
+    pub gdrive_access_token: String,
+    pub gdrive_folder_id: String,
+    pub gdrive_local_sync_dir: String,
+}
+
+impl Default for SaveVaultSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            backend: "smb".to_string(),
+            auto_backup_on_game_exit: true,
+            backup_settings_and_trophies: true,
+            upload_captured_media: true,
+            delete_local_media_after_upload: true,
+            smb_path: String::new(),
+            smb_username: String::new(),
+            smb_password: String::new(),
+            ftp_host: String::new(),
+            ftp_port: 21,
+            ftp_username: String::new(),
+            ftp_password: String::new(),
+            ftp_remote_dir: "/PrimeStation".to_string(),
+            gdrive_access_token: String::new(),
+            gdrive_folder_id: String::new(),
+            gdrive_local_sync_dir: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveBackupRecord {
+    pub id: String,
+    pub kind: String, // "game_save" | "config_bundle" | "media"
+    pub game_id: Option<String>,
+    pub game_title: Option<String>,
+    #[serde(default = "default_profile_id")]
+    pub profile_id: String,
+    pub created_at: String,
+    pub backend: String,
+    pub remote_path: String,
+    pub size_bytes: u64,
+    pub status: String,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserProfile {
+    pub id: String,
+    pub name: String,
+    pub avatar_emoji: String,
+    pub avatar_color: String,
+    pub custom_avatar_path: Option<String>,
+    pub pin: Option<String>,
+    pub wallpaper_preset: String,
+    pub accent_color: String,
+    pub controller_lightbar_color: String,
+    pub controller_p2_color: String,
+    pub controller_speaker_volume: u8,
+    #[serde(default)]
+    pub favorite_game_ids: Vec<String>,
+    pub created_at: String,
+}
+
+fn default_profile_id() -> String {
+    "default".to_string()
+}
+
+pub fn default_user_profile() -> UserProfile {
+    UserProfile {
+        id: "default".to_string(),
+        name: "Player 1".to_string(),
+        avatar_emoji: "🎮".to_string(),
+        avatar_color: "#0070d1".to_string(),
+        custom_avatar_path: None,
+        pin: None,
+        wallpaper_preset: "ps5_cobalt".to_string(),
+        accent_color: "#0070d1".to_string(),
+        controller_lightbar_color: "#0070d1".to_string(),
+        controller_p2_color: "#ef4444".to_string(),
+        controller_speaker_volume: 50,
+        favorite_game_ids: Vec::new(),
+        created_at: "2026-01-01T00:00:00Z".to_string(),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DiscordRpcSettings {
+    pub enabled: bool,
+    pub show_fps: bool,
+    pub show_menu_status: bool,
+    pub client_id: String,
+}
+
+impl Default for DiscordRpcSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            show_fps: true,
+            show_menu_status: true,
+            client_id: "1326598014764912721".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TrueConsoleBootSettings {
+    pub enabled: bool,
+    pub auto_launch_explorer_on_exit: bool,
+}
+
+impl Default for TrueConsoleBootSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            auto_launch_explorer_on_exit: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
     pub language: String, // "en" (default) | "hu"
     pub user_name: String,
@@ -716,6 +1012,8 @@ pub struct AppSettings {
     pub launch_on_startup: bool,
     pub show_boot_splash: bool,
     pub onboarding_completed: bool,
+    /// Tracks which feature-setup wave the user has answered (bumped to 2 for Capture/Trophies/OLED/Boot prompt)
+    pub feature_setup_version: u32,
     pub ui_sounds_enabled: bool,
     pub boot_sound_enabled: bool,
     pub ui_sound_volume: f32,
@@ -735,6 +1033,15 @@ pub struct AppSettings {
     pub appearance: AppearanceSettings,
     pub performance: PerformanceSettings,
     pub diagnostic_overlay: DiagnosticOverlaySettings,
+    pub capture: CaptureSettings,
+    pub trophies: TrophySettings,
+    pub oled_protection: OledProtectionSettings,
+    pub save_vault: SaveVaultSettings,
+    pub discord_rpc: DiscordRpcSettings,
+    pub true_console_boot: TrueConsoleBootSettings,
+    pub profiles: Vec<UserProfile>,
+    pub active_profile_id: String,
+    pub show_profile_picker_on_boot: bool,
     pub demo_mode: bool,
 }
 
@@ -774,6 +1081,7 @@ impl Default for AppSettings {
             launch_on_startup: false,
             show_boot_splash: true,
             onboarding_completed: false,
+            feature_setup_version: 0,
             ui_sounds_enabled: true,
             boot_sound_enabled: true,
             ui_sound_volume: 0.85,
@@ -793,6 +1101,15 @@ impl Default for AppSettings {
             appearance: AppearanceSettings::default(),
             performance: PerformanceSettings::default(),
             diagnostic_overlay: DiagnosticOverlaySettings::default(),
+            capture: CaptureSettings::default(),
+            trophies: TrophySettings::default(),
+            oled_protection: OledProtectionSettings::default(),
+            save_vault: SaveVaultSettings::default(),
+            discord_rpc: DiscordRpcSettings::default(),
+            true_console_boot: TrueConsoleBootSettings::default(),
+            profiles: vec![default_user_profile()],
+            active_profile_id: "default".to_string(),
+            show_profile_picker_on_boot: true,
             demo_mode: false,
         }
     }

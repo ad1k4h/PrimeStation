@@ -290,6 +290,55 @@ export const api = {
   revealPath: (path: string) => invoke<void>("reveal_path_cmd", { path }),
   openExternalUrl: (url: string) => invoke<void>("open_external_url_cmd", { url }),
 
+  // Screenshot & Instant Replay Capture + Media Gallery
+  getCaptureStatus: () =>
+    invoke<import("../types").CaptureStatusInfo>("get_capture_status_cmd"),
+  captureScreenshot: (gameId?: string | null, gameTitle?: string | null) =>
+    invoke<import("../types").CapturedMediaItem>("capture_screenshot_cmd", {
+      gameId: gameId ?? null,
+      gameTitle: gameTitle ?? null,
+    }),
+  saveInstantReplay: (gameId?: string | null, gameTitle?: string | null) =>
+    invoke<import("../types").CapturedMediaItem>("save_instant_replay_cmd", {
+      gameId: gameId ?? null,
+      gameTitle: gameTitle ?? null,
+    }),
+  listCapturedMedia: (gameId?: string | null) =>
+    invoke<import("../types").CapturedMediaItem[]>("list_captured_media_cmd", {
+      gameId: gameId ?? null,
+    }),
+  resolveCapturedMediaPath: (mediaId: string) =>
+    invoke<string>("resolve_captured_media_path_cmd", { mediaId }),
+  deleteCapturedMedia: (mediaId: string) =>
+    invoke<void>("delete_captured_media_cmd", { mediaId }),
+
+  // Local Trophies & HowLongToBeat
+  getGameTrophies: (gameId: string) =>
+    invoke<import("../types").GameTrophyProgress | null>("get_game_trophies_cmd", { gameId }),
+  listAllTrophies: () =>
+    invoke<import("../types").GameTrophyProgress[]>("list_all_trophies_cmd"),
+  fetchGameHltb: (gameId: string, force = false) =>
+    invoke<import("../types").HowLongToBeatInfo | null>("fetch_game_hltb_cmd", {
+      gameId,
+      force,
+    }),
+
+  // Save Vault (Samba / FTP / Google Drive)
+  testSaveVault: (vault: import("../types").SaveVaultSettings) =>
+    invoke<string>("test_save_vault_cmd", { vault }),
+  backupPrimeStationVault: () =>
+    invoke<import("../types").SaveBackupRecord>("backup_primestation_vault_cmd"),
+  backupGameSavesVault: (gameId: string) =>
+    invoke<import("../types").SaveBackupRecord>("backup_game_saves_vault_cmd", { gameId }),
+  listVaultRecords: () =>
+    invoke<import("../types").SaveBackupRecord[]>("list_vault_records_cmd"),
+
+  // True Console Boot (Windows Shell Replacement)
+  getTrueConsoleBoot: () => invoke<boolean>("get_true_console_boot_cmd"),
+  setTrueConsoleBoot: (enabled: boolean) =>
+    invoke<boolean>("set_true_console_boot_cmd", { enabled }),
+  exitToWindowsDesktop: () => invoke<void>("exit_to_windows_desktop_cmd"),
+
   checkForUpdates: () => invoke<UpdateInfo>("check_for_updates"),
   installUpdate: (downloadUrl: string, assetName: string) =>
     invoke<string>("install_update", { downloadUrl, assetName }),

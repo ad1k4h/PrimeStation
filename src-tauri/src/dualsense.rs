@@ -1706,6 +1706,10 @@ struct ControllerSlot {
     next_nav_repeat: Instant,
     ps_pressed_since: Option<Instant>,
     ps_long_fired: bool,
+    #[allow(dead_code)]
+    create_pressed_since: Option<Instant>,
+    #[allow(dead_code)]
+    create_long_fired: bool,
     combo_held_since: Option<Instant>,
     combo_long_fired: bool,
     combo_tick_stage: u8,
@@ -1865,6 +1869,8 @@ fn discover_new_sony_controllers(
             next_nav_repeat: now,
             ps_pressed_since: None,
             ps_long_fired: false,
+            create_pressed_since: None,
+            create_long_fired: false,
             combo_held_since: None,
             combo_long_fired: false,
             combo_tick_stage: 0,
@@ -1906,6 +1912,10 @@ struct XInputSlot {
     next_nav_repeat: Instant,
     ps_pressed_since: Option<Instant>,
     ps_long_fired: bool,
+    #[allow(dead_code)]
+    create_pressed_since: Option<Instant>,
+    #[allow(dead_code)]
+    create_long_fired: bool,
     combo_held_since: Option<Instant>,
     combo_long_fired: bool,
     combo_tick_stage: u8,
@@ -1949,6 +1959,8 @@ impl XInputSlot {
             next_nav_repeat: now,
             ps_pressed_since: None,
             ps_long_fired: false,
+            create_pressed_since: None,
+            create_long_fired: false,
             combo_held_since: None,
             combo_long_fired: false,
             combo_tick_stage: 0,
@@ -3194,6 +3206,38 @@ fn run_controller_loop(
                     }
                     slots[idx].ps_pressed_since = None;
                     slots[idx].ps_long_fired = false;
+                }
+
+                // Share / Create Button In-Game Capture:
+                // - Short press (< 800ms) while in-game -> 4K Screenshot
+                // - Long press (>= 800ms) while in-game -> Save Instant Replay (last 30–60s)
+                if game_locked {
+                    if slots[idx].prev_buttons.create && !slots[idx].prev_buttons.options {
+                        let started = *slots[idx].create_pressed_since.get_or_insert_with(Instant::now);
+                        if !slots[idx].create_long_fired
+                            && started.elapsed() >= Duration::from_millis(800)
+                        {
+                            slots[idx].create_long_fired = true;
+                            slots[idx].active_rumble =
+                                Some(((110, 70), Instant::now() + Duration::from_millis(120)));
+                            slots[idx].pending_output = true;
+                            slots[idx].urgent_haptic = true;
+                            let _ = app.emit("capture-replay-request", ());
+                        }
+                    } else if slots[idx].create_pressed_since.is_some() {
+                        if !slots[idx].create_long_fired {
+                            slots[idx].active_rumble =
+                                Some(((60, 60), Instant::now() + Duration::from_millis(55)));
+                            slots[idx].pending_output = true;
+                            slots[idx].urgent_haptic = true;
+                            let _ = app.emit("capture-screenshot-request", ());
+                        }
+                        slots[idx].create_pressed_since = None;
+                        slots[idx].create_long_fired = false;
+                    }
+                } else {
+                    slots[idx].create_pressed_since = None;
+                    slots[idx].create_long_fired = false;
                 }
 
                 // Customizable Hold Combo -> Global Forced Controller-Mouse Toggle

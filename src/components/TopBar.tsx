@@ -77,7 +77,7 @@ export const TopBar: React.FC<TopBarProps> = ({ topBarRef }) => {
   const activeScreen = usePrimeStore((s) => s.activeScreen);
   const setActiveScreen = usePrimeStore((s) => s.setActiveScreen);
   const openSettingsCategory = usePrimeStore((s) => s.openSettingsCategory);
-  const setControlCenterOpen = usePrimeStore((s) => s.setControlCenterOpen);
+  const setProfileSwitcherOpen = usePrimeStore((s) => s.setProfileSwitcherOpen);
   const openPowerMenu = usePrimeStore((s) => s.openPowerMenu);
   const setSelectedRibbonIndex = usePrimeStore((s) => s.setSelectedRibbonIndex);
   const controller = usePrimeStore((s) => s.controller);
@@ -268,24 +268,32 @@ export const TopBar: React.FC<TopBarProps> = ({ topBarRef }) => {
           )}
         </button>
 
-        {/* User Avatar Pill (Player 1) */}
-        <button
-          onClick={() => {
-            ps5Audio.playSelect();
-            setControlCenterOpen(true);
-          }}
-          className="flex items-center gap-2.5 pl-1.5 pr-3.5 py-1 rounded-full bg-white/8 text-white/90 hover:bg-white hover:text-slate-950 transition-all cursor-pointer"
-        >
-          <span
-            className="w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold text-white shadow-inner"
-            style={{ backgroundColor: settings.avatarColor }}
-          >
-            {settings.userName.slice(0, 1).toUpperCase()}
-          </span>
-          <span className="text-sm font-medium max-w-[110px] truncate">
-            {settings.userName}
-          </span>
-        </button>
+        {/* User Avatar Pill (Opens Multi-User Profile Switcher!) */}
+        {(() => {
+          const activeProf = (settings.profiles ?? []).find(
+            (p) => p.id === settings.activeProfileId,
+          );
+          const emoji = activeProf?.avatarEmoji;
+          const color = activeProf?.avatarColor || settings.avatarColor;
+          const label = activeProf?.name || settings.userName;
+          return (
+            <button
+              onClick={() => {
+                ps5Audio.playSelect();
+                setProfileSwitcherOpen(true);
+              }}
+              className="flex items-center gap-2.5 pl-1.5 pr-3.5 py-1 rounded-full bg-white/8 text-white/90 hover:bg-white hover:text-slate-950 transition-all cursor-pointer"
+            >
+              <span
+                className="w-7 h-7 rounded-full flex items-center justify-center text-sm font-bold text-white shadow-inner"
+                style={{ backgroundColor: color }}
+              >
+                {emoji || label.slice(0, 1).toUpperCase()}
+              </span>
+              <span className="text-sm font-medium max-w-[110px] truncate">{label}</span>
+            </button>
+          );
+        })()}
 
         <div className="h-5 w-px bg-white/15 mx-0.5" />
 

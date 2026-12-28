@@ -1,13 +1,16 @@
 mod artwork;
 mod browser;
 mod cache;
+mod capture;
 mod connectivity;
 mod diagnostic_hud;
+mod discord_rpc;
 mod display;
 mod drivers;
 mod dualsense;
 mod fps_tracker;
 mod game_tech;
+mod hltb;
 mod iso;
 mod launcher;
 mod logger;
@@ -16,28 +19,34 @@ mod models;
 mod news;
 mod overlay_hud;
 mod repair;
+mod save_vault;
 mod scanner;
 mod sensors;
 mod storage;
 mod system;
 mod translator;
 mod transmission;
+mod trophies;
+mod true_console_boot;
 mod uninstaller;
 mod updater;
 mod wallpapers;
 
+use crate::capture::CaptureManager;
 use crate::connectivity::NetworkMonitor;
 use crate::diagnostic_hud::DiagnosticHudManager;
+use crate::discord_rpc::DiscordRpcManager;
 use crate::dualsense::{parse_hex_rgb, DualSenseCommand, DualSenseManager};
 use crate::launcher::LauncherState;
 use crate::models::{
-    AppSettings, BluetoothState, BrowserBookmark, ControllerStatus, DisplayModeSnapshot,
-    DisplaySettingsInfo, DriverUpdateItem, ExcludedGame, FsEntry, Game, GameUninstallInfo,
-    GameUninstallResult, HardwareProfileHistory, HardwareTelemetry, IsoMountInfo,
-    MetadataCandidate, NetworkStatus, NewsArticle, NewsPortalInfo, OnlineWallpaper,
-    ProcessUsageItem, RunningGameInfo, ScanSummary, SystemAudioState, SystemInfo,
-    TelemetryHistoryPoint, TransmissionState, UpdateInfo, VirtualControllerDriverStatus,
-    WifiNetwork,
+    AppSettings, BluetoothState, BrowserBookmark, CapturedMediaItem, ControllerStatus,
+    DisplayModeSnapshot, DisplaySettingsInfo, DriverUpdateItem, ExcludedGame, FsEntry, Game,
+    GameTrophyProgress, GameUninstallInfo, GameUninstallResult, HardwareProfileHistory,
+    HardwareTelemetry, HowLongToBeatInfo, IsoMountInfo, MetadataCandidate, NetworkStatus,
+    NewsArticle, NewsPortalInfo, OnlineWallpaper, ProcessUsageItem, RunningGameInfo,
+    SaveBackupRecord, SaveVaultSettings, ScanSummary, SystemAudioState, SystemInfo,
+    TelemetryHistoryPoint, TransmissionState, TrophyUnlockEvent, UpdateInfo,
+    VirtualControllerDriverStatus, WifiNetwork,
 };
 use crate::storage::Storage;
 use crate::system::TelemetryMonitor;
@@ -52,6 +61,9 @@ pub struct AppState {
     pub settings: Arc<Mutex<AppSettings>>,
     pub games: Arc<Mutex<Vec<Game>>>,
     pub bookmarks: Arc<Mutex<Vec<BrowserBookmark>>>,
+    pub captured_media: Arc<Mutex<Vec<CapturedMediaItem>>>,
+    pub trophies: Arc<Mutex<Vec<GameTrophyProgress>>>,
+    pub vault_records: Arc<Mutex<Vec<SaveBackupRecord>>>,
     pub dualsense: DualSenseManager,
     pub transmission: Arc<TransmissionManager>,
     pub launcher: LauncherState,
@@ -59,6 +71,8 @@ pub struct AppState {
     pub diagnostic_hud: DiagnosticHudManager,
     pub network: NetworkMonitor,
     pub hardware_history: Arc<Mutex<HardwareProfileHistory>>,
+    pub capture: Arc<CaptureManager>,
+    pub discord_rpc: Arc<DiscordRpcManager>,
 }
 
 #[tauri::command]
@@ -161,15 +175,34 @@ async fn save_settings(
         *lock = settings.clone();
     }
 
-    // Apply live Diagnostic Overlay (OSD) changes immediately (mode, metrics, opacity, position, on/off)!
+    // Apply live Diagnostic Overlay (OSD), Discord Rich Presence, Instant Replay & True Console Boot policies!
     state
         .diagnostic_hud
         .apply_settings(settings.diagnostic_overlay.clone(), &state.telemetry);
+    state.discord_rpc.update_settings(settings.discord_rpc.clone());
+    if state.launcher.get_running().is_none() {
+        let game_cnt = state.games.lock().map(|g| g.len()).unwrap_or(0);
+        let prof_name = settings.user_name.clone();
+        let rpc = Arc::clone(&state.discord_rpc);
+        std::thread::spawn(move || {
+            rpc.set_menu_presence(game_cnt, &prof_name);
+        });
+    }
+    if !settings.capture.instant_replay_enabled {
+        state.capture.stop_replay_buffer();
+    } else if state.launcher.get_running().is_some() && !state.capture.is_replay_running() {
+        let cap_arc = Arc::clone(&state.capture);
+        let cap_cfg = settings.capture.clone();
+        std::thread::spawn(move || {
+            let _ = cap_arc.start_replay_buffer(&cap_cfg);
+        });
+    }
 
     let base_dir = state.storage.base_dir.clone();
     let settings_to_save = settings.clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
         let _ = system::set_windows_autostart(settings_to_save.launch_on_startup);
+        let _ = true_console_boot::set_true_console_boot(settings_to_save.true_console_boot.enabled);
         let storage = Storage::new(base_dir);
         storage.save_settings(&settings_to_save)
     })
@@ -731,6 +764,13 @@ fn exit_app(app: AppHandle, state: State<AppState>) {
     });
     // Guaranteed unstoppable exit (<= 300ms): close embedded browser, drop Always-on-Top,
     // dismiss any hidden game error dialogs, shut down torrent daemon non-blockingly, and guarantee process exit!
+    state.capture.stop_replay_buffer();
+    state.discord_rpc.clear_presence();
+    if let Ok(s) = state.settings.lock() {
+        if s.true_console_boot.enabled && s.true_console_boot.auto_launch_explorer_on_exit {
+            let _ = true_console_boot::launch_windows_desktop();
+        }
+    }
     launcher::cleanup_on_app_exit(&state.launcher);
     let _ = browser::close(&app);
     overlay_hud::set_cursor_overlay(false);
@@ -1314,6 +1354,8 @@ fn launch_game_cmd(
     let perf_for_ready = perf_settings.clone();
     let tx_cfg_for_ready = tx_settings.clone();
 
+    let game_for_ready = game.clone();
+    let game_for_exit = game.clone();
     let launch_res = launcher::launch_game(
         &app,
         &game,
@@ -1324,6 +1366,91 @@ fn launch_game_cmd(
                 let gpid = st.launcher.get_running().and_then(|r| r.pid);
                 st.diagnostic_hud.set_game_state(true, gpid, &st.telemetry);
                 st.dualsense.send(DualSenseCommand::SetGameLocked(true));
+
+                // Start Instant Replay rolling buffer if user opted in!
+                let (cap_cfg, trophy_cfg, active_profile_id) = st
+                    .settings
+                    .lock()
+                    .map(|s| (s.capture.clone(), s.trophies.clone(), s.active_profile_id.clone()))
+                    .unwrap_or_default();
+                if cap_cfg.instant_replay_enabled {
+                    let cap_arc = Arc::clone(&st.capture);
+                    std::thread::spawn(move || {
+                        let _ = cap_arc.start_replay_buffer(&cap_cfg);
+                    });
+                }
+
+                // Update Discord Rich Presence to active game!
+                {
+                    let rpc = Arc::clone(&st.discord_rpc);
+                    let title = game_for_ready.title.clone();
+                    let started_epoch = Utc::now().timestamp();
+                    std::thread::spawn(move || {
+                        rpc.set_game_presence(&title, None, Some(started_epoch));
+                    });
+                }
+
+                // Start lightweight local Trophy Watcher (polls every 8s while this game runs)
+                if trophy_cfg.enabled {
+                    let app_t = app_for_ready.clone();
+                    let g_t = game_for_ready.clone();
+                    let prof_t = active_profile_id.clone();
+                    let trophies_arc = Arc::clone(&st.trophies);
+                    let base_t = st.storage.base_dir.clone();
+                    std::thread::spawn(move || {
+                        let mut prev = trophies::scan_game_trophies(&g_t, &prof_t);
+                        if let Some(ref snap) = prev {
+                            if let Ok(mut lock) = trophies_arc.lock() {
+                                if let Some(slot) = lock.iter_mut().find(|x| x.game_id == g_t.id) {
+                                    *slot = snap.clone();
+                                } else {
+                                    lock.push(snap.clone());
+                                }
+                                let _ = Storage::new(base_t.clone()).save_trophies(&lock);
+                            }
+                        }
+                        loop {
+                            std::thread::sleep(std::time::Duration::from_secs(8));
+                            let still_running = app_t
+                                .try_state::<AppState>()
+                                .and_then(|s| s.launcher.get_running())
+                                .map(|r| r.game_id == g_t.id)
+                                .unwrap_or(false);
+                            if !still_running {
+                                break;
+                            }
+                            if let Some(curr) = trophies::scan_game_trophies(&g_t, &prof_t) {
+                                let newly = trophies::diff_newly_unlocked(prev.as_ref(), &curr);
+                                if !newly.is_empty() {
+                                    for tr in newly {
+                                        let _ = app_t.emit(
+                                            "trophy-unlocked",
+                                            TrophyUnlockEvent {
+                                                game_id: g_t.id.clone(),
+                                                game_title: g_t.title.clone(),
+                                                trophy: tr,
+                                                total_unlocked: curr.unlocked,
+                                                total_count: curr.total,
+                                            },
+                                        );
+                                    }
+                                    if let Ok(mut lock) = trophies_arc.lock() {
+                                        if let Some(slot) =
+                                            lock.iter_mut().find(|x| x.game_id == g_t.id)
+                                        {
+                                            *slot = curr.clone();
+                                        } else {
+                                            lock.push(curr.clone());
+                                        }
+                                        let _ = Storage::new(base_t.clone()).save_trophies(&lock);
+                                    }
+                                }
+                                prev = Some(curr);
+                            }
+                        }
+                    });
+                }
+
                 if perf_for_ready.game_mode_enabled {
                     if perf_for_ready.lower_process_priority_in_game {
                         system::set_process_low_priority(true);
@@ -1352,6 +1479,7 @@ fn launch_game_cmd(
             let mut session_hw = crate::diagnostic_hud::SessionHardwareSummary::default();
             let mut active_hw_profile: Option<crate::models::HardwareProfile> = None;
             if let Some(st) = app_for_save.try_state::<AppState>() {
+                st.capture.stop_replay_buffer();
                 let (b, hw) = st.diagnostic_hud.finish_game_benchmark();
                 session_bench = b;
                 session_hw = hw;
@@ -1370,6 +1498,43 @@ fn launch_game_cmd(
                     .lock()
                     .ok()
                     .and_then(|h| h.current_profile.clone());
+
+                // Restore Discord Menu Rich Presence + Auto-backup game saves to Save Vault if enabled!
+                let (vault_cfg, prof_id, prof_name) = st
+                    .settings
+                    .lock()
+                    .map(|s| {
+                        (
+                            s.save_vault.clone(),
+                            s.active_profile_id.clone(),
+                            s.user_name.clone(),
+                        )
+                    })
+                    .unwrap_or_default();
+                let game_cnt = st.games.lock().map(|g| g.len()).unwrap_or(0);
+                let rpc = Arc::clone(&st.discord_rpc);
+                std::thread::spawn(move || {
+                    rpc.set_menu_presence(game_cnt, &prof_name);
+                });
+
+                if vault_cfg.enabled && vault_cfg.auto_backup_on_game_exit {
+                    let g_exit = game_for_exit.clone();
+                    let vault_records_arc = Arc::clone(&st.vault_records);
+                    let app_v = app_for_save.clone();
+                    let base_v = st.storage.base_dir.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Ok(rec) =
+                            save_vault::backup_game_saves(&vault_cfg, &g_exit, &prof_id).await
+                        {
+                            if let Ok(mut lock) = vault_records_arc.lock() {
+                                lock.insert(0, rec.clone());
+                                lock.truncate(80);
+                                let _ = Storage::new(base_v).save_vault_records(&lock);
+                            }
+                            let _ = app_v.emit("vault-backup-completed", rec);
+                        }
+                    });
+                }
             }
             let (resume_tx, tx_cfg) = settings_for_exit
                 .lock()
@@ -2647,6 +2812,364 @@ fn open_external_url_cmd(app: AppHandle, state: State<AppState>, url: String) ->
     system::open_external_url(&url)
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CaptureStatusInfo {
+    replay_running: bool,
+    encoder: String,
+    ffmpeg_available: bool,
+}
+
+#[tauri::command]
+fn get_capture_status_cmd(state: State<AppState>) -> CaptureStatusInfo {
+    CaptureStatusInfo {
+        replay_running: state.capture.is_replay_running(),
+        encoder: state.capture.active_encoder_name(),
+        ffmpeg_available: capture::find_ffmpeg_binary().is_some(),
+    }
+}
+
+#[tauri::command]
+async fn capture_screenshot_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game_id: Option<String>,
+    game_title: Option<String>,
+) -> Result<CapturedMediaItem, String> {
+    let (cap_cfg, vault_cfg, profile_id) = state
+        .settings
+        .lock()
+        .map(|s| (s.capture.clone(), s.save_vault.clone(), s.active_profile_id.clone()))
+        .unwrap_or_default();
+
+    if !cap_cfg.screenshot_enabled {
+        return Err("Screenshots are disabled in Settings".into());
+    }
+
+    let running = state.launcher.get_running();
+    let gid = game_id
+        .or_else(|| running.as_ref().map(|r| r.game_id.clone()))
+        .unwrap_or_else(|| "system".to_string());
+    let gtitle = game_title
+        .or_else(|| running.as_ref().map(|r| r.title.clone()))
+        .unwrap_or_else(|| "PrimeStation".to_string());
+
+    let default_media_dir = state.storage.media_dir.clone();
+    let base_dir = state.storage.base_dir.clone();
+    let mut item = tauri::async_runtime::spawn_blocking(move || {
+        capture::capture_screenshot(&cap_cfg, &default_media_dir, &gid, &gtitle, &profile_id)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    // Optional Save Vault media offload (deletes local original ONLY after verified upload!)
+    if vault_cfg.enabled && vault_cfg.upload_captured_media {
+        if let Some(lp) = item.local_path.clone() {
+            let p = PathBuf::from(&lp);
+            if let Ok((remote_ref, backend)) =
+                save_vault::upload_media_file(&vault_cfg, &item, &p).await
+            {
+                item.remote_ref = Some(remote_ref);
+                item.remote_backend = Some(backend);
+                if vault_cfg.delete_local_media_after_upload {
+                    let _ = std::fs::remove_file(&p);
+                    item.local_path = None;
+                }
+            }
+        }
+    }
+
+    if let Ok(mut lock) = state.captured_media.lock() {
+        lock.insert(0, item.clone());
+        let _ = Storage::new(base_dir).save_captured_media(&lock);
+    }
+    let _ = app.emit("media-captured", item.clone());
+    Ok(item)
+}
+
+#[tauri::command]
+async fn save_instant_replay_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game_id: Option<String>,
+    game_title: Option<String>,
+) -> Result<CapturedMediaItem, String> {
+    let (cap_cfg, vault_cfg, profile_id) = state
+        .settings
+        .lock()
+        .map(|s| (s.capture.clone(), s.save_vault.clone(), s.active_profile_id.clone()))
+        .unwrap_or_default();
+
+    if !cap_cfg.instant_replay_enabled {
+        return Err("Instant Replay is disabled in Settings".into());
+    }
+
+    let running = state.launcher.get_running();
+    let gid = game_id
+        .or_else(|| running.as_ref().map(|r| r.game_id.clone()))
+        .unwrap_or_else(|| "system".to_string());
+    let gtitle = game_title
+        .or_else(|| running.as_ref().map(|r| r.title.clone()))
+        .unwrap_or_else(|| "PrimeStation".to_string());
+
+    let default_media_dir = state.storage.media_dir.clone();
+    let base_dir = state.storage.base_dir.clone();
+    let cap_arc = Arc::clone(&state.capture);
+    let mut item = tauri::async_runtime::spawn_blocking(move || {
+        cap_arc.save_instant_replay(&cap_cfg, &default_media_dir, &gid, &gtitle, &profile_id)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    if vault_cfg.enabled && vault_cfg.upload_captured_media {
+        if let Some(lp) = item.local_path.clone() {
+            let p = PathBuf::from(&lp);
+            if let Ok((remote_ref, backend)) =
+                save_vault::upload_media_file(&vault_cfg, &item, &p).await
+            {
+                item.remote_ref = Some(remote_ref);
+                item.remote_backend = Some(backend);
+                if vault_cfg.delete_local_media_after_upload {
+                    let _ = std::fs::remove_file(&p);
+                    item.local_path = None;
+                }
+            }
+        }
+    }
+
+    if let Ok(mut lock) = state.captured_media.lock() {
+        lock.insert(0, item.clone());
+        let _ = Storage::new(base_dir).save_captured_media(&lock);
+    }
+    let _ = app.emit("media-captured", item.clone());
+    Ok(item)
+}
+
+#[tauri::command]
+fn list_captured_media_cmd(
+    state: State<AppState>,
+    game_id: Option<String>,
+) -> Vec<CapturedMediaItem> {
+    let list = state
+        .captured_media
+        .lock()
+        .map(|m| m.clone())
+        .unwrap_or_default();
+    match game_id {
+        Some(gid) => list.into_iter().filter(|m| m.game_id == gid).collect(),
+        None => list,
+    }
+}
+
+#[tauri::command]
+async fn resolve_captured_media_path_cmd(
+    state: State<'_, AppState>,
+    media_id: String,
+) -> Result<String, String> {
+    let item = {
+        let lock = state.captured_media.lock().map_err(|e| e.to_string())?;
+        lock.iter()
+            .find(|m| m.id == media_id)
+            .cloned()
+            .ok_or_else(|| "Media item not found".to_string())?
+    };
+    let vault_cfg = state
+        .settings
+        .lock()
+        .map(|s| s.save_vault.clone())
+        .unwrap_or_default();
+    let cache_dir = state.storage.base_dir.join("cache").join("vault_media");
+    let resolved = save_vault::download_media_file(&vault_cfg, &item, &cache_dir).await?;
+    Ok(resolved.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn delete_captured_media_cmd(state: State<AppState>, media_id: String) -> Result<(), String> {
+    let mut lock = state.captured_media.lock().map_err(|e| e.to_string())?;
+    if let Some(pos) = lock.iter().position(|m| m.id == media_id) {
+        let removed = lock.remove(pos);
+        if let Some(lp) = removed.local_path {
+            let _ = std::fs::remove_file(lp);
+        }
+        if let Some(tp) = removed.thumb_path {
+            let _ = std::fs::remove_file(tp);
+        }
+        state.storage.save_captured_media(&lock)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_game_trophies_cmd(
+    state: State<'_, AppState>,
+    game_id: String,
+) -> Result<Option<GameTrophyProgress>, String> {
+    let (enabled, profile_id) = state
+        .settings
+        .lock()
+        .map(|s| (s.trophies.enabled, s.active_profile_id.clone()))
+        .unwrap_or((true, "default".to_string()));
+    if !enabled {
+        return Ok(None);
+    }
+    let game = {
+        let lock = state.games.lock().map_err(|e| e.to_string())?;
+        lock.iter().find(|g| g.id == game_id).cloned()
+    };
+    let Some(g) = game else {
+        return Ok(None);
+    };
+    let base_dir = state.storage.base_dir.clone();
+    let trophies_arc = Arc::clone(&state.trophies);
+    let scanned = tauri::async_runtime::spawn_blocking(move || {
+        trophies::scan_game_trophies(&g, &profile_id)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if let Some(ref prog) = scanned {
+        if let Ok(mut lock) = trophies_arc.lock() {
+            if let Some(slot) = lock.iter_mut().find(|x| x.game_id == prog.game_id) {
+                *slot = prog.clone();
+            } else {
+                lock.push(prog.clone());
+            }
+            let _ = Storage::new(base_dir).save_trophies(&lock);
+        }
+        return Ok(scanned);
+    }
+
+    // Fallback to previously cached trophy progress if file temporarily unavailable
+    let cached = trophies_arc
+        .lock()
+        .ok()
+        .and_then(|l| l.iter().find(|x| x.game_id == game_id).cloned());
+    Ok(cached)
+}
+
+#[tauri::command]
+fn list_all_trophies_cmd(state: State<AppState>) -> Vec<GameTrophyProgress> {
+    state.trophies.lock().map(|t| t.clone()).unwrap_or_default()
+}
+
+#[tauri::command]
+async fn fetch_game_hltb_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game_id: String,
+    force: Option<bool>,
+) -> Result<Option<HowLongToBeatInfo>, String> {
+    let game = {
+        let lock = state.games.lock().map_err(|e| e.to_string())?;
+        lock.iter()
+            .find(|g| g.id == game_id)
+            .cloned()
+            .ok_or_else(|| "Game not found".to_string())?
+    };
+    if !force.unwrap_or(false) {
+        if let Some(existing) = game.hltb {
+            return Ok(Some(existing));
+        }
+    }
+    let fetched = hltb::fetch_how_long_to_beat(&game.title).await;
+    if let Some(ref info) = fetched {
+        if let Ok(mut lock) = state.games.lock() {
+            if let Some(slot) = lock.iter_mut().find(|g| g.id == game_id) {
+                slot.hltb = Some(info.clone());
+            }
+            let _ = state.storage.save_games(&lock);
+            let _ = app.emit("games-updated", lock.clone());
+        }
+    }
+    Ok(fetched)
+}
+
+#[tauri::command]
+async fn test_save_vault_cmd(vault: SaveVaultSettings) -> Result<String, String> {
+    save_vault::test_connection(&vault).await
+}
+
+#[tauri::command]
+async fn backup_primestation_vault_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<SaveBackupRecord, String> {
+    let (vault_cfg, profile_id) = state
+        .settings
+        .lock()
+        .map(|s| (s.save_vault.clone(), s.active_profile_id.clone()))
+        .unwrap_or_default();
+    let base_dir = state.storage.base_dir.clone();
+    let rec = save_vault::backup_primestation_bundle(&vault_cfg, &base_dir, &profile_id).await?;
+    if let Ok(mut lock) = state.vault_records.lock() {
+        lock.insert(0, rec.clone());
+        lock.truncate(80);
+        let _ = Storage::new(base_dir).save_vault_records(&lock);
+    }
+    let _ = app.emit("vault-backup-completed", rec.clone());
+    Ok(rec)
+}
+
+#[tauri::command]
+async fn backup_game_saves_vault_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game_id: String,
+) -> Result<SaveBackupRecord, String> {
+    let (vault_cfg, profile_id) = state
+        .settings
+        .lock()
+        .map(|s| (s.save_vault.clone(), s.active_profile_id.clone()))
+        .unwrap_or_default();
+    let game = {
+        let lock = state.games.lock().map_err(|e| e.to_string())?;
+        lock.iter()
+            .find(|g| g.id == game_id)
+            .cloned()
+            .ok_or_else(|| "Game not found".to_string())?
+    };
+    let base_dir = state.storage.base_dir.clone();
+    let rec = save_vault::backup_game_saves(&vault_cfg, &game, &profile_id).await?;
+    if let Ok(mut lock) = state.vault_records.lock() {
+        lock.insert(0, rec.clone());
+        lock.truncate(80);
+        let _ = Storage::new(base_dir).save_vault_records(&lock);
+    }
+    let _ = app.emit("vault-backup-completed", rec.clone());
+    Ok(rec)
+}
+
+#[tauri::command]
+fn list_vault_records_cmd(state: State<AppState>) -> Vec<SaveBackupRecord> {
+    state
+        .vault_records
+        .lock()
+        .map(|r| r.clone())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn get_true_console_boot_cmd() -> bool {
+    true_console_boot::is_true_console_boot_enabled()
+}
+
+#[tauri::command]
+fn set_true_console_boot_cmd(state: State<AppState>, enabled: bool) -> Result<bool, String> {
+    let active = true_console_boot::set_true_console_boot(enabled)?;
+    if let Ok(mut lock) = state.settings.lock() {
+        lock.true_console_boot.enabled = active;
+        let _ = state.storage.save_settings(&lock);
+    }
+    Ok(active)
+}
+
+#[tauri::command]
+fn exit_to_windows_desktop_cmd(app: AppHandle, state: State<AppState>) -> Result<(), String> {
+    let _ = true_console_boot::launch_windows_desktop();
+    exit_app(app, state);
+    Ok(())
+}
+
 #[tauri::command]
 async fn check_for_updates(state: State<'_, AppState>) -> Result<UpdateInfo, String> {
     let token = state
@@ -3112,11 +3635,32 @@ pub fn run() {
                 });
             }
 
+            let captured_media_list = storage.load_captured_media();
+            let trophies_list = storage.load_trophies();
+            let vault_records_list = storage.load_vault_records();
+            let capture_mgr = Arc::new(CaptureManager::new());
+            let (init_discord_cfg, init_uname) = settings_arc
+                .lock()
+                .map(|s| (s.discord_rpc.clone(), s.user_name.clone()))
+                .unwrap_or_default();
+            let discord_mgr = Arc::new(DiscordRpcManager::new(init_discord_cfg));
+            {
+                let rpc = Arc::clone(&discord_mgr);
+                let gcount = games_arc.lock().map(|g| g.len()).unwrap_or(0);
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                    rpc.set_menu_presence(gcount, &init_uname);
+                });
+            }
+
             app.manage(AppState {
                 storage,
                 settings: settings_arc,
                 games: games_arc,
                 bookmarks: Arc::new(Mutex::new(bookmarks)),
+                captured_media: Arc::new(Mutex::new(captured_media_list)),
+                trophies: Arc::new(Mutex::new(trophies_list)),
+                vault_records: Arc::new(Mutex::new(vault_records_list)),
                 dualsense,
                 transmission,
                 launcher: LauncherState::new(),
@@ -3124,6 +3668,8 @@ pub fn run() {
                 diagnostic_hud,
                 network,
                 hardware_history,
+                capture: capture_mgr,
+                discord_rpc: discord_mgr,
             });
 
             // Start lightweight Console Z-Order Guardian so stray OS/background windows cannot
@@ -3325,6 +3871,22 @@ pub fn run() {
             list_directory_cmd,
             reveal_path_cmd,
             open_external_url_cmd,
+            get_capture_status_cmd,
+            capture_screenshot_cmd,
+            save_instant_replay_cmd,
+            list_captured_media_cmd,
+            resolve_captured_media_path_cmd,
+            delete_captured_media_cmd,
+            get_game_trophies_cmd,
+            list_all_trophies_cmd,
+            fetch_game_hltb_cmd,
+            test_save_vault_cmd,
+            backup_primestation_vault_cmd,
+            backup_game_saves_vault_cmd,
+            list_vault_records_cmd,
+            get_true_console_boot_cmd,
+            set_true_console_boot_cmd,
+            exit_to_windows_desktop_cmd,
             check_for_updates,
             install_update,
         ])

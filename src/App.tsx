@@ -20,6 +20,9 @@ import { SettingsScreen } from "./components/SettingsScreen";
 import { TelemetryHistoryModal } from "./components/TelemetryHistoryModal";
 import { TileCropEditorModal } from "./components/TileCropEditorModal";
 import { ExePickerModal } from "./components/ExePickerModal";
+import { FeatureSetupModal } from "./components/FeatureSetupModal";
+import { OledBurnInOverlay } from "./components/OledBurnInOverlay";
+import { ProfileSwitcherModal } from "./components/ProfileSwitcherModal";
 import { ToastContainer } from "./components/ToastContainer";
 import { TorrentDestModal } from "./components/TorrentDestModal";
 import { TransmissionScreen } from "./components/TransmissionScreen";
@@ -390,6 +393,79 @@ export function App() {
 
     void safeListen<Game[]>("games-updated", (list) => {
       usePrimeStore.getState().setGames(list);
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<void>("capture-screenshot-request", () => {
+      void usePrimeStore.getState().captureScreenshot();
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<void>("capture-replay-request", () => {
+      void usePrimeStore.getState().saveInstantReplay();
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<import("./types").CapturedMediaItem>("media-captured", (item) => {
+      const st = usePrimeStore.getState();
+      const isHu = st.settings.language === "hu";
+      st.pushCapturedMedia(item);
+      ps5Audio.playSelect();
+      st.pushToast({
+        title:
+          item.kind === "video"
+            ? isHu
+              ? `🎬 Instant Replay mentve (${item.durationSecs ?? 30} mp)`
+              : `🎬 Instant Replay Saved (${item.durationSecs ?? 30}s)`
+            : isHu
+              ? "📸 4K Screenshot mentve"
+              : "📸 4K Screenshot Saved",
+        subtitle: item.remoteBackend
+          ? `${item.gameTitle} • Save Vault (${item.remoteBackend.toUpperCase()})`
+          : item.gameTitle,
+        kind: "success",
+      });
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<import("./types").TrophyUnlockEvent>("trophy-unlocked", (ev) => {
+      const st = usePrimeStore.getState();
+      const isHu = st.settings.language === "hu";
+      if (st.settings.trophies?.enabled === false) return;
+      if (st.settings.trophies?.soundEnabled !== false) {
+        ps5Audio.playSelect();
+      }
+      if (st.settings.trophies?.showToast !== false) {
+        const tierLabel =
+          ev.trophy.tier === "platinum"
+            ? isHu
+              ? "Platina"
+              : "Platinum"
+            : ev.trophy.tier === "gold"
+              ? isHu
+                ? "Arany"
+                : "Gold"
+              : ev.trophy.tier === "silver"
+                ? isHu
+                  ? "Ezüst"
+                  : "Silver"
+                : isHu
+                  ? "Bronz"
+                  : "Bronze";
+        st.pushToast({
+          title: `🏆 ${tierLabel} ${isHu ? "Trófea" : "Trophy"}: ${ev.trophy.title}`,
+          subtitle: `${ev.gameTitle} (${ev.totalUnlocked}/${ev.totalCount})`,
+          kind: "success",
+        });
+      }
+      void st.loadGameTrophies(ev.gameId);
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<import("./types").SaveBackupRecord>("vault-backup-completed", (rec) => {
+      const st = usePrimeStore.getState();
+      const isHu = st.settings.language === "hu";
+      void st.loadVaultRecords();
+      st.pushToast({
+        title: isHu ? "☁️ Save Vault mentés kész" : "☁️ Save Vault Backup Complete",
+        subtitle: `${rec.gameTitle || rec.kind} (${rec.backend.toUpperCase()})`,
+        kind: "info",
+      });
     }).then((u) => unlisteners.push(u));
 
     void safeListen<ControllerStatus>("dualsense-status", (status) => {
@@ -961,6 +1037,8 @@ export function App() {
           <GameOptionsModal />
           <TileCropEditorModal />
           <ExePickerModal />
+          <FeatureSetupModal />
+          <ProfileSwitcherModal />
           <GameLaunchOverlay />
           <VideoPlayerModal />
           <MetadataPickerModal />
@@ -970,6 +1048,7 @@ export function App() {
         </>
       )}
       <ToastContainer />
+      <OledBurnInOverlay />
 
       {/* Note: During active gameplay without Control Center open, PrimeStation stays cleanly transparent
           behind the running game (zero opaque lock screen flash when summoning the In-Game Overlay!). */}

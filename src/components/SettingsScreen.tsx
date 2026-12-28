@@ -78,6 +78,7 @@ import { LIVE_WALLPAPER_PRESETS, WALLPAPER_PRESETS } from "./AmbientBackdrop";
 import { BottomHintBar } from "./BottomHintBar";
 import { BrandIcon } from "./BrandIcons";
 import { ChangelogView } from "./ChangelogView";
+import { ConsoleExtrasSettings } from "./ConsoleExtrasSettings";
 import { PrimeLogo, PSButtonGlyph } from "./PS5Icons";
 import { ControllerBatteryBadge } from "./TopBar";
 
@@ -95,6 +96,7 @@ type CatKey =
   | "dualsense"
   | "audio"
   | "transmission"
+  | "console_extras"
   | "system";
 
 const CATEGORIES: Array<{ key: CatKey; icon: React.ComponentType<{ className?: string }> }> = [
@@ -111,6 +113,7 @@ const CATEGORIES: Array<{ key: CatKey; icon: React.ComponentType<{ className?: s
   { key: "dualsense", icon: Gamepad2 },
   { key: "audio", icon: Volume2 },
   { key: "transmission", icon: Download },
+  { key: "console_extras", icon: Sparkles },
   { key: "system", icon: Cpu },
 ];
 
@@ -6380,6 +6383,8 @@ export const SettingsScreen: React.FC = () => {
               </button>
             </>
           )}
+
+          {activeCat === "console_extras" && <ConsoleExtrasSettings />}
 
           {activeCat === "system" && (
             <>

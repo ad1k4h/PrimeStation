@@ -458,6 +458,7 @@ pub fn make_game_entry(
         exe_candidates: Vec::new(),
         exe_uncertain: false,
         exe_confirmed: false,
+        hltb: None,
     }
 }
 
@@ -1615,6 +1616,7 @@ fn pick_primary_executable(game_dir: &Path) -> Option<PathBuf> {
             exe_candidates: Vec::new(),
             exe_uncertain: false,
             exe_confirmed: false,
+            hltb: None,
         }
     }
 

@@ -391,6 +391,7 @@ export const hu: TranslationDict = {
       dualsense: "Vezérlők és Bevitel",
       audio: "Hang és Kimenetek",
       transmission: "PrimeTorrent Hálózat",
+      console_extras: "Felvétel, Trófeák, Profilok & Vault",
       system: "Rendszer, Frissítés és Támogatás",
     },
     language: "Rendszernyelv",

@@ -1,0 +1,875 @@
+import React, { useEffect, useState } from "react";
+import {
+  Camera,
+  Cloud,
+  Film,
+  HardDrive,
+  Power,
+  RefreshCw,
+  Server,
+  ShieldAlert,
+  Sparkles,
+  Trophy,
+  Tv,
+  UploadCloud,
+  Users,
+} from "lucide-react";
+import { ps5Audio } from "../audio/ps5Audio";
+import { api, isTauriRuntime } from "../lib/tauri";
+import { usePrimeStore } from "../store/usePrimeStore";
+import type { CaptureStatusInfo } from "../types";
+
+const ToggleButtonRow: React.FC<{
+  title: string;
+  desc?: string;
+  checked: boolean;
+  onToggle: () => void;
+}> = ({ title, desc, checked, onToggle }) => (
+  <button
+    onClick={() => {
+      ps5Audio.playSelect();
+      onToggle();
+    }}
+    className="w-full p-4 rounded-2xl bg-white/[0.05] hover:bg-white/[0.11] border border-white/10 flex items-center justify-between gap-4 text-left transition cursor-pointer"
+  >
+    <div className="min-w-0">
+      <p className="text-sm font-semibold text-white">{title}</p>
+      {desc && <p className="text-xs text-white/55 mt-0.5 leading-relaxed">{desc}</p>}
+    </div>
+    <span
+      className={`w-12 h-6 rounded-full p-0.5 transition shrink-0 flex items-center ${
+        checked ? "bg-sky-500 justify-end" : "bg-white/20 justify-start"
+      }`}
+    >
+      <span className="w-5 h-5 rounded-full bg-white shadow" />
+    </span>
+  </button>
+);
+
+export const ConsoleExtrasSettings: React.FC = () => {
+  const settings = usePrimeStore((s) => s.settings);
+  const updateSettings = usePrimeStore((s) => s.updateSettings);
+  const setProfileSwitcherOpen = usePrimeStore((s) => s.setProfileSwitcherOpen);
+  const setFeatureSetupOpen = usePrimeStore((s) => s.setFeatureSetupOpen);
+  const openVirtualKeyboard = usePrimeStore((s) => s.openVirtualKeyboard);
+  const openFileBrowser = usePrimeStore((s) => s.openFileBrowser);
+  const vaultRecords = usePrimeStore((s) => s.vaultRecords);
+  const loadVaultRecords = usePrimeStore((s) => s.loadVaultRecords);
+  const pushToast = usePrimeStore((s) => s.pushToast);
+
+  const isHu = settings.language === "hu";
+  const [captureStatus, setCaptureStatus] = useState<CaptureStatusInfo | null>(null);
+  const [vaultTesting, setVaultTesting] = useState(false);
+  const [vaultBackingUp, setVaultBackingUp] = useState(false);
+  const [vaultMsg, setVaultMsg] = useState<string | null>(null);
+
+  const cap = settings.capture ?? {
+    screenshotEnabled: true,
+    instantReplayEnabled: false,
+    replayDurationSecs: 30,
+    replayQuality: "1080p60",
+    replayEncoder: "auto",
+    mediaDir: "",
+  };
+  const tr = settings.trophies ?? { enabled: true, soundEnabled: true, showToast: true };
+  const oled = settings.oledProtection ?? {
+    enabled: false,
+    idleMinutes: 5,
+    mode: "screensaver",
+    dimOpacity: 84,
+    pixelShift: true,
+  };
+  const vault = settings.saveVault ?? {
+    enabled: false,
+    backend: "smb",
+    autoBackupOnGameExit: true,
+    backupSettingsAndTrophies: true,
+    uploadCapturedMedia: true,
+    deleteLocalMediaAfterUpload: true,
+    smbPath: "",
+    smbUsername: "",
+    smbPassword: "",
+    ftpHost: "",
+    ftpPort: 21,
+    ftpUsername: "",
+    ftpPassword: "",
+    ftpRemoteDir: "/PrimeStation",
+    gdriveAccessToken: "",
+    gdriveFolderId: "",
+    gdriveLocalSyncDir: "",
+  };
+  const rpc = settings.discordRpc ?? {
+    enabled: true,
+    showFps: true,
+    showMenuStatus: true,
+    clientId: "1326598014764912721",
+  };
+  const boot = settings.trueConsoleBoot ?? {
+    enabled: false,
+    autoLaunchExplorerOnExit: true,
+  };
+
+  useEffect(() => {
+    if (isTauriRuntime()) {
+      void api.getCaptureStatus().then(setCaptureStatus).catch(() => {});
+      void loadVaultRecords();
+    }
+  }, [loadVaultRecords, cap.instantReplayEnabled]);
+
+  const handleTestVault = async () => {
+    if (vaultTesting) return;
+    setVaultTesting(true);
+    setVaultMsg(null);
+    try {
+      const msg = await api.testSaveVault(vault);
+      setVaultMsg(msg);
+      pushToast({
+        title: isHu ? "Save Vault kapcsolat OK" : "Save Vault Connected",
+        subtitle: msg,
+        kind: "success",
+      });
+    } catch (e) {
+      setVaultMsg(String(e));
+      pushToast({
+        title: isHu ? "Save Vault hiba" : "Save Vault Error",
+        subtitle: String(e),
+        kind: "warning",
+      });
+    } finally {
+      setVaultTesting(false);
+    }
+  };
+
+  const handleBackupNow = async () => {
+    if (vaultBackingUp) return;
+    setVaultBackingUp(true);
+    try {
+      const rec = await api.backupPrimeStationVault();
+      await loadVaultRecords();
+      pushToast({
+        title: isHu ? "Teljes mentés kész!" : "PrimeStation Backup Complete",
+        subtitle: `${rec.backend.toUpperCase()} • ${Math.max(1, Math.round(rec.sizeBytes / 1024))} KB`,
+        kind: "success",
+      });
+    } catch (e) {
+      pushToast({
+        title: isHu ? "Mentési hiba" : "Backup Error",
+        subtitle: String(e),
+        kind: "warning",
+      });
+    } finally {
+      setVaultBackingUp(false);
+    }
+  };
+
+  const editVaultField = (
+    field: keyof typeof vault,
+    title: string,
+    initialValue: string,
+    placeholder?: string,
+  ) => {
+    openVirtualKeyboard({
+      title,
+      initialValue,
+      placeholder,
+      onSubmit: (val) => {
+        void updateSettings({
+          saveVault: { ...vault, [field]: val },
+        });
+      },
+    });
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* 1. Multi-User Profiles */}
+      <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3.5">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div>
+            <h3 className="text-base font-bold text-white flex items-center gap-2">
+              <Users className="w-4 h-4 text-sky-400" />
+              <span>
+                {isHu
+                  ? `Felhasználói Profilok (${(settings.profiles ?? []).length})`
+                  : `Multi-User Profiles (${(settings.profiles ?? []).length})`}
+              </span>
+            </h3>
+            <p className="text-xs text-white/55 mt-0.5">
+              {isHu
+                ? "Külön avatar, téma, kontroller LED szín és hangerő minden családtagnak vagy vendégnek."
+                : "Separate avatar, accent color, controller LED lightbar, and speaker volume per player."}
+            </p>
+          </div>
+          <button
+            onClick={() => {
+              ps5Audio.playSelect();
+              setProfileSwitcherOpen(true);
+            }}
+            className="px-4 py-2 rounded-full bg-white text-slate-950 hover:bg-sky-100 text-xs font-bold cursor-pointer transition"
+          >
+            {isHu ? "Profilok kezelése / Váltás" : "Manage / Switch Profiles"}
+          </button>
+        </div>
+
+        <ToggleButtonRow
+          title={
+            isHu
+              ? "Profilválasztó megjelenítése indításkor (2+ profilnál)"
+              : "Show Profile Picker on Startup (when 2+ profiles exist)"
+          }
+          checked={settings.showProfilePickerOnBoot ?? true}
+          onToggle={() =>
+            void updateSettings({
+              showProfilePickerOnBoot: !(settings.showProfilePickerOnBoot ?? true),
+            })
+          }
+        />
+      </div>
+
+      {/* 2. Screenshot + Instant Replay (NVENC / AMF) */}
+      <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3.5">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div>
+            <h3 className="text-base font-bold text-white flex items-center gap-2">
+              <Camera className="w-4 h-4 text-sky-400" />
+              <span>
+                {isHu
+                  ? "Screenshot & Instant Replay (NVENC / AMF)"
+                  : "Screenshot & Instant Replay (NVENC / AMF)"}
+              </span>
+            </h3>
+            <p className="text-xs text-white/55 mt-0.5">
+              {isHu
+                ? "Share / Create rövid nyomás = 4K Screenshot • Hosszú nyomás = utolsó 30–60 mp klip mentése."
+                : "Share / Create short press = 4K Screenshot • Long press = save last 30–60s video clip."}
+            </p>
+          </div>
+          {captureStatus && (
+            <span
+              className={`px-2.5 py-1 rounded-full text-[10px] font-bold border ${
+                captureStatus.ffmpegAvailable
+                  ? "bg-emerald-500/18 text-emerald-200 border-emerald-400/35"
+                  : "bg-amber-500/18 text-amber-200 border-amber-400/35"
+              }`}
+            >
+              {captureStatus.ffmpegAvailable
+                ? `FFmpeg OK • ${captureStatus.encoder}`
+                : isHu
+                  ? "FFmpeg szükséges a Replay-hez"
+                  : "Install FFmpeg for Replay"}
+            </span>
+          )}
+        </div>
+
+        <ToggleButtonRow
+          title={isHu ? "4K Screenshot rögzítés (Alap: BE)" : "4K Screenshot Capture (Default: ON)"}
+          desc={
+            isHu
+              ? "Becsúszó előnézettel és automatikus Médiatár mentéssel minden játék oldalán."
+              : "Instant 4K PNG capture with slide-in toast preview and per-game Media Gallery."
+          }
+          checked={cap.screenshotEnabled}
+          onToggle={() =>
+            void updateSettings({ capture: { ...cap, screenshotEnabled: !cap.screenshotEnabled } })
+          }
+        />
+
+        <ToggleButtonRow
+          title={
+            isHu
+              ? "Instant Replay háttér-puffer (Alap: KI)"
+              : "Instant Replay Rolling Buffer (Default: OFF)"
+          }
+          desc={
+            isHu
+              ? "Csak játék közben fut, hardveres NVENC/AMF kódolással (~1% terhelés)."
+              : "Runs only while playing using hardware NVENC/AMF encoding (~1% overhead)."
+          }
+          checked={cap.instantReplayEnabled}
+          onToggle={() =>
+            void updateSettings({
+              capture: { ...cap, instantReplayEnabled: !cap.instantReplayEnabled },
+            })
+          }
+        />
+
+        {cap.instantReplayEnabled && (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
+            <div className="p-3.5 rounded-2xl bg-black/25 border border-white/10 space-y-2">
+              <p className="text-xs font-semibold text-white/75 flex items-center gap-1.5">
+                <Film className="w-3.5 h-3.5 text-fuchsia-300" />
+                <span>{isHu ? "Klip hossza" : "Clip Length"}</span>
+              </p>
+              <div className="flex gap-2">
+                {[30, 60].map((sec) => (
+                  <button
+                    key={sec}
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      void updateSettings({ capture: { ...cap, replayDurationSecs: sec } });
+                    }}
+                    className={`flex-1 py-2 rounded-xl text-xs font-bold cursor-pointer ${
+                      cap.replayDurationSecs === sec
+                        ? "bg-white text-slate-950"
+                        : "bg-white/10 text-white/80 hover:bg-white/20"
+                    }`}
+                  >
+                    {sec} {isHu ? "mp" : "s"}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-black/25 border border-white/10 space-y-2">
+              <p className="text-xs font-semibold text-white/75">
+                {isHu ? "Felbontás" : "Quality"}
+              </p>
+              <div className="flex gap-1.5">
+                {(["1080p60", "1440p60", "4k60"] as const).map((q) => (
+                  <button
+                    key={q}
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      void updateSettings({ capture: { ...cap, replayQuality: q } });
+                    }}
+                    className={`flex-1 py-2 rounded-xl text-[11px] font-bold cursor-pointer ${
+                      cap.replayQuality === q
+                        ? "bg-white text-slate-950"
+                        : "bg-white/10 text-white/80 hover:bg-white/20"
+                    }`}
+                  >
+                    {q}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-black/25 border border-white/10 space-y-2">
+              <p className="text-xs font-semibold text-white/75">
+                {isHu ? "Hardver kódoló" : "HW Encoder"}
+              </p>
+              <div className="flex gap-1.5 flex-wrap">
+                {(["auto", "nvenc", "amf", "qsv", "cpu"] as const).map((enc) => (
+                  <button
+                    key={enc}
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      void updateSettings({ capture: { ...cap, replayEncoder: enc } });
+                    }}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold uppercase cursor-pointer ${
+                      cap.replayEncoder === enc
+                        ? "bg-white text-slate-950"
+                        : "bg-white/10 text-white/80 hover:bg-white/20"
+                    }`}
+                  >
+                    {enc}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 3. Local Trophies / Achievements */}
+      <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-base font-bold text-white flex items-center gap-2">
+            <Trophy className="w-4 h-4 text-amber-400" />
+            <span>
+              {isHu ? "Helyi Trófea / Achievement Rendszer" : "Local Trophy / Achievement System"}
+            </span>
+          </h3>
+        </div>
+        <div className="p-3 rounded-xl bg-amber-500/12 border border-amber-400/30 text-amber-200 text-xs flex items-center gap-2">
+          <ShieldAlert className="w-4 h-4 shrink-0" />
+          <span>
+            {isHu
+              ? "Megjegyzés: Nem garantált, hogy minden játéknál működik — a játék vagy az emulátor (Goldberg, RUNE, CODEX, Steam) achievement fájljaitól függ."
+              : "Note: Not guaranteed to work with every game — depends on whether the game or emulator (Goldberg, RUNE, CODEX, Steam) writes standard achievement files."}
+          </span>
+        </div>
+        <ToggleButtonRow
+          title={isHu ? "Trófea követés engedélyezése" : "Enable Trophy Tracking"}
+          checked={tr.enabled}
+          onToggle={() => void updateSettings({ trophies: { ...tr, enabled: !tr.enabled } })}
+        />
+        {tr.enabled && (
+          <ToggleButtonRow
+            title={isHu ? "Becsúszó Trófea értesítés játék közben" : "Slide-in Trophy Toast Notification"}
+            checked={tr.showToast}
+            onToggle={() => void updateSettings({ trophies: { ...tr, showToast: !tr.showToast } })}
+          />
+        )}
+      </div>
+
+      {/* 4. OLED Burn-in Protection */}
+      <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3.5">
+        <h3 className="text-base font-bold text-white flex items-center gap-2">
+          <Tv className="w-4 h-4 text-emerald-400" />
+          <span>{isHu ? "OLED Burn-in Védelem" : "OLED Burn-in Protection"}</span>
+        </h3>
+        <ToggleButtonRow
+          title={isHu ? "OLED képernyő-védelem engedélyezése (Alap: KI)" : "Enable OLED Protection (Default: OFF)"}
+          desc={
+            isHu
+              ? "Tétlenség után elhalványítja a menüt vagy mozgó tiszta fekete órára vált. Játék közben sosem aktiválódik."
+              : "Dims static menus or activates a shifting pure-black OLED clock when idle. Never activates in-game."
+          }
+          checked={oled.enabled}
+          onToggle={() =>
+            void updateSettings({ oledProtection: { ...oled, enabled: !oled.enabled } })
+          }
+        />
+        {oled.enabled && (
+          <div className="flex items-center justify-between gap-3 flex-wrap px-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-xs text-white/65 mr-1">
+                {isHu ? "Tétlenségi idő:" : "Idle Delay:"}
+              </span>
+              {[3, 5, 10, 15].map((m) => (
+                <button
+                  key={m}
+                  onClick={() => {
+                    ps5Audio.playSelect();
+                    void updateSettings({ oledProtection: { ...oled, idleMinutes: m } });
+                  }}
+                  className={`px-3 py-1.5 rounded-full text-xs font-bold cursor-pointer ${
+                    oled.idleMinutes === m
+                      ? "bg-white text-slate-950"
+                      : "bg-white/10 text-white/80 hover:bg-white/20"
+                  }`}
+                >
+                  {m} {isHu ? "perc" : "min"}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-2">
+              {(
+                [
+                  { id: "screensaver", hu: "Fekete OLED Kímélő", en: "Pure-Black Saver" },
+                  { id: "dim", hu: "Csak halványítás", en: "Dim Only" },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  onClick={() => {
+                    ps5Audio.playSelect();
+                    void updateSettings({ oledProtection: { ...oled, mode: m.id } });
+                  }}
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-bold cursor-pointer ${
+                    oled.mode === m.id
+                      ? "bg-emerald-400 text-slate-950"
+                      : "bg-white/10 text-white/80 hover:bg-white/20"
+                  }`}
+                >
+                  {isHu ? m.hu : m.en}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 5. Save Vault (Samba / FTP / Google Drive) */}
+      <div className="p-5 rounded-2xl bg-gradient-to-br from-sky-500/12 via-indigo-500/8 to-black/35 border border-sky-400/25 space-y-4">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div>
+            <h3 className="text-base font-bold text-white flex items-center gap-2">
+              <Cloud className="w-4 h-4 text-sky-400" />
+              <span>
+                {isHu
+                  ? "Automatikus Mentés-Backup (Save Vault — Samba / FTP / Google Drive)"
+                  : "Automatic Save Vault (Samba / FTP / Google Drive)"}
+              </span>
+            </h3>
+            <p className="text-xs text-white/60 mt-0.5">
+              {isHu
+                ? "Játékmentések, PrimeStation beállítások, Trófeák, Screenshotok és Replay videók automatikus mentése (feltöltés után a helyi média törölhető, mégis visszanézhető marad!)."
+                : "Auto-backup game saves, PrimeStation settings, trophies, screenshots & replay clips (optionally deletes local media after upload while keeping it viewable on demand!)."}
+            </p>
+          </div>
+        </div>
+
+        <ToggleButtonRow
+          title={isHu ? "Save Vault engedélyezése" : "Enable Save Vault"}
+          checked={vault.enabled}
+          onToggle={() =>
+            void updateSettings({ saveVault: { ...vault, enabled: !vault.enabled } })
+          }
+        />
+
+        {/* Backend Selector */}
+        <div className="flex items-center gap-2 flex-wrap">
+          {(
+            [
+              { id: "smb", label: "Samba / SMB (NAS)", icon: HardDrive },
+              { id: "ftp", label: "FTP Server", icon: Server },
+              { id: "google_drive", label: "Google Drive", icon: Cloud },
+            ] as const
+          ).map((b) => {
+            const Icon = b.icon;
+            const active = vault.backend === b.id;
+            return (
+              <button
+                key={b.id}
+                onClick={() => {
+                  ps5Audio.playSelect();
+                  void updateSettings({ saveVault: { ...vault, backend: b.id } });
+                }}
+                className={`px-4 py-2.5 rounded-2xl text-xs font-bold flex items-center gap-2 cursor-pointer transition ${
+                  active
+                    ? "bg-white text-slate-950"
+                    : "bg-white/10 text-white/80 hover:bg-white/20"
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                <span>{b.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Backend-specific credentials */}
+        {vault.backend === "smb" && (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+            <button
+              onClick={() =>
+                editVaultField(
+                  "smbPath",
+                  "Samba / SMB UNC Path",
+                  vault.smbPath,
+                  "\\\\192.168.1.10\\Backup\\PrimeStation",
+                )
+              }
+              className="p-3 rounded-xl bg-black/35 border border-white/12 hover:border-sky-400/50 text-left cursor-pointer"
+            >
+              <p className="text-[10px] uppercase text-white/50 font-bold">SMB / UNC Path</p>
+              <p className="text-xs font-mono text-white truncate mt-0.5">
+                {vault.smbPath || "\\\\192.168.1.10\\Share\\PrimeStation"}
+              </p>
+            </button>
+            <button
+              onClick={() =>
+                editVaultField("smbUsername", "SMB Username", vault.smbUsername, "user")
+              }
+              className="p-3 rounded-xl bg-black/35 border border-white/12 hover:border-sky-400/50 text-left cursor-pointer"
+            >
+              <p className="text-[10px] uppercase text-white/50 font-bold">
+                {isHu ? "Felhasználónév (opc.)" : "Username (opt.)"}
+              </p>
+              <p className="text-xs font-mono text-white truncate mt-0.5">
+                {vault.smbUsername || "—"}
+              </p>
+            </button>
+            <button
+              onClick={() =>
+                editVaultField("smbPassword", "SMB Password", vault.smbPassword, "••••••")
+              }
+              className="p-3 rounded-xl bg-black/35 border border-white/12 hover:border-sky-400/50 text-left cursor-pointer"
+            >
+              <p className="text-[10px] uppercase text-white/50 font-bold">
+                {isHu ? "Jelszó (opc.)" : "Password (opt.)"}
+              </p>
+              <p className="text-xs font-mono text-white truncate mt-0.5">
+                {vault.smbPassword ? "••••••••" : "—"}
+              </p>
+            </button>
+          </div>
+        )}
+
+        {vault.backend === "ftp" && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            <button
+              onClick={() => editVaultField("ftpHost", "FTP Host", vault.ftpHost, "192.168.1.10")}
+              className="p-3 rounded-xl bg-black/35 border border-white/12 hover:border-sky-400/50 text-left cursor-pointer"
+            >
+              <p className="text-[10px] uppercase text-white/50 font-bold">FTP Host</p>
+              <p className="text-xs font-mono text-white truncate mt-0.5">
+                {vault.ftpHost || "ftp.example.com"}
+              </p>
+            </button>
+            <button
+              onClick={() =>
+                editVaultField("ftpRemoteDir", "FTP Remote Folder", vault.ftpRemoteDir, "/PrimeStation")
+              }
+              className="p-3 rounded-xl bg-black/35 border border-white/12 hover:border-sky-400/50 text-left cursor-pointer"
+            >
+              <p className="text-[10px] uppercase text-white/50 font-bold">Remote Directory</p>
+              <p className="text-xs font-mono text-white truncate mt-0.5">
+                {vault.ftpRemoteDir || "/PrimeStation"}
+              </p>
+            </button>
+            <button
+              onClick={() => editVaultField("ftpUsername", "FTP Username", vault.ftpUsername, "user")}
+              className="p-3 rounded-xl bg-black/35 border border-white/12 hover:border-sky-400/50 text-left cursor-pointer"
+            >
+              <p className="text-[10px] uppercase text-white/50 font-bold">
+                {isHu ? "FTP Felhasználó" : "FTP Username"}
+              </p>
+              <p className="text-xs font-mono text-white truncate mt-0.5">
+                {vault.ftpUsername || "—"}
+              </p>
+            </button>
+            <button
+              onClick={() => editVaultField("ftpPassword", "FTP Password", vault.ftpPassword, "••••")}
+              className="p-3 rounded-xl bg-black/35 border border-white/12 hover:border-sky-400/50 text-left cursor-pointer"
+            >
+              <p className="text-[10px] uppercase text-white/50 font-bold">
+                {isHu ? "FTP Jelszó" : "FTP Password"}
+              </p>
+              <p className="text-xs font-mono text-white truncate mt-0.5">
+                {vault.ftpPassword ? "••••••••" : "—"}
+              </p>
+            </button>
+          </div>
+        )}
+
+        {vault.backend === "google_drive" && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            <button
+              onClick={() =>
+                openFileBrowser({
+                  title: "Google Drive Folder (e.g. G:\\My Drive\\PrimeStation)",
+                  mode: "folder",
+                  onSelect: (dir) => {
+                    void updateSettings({ saveVault: { ...vault, gdriveLocalSyncDir: dir } });
+                  },
+                })
+              }
+              className="p-3 rounded-xl bg-black/35 border border-white/12 hover:border-sky-400/50 text-left cursor-pointer"
+            >
+              <p className="text-[10px] uppercase text-white/50 font-bold">
+                {isHu ? "Google Drive Desktop Mappa (Ajánlott)" : "Google Drive Desktop Folder (Recommended)"}
+              </p>
+              <p className="text-xs font-mono text-white truncate mt-0.5">
+                {vault.gdriveLocalSyncDir || "G:\\My Drive\\PrimeStation"}
+              </p>
+            </button>
+            <button
+              onClick={() =>
+                editVaultField(
+                  "gdriveAccessToken",
+                  "Google Drive OAuth Token (optional if folder set)",
+                  vault.gdriveAccessToken,
+                  "ya29....",
+                )
+              }
+              className="p-3 rounded-xl bg-black/35 border border-white/12 hover:border-sky-400/50 text-left cursor-pointer"
+            >
+              <p className="text-[10px] uppercase text-white/50 font-bold">
+                Drive API OAuth Token (opc.)
+              </p>
+              <p className="text-xs font-mono text-white truncate mt-0.5">
+                {vault.gdriveAccessToken ? "••••••••••••" : "—"}
+              </p>
+            </button>
+          </div>
+        )}
+
+        <div className="space-y-2">
+          <ToggleButtonRow
+            title={
+              isHu
+                ? "Játékmentések automatikus mentése kilépéskor"
+                : "Auto-Backup Game Saves on Game Exit"
+            }
+            checked={vault.autoBackupOnGameExit}
+            onToggle={() =>
+              void updateSettings({
+                saveVault: { ...vault, autoBackupOnGameExit: !vault.autoBackupOnGameExit },
+              })
+            }
+          />
+          <ToggleButtonRow
+            title={
+              isHu
+                ? "Screenshotok & Replay videók feltöltése Save Vault-ba"
+                : "Upload Captured Screenshots & Replays to Save Vault"
+            }
+            checked={vault.uploadCapturedMedia}
+            onToggle={() =>
+              void updateSettings({
+                saveVault: { ...vault, uploadCapturedMedia: !vault.uploadCapturedMedia },
+              })
+            }
+          />
+          {vault.uploadCapturedMedia && (
+            <ToggleButtonRow
+              title={
+                isHu
+                  ? "Sikeres feltöltés után törölje a helyi fájlt (visszanézhető marad onnan!)"
+                  : "Delete Local Original After Verified Upload (Still Viewable On-Demand!)"
+              }
+              desc={
+                isHu
+                  ? "Egy pici előnézeti kép marad helyben; rákattintáskor azonnal betölti a Save Vault-ból."
+                  : "Keeps a tiny local thumbnail; streams/fetches the full 4K image or video from your Vault on click."
+              }
+              checked={vault.deleteLocalMediaAfterUpload}
+              onToggle={() =>
+                void updateSettings({
+                  saveVault: {
+                    ...vault,
+                    deleteLocalMediaAfterUpload: !vault.deleteLocalMediaAfterUpload,
+                  },
+                })
+              }
+            />
+          )}
+        </div>
+
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <button
+            disabled={vaultTesting}
+            onClick={() => void handleTestVault()}
+            className="h-10 px-4 rounded-full bg-white/12 hover:bg-white hover:text-slate-950 text-xs font-bold flex items-center gap-2 cursor-pointer transition"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${vaultTesting ? "animate-spin" : ""}`} />
+            <span>{isHu ? "Kapcsolat tesztelése" : "Test Connection"}</span>
+          </button>
+          <button
+            disabled={vaultBackingUp}
+            onClick={() => void handleBackupNow()}
+            className="h-10 px-5 rounded-full bg-sky-400 hover:bg-sky-300 text-slate-950 text-xs font-extrabold flex items-center gap-2 cursor-pointer transition"
+          >
+            <UploadCloud className="w-4 h-4" />
+            <span>
+              {vaultBackingUp
+                ? isHu
+                  ? "Mentés folyamatban..."
+                  : "Backing up..."
+                : isHu
+                  ? "Beállítások, Profilok & Trófeák mentése most"
+                  : "Backup Settings, Profiles & Trophies Now"}
+            </span>
+          </button>
+          {vaultMsg && <span className="text-xs text-sky-200 font-mono">{vaultMsg}</span>}
+        </div>
+
+        {vaultRecords.length > 0 && (
+          <div className="rounded-2xl bg-black/30 border border-white/10 p-3 space-y-1.5">
+            <p className="text-[10px] uppercase tracking-wider text-white/50 font-bold">
+              {isHu ? "Legutóbbi Save Vault mentések" : "Recent Save Vault Backups"}
+            </p>
+            {vaultRecords.slice(0, 4).map((r) => (
+              <div
+                key={r.id}
+                className="flex items-center justify-between gap-2 text-xs text-white/80"
+              >
+                <span className="truncate">
+                  {r.gameTitle || r.kind} •{" "}
+                  <span className="text-sky-300 uppercase">{r.backend}</span>
+                </span>
+                <span className="text-[11px] text-white/45 shrink-0 tabular-nums">
+                  {new Date(r.createdAt).toLocaleString()}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* 6. Discord Rich Presence */}
+      <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+        <h3 className="text-base font-bold text-white flex items-center gap-2">
+          <Sparkles className="w-4 h-4 text-indigo-400" />
+          <span>Discord Rich Presence</span>
+        </h3>
+        <ToggleButtonRow
+          title={isHu ? "Discord Rich Presence engedélyezése" : "Enable Discord Rich Presence"}
+          desc={
+            isHu
+              ? "Natív helyi Discord IPC-n kiírja, melyik játékkal játszol a PrimeStationből."
+              : "Uses native local Discord IPC to show your active PrimeStation game on Discord."
+          }
+          checked={rpc.enabled}
+          onToggle={() =>
+            void updateSettings({ discordRpc: { ...rpc, enabled: !rpc.enabled } })
+          }
+        />
+        {rpc.enabled && (
+          <ToggleButtonRow
+            title={isHu ? "Főmenü állapot mutatása Discordon" : "Show PrimeStation Menu Status on Discord"}
+            checked={rpc.showMenuStatus}
+            onToggle={() =>
+              void updateSettings({
+                discordRpc: { ...rpc, showMenuStatus: !rpc.showMenuStatus },
+              })
+            }
+          />
+        )}
+      </div>
+
+      {/* 7. True Console Boot (Windows Shell Replacement) */}
+      <div className="p-5 rounded-2xl bg-white/[0.06] border border-rose-400/20 space-y-3.5">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div>
+            <h3 className="text-base font-bold text-white flex items-center gap-2">
+              <Power className="w-4 h-4 text-rose-400" />
+              <span>
+                {isHu
+                  ? "True Console Boot (Windows Shell mód)"
+                  : "True Console Boot (Windows Shell Mode)"}
+              </span>
+            </h3>
+            <p className="text-xs text-white/60 mt-0.5">
+              {isHu
+                ? "Bejelentkezéskor a Windows Asztal helyett közvetlenül a PrimeStation indul. Biztonságos HKCU (csak jelenlegi felhasználó) beállítás."
+                : "Launches PrimeStation directly instead of Windows Explorer at logon. Safe per-user HKCU registry override."}
+            </p>
+          </div>
+        </div>
+        <ToggleButtonRow
+          title={
+            isHu
+              ? "True Console Boot engedélyezése (Közvetlen konzol indítás)"
+              : "Enable True Console Boot (Direct Console Logon)"
+          }
+          checked={boot.enabled}
+          onToggle={() =>
+            void updateSettings({
+              trueConsoleBoot: { ...boot, enabled: !boot.enabled },
+            })
+          }
+        />
+        <ToggleButtonRow
+          title={
+            isHu
+              ? "PrimeStation bezárásakor automatikusan induljon a Windows Asztal (explorer.exe)"
+              : "Automatically launch Windows Desktop (explorer.exe) when exiting PrimeStation"
+          }
+          checked={boot.autoLaunchExplorerOnExit}
+          onToggle={() =>
+            void updateSettings({
+              trueConsoleBoot: {
+                ...boot,
+                autoLaunchExplorerOnExit: !boot.autoLaunchExplorerOnExit,
+              },
+            })
+          }
+        />
+        <div className="flex items-center gap-2.5 flex-wrap pt-1">
+          <button
+            onClick={() => {
+              ps5Audio.playSelect();
+              if (isTauriRuntime()) void api.exitToWindowsDesktop();
+            }}
+            className="px-4 py-2 rounded-full bg-white/12 hover:bg-white hover:text-slate-950 text-xs font-semibold cursor-pointer transition"
+          >
+            {isHu ? "Kilépés a Windows Asztalra (Explorer)" : "Exit to Windows Desktop (Explorer)"}
+          </button>
+          <button
+            onClick={() => {
+              ps5Audio.playSelect();
+              setFeatureSetupOpen(true);
+            }}
+            className="px-4 py-2 rounded-full bg-sky-500/20 hover:bg-sky-400 hover:text-slate-950 border border-sky-400/35 text-sky-200 text-xs font-semibold cursor-pointer transition"
+          >
+            {isHu ? "Új funkciók választó megnyitása" : "Reopen Feature Setup Prompt"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

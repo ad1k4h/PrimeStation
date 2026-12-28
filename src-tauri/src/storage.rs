@@ -1,6 +1,7 @@
 use crate::models::{
-    AppSettings, BrowserBookmark, Game, GameHardwarePerf, HardwareChangeEvent, HardwareProfile,
-    HardwareProfileHistory, LifetimeStats,
+    default_user_profile, AppSettings, BrowserBookmark, CapturedMediaItem, Game, GameHardwarePerf,
+    GameTrophyProgress, HardwareChangeEvent, HardwareProfile, HardwareProfileHistory,
+    LifetimeStats, SaveBackupRecord,
 };
 use chrono::Utc;
 use std::fs;
@@ -9,20 +10,24 @@ use std::path::PathBuf;
 pub struct Storage {
     pub base_dir: PathBuf,
     pub artwork_dir: PathBuf,
+    pub media_dir: PathBuf,
     pub transmission_config_dir: PathBuf,
 }
 
 impl Storage {
     pub fn new(app_data_dir: PathBuf) -> Self {
         let artwork_dir = app_data_dir.join("cache").join("artwork");
+        let media_dir = app_data_dir.join("media");
         let transmission_config_dir = app_data_dir.join("transmission");
         let _ = fs::create_dir_all(&app_data_dir);
         let _ = fs::create_dir_all(&artwork_dir);
+        let _ = fs::create_dir_all(&media_dir);
         let _ = fs::create_dir_all(&transmission_config_dir);
 
         Self {
             base_dir: app_data_dir,
             artwork_dir,
+            media_dir,
             transmission_config_dir,
         }
     }
@@ -45,6 +50,60 @@ impl Storage {
 
     fn hardware_path(&self) -> PathBuf {
         self.base_dir.join("hardware_profiles.json")
+    }
+
+    fn media_path(&self) -> PathBuf {
+        self.base_dir.join("captured_media.json")
+    }
+
+    fn trophies_path(&self) -> PathBuf {
+        self.base_dir.join("trophies.json")
+    }
+
+    fn vault_records_path(&self) -> PathBuf {
+        self.base_dir.join("save_vault_records.json")
+    }
+
+    pub fn load_captured_media(&self) -> Vec<CapturedMediaItem> {
+        if let Ok(raw) = fs::read_to_string(self.media_path()) {
+            if let Ok(list) = serde_json::from_str::<Vec<CapturedMediaItem>>(&raw) {
+                return list;
+            }
+        }
+        Vec::new()
+    }
+
+    pub fn save_captured_media(&self, list: &[CapturedMediaItem]) -> Result<(), String> {
+        let json = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
+        self.atomic_write(self.media_path(), &json)
+    }
+
+    pub fn load_trophies(&self) -> Vec<GameTrophyProgress> {
+        if let Ok(raw) = fs::read_to_string(self.trophies_path()) {
+            if let Ok(list) = serde_json::from_str::<Vec<GameTrophyProgress>>(&raw) {
+                return list;
+            }
+        }
+        Vec::new()
+    }
+
+    pub fn save_trophies(&self, list: &[GameTrophyProgress]) -> Result<(), String> {
+        let json = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
+        self.atomic_write(self.trophies_path(), &json)
+    }
+
+    pub fn load_vault_records(&self) -> Vec<SaveBackupRecord> {
+        if let Ok(raw) = fs::read_to_string(self.vault_records_path()) {
+            if let Ok(list) = serde_json::from_str::<Vec<SaveBackupRecord>>(&raw) {
+                return list;
+            }
+        }
+        Vec::new()
+    }
+
+    pub fn save_vault_records(&self, list: &[SaveBackupRecord]) -> Result<(), String> {
+        let json = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
+        self.atomic_write(self.vault_records_path(), &json)
     }
 
     pub fn load_hardware_history(&self) -> HardwareProfileHistory {
@@ -91,7 +150,19 @@ impl Storage {
         let path = self.settings_path();
         if path.exists() {
             if let Ok(raw) = fs::read_to_string(&path) {
-                if let Ok(settings) = serde_json::from_str::<AppSettings>(&raw) {
+                if let Ok(mut settings) = serde_json::from_str::<AppSettings>(&raw) {
+                    if settings.profiles.is_empty() {
+                        let mut def = default_user_profile();
+                        def.name = settings.user_name.clone();
+                        def.avatar_color = settings.avatar_color.clone();
+                        def.wallpaper_preset = settings.appearance.wallpaper_preset.clone();
+                        def.accent_color = settings.appearance.accent_color.clone();
+                        def.controller_lightbar_color = settings.dualsense.lightbar_color.clone();
+                        def.controller_p2_color = settings.dualsense.p2_lightbar_color.clone();
+                        def.controller_speaker_volume = settings.dualsense.speaker_volume;
+                        settings.active_profile_id = def.id.clone();
+                        settings.profiles.push(def);
+                    }
                     return settings;
                 }
             }
@@ -641,6 +712,7 @@ mod tests {
             exe_candidates: vec![],
             exe_uncertain: false,
             exe_confirmed: false,
+            hltb: None,
         };
         let mk_bench = |avg: f32, l1: f32, l01: f32, secs: u64| crate::fps_tracker::SessionBenchmarkResult {
             avg_fps: avg,

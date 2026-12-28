@@ -160,6 +160,159 @@ export interface Game {
   exeCandidates?: string[];
   exeUncertain?: boolean;
   exeConfirmed?: boolean;
+  hltb?: HowLongToBeatInfo | null;
+}
+
+export interface HowLongToBeatInfo {
+  mainHours?: number | null;
+  mainExtraHours?: number | null;
+  completionistHours?: number | null;
+  matchedName: string;
+  sourceUrl?: string | null;
+  fetchedAt: string;
+}
+
+export interface CaptureSettings {
+  screenshotEnabled: boolean;
+  instantReplayEnabled: boolean;
+  replayDurationSecs: number;
+  replayQuality: "1080p60" | "1440p60" | "4k60" | string;
+  replayEncoder: "auto" | "nvenc" | "amf" | "qsv" | "cpu" | string;
+  mediaDir: string;
+}
+
+export interface CaptureStatusInfo {
+  replayRunning: boolean;
+  encoder: string;
+  ffmpegAvailable: boolean;
+}
+
+export interface CapturedMediaItem {
+  id: string;
+  gameId: string;
+  gameTitle: string;
+  profileId: string;
+  kind: "screenshot" | "video" | string;
+  createdAt: string;
+  fileName: string;
+  localPath?: string | null;
+  thumbPath?: string | null;
+  remoteRef?: string | null;
+  remoteBackend?: "smb" | "ftp" | "google_drive" | string | null;
+  sizeBytes: number;
+  durationSecs?: number | null;
+  width?: number | null;
+  height?: number | null;
+}
+
+export interface TrophySettings {
+  enabled: boolean;
+  soundEnabled: boolean;
+  showToast: boolean;
+}
+
+export interface TrophyItem {
+  id: string;
+  title: string;
+  description: string;
+  tier: "bronze" | "silver" | "gold" | "platinum" | string;
+  unlocked: boolean;
+  unlockedAt?: string | null;
+  iconUrl?: string | null;
+  source: string;
+}
+
+export interface GameTrophyProgress {
+  gameId: string;
+  gameTitle: string;
+  profileId: string;
+  total: number;
+  unlocked: number;
+  bronze: number;
+  silver: number;
+  gold: number;
+  platinum: number;
+  source: string;
+  trophies: TrophyItem[];
+  updatedAt: string;
+}
+
+export interface TrophyUnlockEvent {
+  gameId: string;
+  gameTitle: string;
+  trophy: TrophyItem;
+  totalUnlocked: number;
+  totalCount: number;
+}
+
+export interface OledProtectionSettings {
+  enabled: boolean;
+  idleMinutes: number;
+  mode: "screensaver" | "dim" | string;
+  dimOpacity: number;
+  pixelShift: boolean;
+}
+
+export interface SaveVaultSettings {
+  enabled: boolean;
+  backend: "smb" | "ftp" | "google_drive" | string;
+  autoBackupOnGameExit: boolean;
+  backupSettingsAndTrophies: boolean;
+  uploadCapturedMedia: boolean;
+  deleteLocalMediaAfterUpload: boolean;
+  smbPath: string;
+  smbUsername: string;
+  smbPassword: string;
+  ftpHost: string;
+  ftpPort: number;
+  ftpUsername: string;
+  ftpPassword: string;
+  ftpRemoteDir: string;
+  gdriveAccessToken: string;
+  gdriveFolderId: string;
+  gdriveLocalSyncDir: string;
+}
+
+export interface SaveBackupRecord {
+  id: string;
+  kind: "game_save" | "config_bundle" | "media" | string;
+  gameId?: string | null;
+  gameTitle?: string | null;
+  profileId: string;
+  createdAt: string;
+  backend: string;
+  remotePath: string;
+  sizeBytes: number;
+  status: string;
+  detail?: string | null;
+}
+
+export interface UserProfile {
+  id: string;
+  name: string;
+  avatarEmoji: string;
+  avatarColor: string;
+  customAvatarPath?: string | null;
+  pin?: string | null;
+  wallpaperPreset: string;
+  accentColor: string;
+  controllerLightbarColor: string;
+  controllerP2Color: string;
+  controllerSpeakerVolume: number;
+  favoriteGameIds: string[];
+  createdAt: string;
+}
+
+export interface DiscordRpcSettings {
+  enabled: boolean;
+  showFps: boolean;
+  showMenuStatus: boolean;
+  clientId: string;
+}
+
+export interface TrueConsoleBootSettings {
+  enabled: boolean;
+  autoLaunchExplorerOnExit: boolean;
 }
 
 export interface ExeCandidate {
@@ -421,6 +574,7 @@ export interface AppSettings {
   launchOnStartup: boolean;
   showBootSplash: boolean;
   onboardingCompleted?: boolean;
+  featureSetupVersion?: number;
   uiSoundsEnabled: boolean;
   bootSoundEnabled: boolean;
   uiSoundVolume: number;
@@ -440,6 +594,15 @@ export interface AppSettings {
   appearance: AppearanceSettings;
   performance: PerformanceSettings;
   diagnosticOverlay: DiagnosticOverlaySettings;
+  capture?: CaptureSettings;
+  trophies?: TrophySettings;
+  oledProtection?: OledProtectionSettings;
+  saveVault?: SaveVaultSettings;
+  discordRpc?: DiscordRpcSettings;
+  trueConsoleBoot?: TrueConsoleBootSettings;
+  profiles?: UserProfile[];
+  activeProfileId?: string;
+  showProfilePickerOnBoot?: boolean;
   demoMode: boolean;
 }
 

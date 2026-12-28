@@ -52,6 +52,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   launchOnStartup: false,
   showBootSplash: true,
   onboardingCompleted: false,
+  featureSetupVersion: 0,
   uiSoundsEnabled: true,
   bootSoundEnabled: true,
   uiSoundVolume: 0.85,
@@ -175,6 +176,74 @@ const DEFAULT_SETTINGS: AppSettings = {
     showCpuPerCore: false,
     showRam: true,
   },
+  capture: {
+    screenshotEnabled: true,
+    instantReplayEnabled: false,
+    replayDurationSecs: 30,
+    replayQuality: "1080p60",
+    replayEncoder: "auto",
+    mediaDir: "",
+  },
+  trophies: {
+    enabled: true,
+    soundEnabled: true,
+    showToast: true,
+  },
+  oledProtection: {
+    enabled: false,
+    idleMinutes: 5,
+    mode: "screensaver",
+    dimOpacity: 84,
+    pixelShift: true,
+  },
+  saveVault: {
+    enabled: false,
+    backend: "smb",
+    autoBackupOnGameExit: true,
+    backupSettingsAndTrophies: true,
+    uploadCapturedMedia: true,
+    deleteLocalMediaAfterUpload: true,
+    smbPath: "",
+    smbUsername: "",
+    smbPassword: "",
+    ftpHost: "",
+    ftpPort: 21,
+    ftpUsername: "",
+    ftpPassword: "",
+    ftpRemoteDir: "/PrimeStation",
+    gdriveAccessToken: "",
+    gdriveFolderId: "",
+    gdriveLocalSyncDir: "",
+  },
+  discordRpc: {
+    enabled: true,
+    showFps: true,
+    showMenuStatus: true,
+    clientId: "1326598014764912721",
+  },
+  trueConsoleBoot: {
+    enabled: false,
+    autoLaunchExplorerOnExit: true,
+  },
+  profiles: [
+    {
+      id: "default",
+      name: "Player 1",
+      avatarEmoji: "🎮",
+      avatarColor: "#0070d1",
+      customAvatarPath: null,
+      pin: null,
+      wallpaperPreset: "ps5_cobalt",
+      accentColor: "#0070d1",
+      controllerLightbarColor: "#0070d1",
+      controllerP2Color: "#ef4444",
+      controllerSpeakerVolume: 50,
+      favoriteGameIds: [],
+      createdAt: "2026-01-01T00:00:00Z",
+    },
+  ],
+  activeProfileId: "default",
+  showProfilePickerOnBoot: true,
   demoMode: false,
 };
 
@@ -261,6 +330,12 @@ interface PrimeStore {
   controlCenterInitialPanel: "power" | null;
   donateModalOpen: boolean;
   onboardingOpen: boolean;
+  featureSetupOpen: boolean;
+  profileSwitcherOpen: boolean;
+  profilePickedThisSession: boolean;
+  capturedMedia: import("../types").CapturedMediaItem[];
+  trophiesByGame: Record<string, import("../types").GameTrophyProgress>;
+  vaultRecords: import("../types").SaveBackupRecord[];
   telemetryHistoryOpen: boolean;
   addGameModalOpen: boolean;
   addGameInitialExe: string | null;
@@ -305,6 +380,20 @@ interface PrimeStore {
   unlockPrimeStationInGame: () => void;
   setDonateModalOpen: (open: boolean) => void;
   setOnboardingOpen: (open: boolean) => void;
+  setFeatureSetupOpen: (open: boolean) => void;
+  setProfileSwitcherOpen: (open: boolean) => void;
+  markProfilePickedThisSession: () => void;
+  switchUserProfile: (profileId: string) => Promise<void>;
+  saveUserProfile: (profile: import("../types").UserProfile) => Promise<void>;
+  deleteUserProfile: (profileId: string) => Promise<void>;
+  loadCapturedMedia: (gameId?: string | null) => Promise<void>;
+  pushCapturedMedia: (item: import("../types").CapturedMediaItem) => void;
+  captureScreenshot: (gameId?: string | null, gameTitle?: string | null) => Promise<import("../types").CapturedMediaItem | null>;
+  saveInstantReplay: (gameId?: string | null, gameTitle?: string | null) => Promise<import("../types").CapturedMediaItem | null>;
+  deleteCapturedMedia: (mediaId: string) => Promise<void>;
+  loadGameTrophies: (gameId: string) => Promise<import("../types").GameTrophyProgress | null>;
+  fetchGameHltb: (gameId: string, force?: boolean) => Promise<import("../types").HowLongToBeatInfo | null>;
+  loadVaultRecords: () => Promise<void>;
   setTelemetryHistoryOpen: (open: boolean) => void;
   openAddGameModal: (initialExe?: string | null) => void;
   closeAddGameModal: () => void;
@@ -448,6 +537,12 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   controlCenterInitialPanel: null,
   donateModalOpen: false,
   onboardingOpen: false,
+  featureSetupOpen: false,
+  profileSwitcherOpen: false,
+  profilePickedThisSession: false,
+  capturedMedia: [],
+  trophiesByGame: {},
+  vaultRecords: [],
   telemetryHistoryOpen: false,
   addGameModalOpen: false,
   addGameInitialExe: null,
@@ -800,6 +895,174 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   },
 
   setGameOptionsGameId: (id) => set({ gameOptionsGameId: id }),
+  setFeatureSetupOpen: (open) => set({ featureSetupOpen: open }),
+  setProfileSwitcherOpen: (open) => set({ profileSwitcherOpen: open }),
+  markProfilePickedThisSession: () => set({ profilePickedThisSession: true }),
+
+  switchUserProfile: async (profileId) => {
+    const s = get().settings;
+    const profiles = s.profiles ?? [];
+    const target = profiles.find((p) => p.id === profileId);
+    if (!target) return;
+    await get().updateSettings({
+      activeProfileId: target.id,
+      userName: target.name,
+      avatarColor: target.avatarColor,
+      appearance: {
+        ...s.appearance,
+        wallpaperPreset: target.wallpaperPreset as AppSettings["appearance"]["wallpaperPreset"],
+        accentColor: target.accentColor,
+      },
+      dualsense: {
+        ...s.dualsense,
+        lightbarColor: target.controllerLightbarColor,
+        p2LightbarColor: target.controllerP2Color,
+        speakerVolume: target.controllerSpeakerVolume,
+      },
+    });
+    set({ profilePickedThisSession: true, profileSwitcherOpen: false });
+  },
+
+  saveUserProfile: async (profile) => {
+    const s = get().settings;
+    const list = [...(s.profiles ?? [])];
+    const idx = list.findIndex((p) => p.id === profile.id);
+    if (idx >= 0) {
+      list[idx] = profile;
+    } else {
+      list.push(profile);
+    }
+    const patch: Partial<AppSettings> = { profiles: list };
+    if (s.activeProfileId === profile.id) {
+      patch.userName = profile.name;
+      patch.avatarColor = profile.avatarColor;
+      patch.appearance = {
+        ...s.appearance,
+        wallpaperPreset: profile.wallpaperPreset as AppSettings["appearance"]["wallpaperPreset"],
+        accentColor: profile.accentColor,
+      };
+      patch.dualsense = {
+        ...s.dualsense,
+        lightbarColor: profile.controllerLightbarColor,
+        p2LightbarColor: profile.controllerP2Color,
+        speakerVolume: profile.controllerSpeakerVolume,
+      };
+    }
+    await get().updateSettings(patch);
+  },
+
+  deleteUserProfile: async (profileId) => {
+    const s = get().settings;
+    const list = (s.profiles ?? []).filter((p) => p.id !== profileId);
+    if (list.length === 0) return;
+    const nextActive =
+      (s.activeProfileId === profileId ? list[0].id : s.activeProfileId) ?? list[0].id;
+    await get().updateSettings({ profiles: list, activeProfileId: nextActive });
+    if (s.activeProfileId === profileId) {
+      await get().switchUserProfile(nextActive);
+    }
+  },
+
+  loadCapturedMedia: async (gameId) => {
+    if (!isTauriRuntime()) return;
+    try {
+      const items = await api.listCapturedMedia(gameId ?? null);
+      if (!gameId) {
+        set({ capturedMedia: items });
+      } else {
+        set((s) => ({
+          capturedMedia: [
+            ...items,
+            ...s.capturedMedia.filter((m) => m.gameId !== gameId),
+          ],
+        }));
+      }
+    } catch {}
+  },
+
+  pushCapturedMedia: (item) =>
+    set((s) => ({
+      capturedMedia: [item, ...s.capturedMedia.filter((m) => m.id !== item.id)],
+    })),
+
+  captureScreenshot: async (gameId, gameTitle) => {
+    if (!isTauriRuntime()) return null;
+    try {
+      const item = await api.captureScreenshot(gameId ?? null, gameTitle ?? null);
+      get().pushCapturedMedia(item);
+      return item;
+    } catch (e) {
+      get().pushToast({
+        title: get().settings.language === "hu" ? "Screenshot sikertelen" : "Screenshot Failed",
+        subtitle: String(e),
+        kind: "warning",
+      });
+      return null;
+    }
+  },
+
+  saveInstantReplay: async (gameId, gameTitle) => {
+    if (!isTauriRuntime()) return null;
+    try {
+      const item = await api.saveInstantReplay(gameId ?? null, gameTitle ?? null);
+      get().pushCapturedMedia(item);
+      return item;
+    } catch (e) {
+      get().pushToast({
+        title: get().settings.language === "hu" ? "Instant Replay hiba" : "Instant Replay Error",
+        subtitle: String(e),
+        kind: "warning",
+      });
+      return null;
+    }
+  },
+
+  deleteCapturedMedia: async (mediaId) => {
+    if (isTauriRuntime()) {
+      await api.deleteCapturedMedia(mediaId);
+    }
+    set((s) => ({
+      capturedMedia: s.capturedMedia.filter((m) => m.id !== mediaId),
+    }));
+  },
+
+  loadGameTrophies: async (gameId) => {
+    if (!isTauriRuntime()) return null;
+    try {
+      const prog = await api.getGameTrophies(gameId);
+      if (prog) {
+        set((s) => ({
+          trophiesByGame: { ...s.trophiesByGame, [gameId]: prog },
+        }));
+      }
+      return prog;
+    } catch {
+      return null;
+    }
+  },
+
+  fetchGameHltb: async (gameId, force = false) => {
+    if (!isTauriRuntime()) return null;
+    try {
+      const info = await api.fetchGameHltb(gameId, force);
+      if (info) {
+        set((s) => ({
+          games: s.games.map((g) => (g.id === gameId ? { ...g, hltb: info } : g)),
+        }));
+      }
+      return info;
+    } catch {
+      return null;
+    }
+  },
+
+  loadVaultRecords: async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const recs = await api.listVaultRecords();
+      set({ vaultRecords: recs });
+    } catch {}
+  },
   setTileCropGameId: (id) => set({ tileCropGameId: id }),
   setExePickerGameId: (id) => set({ exePickerGameId: id }),
   snoozeExePicker: (id) =>

@@ -389,6 +389,7 @@ export const en = {
       dualsense: "Controllers & Input",
       audio: "Sound & Audio Output",
       transmission: "PrimeTorrent Network",
+      console_extras: "Capture, Trophies, Profiles & Vault",
       system: "System, Updates & Donate",
     },
     language: "System Language",
