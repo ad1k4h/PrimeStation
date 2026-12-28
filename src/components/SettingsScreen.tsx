@@ -3782,6 +3782,49 @@ export const SettingsScreen: React.FC = () => {
                     })
                   }
                 />
+
+                {/* Game Launch Wait Timeout (30s / 60s / 120s / 300s / Unlimited) */}
+                <div className="flex items-center justify-between gap-3 flex-wrap px-2 pt-2 border-t border-white/10">
+                  <div>
+                    <p className="text-sm font-medium text-white">
+                      {settings.language === "hu"
+                        ? "Játék indítási várakozási idő"
+                        : "Game Launch Wait Timeout"}
+                    </p>
+                    <p className="text-xs text-white/55">
+                      {settings.language === "hu"
+                        ? "Mennyi ideig várjon a PrimeStation a játék elindulására (pl. lassú launcherek, shader fordítás, anti-cheat), mielőtt feladná."
+                        : "How long PrimeStation waits for a launched game window to appear (e.g. slow launchers, anti-cheat, shader precompile)."}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {[
+                      { val: 30, hu: "30 mp", en: "30s" },
+                      { val: 60, hu: "60 mp", en: "60s" },
+                      { val: 120, hu: "120 mp", en: "120s" },
+                      { val: 300, hu: "300 mp", en: "300s" },
+                      { val: 0, hu: "Korlátlan", en: "Unlimited" },
+                    ].map((opt) => {
+                      const active = (settings.launchWaitTimeoutSecs ?? 120) === opt.val;
+                      return (
+                        <button
+                          key={opt.val}
+                          onClick={() => {
+                            ps5Audio.playSelect();
+                            void updateSettings({ launchWaitTimeoutSecs: opt.val });
+                          }}
+                          className={`px-3.5 py-2 rounded-full text-xs font-semibold transition cursor-pointer ${
+                            active
+                              ? "bg-white text-slate-950"
+                              : "bg-white/10 text-white/80 hover:bg-white/20"
+                          }`}
+                        >
+                          {settings.language === "hu" ? opt.hu : opt.en}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
 
               {/* Physical Mouse Cursor Auto-Show & Auto-Hide Timeout */}

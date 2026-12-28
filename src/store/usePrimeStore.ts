@@ -48,6 +48,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   keepConsoleForegroundGuard: true,
   cursorAutoHide: true,
   cursorAutoHideSeconds: 3,
+  launchWaitTimeoutSecs: 120,
   launchOnStartup: false,
   showBootSplash: true,
   onboardingCompleted: false,

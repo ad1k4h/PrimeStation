@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Gamepad2, Loader2, XCircle } from "lucide-react";
+import { Gamepad2, Loader2 } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
 import { useConsoleInput } from "../input/controllerEngine";
@@ -72,7 +72,12 @@ export const GameLaunchOverlay: React.FC = () => {
   const accent = game?.accentColor || "#0070d1";
   const mins = Math.floor(elapsedSec / 60);
   const secs = elapsedSec % 60;
-  const timerStr = `${mins}:${secs.toString().padStart(2, "0")}`;
+  const timeoutSecs = settings.launchWaitTimeoutSecs ?? 120;
+  const limitStr =
+    timeoutSecs === 0
+      ? "∞"
+      : `${Math.floor(timeoutSecs / 60)}:${(timeoutSecs % 60).toString().padStart(2, "0")}`;
+  const timerStr = `${mins}:${secs.toString().padStart(2, "0")} / ${limitStr}`;
 
   return (
     <AnimatePresence>
@@ -161,7 +166,6 @@ export const GameLaunchOverlay: React.FC = () => {
                 className="ps5-pill-btn ps5-focus-ring h-12 px-7 rounded-full bg-white text-slate-950 hover:bg-rose-500 hover:text-white font-semibold text-sm flex items-center gap-2.5 cursor-pointer disabled:opacity-50 transition"
               >
                 <PSButtonGlyph button="cross" />
-                <XCircle className="w-4 h-4" />
                 <span>{cancelling ? t.launchOverlay.cancelling : t.launchOverlay.cancelLaunch}</span>
               </button>
             </div>

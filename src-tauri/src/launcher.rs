@@ -16,11 +16,21 @@ use tauri::{AppHandle, Emitter, Manager};
 static ALWAYS_ON_TOP_ENABLED: AtomicBool = AtomicBool::new(true);
 static FORCE_GAME_ON_TOP_ENABLED: AtomicBool = AtomicBool::new(true);
 static CONSOLE_GUARD_ENABLED: AtomicBool = AtomicBool::new(true);
+/// Max seconds to wait for a launched game's window/process before timing out (default: 120s; 0 = unlimited).
+static LAUNCH_WAIT_TIMEOUT_SECS: AtomicU64 = AtomicU64::new(120);
 
 pub fn set_window_policy(always_on_top: bool, force_game_on_top: bool, console_guard: bool) {
     ALWAYS_ON_TOP_ENABLED.store(always_on_top, Ordering::SeqCst);
     FORCE_GAME_ON_TOP_ENABLED.store(force_game_on_top, Ordering::SeqCst);
     CONSOLE_GUARD_ENABLED.store(console_guard, Ordering::SeqCst);
+}
+
+pub fn set_launch_wait_timeout(secs: u64) {
+    LAUNCH_WAIT_TIMEOUT_SECS.store(secs, Ordering::SeqCst);
+}
+
+pub fn get_launch_wait_timeout_secs() -> u64 {
+    LAUNCH_WAIT_TIMEOUT_SECS.load(Ordering::SeqCst)
 }
 
 pub fn is_always_on_top_enabled() -> bool {
@@ -2223,9 +2233,17 @@ pub fn launch_game(
                     #[cfg(not(target_os = "windows"))]
                     let fast_hwnd_alive = false;
 
+                    let wait_timeout_secs = get_launch_wait_timeout_secs();
+                    #[cfg(target_os = "windows")]
+                    let full_scan_window_secs = if wait_timeout_secs == 0 {
+                        180
+                    } else {
+                        wait_timeout_secs.max(60)
+                    };
+
                     #[cfg(target_os = "windows")]
                     let need_full_scan = !fast_hwnd_alive
-                        || (start_instant.elapsed() <= Duration::from_secs(60)
+                        || (start_instant.elapsed() <= Duration::from_secs(full_scan_window_secs)
                             && last_full_scan.elapsed() >= Duration::from_secs(3));
                     #[cfg(not(target_os = "windows"))]
                     let need_full_scan = true;
@@ -2351,11 +2369,13 @@ pub fn launch_game(
                                 }
                             }
                         } else if !window_ready
-                            && start_instant.elapsed() >= Duration::from_secs(18)
+                            && wait_timeout_secs > 0
+                            && start_instant.elapsed() >= Duration::from_secs(wait_timeout_secs)
                             && !active_pids.is_empty()
                             && intercepted_clone.lock().map(|s| s.is_empty()).unwrap_or(true)
                         {
                             // Fallback if anti-cheat / fullscreen exclusive hid HWND from EnumWindows
+                            // after the full user-configured launch wait timeout!
                             set_primestation_topmost(&app_clone, false, true);
                             window_ready = true;
                             if let Ok(mut lock) = running_clone.lock() {
@@ -2395,12 +2415,20 @@ pub fn launch_game(
                     }
 
                     // Exit detection:
+                    // While still waiting for the game window (`!window_ready`), respect the full
+                    // user-configured launch wait timeout (default 120s, or 0 = unlimited!) so slow
+                    // wrappers, anti-cheat bootstrappers, and launchers never get aborted early.
                     if !fast_hwnd_alive && primary_exited && active_pids.is_empty() {
-                        let grace_secs = if window_ready { 3 } else { 25 };
-                        let waited_enough = grace_after_primary_exit
-                            .map(|t| t.elapsed() >= Duration::from_secs(grace_secs))
-                            .unwrap_or(true);
-                        if waited_enough {
+                        if window_ready {
+                            let waited_enough = grace_after_primary_exit
+                                .map(|t| t.elapsed() >= Duration::from_secs(3))
+                                .unwrap_or(true);
+                            if waited_enough {
+                                break;
+                            }
+                        } else if wait_timeout_secs > 0
+                            && start_instant.elapsed() >= Duration::from_secs(wait_timeout_secs)
+                        {
                             break;
                         }
                     } else if primary_exited && (!active_pids.is_empty() || fast_hwnd_alive) {
@@ -2557,9 +2585,17 @@ pub fn launch_game(
                 #[cfg(not(target_os = "windows"))]
                 let fast_hwnd_alive = false;
 
+                let wait_timeout_secs = get_launch_wait_timeout_secs();
+                #[cfg(target_os = "windows")]
+                let full_scan_window_secs = if wait_timeout_secs == 0 {
+                    180
+                } else {
+                    wait_timeout_secs.max(60)
+                };
+
                 #[cfg(target_os = "windows")]
                 let need_full_scan = !fast_hwnd_alive
-                    || (start_instant.elapsed() <= Duration::from_secs(60)
+                    || (start_instant.elapsed() <= Duration::from_secs(full_scan_window_secs)
                         && last_full_scan.elapsed() >= Duration::from_secs(3));
                 #[cfg(not(target_os = "windows"))]
                 let need_full_scan = true;
@@ -2687,7 +2723,9 @@ pub fn launch_game(
                             }
                         }
                     } else if !window_ready
-                        && start_instant.elapsed() >= Duration::from_secs(15)
+                        && saw_game_process
+                        && wait_timeout_secs > 0
+                        && start_instant.elapsed() >= Duration::from_secs(wait_timeout_secs)
                         && intercepted_clone.lock().map(|s| s.is_empty()).unwrap_or(true)
                     {
                         set_primestation_topmost(&app_clone, false, true);
@@ -2734,7 +2772,10 @@ pub fn launch_game(
                         break;
                     }
                 }
-                if !saw_game_process && start_instant.elapsed() >= Duration::from_secs(45) {
+                if !saw_game_process
+                    && wait_timeout_secs > 0
+                    && start_instant.elapsed() >= Duration::from_secs(wait_timeout_secs)
+                {
                     break;
                 }
 

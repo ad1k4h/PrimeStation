@@ -417,6 +417,7 @@ export interface AppSettings {
   keepConsoleForegroundGuard?: boolean;
   cursorAutoHide?: boolean;
   cursorAutoHideSeconds?: number;
+  launchWaitTimeoutSecs?: number;
   launchOnStartup: boolean;
   showBootSplash: boolean;
   onboardingCompleted?: boolean;

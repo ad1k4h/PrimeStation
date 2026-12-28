@@ -126,12 +126,13 @@ async fn save_settings(
         state.dualsense.send(DualSenseCommand::SetLightbar(r, g, b));
     }
 
-    // Apply live Always-on-Top, Force-Game-on-Top, Z-Order Guardian & Cursor Auto-Hide policies!
+    // Apply live Always-on-Top, Force-Game-on-Top, Z-Order Guardian, Launch Wait & Cursor Auto-Hide policies!
     launcher::set_window_policy(
         settings.always_on_top,
         settings.force_game_on_top,
         settings.keep_console_foreground_guard,
     );
+    launcher::set_launch_wait_timeout(settings.launch_wait_timeout_secs);
     CURSOR_AUTO_HIDE_ENABLED.store(settings.cursor_auto_hide, std::sync::atomic::Ordering::SeqCst);
     CURSOR_AUTO_HIDE_SECONDS.store(
         settings.cursor_auto_hide_seconds.max(1) as u64,
@@ -2749,12 +2750,13 @@ pub fn run() {
                 dualsense.send(DualSenseCommand::SetLightbar(r, g, b));
             }
 
-            // Sync persisted Always-on-Top, Force-Game-on-Top, Z-Order Guardian & Cursor Auto-Hide policies!
+            // Sync persisted Always-on-Top, Force-Game-on-Top, Z-Order Guardian, Launch Wait & Cursor Auto-Hide policies!
             launcher::set_window_policy(
                 settings.always_on_top,
                 settings.force_game_on_top,
                 settings.keep_console_foreground_guard,
             );
+            launcher::set_launch_wait_timeout(settings.launch_wait_timeout_secs);
             CURSOR_AUTO_HIDE_ENABLED
                 .store(settings.cursor_auto_hide, std::sync::atomic::Ordering::SeqCst);
 
