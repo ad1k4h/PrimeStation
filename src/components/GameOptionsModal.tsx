@@ -4,6 +4,7 @@ import {
   Ban,
   ChevronLeft,
   ChevronRight,
+  Crop,
   Edit3,
   FolderOpen,
   Gamepad2,
@@ -31,6 +32,8 @@ export const GameOptionsModal: React.FC = () => {
   const games = usePrimeStore((s) => s.games);
   const gameId = usePrimeStore((s) => s.gameOptionsGameId);
   const setGameOptionsGameId = usePrimeStore((s) => s.setGameOptionsGameId);
+  const tileCropGameId = usePrimeStore((s) => s.tileCropGameId);
+  const setTileCropGameId = usePrimeStore((s) => s.setTileCropGameId);
   const launchGame = usePrimeStore((s) => s.launchGame);
   const runningGame = usePrimeStore((s) => s.runningGame);
   const returnToGame = usePrimeStore((s) => s.returnToGame);
@@ -214,6 +217,19 @@ export const GameOptionsModal: React.FC = () => {
         },
       },
       {
+        id: "tile-crop-editor",
+        label:
+          settings.language === "hu"
+            ? "Csempe kép szerkesztése (Méret / Pozíció)"
+            : "Edit Tile Artwork (Zoom / Position)",
+        icon: Crop,
+        danger: false,
+        action: () => {
+          setGameOptionsGameId(null);
+          setTileCropGameId(game.id);
+        },
+      },
+      {
         id: "custom-cover",
         label: t.gameOptions.setCustomCover,
         icon: Image,
@@ -347,6 +363,7 @@ export const GameOptionsModal: React.FC = () => {
     t,
     settings.language,
     setGameOptionsGameId,
+    setTileCropGameId,
     launchGame,
     saveGameChanges,
     refreshMetadata,
@@ -397,7 +414,7 @@ export const GameOptionsModal: React.FC = () => {
 
   useConsoleInput(
     80,
-    Boolean(game) && !virtualKeyboard && !fileBrowser && !metadataPicker,
+    Boolean(game) && !virtualKeyboard && !fileBrowser && !metadataPicker && !tileCropGameId,
     useCallback(
       (action) => {
         if (uninstallConfirmOpen) {
@@ -478,14 +495,14 @@ export const GameOptionsModal: React.FC = () => {
           className="fixed inset-0 z-[110] bg-black/55 backdrop-blur-md flex justify-end"
         >
           <motion.div
-            initial={{ x: 420 }}
+            initial={{ x: 560 }}
             animate={{ x: 0 }}
-            exit={{ x: 420 }}
+            exit={{ x: 560 }}
             transition={{ type: "spring", stiffness: 340, damping: 32 }}
             onClick={(e) => e.stopPropagation()}
-            className="w-[410px] h-full ps5-glass border-l border-white/15 p-8 flex flex-col"
+            className="w-[min(92vw,36rem)] sm:w-[min(86vw,40rem)] h-full ps5-glass border-l border-white/15 px-6 sm:px-8 py-6 flex flex-col"
           >
-            <div className="mb-6">
+            <div className="mb-5">
               <p className="text-xs uppercase tracking-[0.22em] text-sky-300 font-semibold">
                 {t.gameOptions.title}
               </p>
@@ -494,7 +511,7 @@ export const GameOptionsModal: React.FC = () => {
               </h2>
             </div>
 
-            <div className="flex-1 space-y-2 overflow-y-auto no-scrollbar">
+            <div className="flex-1 space-y-2 overflow-y-auto no-scrollbar pr-1">
               {items.map((item, idx) => {
                 const Icon = item.icon;
                 const focused = idx === selectedIdx;
@@ -582,7 +599,7 @@ export const GameOptionsModal: React.FC = () => {
                     }`}
                   >
                     <Icon className="w-4 h-4 shrink-0" />
-                    <span className="text-sm truncate">{item.label}</span>
+                    <span className="text-sm leading-snug">{item.label}</span>
                   </button>
                 );
               })}

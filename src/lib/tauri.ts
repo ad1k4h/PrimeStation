@@ -250,6 +250,18 @@ export const api = {
     invoke<DisplayModeSnapshot>("apply_display_mode_cmd", { width, height, refreshHz }),
   revertDisplayMode: (width: number, height: number, refreshHz: number) =>
     invoke<void>("revert_display_mode_cmd", { width, height, refreshHz }),
+  saveGameTileCrop: (
+    gameId: string,
+    crop: import("../types").TileCrop | null,
+    monitorWidth?: number,
+    monitorHeight?: number,
+  ) =>
+    invoke<Game>("save_game_tile_crop_cmd", {
+      gameId,
+      crop,
+      monitorWidth: monitorWidth ?? null,
+      monitorHeight: monitorHeight ?? null,
+    }),
   rebuildGameTiles: (monitorWidth: number, monitorHeight: number, force = false) =>
     invoke<number>("rebuild_game_tiles_cmd", { monitorWidth, monitorHeight, force }),
   inspectGameUninstall: (gameId: string) =>

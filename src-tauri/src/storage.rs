@@ -613,6 +613,7 @@ mod tests {
             hero_path: None,
             logo_path: None,
             tile_path: None,
+            tile_crop: None,
             install_size_bytes: None,
             screenshots: vec![],
             videos: vec![],

@@ -170,6 +170,7 @@ export const HomeScreen: React.FC = () => {
   const telemetryHistoryOpen = usePrimeStore((s) => s.telemetryHistoryOpen);
   const addGameModalOpen = usePrimeStore((s) => s.addGameModalOpen);
   const gameOptionsGameId = usePrimeStore((s) => s.gameOptionsGameId);
+  const tileCropGameId = usePrimeStore((s) => s.tileCropGameId);
   const virtualKeyboard = usePrimeStore((s) => s.virtualKeyboard);
   const fileBrowser = usePrimeStore((s) => s.fileBrowser);
   const videoPlayer = usePrimeStore((s) => s.videoPlayer);
@@ -433,7 +434,7 @@ export const HomeScreen: React.FC = () => {
   // Right Analog Stick smooth scrolling inside Dashboard & Game Hub
   useEffect(() => {
     return controllerBus.subscribeSticks((st) => {
-      if (activeScreen !== "home" || controlCenterOpen || donateModalOpen || isOnboardingActive || telemetryHistoryOpen || addGameModalOpen || gameOptionsGameId || virtualKeyboard || fileBrowser || videoPlayer) {
+      if (activeScreen !== "home" || controlCenterOpen || donateModalOpen || isOnboardingActive || telemetryHistoryOpen || addGameModalOpen || gameOptionsGameId || tileCropGameId || virtualKeyboard || fileBrowser || videoPlayer) {
         return;
       }
       if (Math.abs(st.ry) > 0.36 && Math.abs(st.ry) > Math.abs(st.rx) * 1.15) {
@@ -452,6 +453,7 @@ export const HomeScreen: React.FC = () => {
     telemetryHistoryOpen,
     addGameModalOpen,
     gameOptionsGameId,
+    tileCropGameId,
     virtualKeyboard,
     fileBrowser,
     videoPlayer,
@@ -549,6 +551,7 @@ export const HomeScreen: React.FC = () => {
     !telemetryHistoryOpen &&
     !addGameModalOpen &&
     !gameOptionsGameId &&
+    !tileCropGameId &&
     !virtualKeyboard &&
     !fileBrowser &&
     !videoPlayer &&

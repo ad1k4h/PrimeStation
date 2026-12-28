@@ -132,6 +132,8 @@ pub struct Game {
     #[serde(default)]
     pub tile_path: Option<String>,
     #[serde(default)]
+    pub tile_crop: Option<TileCrop>,
+    #[serde(default)]
     pub install_size_bytes: Option<u64>,
     #[serde(default)]
     pub screenshots: Vec<String>,
@@ -183,6 +185,31 @@ pub struct Game {
     /// Detected graphics API (`DX12`, `Vulkan`, `DX11`, etc.)
     #[serde(default)]
     pub graphics_api: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TileCrop {
+    /// Horizontal pan offset (-100.0 ..= 100.0, 0 = centered)
+    #[serde(default)]
+    pub offset_x: f32,
+    /// Vertical pan offset (-100.0 ..= 100.0, 0 = centered)
+    #[serde(default)]
+    pub offset_y: f32,
+    /// Zoom multiplier (0.45 ..= 3.0; 1.0 = full-bleed cover fit, < 1.0 zooms out to fit entire cover)
+    #[serde(default = "default_tile_zoom")]
+    pub zoom: f32,
+    /// Which artwork source to use: `"cover"` (default) | `"hero"`
+    #[serde(default = "default_tile_source")]
+    pub source: String,
+}
+
+fn default_tile_zoom() -> f32 {
+    1.0
+}
+
+fn default_tile_source() -> String {
+    "cover".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

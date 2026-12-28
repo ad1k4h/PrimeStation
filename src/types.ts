@@ -110,6 +110,13 @@ export interface DriverUpdateItem {
   summaryHu: string;
 }
 
+export interface TileCrop {
+  offsetX: number;
+  offsetY: number;
+  zoom: number;
+  source: "cover" | "hero" | string;
+}
+
 export interface Game {
   id: string;
   title: string;
@@ -125,6 +132,7 @@ export interface Game {
   heroPath: string | null;
   logoPath: string | null;
   tilePath?: string | null;
+  tileCrop?: TileCrop | null;
   installSizeBytes?: number | null;
   screenshots: string[];
   videos: GameVideo[];

@@ -2270,6 +2270,53 @@ async fn revert_display_mode_cmd(
 }
 
 #[tauri::command]
+async fn save_game_tile_crop_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game_id: String,
+    crop: Option<models::TileCrop>,
+    monitor_width: Option<u32>,
+    monitor_height: Option<u32>,
+) -> Result<Game, String> {
+    let mw = monitor_width.unwrap_or(3840).max(1280);
+    let mh = monitor_height.unwrap_or(2160).max(720);
+    let games_arc = Arc::clone(&state.games);
+    let art_dir = state.storage.artwork_dir.clone();
+    let base_dir = state.storage.base_dir.clone();
+
+    let updated_game = tauri::async_runtime::spawn_blocking(move || -> Result<Game, String> {
+        let mut target = {
+            let lock = games_arc.lock().map_err(|_| "lock poisoned".to_string())?;
+            lock.iter()
+                .find(|g| g.id == game_id)
+                .cloned()
+                .ok_or_else(|| "Game not found".to_string())?
+        };
+        target.tile_crop = crop;
+        target.tile_path = artwork::generate_tile_for_game(&target, &art_dir, mw, mh, true);
+
+        let snapshot = {
+            let mut lock = games_arc.lock().map_err(|_| "lock poisoned".to_string())?;
+            if let Some(slot) = lock.iter_mut().find(|g| g.id == target.id) {
+                slot.tile_crop = target.tile_crop.clone();
+                slot.tile_path = target.tile_path.clone();
+            }
+            lock.clone()
+        };
+        let st = Storage::new(base_dir);
+        st.save_games(&snapshot)?;
+        Ok(target)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    if let Ok(lock) = state.games.lock() {
+        let _ = app.emit("games-updated", lock.clone());
+    }
+    Ok(updated_game)
+}
+
+#[tauri::command]
 async fn rebuild_game_tiles_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -3127,6 +3174,7 @@ pub fn run() {
             get_display_modes_cmd,
             apply_display_mode_cmd,
             revert_display_mode_cmd,
+            save_game_tile_crop_cmd,
             rebuild_game_tiles_cmd,
             inspect_game_uninstall_cmd,
             uninstall_game_cmd,

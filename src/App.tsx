@@ -18,6 +18,7 @@ import { OnboardingWizard } from "./components/OnboardingWizard";
 import { SearchOverlay } from "./components/SearchOverlay";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { TelemetryHistoryModal } from "./components/TelemetryHistoryModal";
+import { TileCropEditorModal } from "./components/TileCropEditorModal";
 import { ToastContainer } from "./components/ToastContainer";
 import { TorrentDestModal } from "./components/TorrentDestModal";
 import { TransmissionScreen } from "./components/TransmissionScreen";
@@ -957,6 +958,7 @@ export function App() {
           <DonateModal />
           <TelemetryHistoryModal />
           <GameOptionsModal />
+          <TileCropEditorModal />
           <GameLaunchOverlay />
           <VideoPlayerModal />
           <MetadataPickerModal />

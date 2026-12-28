@@ -264,6 +264,7 @@ interface PrimeStore {
   addGameModalOpen: boolean;
   addGameInitialExe: string | null;
   gameOptionsGameId: string | null;
+  tileCropGameId: string | null;
   metadataPicker: MetadataPickerRequest | null;
   virtualKeyboard: VirtualKeyboardRequest | null;
   fileBrowser: FileBrowserRequest | null;
@@ -305,6 +306,8 @@ interface PrimeStore {
   openAddGameModal: (initialExe?: string | null) => void;
   closeAddGameModal: () => void;
   setGameOptionsGameId: (id: string | null) => void;
+  setTileCropGameId: (id: string | null) => void;
+  saveGameTileCrop: (gameId: string, crop: import("../types").TileCrop | null) => Promise<void>;
   openMetadataPicker: (req: MetadataPickerRequest) => void;
   closeMetadataPicker: () => void;
   openVirtualKeyboard: (req: VirtualKeyboardRequest) => void;
@@ -443,6 +446,7 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   addGameModalOpen: false,
   addGameInitialExe: null,
   gameOptionsGameId: null,
+  tileCropGameId: null,
   metadataPicker: null,
   virtualKeyboard: null,
   fileBrowser: null,
@@ -788,6 +792,22 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   },
 
   setGameOptionsGameId: (id) => set({ gameOptionsGameId: id }),
+  setTileCropGameId: (id) => set({ tileCropGameId: id }),
+
+  saveGameTileCrop: async (gameId, crop) => {
+    if (!isTauriRuntime()) {
+      set((s) => ({
+        games: s.games.map((g) => (g.id === gameId ? { ...g, tileCrop: crop } : g)),
+      }));
+      return;
+    }
+    const physW = Math.round(window.screen.width * (window.devicePixelRatio || 1));
+    const physH = Math.round(window.screen.height * (window.devicePixelRatio || 1));
+    const updated = await api.saveGameTileCrop(gameId, crop, physW, physH);
+    set((s) => ({
+      games: s.games.map((g) => (g.id === updated.id ? updated : g)),
+    }));
+  },
 
   openMetadataPicker: (req) => set({ metadataPicker: req }),
   closeMetadataPicker: () => set({ metadataPicker: null }),
