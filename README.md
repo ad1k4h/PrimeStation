@@ -48,6 +48,8 @@ npm run tauri:build
 - Join the Discord server for feedback, bug reports, and discussion: [https://discord.gg/g3F4bQ6pRJ](https://discord.gg/g3F4bQ6pRJ)
 - Optional support for development: [paypal.me/ad1k4h](https://www.paypal.me/ad1k4h)
 
-## License
+## Development note & license
+
+PrimeStation is created by Adam "ad1k4h" Kecskes. AI coding tools were also used during the development of this project.
 
 Released under the [MIT License](LICENSE). You are free to use, modify, and redistribute PrimeStation as long as you keep the original copyright and attribution notice (`Adam "ad1k4h" Kecskes`). Third-party open-source components and their licenses are listed in `LICENSE`.

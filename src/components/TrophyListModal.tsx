@@ -364,8 +364,8 @@ export const TrophyListModal: React.FC = () => {
                   </p>
                   <p className="text-xs text-white/55 max-w-md mx-auto">
                     {isHu
-                      ? "A helyi trófearendszer Steam, GOG, Epic, Goldberg/CODEX és helyi achievement fájlokból dolgozik — nem minden játéknál érhető el."
-                      : "Local trophies are read from Steam, GOG, Epic, Goldberg/CODEX and local achievement files — availability depends on the game."}
+                      ? "A helyi trófearendszer a játékok helyi achievement fájljait olvassa be — a támogatás játékonként eltérhet."
+                      : "Local trophies are read from standard local achievement files — availability depends on the game."}
                   </p>
                 </div>
               ) : (

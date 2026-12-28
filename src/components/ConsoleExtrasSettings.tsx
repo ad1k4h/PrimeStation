@@ -1107,8 +1107,8 @@ export const ConsoleExtrasSettings: React.FC = () => {
           <ShieldAlert className="w-4 h-4 shrink-0" />
           <span>
             {isHu
-              ? "Megjegyzés: Nem garantált, hogy minden játéknál működik — a játék vagy az emulátor (Goldberg, RUNE, CODEX, Steam) achievement fájljaitól függ."
-              : "Note: Not guaranteed to work with every game — depends on whether the game or emulator (Goldberg, RUNE, CODEX, Steam) writes standard achievement files."}
+              ? "Megjegyzés: Nem garantált, hogy minden játéknál működik — a játék által mentett helyi achievement fájloktól függ."
+              : "Note: Not guaranteed to work with every game — depends on whether the game writes standard local achievement files."}
           </span>
         </div>
         <ToggleButtonRow
@@ -1445,8 +1445,8 @@ export const ConsoleExtrasSettings: React.FC = () => {
             }
             desc={
               isHu
-                ? "Felismeri a Documents, Saved Games, AppData, Steam userdata és emulátor mentésmappákat."
-                : "Auto-discovers Documents, Saved Games, AppData, Steam userdata, and emulator save folders."
+                ? "Felismeri a Documents, Saved Games, AppData, Steam userdata és egyéb helyi mentésmappákat."
+                : "Auto-discovers Documents, Saved Games, AppData, Steam userdata, and other local save folders."
             }
             checked={vault.autoBackupOnGameExit}
             onToggle={() =>

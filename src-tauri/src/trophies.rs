@@ -206,10 +206,8 @@ fn candidate_achievement_dirs(game: &Game, app_id: Option<&str>) -> Vec<PathBuf>
 
 fn detect_source_label(path: &Path) -> String {
     let low = path.to_string_lossy().to_lowercase();
-    for tag in ["rune", "codex", "empress", "goldberg", "tenoke", "onlinefix", "steam"] {
-        if low.contains(tag) {
-            return tag.to_string();
-        }
+    if low.contains("steamapps") || low.contains("userdata") {
+        return "steam".to_string();
     }
     "local".to_string()
 }

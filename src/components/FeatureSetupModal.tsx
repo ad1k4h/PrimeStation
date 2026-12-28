@@ -128,8 +128,8 @@ export const FeatureSetupModal: React.FC = () => {
         ? "Becsúszó Bronz / Ezüst / Arany / Platina trófea értesítések és haladásjelző a játékok oldalán."
         : "Slide-in Bronze / Silver / Gold / Platinum trophy notifications and progress tracking on each game page.",
       note: isHu
-        ? "Megjegyzés: Nem garantált, hogy minden játéknál működik (a játék / emulátor achievement fájljaitól függ)."
-        : "Note: Not guaranteed to work with every game (depends on the game or emulator writing standard achievement files).",
+        ? "Megjegyzés: Nem garantált, hogy minden játéknál működik (a játék helyi achievement fájljaitól függ)."
+        : "Note: Not guaranteed to work with every game (depends on whether the game writes standard local achievement files).",
       checked: trophiesEnabled,
       toggle: () => setTrophiesEnabled((v) => !v),
     },
