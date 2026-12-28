@@ -1,17 +1,16 @@
-//! Transparent Topmost Click-Through In-Game Toast OSD Window (`toast_osd`).
+//! Transparent Topmost Click-Through Shadowless In-Game Toast OSD Window (`toast_osd`).
 //!
 //! Renders PrimeStation's EXACT animated frosted-glass React toast directly OVER fullscreen games
-//! (zero legacy Win32 GDI boxes!), never steals focus, ignores all mouse clicks, and hides itself
-//! completely when idle (~0% CPU / ~0% GPU). Also tracks the most recent Trophy unlock timestamp
-//! so a short press of the PS / Xbox Guide button within 15 seconds jumps straight into the
-//! Trophy List modal!
+//! with ZERO window drop-shadow (disables Win32 DWM non-client shadow + border), prewarms on app
+//! startup for instant 0ms slide-in on Screenshots, Instant Replay, and Trophy unlocks, never
+//! steals focus, and hides itself when idle (~0% CPU / GPU).
 
 use once_cell::sync::Lazy;
 use serde::Serialize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,7 +19,7 @@ pub struct OsdToastPayload {
     pub title: String,
     pub subtitle: String,
     pub tag: String,
-    pub kind: String, // "screenshot" | "replay" | "trophy" | "warning" | "success"
+    pub kind: String,         // "screenshot" | "replay" | "trophy" | "warning" | "success"
     pub tier: Option<String>, // "platinum" | "gold" | "silver" | "bronze"
     pub show_guide_hint: bool,
     pub glyph_family: String, // "playstation" | "xbox"
@@ -79,6 +78,14 @@ mod win32_osd {
     const SWP_SHOWWINDOW: UINT = 0x0040;
     const SW_HIDE: i32 = 0;
 
+    // DWM attributes to completely eliminate Windows 11/10 native rectangular drop-shadow & border!
+    const DWMWA_NCRENDERING_POLICY: u32 = 2;
+    const DWMNCRP_DISABLED: u32 = 1;
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWCP_DONOTROUND: u32 = 1;
+    const DWMWA_BORDER_COLOR: u32 = 34;
+    const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
+
     #[link(name = "user32")]
     extern "system" {
         fn GetWindowLongPtrW(hWnd: HWND, nIndex: i32) -> isize;
@@ -95,14 +102,56 @@ mod win32_osd {
         fn ShowWindow(hWnd: HWND, nCmdShow: i32) -> BOOL;
     }
 
-    pub fn make_non_activating_topmost_show(hwnd_raw: isize) {
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: HWND,
+            dwAttribute: u32,
+            pvAttribute: *const c_void,
+            cbAttribute: u32,
+        ) -> i32;
+    }
+
+    pub fn strip_dwm_shadow(hwnd_raw: isize) {
         if hwnd_raw == 0 {
             return;
         }
         unsafe {
             let hwnd = hwnd_raw as HWND;
+            let ncrp: u32 = DWMNCRP_DISABLED;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_NCRENDERING_POLICY,
+                (&ncrp as *const u32) as *const c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+            let corner: u32 = DWMWCP_DONOTROUND;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&corner as *const u32) as *const c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+            let border: u32 = DWMWA_COLOR_NONE;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                (&border as *const u32) as *const c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+
+    pub fn make_non_activating_topmost_show(hwnd_raw: isize) {
+        if hwnd_raw == 0 {
+            return;
+        }
+        strip_dwm_shadow(hwnd_raw);
+        unsafe {
+            let hwnd = hwnd_raw as HWND;
             let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let desired = ex | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+            let desired =
+                ex | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
             if desired != ex {
                 let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired);
             }
@@ -128,12 +177,79 @@ mod win32_osd {
     }
 }
 
-/// Shows PrimeStation's real animated frosted-glass toast in the top-right corner OVER any
-/// running fullscreen game (without stealing focus or accepting clicks).
+fn ensure_toast_window(app_ui: &AppHandle) -> Option<WebviewWindow> {
+    if let Some(existing) = app_ui.get_webview_window("toast_osd") {
+        return Some(existing);
+    }
+
+    let win_w = 436.0_f64;
+    let win_h = 152.0_f64;
+
+    let mut builder = WebviewWindowBuilder::new(
+        app_ui,
+        "toast_osd",
+        WebviewUrl::App("index.html#/toast-osd".into()),
+    )
+    .title("PrimeStation Toast")
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .resizable(false)
+    .focused(false)
+    .visible(false)
+    .inner_size(win_w, win_h);
+
+    #[cfg(target_os = "windows")]
+    {
+        builder = builder.shadow(false);
+    }
+
+    if let Ok(Some(mon)) = app_ui.primary_monitor() {
+        let scale = mon.scale_factor().max(1.0);
+        let mon_w = mon.size().width as f64 / scale;
+        let mon_x = mon.position().x as f64 / scale;
+        let mon_y = mon.position().y as f64 / scale;
+        let x = (mon_x + mon_w - win_w - 22.0).max(mon_x);
+        let y = mon_y + 20.0;
+        builder = builder.position(x, y);
+    }
+
+    match builder.build() {
+        Ok(w) => {
+            let _ = w.set_ignore_cursor_events(true);
+            #[cfg(target_os = "windows")]
+            if let Ok(hwnd) = w.hwnd() {
+                win32_osd::strip_dwm_shadow(hwnd.0 as isize);
+            }
+            Some(w)
+        }
+        Err(e) => {
+            crate::logger::warn("toast_osd", &format!("Failed to create toast_osd window: {}", e));
+            None
+        }
+    }
+}
+
+/// Pre-warms the hidden `toast_osd` WebView2 window in the background so the very first
+/// in-game Screenshot, Instant Replay, or Trophy notification slides in instantaneously (0ms)!
+pub fn prewarm(app: &AppHandle) {
+    let app_ui = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(2400));
+        let app_m = app_ui.clone();
+        let _ = app_ui.run_on_main_thread(move || {
+            let _ = ensure_toast_window(&app_m);
+        });
+    });
+}
+
+/// Shows PrimeStation's real animated shadowless frosted-glass toast in the top-right corner OVER
+/// any running fullscreen game (without stealing focus or accepting clicks).
 pub fn show_toast(app: &AppHandle, mut payload: OsdToastPayload) {
     let seq = OSD_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     payload.id = seq;
-    let duration_ms = payload.duration_ms.clamp(2200, 9000);
+    let duration_ms = payload.duration_ms.clamp(2400, 9000);
     payload.duration_ms = duration_ms;
 
     if let Ok(mut g) = LATEST_TOAST.lock() {
@@ -143,55 +259,7 @@ pub fn show_toast(app: &AppHandle, mut payload: OsdToastPayload) {
     let app_ui = app.clone();
     let payload_ui = payload.clone();
     let _ = app.run_on_main_thread(move || {
-        let win_w = 460.0_f64;
-        let win_h = 162.0_f64;
-
-        let win_opt = if let Some(existing) = app_ui.get_webview_window("toast_osd") {
-            Some(existing)
-        } else {
-            let mut builder = WebviewWindowBuilder::new(
-                &app_ui,
-                "toast_osd",
-                WebviewUrl::App("index.html#/toast-osd".into()),
-            )
-            .title("PrimeStation Toast")
-            .decorations(false)
-            .transparent(true)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .resizable(false)
-            .focused(false)
-            .visible(false)
-            .inner_size(win_w, win_h);
-
-            #[cfg(target_os = "windows")]
-            {
-                builder = builder.shadow(false);
-            }
-
-            if let Ok(Some(mon)) = app_ui.primary_monitor() {
-                let scale = mon.scale_factor().max(1.0);
-                let mon_w = mon.size().width as f64 / scale;
-                let mon_x = mon.position().x as f64 / scale;
-                let mon_y = mon.position().y as f64 / scale;
-                let x = (mon_x + mon_w - win_w - 18.0).max(mon_x);
-                let y = mon_y + 18.0;
-                builder = builder.position(x, y);
-            }
-
-            match builder.build() {
-                Ok(w) => {
-                    let _ = w.set_ignore_cursor_events(true);
-                    Some(w)
-                }
-                Err(e) => {
-                    crate::logger::warn("toast_osd", &format!("Failed to create toast_osd window: {}", e));
-                    None
-                }
-            }
-        };
-
-        if let Some(win) = win_opt {
+        if let Some(win) = ensure_toast_window(&app_ui) {
             let _ = win.set_ignore_cursor_events(true);
             #[cfg(target_os = "windows")]
             {
@@ -209,15 +277,19 @@ pub fn show_toast(app: &AppHandle, mut payload: OsdToastPayload) {
         }
     });
 
-    // Re-emit shortly after first creation in case the fresh WebView2 took ~220ms to mount React!
+    // Reliability re-emits (React deduplicates by payload.id) in case WebView2 was still waking up,
+    // followed by clean auto-hide when finished so idle GPU/CPU stays 0%.
     let app_reemit = app.clone();
     let payload_reemit = payload;
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(260));
-        if OSD_SEQ.load(Ordering::SeqCst) == seq {
-            let _ = app_reemit.emit_to("toast_osd", "osd-toast", payload_reemit);
+        for wait_ms in [180u64, 320u64] {
+            std::thread::sleep(Duration::from_millis(wait_ms));
+            if OSD_SEQ.load(Ordering::SeqCst) != seq {
+                return;
+            }
+            let _ = app_reemit.emit_to("toast_osd", "osd-toast", payload_reemit.clone());
         }
-        std::thread::sleep(Duration::from_millis((duration_ms as u64).saturating_add(450)));
+        std::thread::sleep(Duration::from_millis(duration_ms as u64));
         if OSD_SEQ.load(Ordering::SeqCst) == seq {
             let app_hide = app_reemit.clone();
             let _ = app_reemit.run_on_main_thread(move || {

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import {
   Camera,
   Cloud,
+  DownloadCloud,
   Film,
   HardDrive,
   Power,
@@ -17,7 +18,7 @@ import {
 import { ps5Audio } from "../audio/ps5Audio";
 import { api, isTauriRuntime } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
-import type { CaptureStatusInfo } from "../types";
+import type { CaptureStatusInfo, VaultSyncStatus } from "../types";
 
 const ToggleButtonRow: React.FC<{
   title: string;
@@ -53,8 +54,6 @@ export const ConsoleExtrasSettings: React.FC = () => {
   const setFeatureSetupOpen = usePrimeStore((s) => s.setFeatureSetupOpen);
   const openVirtualKeyboard = usePrimeStore((s) => s.openVirtualKeyboard);
   const openFileBrowser = usePrimeStore((s) => s.openFileBrowser);
-  const vaultRecords = usePrimeStore((s) => s.vaultRecords);
-  const loadVaultRecords = usePrimeStore((s) => s.loadVaultRecords);
   const pushToast = usePrimeStore((s) => s.pushToast);
 
   const isHu = settings.language === "hu";
@@ -63,7 +62,10 @@ export const ConsoleExtrasSettings: React.FC = () => {
   const [signingInGoogle, setSigningInGoogle] = useState(false);
   const [vaultTesting, setVaultTesting] = useState(false);
   const [vaultBackingUp, setVaultBackingUp] = useState(false);
+  const [vaultRestoring, setVaultRestoring] = useState(false);
   const [vaultSavesBackingUp, setVaultSavesBackingUp] = useState(false);
+  const [vaultSyncStatus, setVaultSyncStatus] = useState<VaultSyncStatus | null>(null);
+  const [vaultSyncChecking, setVaultSyncChecking] = useState(false);
   const [vaultMsg, setVaultMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const cap = {
@@ -73,19 +75,26 @@ export const ConsoleExtrasSettings: React.FC = () => {
     screenshotJpgQuality: 92,
     instantReplayEnabled: false,
     replayDurationSecs: 30,
-    replayQuality: "1080p60",
+    replayQuality: "native",
     replayBitrateMbps: 0,
     replayCacheMode: "disk",
     replayCacheMaxMb: 512,
     replayEncoder: "auto",
+    replayCodec: "h264",
+    replayPreset: "balanced",
+    replayRateControl: "vbr",
     mediaDir: "",
     ...(settings.capture ?? {}),
   };
 
+  const nativePhysW =
+    typeof window !== "undefined"
+      ? Math.round(window.screen.width * (window.devicePixelRatio || 1))
+      : 1920;
   const recommendedReplayMbps = (() => {
     switch (cap.replayQuality) {
       case "native":
-        return 28;
+        return nativePhysW >= 3400 ? 50 : nativePhysW >= 2400 ? 18 : 8.5;
       case "1080p30":
         return 5;
       case "1080p60":
@@ -149,12 +158,29 @@ export const ConsoleExtrasSettings: React.FC = () => {
     autoLaunchExplorerOnExit: true,
   };
 
+  const refreshSyncStatus = async () => {
+    if (!isTauriRuntime()) return;
+    setVaultSyncChecking(true);
+    try {
+      const st = await api.checkVaultSyncStatus();
+      setVaultSyncStatus(st);
+    } catch {
+      setVaultSyncStatus(null);
+    } finally {
+      setVaultSyncChecking(false);
+    }
+  };
+
   useEffect(() => {
     if (isTauriRuntime()) {
       void api.getCaptureStatus().then(setCaptureStatus).catch(() => {});
-      void loadVaultRecords();
+      if (vault.enabled) {
+        void refreshSyncStatus();
+      } else {
+        setVaultSyncStatus(null);
+      }
     }
-  }, [loadVaultRecords, cap.instantReplayEnabled]);
+  }, [cap.instantReplayEnabled, vault.enabled, vault.backend]);
 
   const handleTestVault = async () => {
     if (vaultTesting) return;
@@ -168,6 +194,7 @@ export const ConsoleExtrasSettings: React.FC = () => {
         subtitle: msg,
         kind: "success",
       });
+      if (vault.enabled) void refreshSyncStatus();
     } catch (e) {
       const errText = String(e);
       setVaultMsg({ ok: false, text: errText });
@@ -186,15 +213,15 @@ export const ConsoleExtrasSettings: React.FC = () => {
     setVaultBackingUp(true);
     try {
       const rec = await api.backupPrimeStationVault();
-      await loadVaultRecords();
+      await refreshSyncStatus();
       pushToast({
-        title: isHu ? "Teljes mentés kész!" : "PrimeStation Backup Complete",
+        title: isHu ? "Szinkronizálva a Vault-ba!" : "Synced to Save Vault!",
         subtitle: `${rec.backend.toUpperCase()} • ${Math.max(1, Math.round(rec.sizeBytes / 1024))} KB`,
         kind: "success",
       });
     } catch (e) {
       pushToast({
-        title: isHu ? "Mentési hiba" : "Backup Error",
+        title: isHu ? "Szinkronizálási hiba" : "Sync Error",
         subtitle: String(e),
         kind: "warning",
       });
@@ -203,16 +230,41 @@ export const ConsoleExtrasSettings: React.FC = () => {
     }
   };
 
+  const handleRestoreFromVault = async () => {
+    if (vaultRestoring) return;
+    setVaultRestoring(true);
+    try {
+      const restored = await api.restorePrimeStationVault();
+      await updateSettings(restored);
+      await refreshSyncStatus();
+      pushToast({
+        title: isHu ? "Vault mentés visszaállítva!" : "Restored from Save Vault!",
+        subtitle: isHu
+          ? "A beállítások, profilok és trófeák letöltve."
+          : "Settings, profiles, and trophies restored.",
+        kind: "success",
+      });
+    } catch (e) {
+      pushToast({
+        title: isHu ? "Visszaállítási hiba" : "Restore Error",
+        subtitle: String(e),
+        kind: "warning",
+      });
+    } finally {
+      setVaultRestoring(false);
+    }
+  };
+
   const handleBackupAllGameSaves = async () => {
     if (vaultSavesBackingUp) return;
     setVaultSavesBackingUp(true);
     try {
       const recs = await api.backupAllGameSavesVault();
-      await loadVaultRecords();
+      await refreshSyncStatus();
       pushToast({
         title: isHu
-          ? `Játékmentések mentve (${recs.length} játék)`
-          : `Game Saves Backed Up (${recs.length} games)`,
+          ? `Játékmentések szinkronizálva (${recs.length} játék)`
+          : `Game Saves Synced (${recs.length} games)`,
         subtitle:
           recs.length === 0
             ? isHu
@@ -223,7 +275,7 @@ export const ConsoleExtrasSettings: React.FC = () => {
       });
     } catch (e) {
       pushToast({
-        title: isHu ? "Játékmentés backup hiba" : "Game Save Backup Error",
+        title: isHu ? "Játékmentés szinkronizálási hiba" : "Game Save Sync Error",
         subtitle: String(e),
         kind: "warning",
       });
@@ -624,25 +676,209 @@ export const ConsoleExtrasSettings: React.FC = () => {
                 </div>
                 <div className="space-y-1.5">
                   <p className="text-xs font-semibold text-white/75">
-                    {isHu ? "Hardver kódoló" : "HW Encoder"}
+                    {isHu ? "Kódoló motor (HW / CPU)" : "Encoder Engine (HW / CPU)"}
                   </p>
                   <div className="flex gap-1 flex-wrap">
-                    {(["auto", "nvenc", "amf", "qsv", "cpu"] as const).map((enc) => (
+                    {(
+                      [
+                        { id: "auto", label: "Auto" },
+                        { id: "nvenc", label: "NVENC (NVIDIA)" },
+                        { id: "amf", label: "AMF (AMD)" },
+                        { id: "qsv", label: "QSV (Intel)" },
+                        { id: "cpu", label: "CPU (x264/x265)" },
+                      ] as const
+                    ).map((enc) => (
                       <button
-                        key={enc}
+                        key={enc.id}
                         onClick={() => {
                           ps5Audio.playSelect();
-                          void updateSettings({ capture: { ...cap, replayEncoder: enc } });
+                          const nextCodec =
+                            enc.id === "cpu" && cap.replayCodec === "av1"
+                              ? "h264"
+                              : cap.replayCodec || "h264";
+                          void updateSettings({
+                            capture: { ...cap, replayEncoder: enc.id, replayCodec: nextCodec },
+                          });
                         }}
-                        className={`px-2 py-1 rounded-lg text-[10px] font-bold uppercase cursor-pointer ${
-                          cap.replayEncoder === enc
+                        className={`px-2 py-1 rounded-lg text-[10px] font-bold cursor-pointer ${
+                          cap.replayEncoder === enc.id
                             ? "bg-white text-slate-950"
                             : "bg-white/10 text-white/80 hover:bg-white/20"
                         }`}
                       >
-                        {enc}
+                        {enc.label}
                       </button>
                     ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Dynamic Codec, Preset & Rate Control tailored to Selected Encoder */}
+              <div className="p-3.5 rounded-2xl bg-black/25 border border-white/10 space-y-2.5 md:col-span-3">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  {/* Codec Options */}
+                  <div className="space-y-1.5">
+                    <p className="text-xs font-semibold text-white/75">
+                      {cap.replayEncoder === "nvenc"
+                        ? isHu
+                          ? "NVIDIA NVENC Kodek"
+                          : "NVIDIA NVENC Codec"
+                        : cap.replayEncoder === "amf"
+                          ? isHu
+                            ? "AMD AMF Kodek"
+                            : "AMD AMF Codec"
+                          : cap.replayEncoder === "qsv"
+                            ? isHu
+                              ? "Intel QuickSync Kodek"
+                              : "Intel QuickSync Codec"
+                            : cap.replayEncoder === "cpu"
+                              ? isHu
+                                ? "CPU Szoftveres Kodek"
+                                : "CPU Software Codec"
+                              : isHu
+                                ? "Videó kodek"
+                                : "Video Codec"}
+                    </p>
+                    <div className="flex gap-1.5 flex-wrap">
+                      {(cap.replayEncoder === "cpu"
+                        ? ([
+                            { id: "h264", label: "x264 (H.264)" },
+                            { id: "hevc", label: "x265 (H.265)" },
+                          ] as const)
+                        : ([
+                            {
+                              id: "h264",
+                              label:
+                                cap.replayEncoder === "nvenc"
+                                  ? "H.264 (h264_nvenc)"
+                                  : cap.replayEncoder === "amf"
+                                    ? "H.264 (h264_amf)"
+                                    : cap.replayEncoder === "qsv"
+                                      ? "H.264 (h264_qsv)"
+                                      : "H.264",
+                            },
+                            {
+                              id: "hevc",
+                              label:
+                                cap.replayEncoder === "nvenc"
+                                  ? "HEVC / H.265 (hevc_nvenc)"
+                                  : cap.replayEncoder === "amf"
+                                    ? "HEVC (hevc_amf)"
+                                    : cap.replayEncoder === "qsv"
+                                      ? "HEVC (hevc_qsv)"
+                                      : "H.265 / HEVC",
+                            },
+                            {
+                              id: "av1",
+                              label:
+                                cap.replayEncoder === "nvenc"
+                                  ? "AV1 (RTX 40+)"
+                                  : "AV1",
+                            },
+                          ] as const)
+                      ).map((c) => (
+                        <button
+                          key={c.id}
+                          onClick={() => {
+                            ps5Audio.playSelect();
+                            void updateSettings({
+                              capture: { ...cap, replayCodec: c.id },
+                            });
+                          }}
+                          className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer ${
+                            (cap.replayCodec || "h264") === c.id
+                              ? "bg-white text-slate-950"
+                              : "bg-white/10 text-white/80 hover:bg-white/20"
+                          }`}
+                        >
+                          {c.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Encoder Preset */}
+                  <div className="space-y-1.5">
+                    <p className="text-xs font-semibold text-white/75">
+                      {cap.replayEncoder === "nvenc"
+                        ? isHu
+                          ? "NVENC Preset"
+                          : "NVENC Preset"
+                        : isHu
+                          ? "Kódolási profil (Preset)"
+                          : "Encoding Preset"}
+                    </p>
+                    <div className="flex gap-1.5">
+                      {(
+                        [
+                          {
+                            id: "fast",
+                            hu: cap.replayEncoder === "nvenc" ? "p2 Gyors" : cap.replayEncoder === "cpu" ? "ultrafast" : "Gyors",
+                            en: cap.replayEncoder === "nvenc" ? "p2 Fast" : cap.replayEncoder === "cpu" ? "ultrafast" : "Fast",
+                          },
+                          {
+                            id: "balanced",
+                            hu: cap.replayEncoder === "nvenc" ? "p4 Kiegyensúlyozott" : cap.replayEncoder === "cpu" ? "veryfast" : "Kiegyensúlyozott",
+                            en: cap.replayEncoder === "nvenc" ? "p4 Balanced" : cap.replayEncoder === "cpu" ? "veryfast" : "Balanced",
+                          },
+                          {
+                            id: "quality",
+                            hu: cap.replayEncoder === "nvenc" ? "p6 Minőség (HQ)" : cap.replayEncoder === "cpu" ? "fast" : "Minőség",
+                            en: cap.replayEncoder === "nvenc" ? "p6 Quality (HQ)" : cap.replayEncoder === "cpu" ? "fast" : "Quality",
+                          },
+                        ] as const
+                      ).map((p) => (
+                        <button
+                          key={p.id}
+                          onClick={() => {
+                            ps5Audio.playSelect();
+                            void updateSettings({
+                              capture: { ...cap, replayPreset: p.id },
+                            });
+                          }}
+                          className={`flex-1 py-1.5 px-2 rounded-xl text-[11px] font-bold cursor-pointer ${
+                            (cap.replayPreset || "balanced") === p.id
+                              ? "bg-white text-slate-950"
+                              : "bg-white/10 text-white/80 hover:bg-white/20"
+                          }`}
+                        >
+                          {isHu ? p.hu : p.en}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Rate Control */}
+                  <div className="space-y-1.5">
+                    <p className="text-xs font-semibold text-white/75">
+                      {isHu ? "Bitráta vezérlés (Rate Control)" : "Rate Control"}
+                    </p>
+                    <div className="flex gap-1.5">
+                      {(
+                        [
+                          { id: "vbr", label: "VBR (Ajánlott)" },
+                          { id: "cbr", label: "CBR" },
+                          { id: "cqp", label: cap.replayEncoder === "cpu" ? "CRF 20" : "CQP" },
+                        ] as const
+                      ).map((rc) => (
+                        <button
+                          key={rc.id}
+                          onClick={() => {
+                            ps5Audio.playSelect();
+                            void updateSettings({
+                              capture: { ...cap, replayRateControl: rc.id },
+                            });
+                          }}
+                          className={`flex-1 py-1.5 px-2 rounded-xl text-[11px] font-bold cursor-pointer ${
+                            (cap.replayRateControl || "vbr") === rc.id
+                              ? "bg-white text-slate-950"
+                              : "bg-white/10 text-white/80 hover:bg-white/20"
+                          }`}
+                        >
+                          {rc.id === "vbr" && !isHu ? "VBR (Auto)" : rc.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1165,25 +1401,183 @@ export const ConsoleExtrasSettings: React.FC = () => {
           )}
         </div>
 
-        {vaultRecords.length > 0 && (
-          <div className="rounded-2xl bg-black/30 border border-white/10 p-3 space-y-1.5">
-            <p className="text-[10px] uppercase tracking-wider text-white/50 font-bold">
-              {isHu ? "Legutóbbi Save Vault mentések" : "Recent Save Vault Backups"}
-            </p>
-            {vaultRecords.slice(0, 4).map((r) => (
-              <div
-                key={r.id}
-                className="flex items-center justify-between gap-2 text-xs text-white/80"
-              >
-                <span className="truncate">
-                  {r.gameTitle || r.kind} •{" "}
-                  <span className="text-sky-300 uppercase">{r.backend}</span>
-                </span>
-                <span className="text-[11px] text-white/45 shrink-0 tabular-nums">
-                  {new Date(r.createdAt).toLocaleString()}
-                </span>
+        {/* Single-Slot Sync Status & Conflict Resolution (Replaces old backup history list!) */}
+        {vault.enabled && (
+          <div className="rounded-2xl bg-black/35 border border-white/12 p-4 space-y-3">
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <div className="space-y-0.5 min-w-0">
+                <p className="text-[11px] uppercase tracking-wider font-bold text-white/55">
+                  {isHu ? "Szinkronizálási állapot (1 közös mentés)" : "Sync Status (Single Unified Save)"}
+                </p>
+                {vaultSyncChecking ? (
+                  <p className="text-xs text-sky-300 font-semibold">
+                    {isHu ? "Ellenőrzés a Save Vault-tal..." : "Checking Save Vault..."}
+                  </p>
+                ) : !vaultSyncStatus || vaultSyncStatus.state === "not_synced" ? (
+                  <p className="text-xs text-amber-300 font-semibold">
+                    {isHu
+                      ? "Még nem került szinkronizálásra — töltsd fel a helyi állapotot a Vault-ba."
+                      : "Not synced yet — upload your local state to the Vault."}
+                  </p>
+                ) : vaultSyncStatus.state === "unreachable" ? (
+                  <p className="text-xs text-rose-300 font-semibold">
+                    {isHu
+                      ? "Nem került szinkronizálásra — a Save Vault tárhely jelenleg nem érhető el."
+                      : "Not synced — Save Vault storage is currently unreachable."}
+                  </p>
+                ) : vaultSyncStatus.state === "synced" ? (
+                  <p className="text-xs text-emerald-300 font-semibold">
+                    {isHu ? "Szinkronizálva a Save Vault-tal" : "Synced with Save Vault"}
+                    {vaultSyncStatus.vaultUpdatedAt
+                      ? ` • ${new Date(vaultSyncStatus.vaultUpdatedAt).toLocaleString()}`
+                      : ""}
+                  </p>
+                ) : vaultSyncStatus.state === "local_newer" ? (
+                  <p className="text-xs text-amber-200 font-bold">
+                    {isHu
+                      ? "Eltérés: A helyi mentés frissebb, mint a Vault-ban lévő! Melyiket szeretnéd használni?"
+                      : "Conflict: Local save is newer than the Save Vault! Which one would you like to use?"}
+                  </p>
+                ) : (
+                  <p className="text-xs text-sky-200 font-bold">
+                    {isHu
+                      ? "Eltérés: A Vault-ban lévő mentés frissebb, mint a helyi! Melyiket szeretnéd használni?"
+                      : "Conflict: Save Vault backup is newer than your local data! Which one would you like to use?"}
+                  </p>
+                )}
               </div>
-            ))}
+
+              <button
+                disabled={vaultSyncChecking}
+                onClick={() => void refreshSyncStatus()}
+                className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition"
+              >
+                <RefreshCw className={`w-3 h-3 ${vaultSyncChecking ? "animate-spin" : ""}`} />
+                <span>{isHu ? "Állapot frissítése" : "Check Sync"}</span>
+              </button>
+            </div>
+
+            {/* Conflict Action Buttons: Upload Local vs Download from Vault */}
+            {vaultSyncStatus &&
+              (vaultSyncStatus.state === "local_newer" ||
+                vaultSyncStatus.state === "vault_newer") && (
+                <div className="space-y-2.5 pt-1 border-t border-white/10">
+                  <div className="flex items-center gap-4 flex-wrap text-[11px] text-white/60 tabular-nums">
+                    {vaultSyncStatus.localUpdatedAt && (
+                      <span>
+                        {isHu ? "Helyi:" : "Local:"}{" "}
+                        <strong className="text-white">
+                          {new Date(vaultSyncStatus.localUpdatedAt).toLocaleString()}
+                        </strong>
+                      </span>
+                    )}
+                    {vaultSyncStatus.vaultUpdatedAt && (
+                      <span>
+                        Vault:{" "}
+                        <strong className="text-sky-200">
+                          {new Date(vaultSyncStatus.vaultUpdatedAt).toLocaleString()}
+                        </strong>
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <button
+                      disabled={vaultBackingUp}
+                      onClick={() => void handleBackupNow()}
+                      className="h-9 px-4 rounded-full bg-sky-400 hover:bg-sky-300 text-slate-950 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition"
+                    >
+                      <UploadCloud className="w-3.5 h-3.5" />
+                      <span>
+                        {isHu ? "Helyi feltöltése a Vault-ba" : "Upload Local to Vault"}
+                      </span>
+                    </button>
+                    <button
+                      disabled={vaultRestoring}
+                      onClick={() => void handleRestoreFromVault()}
+                      className="h-9 px-4 rounded-full bg-amber-400/20 hover:bg-amber-400 text-amber-100 hover:text-slate-950 border border-amber-300/45 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition"
+                    >
+                      <DownloadCloud className="w-3.5 h-3.5" />
+                      <span>
+                        {vaultRestoring
+                          ? isHu
+                            ? "Letöltés..."
+                            : "Downloading..."
+                          : isHu
+                            ? "Letöltés a Vault-ból"
+                            : "Download from Vault"}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+            {/* Per-Game Save Conflict Decisions */}
+            {vaultSyncStatus && vaultSyncStatus.gameConflicts.length > 0 && (
+              <div className="space-y-2 pt-2 border-t border-white/10">
+                <p className="text-[11px] font-bold text-amber-300">
+                  {isHu ? "Eltérő játékbeli mentések:" : "In-Game Save Differences:"}
+                </p>
+                {vaultSyncStatus.gameConflicts.map((gc) => (
+                  <div
+                    key={gc.gameId}
+                    className="rounded-xl bg-white/[0.05] border border-white/10 p-3 flex items-center justify-between gap-3 flex-wrap"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-white truncate">{gc.gameTitle}</p>
+                      <p className="text-[11px] text-white/65">
+                        {gc.state === "local_newer"
+                          ? isHu
+                            ? "A helyi mentés frissebb, mint a Vault-ban lévő"
+                            : "Local save is newer than Vault"
+                          : isHu
+                            ? "A Vault-ban lévő mentés frissebb, mint a helyi"
+                            : "Vault save is newer than local"}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        onClick={async () => {
+                          ps5Audio.playSelect();
+                          try {
+                            await api.backupGameSavesVault(gc.gameId);
+                            pushToast({
+                              title: isHu ? "Feltöltve a Vault-ba" : "Uploaded to Vault",
+                              subtitle: gc.gameTitle,
+                              kind: "success",
+                            });
+                            void refreshSyncStatus();
+                          } catch (e) {
+                            pushToast({ title: gc.gameTitle, subtitle: String(e), kind: "warning" });
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-full bg-sky-400 hover:bg-sky-300 text-slate-950 text-[11px] font-extrabold cursor-pointer transition"
+                      >
+                        {isHu ? "Helyi feltöltése" : "Upload Local"}
+                      </button>
+                      <button
+                        onClick={async () => {
+                          ps5Audio.playSelect();
+                          try {
+                            await api.restoreGameSavesVault(gc.gameId);
+                            pushToast({
+                              title: isHu ? "Letöltve a Vault-ból" : "Restored from Vault",
+                              subtitle: gc.gameTitle,
+                              kind: "success",
+                            });
+                            void refreshSyncStatus();
+                          } catch (e) {
+                            pushToast({ title: gc.gameTitle, subtitle: String(e), kind: "warning" });
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-full bg-amber-400/20 hover:bg-amber-400 text-amber-100 hover:text-slate-950 border border-amber-300/40 text-[11px] font-bold cursor-pointer transition"
+                      >
+                        {isHu ? "Letöltés Vault-ból" : "Download Vault"}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>

@@ -744,6 +744,12 @@ pub struct CaptureSettings {
     pub replay_cache_max_mb: u32,
     /// Hardware encoder preference: "auto" | "nvenc" | "amf" | "qsv" | "cpu"
     pub replay_encoder: String,
+    /// Codec selection tailored to chosen encoder: "h264" | "hevc" | "av1"
+    pub replay_codec: String,
+    /// Encoder quality preset: "fast" | "balanced" | "quality"
+    pub replay_preset: String,
+    /// Rate control mode: "vbr" | "cbr" | "cqp"
+    pub replay_rate_control: String,
     /// Optional custom output directory (empty -> <AppData>/media)
     pub media_dir: String,
 }
@@ -757,14 +763,42 @@ impl Default for CaptureSettings {
             screenshot_jpg_quality: 92,
             instant_replay_enabled: false,
             replay_duration_secs: 30,
-            replay_quality: "1080p60".to_string(),
+            replay_quality: "native".to_string(),
             replay_bitrate_mbps: 0.0,
             replay_cache_mode: "disk".to_string(),
             replay_cache_max_mb: 512,
             replay_encoder: "auto".to_string(),
+            replay_codec: "h264".to_string(),
+            replay_preset: "balanced".to_string(),
+            replay_rate_control: "vbr".to_string(),
             media_dir: String::new(),
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameVaultSyncStatus {
+    pub game_id: String,
+    pub game_title: String,
+    /// "synced" | "local_newer" | "vault_newer" | "not_synced"
+    pub state: String,
+    pub local_updated_at: Option<String>,
+    pub vault_updated_at: Option<String>,
+    pub save_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultSyncStatus {
+    /// "synced" | "not_synced" | "local_newer" | "vault_newer" | "unreachable" | "disabled"
+    pub state: String,
+    pub backend: String,
+    pub local_updated_at: Option<String>,
+    pub vault_updated_at: Option<String>,
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub game_conflicts: Vec<GameVaultSyncStatus>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

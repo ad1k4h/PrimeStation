@@ -334,6 +334,12 @@ export const api = {
     invoke<import("../types").SaveBackupRecord>("backup_game_saves_vault_cmd", { gameId }),
   backupAllGameSavesVault: () =>
     invoke<import("../types").SaveBackupRecord[]>("backup_all_game_saves_vault_cmd"),
+  checkVaultSyncStatus: () =>
+    invoke<import("../types").VaultSyncStatus>("check_vault_sync_status_cmd"),
+  restorePrimeStationVault: () =>
+    invoke<AppSettings>("restore_primestation_vault_cmd"),
+  restoreGameSavesVault: (gameId: string) =>
+    invoke<string>("restore_game_saves_vault_cmd", { gameId }),
   listVaultRecords: () =>
     invoke<import("../types").SaveBackupRecord[]>("list_vault_records_cmd"),
 

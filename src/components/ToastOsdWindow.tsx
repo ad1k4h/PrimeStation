@@ -88,12 +88,15 @@ export const ToastOsdWindow: React.FC = () => {
     document.body.style.background = "transparent";
 
     let hideTimer: number | null = null;
+    let lastShownId = 0;
     const schedule = (payload: OsdToastPayload) => {
+      if (payload.id <= lastShownId) return;
+      lastShownId = payload.id;
       setToast(payload);
       if (hideTimer !== null) window.clearTimeout(hideTimer);
       hideTimer = window.setTimeout(() => {
         setToast(null);
-      }, Math.max(2000, payload.durationMs || 3600));
+      }, Math.max(2200, payload.durationMs || 3600));
     };
 
     // Fetch latest queued toast immediately on first mount in case emit raced window init!
@@ -178,7 +181,7 @@ export const ToastOsdWindow: React.FC = () => {
   })();
 
   return (
-    <div className="w-screen h-screen bg-transparent overflow-hidden p-3 pointer-events-none select-none flex items-start justify-end">
+    <div className="w-screen h-screen bg-transparent overflow-hidden p-1.5 pointer-events-none select-none flex items-start justify-end">
       <AnimatePresence mode="wait">
         {toast && visual && (
           <motion.div
@@ -186,8 +189,8 @@ export const ToastOsdWindow: React.FC = () => {
             initial={{ opacity: 0, x: 430, scale: 0.96 }}
             animate={{ opacity: 1, x: 0, scale: 1 }}
             exit={{ opacity: 0, x: 430, scale: 0.96 }}
-            transition={{ duration: 0.38, ease: [0.16, 1, 0.3, 1] }}
-            className="w-full relative overflow-hidden rounded-[22px] bg-[#0b101d]/94 backdrop-blur-2xl border border-white/18 shadow-[0_18px_52px_rgba(0,0,0,0.82)]"
+            transition={{ duration: 0.36, ease: [0.16, 1, 0.3, 1] }}
+            className="w-full relative overflow-hidden rounded-[22px] bg-[#0b101d]/95 backdrop-blur-2xl border border-white/18"
           >
             {/* Left Glowing Console Accent Bar */}
             <div

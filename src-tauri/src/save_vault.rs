@@ -1,16 +1,62 @@
 use crate::models::{
-    CapturedMediaItem, Game, SaveBackupRecord, SaveVaultSettings, VaultTransferProgress,
+    CapturedMediaItem, Game, GameVaultSyncStatus, SaveBackupRecord, SaveVaultSettings,
+    VaultSyncStatus, VaultTransferProgress,
 };
 use chrono::Utc;
 use reqwest::Client;
+use std::collections::hash_map::DefaultHasher;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tauri::{AppHandle, Emitter};
 use uuid::Uuid;
 use walkdir::WalkDir;
+
+fn canonical_config_subpath(profile_id: &str) -> String {
+    format!("config/{}/primestation_state.json", profile_id)
+}
+
+fn canonical_game_save_subpath(profile_id: &str, game_title: &str) -> String {
+    format!("saves/{}/{}/save.psvault", profile_id, sanitize_slug(game_title))
+}
+
+fn compute_content_hash(map: &serde_json::Map<String, serde_json::Value>) -> String {
+    let mut h = DefaultHasher::new();
+    let mut keys: Vec<&String> = map.keys().collect();
+    keys.sort();
+    for k in keys {
+        k.hash(&mut h);
+        if let Some(s) = map.get(k).and_then(|v| v.as_str()) {
+            s.hash(&mut h);
+        }
+    }
+    format!("{:016x}", h.finish())
+}
+
+fn system_time_to_rfc3339(t: SystemTime) -> String {
+    let dt: chrono::DateTime<Utc> = t.into();
+    dt.to_rfc3339()
+}
+
+fn latest_mtime_in_files(paths: &[PathBuf]) -> Option<SystemTime> {
+    paths
+        .iter()
+        .filter_map(|p| fs::metadata(p).ok()?.modified().ok())
+        .max()
+}
+
+fn latest_mtime_in_dir(dir: &Path) -> Option<SystemTime> {
+    WalkDir::new(dir)
+        .max_depth(4)
+        .into_iter()
+        .flatten()
+        .filter(|e| e.file_type().is_file())
+        .filter_map(|e| e.metadata().ok()?.modified().ok())
+        .max()
+}
 
 fn emit_transfer(
     app: Option<&AppHandle>,
@@ -166,7 +212,7 @@ pub async fn download_media_file(
     Ok(dest)
 }
 
-/// Backs up PrimeStation's settings, profiles, games catalog, bookmarks, stats, and trophies as a JSON bundle!
+/// Syncs PrimeStation's settings, profiles, games catalog, bookmarks, stats, and trophies into ONE canonical file!
 pub async fn backup_primestation_bundle(
     app: Option<&AppHandle>,
     settings: &SaveVaultSettings,
@@ -187,23 +233,25 @@ pub async fn backup_primestation_bundle(
             bundle.insert(file.to_string(), serde_json::Value::String(raw));
         }
     }
+    let hash = compute_content_hash(&bundle);
+    let now_iso = Utc::now().to_rfc3339();
     let payload = serde_json::to_vec_pretty(&serde_json::json!({
-        "version": 1,
-        "createdAt": Utc::now().to_rfc3339(),
+        "version": 2,
+        "updatedAt": now_iso,
+        "contentHash": hash,
         "profileId": profile_id,
         "files": bundle,
     }))
     .map_err(|e| e.to_string())?;
 
     let size_bytes = payload.len() as u64;
-    let stamp = Utc::now().format("%Y%m%d_%H%M%S");
-    let sub_path = format!("config/{}/primestation_backup_{}.json", profile_id, stamp);
+    let sub_path = canonical_config_subpath(profile_id);
 
     let remote_path = upload_raw_bytes(
         app,
         settings,
         &sub_path,
-        "PrimeStation Config & Trophies",
+        "PrimeStation Sync",
         payload,
     )
     .await?;
@@ -211,18 +259,53 @@ pub async fn backup_primestation_bundle(
         id: Uuid::new_v4().to_string(),
         kind: "config_bundle".to_string(),
         game_id: None,
-        game_title: Some("PrimeStation Settings & Trophies".to_string()),
+        game_title: Some("PrimeStation Sync".to_string()),
         profile_id: profile_id.to_string(),
-        created_at: Utc::now().to_rfc3339(),
+        created_at: now_iso,
         backend: settings.backend.clone(),
         remote_path,
         size_bytes,
         status: "ok".to_string(),
-        detail: Some("settings + games + profiles + trophies + media index".to_string()),
+        detail: Some(hash),
     })
 }
 
-/// Auto-discovers a game's local save directory and backs up its files (up to 64 MB) to the Save Vault!
+/// Downloads & restores PrimeStation's canonical bundle from Save Vault onto the local PC!
+pub async fn restore_primestation_bundle(
+    app: Option<&AppHandle>,
+    settings: &SaveVaultSettings,
+    app_data_dir: &Path,
+    profile_id: &str,
+) -> Result<String, String> {
+    let sub_path = canonical_config_subpath(profile_id);
+    let raw = download_raw_bytes(app, settings, &sub_path, "PrimeStation Sync").await?;
+    let val: serde_json::Value = serde_json::from_slice(&raw)
+        .map_err(|e| format!("Invalid Vault sync file: {e}"))?;
+    let files = val["files"]
+        .as_object()
+        .ok_or_else(|| "Vault sync bundle missing files object".to_string())?;
+    for (fname, content) in files {
+        if let Some(s) = content.as_str() {
+            if matches!(
+                fname.as_str(),
+                "settings.json"
+                    | "games.json"
+                    | "bookmarks.json"
+                    | "stats.json"
+                    | "trophies.json"
+                    | "captured_media.json"
+            ) {
+                let _ = fs::write(app_data_dir.join(fname), s);
+            }
+        }
+    }
+    Ok(val["updatedAt"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string())
+}
+
+/// Auto-discovers a game's local save directory and syncs it into ONE canonical `.psvault` file!
 pub async fn backup_game_saves(
     app: Option<&AppHandle>,
     settings: &SaveVaultSettings,
@@ -265,20 +348,21 @@ pub async fn backup_game_saves(
         return Err(format!("Save folder '{}' contains no files", save_dir.display()));
     }
 
+    let hash = compute_content_hash(&files_map);
+    let now_iso = Utc::now().to_rfc3339();
     let payload = serde_json::to_vec(&serde_json::json!({
         "gameId": game.id,
         "gameTitle": game.title,
         "profileId": profile_id,
         "sourceDir": save_dir.to_string_lossy(),
-        "createdAt": Utc::now().to_rfc3339(),
+        "updatedAt": now_iso,
+        "contentHash": hash,
         "files": files_map,
     }))
     .map_err(|e| e.to_string())?;
 
     let size_bytes = payload.len() as u64;
-    let slug = sanitize_slug(&game.title);
-    let stamp = Utc::now().format("%Y%m%d_%H%M%S");
-    let sub_path = format!("saves/{}/{}/save_{}.psvault", profile_id, slug, stamp);
+    let sub_path = canonical_game_save_subpath(profile_id, &game.title);
 
     let remote_path = upload_raw_bytes(app, settings, &sub_path, &game.title, payload).await?;
     Ok(SaveBackupRecord {
@@ -287,13 +371,241 @@ pub async fn backup_game_saves(
         game_id: Some(game.id.clone()),
         game_title: Some(game.title.clone()),
         profile_id: profile_id.to_string(),
-        created_at: Utc::now().to_rfc3339(),
+        created_at: now_iso,
         backend: settings.backend.clone(),
         remote_path,
         size_bytes,
         status: "ok".to_string(),
         detail: Some(save_dir.to_string_lossy().to_string()),
     })
+}
+
+/// Downloads & restores a game's canonical `.psvault` save bundle back to its local save folder!
+pub async fn restore_game_saves(
+    app: Option<&AppHandle>,
+    settings: &SaveVaultSettings,
+    game: &Game,
+    profile_id: &str,
+) -> Result<String, String> {
+    let sub_path = canonical_game_save_subpath(profile_id, &game.title);
+    let raw = download_raw_bytes(app, settings, &sub_path, &game.title).await?;
+    let val: serde_json::Value =
+        serde_json::from_slice(&raw).map_err(|e| format!("Invalid game save bundle: {e}"))?;
+    let target_dir = discover_game_save_dir(game)
+        .or_else(|| val["sourceDir"].as_str().map(PathBuf::from))
+        .ok_or_else(|| format!("Target save folder unknown for '{}'", game.title))?;
+    fs::create_dir_all(&target_dir).map_err(|e| e.to_string())?;
+    let files = val["files"]
+        .as_object()
+        .ok_or_else(|| "Save bundle missing files".to_string())?;
+    use base64::Engine;
+    for (rel, b64) in files {
+        if rel.contains("..") {
+            continue;
+        }
+        if let Some(encoded) = b64.as_str() {
+            if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded) {
+                let dst = target_dir.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+                if let Some(parent) = dst.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let _ = fs::write(&dst, bytes);
+            }
+        }
+    }
+    Ok(target_dir.to_string_lossy().to_string())
+}
+
+/// Checks single-slot sync state between local files and Save Vault, detecting whether local or
+/// Vault is newer so the user can choose to Upload Local or Download from Vault!
+pub async fn check_sync_status(
+    settings: &SaveVaultSettings,
+    app_data_dir: &Path,
+    games: &[Game],
+    profile_id: &str,
+) -> VaultSyncStatus {
+    if !settings.enabled {
+        return VaultSyncStatus {
+            state: "disabled".into(),
+            backend: settings.backend.clone(),
+            local_updated_at: None,
+            vault_updated_at: None,
+            detail: None,
+            game_conflicts: Vec::new(),
+        };
+    }
+
+    let tracked_files: Vec<PathBuf> = [
+        "settings.json",
+        "games.json",
+        "bookmarks.json",
+        "stats.json",
+        "trophies.json",
+        "captured_media.json",
+    ]
+    .iter()
+    .map(|f| app_data_dir.join(f))
+    .collect();
+
+    let mut local_bundle = serde_json::Map::new();
+    for p in &tracked_files {
+        if let (Some(name), Ok(raw)) = (p.file_name().and_then(|n| n.to_str()), fs::read_to_string(p))
+        {
+            local_bundle.insert(name.to_string(), serde_json::Value::String(raw));
+        }
+    }
+    let local_hash = compute_content_hash(&local_bundle);
+    let local_ts = latest_mtime_in_files(&tracked_files).map(system_time_to_rfc3339);
+
+    // Quick connectivity check
+    if let Err(reason) = test_connection(settings, false).await {
+        return VaultSyncStatus {
+            state: "unreachable".into(),
+            backend: settings.backend.clone(),
+            local_updated_at: local_ts,
+            vault_updated_at: None,
+            detail: Some(reason),
+            game_conflicts: Vec::new(),
+        };
+    }
+
+    let sub_path = canonical_config_subpath(profile_id);
+    let (state, vault_ts) = match download_raw_bytes(None, settings, &sub_path, "Sync Check").await {
+        Ok(raw) => {
+            if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&raw) {
+                let v_hash = val["contentHash"].as_str().unwrap_or("");
+                let v_ts = val["updatedAt"]
+                    .as_str()
+                    .or_else(|| val["createdAt"].as_str())
+                    .map(|s| s.to_string());
+                if !v_hash.is_empty() && v_hash == local_hash {
+                    ("synced".to_string(), v_ts)
+                } else {
+                    // Compare timestamps (with 15s skew tolerance)
+                    let l_dt = local_ts
+                        .as_deref()
+                        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
+                    let v_dt = v_ts
+                        .as_deref()
+                        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
+                    match (l_dt, v_dt) {
+                        (Some(l), Some(v)) if l.timestamp() > v.timestamp() + 15 => {
+                            ("local_newer".to_string(), v_ts)
+                        }
+                        (Some(l), Some(v)) if v.timestamp() > l.timestamp() + 15 => {
+                            ("vault_newer".to_string(), v_ts)
+                        }
+                        _ => ("local_newer".to_string(), v_ts),
+                    }
+                }
+            } else {
+                ("not_synced".to_string(), None)
+            }
+        }
+        Err(_) => ("not_synced".to_string(), None),
+    };
+
+    // Check per-game saves (up to 12 detected games for snappy response)
+    let mut game_conflicts: Vec<GameVaultSyncStatus> = Vec::new();
+    for g in games.iter().filter(|x| !x.hidden).take(12) {
+        let Some(save_dir) = discover_game_save_dir(g) else { continue };
+        let l_ts = latest_mtime_in_dir(&save_dir).map(system_time_to_rfc3339);
+        let g_sub = canonical_game_save_subpath(profile_id, &g.title);
+        if let Ok(raw) = download_raw_bytes(None, settings, &g_sub, &g.title).await {
+            if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&raw) {
+                let v_ts = val["updatedAt"]
+                    .as_str()
+                    .or_else(|| val["createdAt"].as_str())
+                    .map(|s| s.to_string());
+                let l_dt = l_ts
+                    .as_deref()
+                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
+                let v_dt = v_ts
+                    .as_deref()
+                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
+                let g_state = match (l_dt, v_dt) {
+                    (Some(l), Some(v)) if l.timestamp() > v.timestamp() + 15 => "local_newer",
+                    (Some(l), Some(v)) if v.timestamp() > l.timestamp() + 15 => "vault_newer",
+                    _ => "synced",
+                };
+                if g_state != "synced" {
+                    game_conflicts.push(GameVaultSyncStatus {
+                        game_id: g.id.clone(),
+                        game_title: g.title.clone(),
+                        state: g_state.to_string(),
+                        local_updated_at: l_ts,
+                        vault_updated_at: v_ts,
+                        save_dir: Some(save_dir.to_string_lossy().to_string()),
+                    });
+                }
+            }
+        }
+    }
+
+    VaultSyncStatus {
+        state,
+        backend: settings.backend.clone(),
+        local_updated_at: local_ts,
+        vault_updated_at: vault_ts,
+        detail: None,
+        game_conflicts,
+    }
+}
+
+async fn download_raw_bytes(
+    app: Option<&AppHandle>,
+    settings: &SaveVaultSettings,
+    sub_path: &str,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    if app.is_some() {
+        emit_transfer(app, true, "download", label, 0, 0, 0);
+    }
+    let res = match settings.backend.as_str() {
+        "ftp" => {
+            let s = settings.clone();
+            let base = s.ftp_remote_dir.trim().trim_end_matches('/');
+            let full = format!(
+                "{}/{}",
+                if base.is_empty() { "/PrimeStation" } else { base },
+                sub_path
+            );
+            let app_c = app.cloned();
+            let lbl = label.to_string();
+            tokio::task::spawn_blocking(move || {
+                ftp_download_bytes(app_c.as_ref(), &s, &full, &lbl, 0)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        }
+        "google_drive" => {
+            if !settings.gdrive_local_sync_dir.trim().is_empty() {
+                let root = PathBuf::from(settings.gdrive_local_sync_dir.trim());
+                let full = root.join(sub_path.replace('/', std::path::MAIN_SEPARATOR_STR));
+                let rref = format!("gdir:{}", full.to_string_lossy());
+                gdrive_download_bytes(app, settings, &rref, label, 0).await
+            } else {
+                Err("Google Drive folder not configured".into())
+            }
+        }
+        _ => {
+            let s = settings.clone();
+            let sp = sub_path.to_string();
+            let app_c = app.cloned();
+            let lbl = label.to_string();
+            tokio::task::spawn_blocking(move || {
+                let root = ensure_smb_mounted(&s, false)?;
+                let full = root.join(sp.replace('/', std::path::MAIN_SEPARATOR_STR));
+                smb_download_bytes(app_c.as_ref(), &s, &full.to_string_lossy(), &lbl)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        }
+    };
+    if app.is_some() {
+        emit_transfer(app, false, "download", label, 0, 0, 0);
+    }
+    res
 }
 
 async fn upload_raw_bytes(

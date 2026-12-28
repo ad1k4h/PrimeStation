@@ -196,7 +196,28 @@ export interface CaptureSettings {
   replayCacheMode?: "disk" | "ram" | string;
   replayCacheMaxMb?: number;
   replayEncoder: "auto" | "nvenc" | "amf" | "qsv" | "cpu" | string;
+  replayCodec?: "h264" | "hevc" | "av1" | string;
+  replayPreset?: "fast" | "balanced" | "quality" | string;
+  replayRateControl?: "vbr" | "cbr" | "cqp" | string;
   mediaDir: string;
+}
+
+export interface GameVaultSyncStatus {
+  gameId: string;
+  gameTitle: string;
+  state: "synced" | "local_newer" | "vault_newer" | "not_synced" | string;
+  localUpdatedAt?: string | null;
+  vaultUpdatedAt?: string | null;
+  saveDir?: string | null;
+}
+
+export interface VaultSyncStatus {
+  state: "synced" | "not_synced" | "local_newer" | "vault_newer" | "unreachable" | "disabled" | string;
+  backend: string;
+  localUpdatedAt?: string | null;
+  vaultUpdatedAt?: string | null;
+  detail?: string | null;
+  gameConflicts: GameVaultSyncStatus[];
 }
 
 export interface VaultTransferProgress {

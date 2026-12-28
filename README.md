@@ -7,12 +7,14 @@ Discord: [discord.gg/g3F4bQ6pRJ](https://discord.gg/g3F4bQ6pRJ)
 
 ## What it does
 
-- **Unified game library:** Automatically detects installed games from Steam, Epic Games, GOG, Xbox/Game Pass, Ubisoft Connect, EA, and standalone `.exe` titles. Supports manual game entry, custom artwork, exclusion lists, and in-app uninstallation.
-- **Full controller support:** Native HID support for DualSense, DualSense Edge, DualShock 4, and XInput Xbox controllers (Wireless Adapter, Bluetooth, USB) with dynamic button prompts, battery & charging status, built-in controller speaker volume control, optional per-game controller translation via ViGEmBus, and a hotkey-activated desktop mouse mode for external installers.
-- **In-game overlay & performance telemetry:** Long-press the controller Home/Guide button during gameplay to pull up a translucent overlay over the paused game, switch or close running apps, toggle the real-time diagnostic HUD (FPS, 1% / 0.1% lows, frametime, CPU/GPU temps, clocks, VRAM), or control system power. Per-game FPS history, DLSS/FSR/XeSS/API detection, and hardware upgrade comparisons are tracked automatically.
-- **Dashboard & system controls:** Hardware monitor (NVIDIA, AMD Radeon, Intel, Ryzen sensors), process manager, storage overview, Wi-Fi and native Bluetooth pairing, display resolution & refresh rate switching, system audio, and configurable gaming news feeds.
-- **Built-in media & tools:** Embedded Chromium web browser with on-screen virtual keyboard, saved logins, and custom favicon bookmarks, native video/trailer player, and an integrated BitTorrent client (`PrimeTorrent`) with ISO mounting.
-- **Bilingual & auto-updating:** English (default) and Hungarian. Automatic background updates directly from GitHub Releases with no token required.
+- **Unified game library:** Automatically detects installed games from Steam, Epic Games, GOG, Xbox/Game Pass, Ubisoft Connect, EA, and standalone `.exe` titles (with a smart bottom-up scanner and interactive launcher picker when multiple `.exe` files exist). Includes custom artwork, tile crop editor, HowLongToBeat completion times, exclusion lists, and in-app uninstallation.
+- **Full controller support:** Native HID support for DualSense, DualSense Edge, DualShock 4, and XInput Xbox controllers (Wireless Adapter, Bluetooth, USB) with dynamic button prompts, battery & charging alerts, built-in controller speaker volume control, optional per-game ViGEmBus translation, and a hotkey-activated desktop mouse mode for external installers.
+- **In-game overlay & performance telemetry:** Long-press the Home/Guide button during gameplay to pull up a blurred overlay over the paused game, switch or close running apps, or control system power. Includes an in-game-only Diagnostic HUD (FPS, 1% / 0.1% lows, frametime, CPU/GPU temps, clocks, VRAM), per-game FPS & GPU benchmark history, DLSS/FSR/XeSS/API detection, and automatic hardware-upgrade comparisons.
+- **Screenshots, Instant Replay DVR & Media Gallery:** Capture screenshots in native, 1080p, or 1440p (PNG, JPG with quality slider, or BMP) and record smooth 30–60s hardware-encoded Instant Replays with Zero-Copy GPU capture (NVENC / AMF / QSV / x264 / x265, H.264 / HEVC / AV1, configurable framerate, bitrate, and RAM or SSD ring cache). Clips play directly in PrimeStation's built-in controller video player.
+- **Local Trophies & Multi-User Profiles:** Tracks local/storefront achievements (Bronze, Silver, Gold, Platinum) with shimmering in-game trophy notifications, a dedicated Trophy List modal, a Dashboard Trophy widget, and a Media-tab shortcut. Supports multiple living-room user profiles with 16 custom console avatars, personal accent colors, and per-profile controller LED & speaker settings.
+- **Save Vault (Samba / FTP / Google Drive):** Single-slot two-way sync for PrimeStation settings, profiles, trophies, in-game saves, and captured media—with conflict detection (upload local vs. restore from Vault), live top-bar transfer speeds (`Kbit/s`–`Gbit/s`), and optional local media offload with on-demand streaming.
+- **Living-room PC controls & built-in tools:** Hardware monitor (NVIDIA, AMD Radeon, Intel, Ryzen sensors), process manager, storage overview, Wi-Fi and native Bluetooth pairing, display resolution & refresh rate switching, OLED burn-in screensaver, native Discord Rich Presence, optional True Console Boot (Windows Shell mode), embedded PrimeBrowser with virtual keyboard & saved logins, native trailer/video player, and PrimeTorrent with ISO mounting.
+- **Bilingual & auto-updating:** English and Hungarian. Silent background updates directly from GitHub Releases with no token required.
 
 ## Installation (Windows x64)
 
@@ -44,7 +46,7 @@ npm run tauri:build
 ## Community & support
 
 - Join the Discord server for feedback, bug reports, and discussion: [https://discord.gg/g3F4bQ6pRJ](https://discord.gg/g3F4bQ6pRJ)
-- Optional support for development: [paypal.me/ad1k4h](https://www.paypal.com/paypalme/ad1k4h)
+- Optional support for development: [paypal.me/ad1k4h](https://www.paypal.me/ad1k4h)
 
 ## License
 

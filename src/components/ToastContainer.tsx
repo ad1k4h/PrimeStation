@@ -46,7 +46,7 @@ export const ToastContainer: React.FC = () => {
             animate={{ opacity: 1, x: 0, scale: 1 }}
             exit={{ opacity: 0, x: 420, scale: 0.96 }}
             transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
-            className="ps-toast-anim relative overflow-hidden rounded-[22px] bg-[#0b101d]/94 backdrop-blur-2xl border border-cyan-400/35 shadow-[0_18px_52px_rgba(0,0,0,0.78)]"
+            className="ps-toast-anim relative overflow-hidden rounded-[22px] bg-[#0b101d]/95 backdrop-blur-2xl border border-cyan-400/35"
           >
             <div className="absolute left-0 top-0 bottom-0 w-1.5 bg-gradient-to-b from-cyan-400 to-sky-500" />
             <div className="pl-5 pr-4 py-3.5 flex items-center gap-3.5">
@@ -171,7 +171,7 @@ export const ToastContainer: React.FC = () => {
                 animate={{ opacity: 1, x: 0, scale: 1 }}
                 exit={{ opacity: 0, x: 420, scale: 0.96 }}
                 transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
-                className="ps-toast-anim relative overflow-hidden rounded-[22px] bg-[#0b101d]/94 backdrop-blur-2xl border border-white/16 shadow-[0_18px_52px_rgba(0,0,0,0.78)]"
+                className="ps-toast-anim relative overflow-hidden rounded-[22px] bg-[#0b101d]/95 backdrop-blur-2xl border border-white/18"
               >
                 {/* Left Glowing Console Accent Bar */}
                 <div

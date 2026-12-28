@@ -46,7 +46,7 @@ use crate::models::{
     HardwareTelemetry, HowLongToBeatInfo, IsoMountInfo, MetadataCandidate, NetworkStatus,
     NewsArticle, NewsPortalInfo, OnlineWallpaper, ProcessUsageItem, RunningGameInfo,
     SaveBackupRecord, SaveVaultSettings, ScanSummary, SystemAudioState, SystemInfo,
-    TelemetryHistoryPoint, TransmissionState, TrophyUnlockEvent, UpdateInfo,
+    TelemetryHistoryPoint, TransmissionState, TrophyUnlockEvent, UpdateInfo, VaultSyncStatus,
     VirtualControllerDriverStatus, WifiNetwork,
 };
 use crate::storage::Storage;
@@ -200,7 +200,10 @@ async fn save_settings(
         || (prev_cap.replay_bitrate_mbps - settings.capture.replay_bitrate_mbps).abs() > 0.05
         || prev_cap.replay_cache_mode != settings.capture.replay_cache_mode
         || prev_cap.replay_cache_max_mb != settings.capture.replay_cache_max_mb
-        || prev_cap.replay_encoder != settings.capture.replay_encoder;
+        || prev_cap.replay_encoder != settings.capture.replay_encoder
+        || prev_cap.replay_codec != settings.capture.replay_codec
+        || prev_cap.replay_preset != settings.capture.replay_preset
+        || prev_cap.replay_rate_control != settings.capture.replay_rate_control;
     if !settings.capture.instant_replay_enabled {
         state.capture.stop_replay_buffer();
     } else if !state.capture.is_replay_running() || replay_cfg_changed {
@@ -3084,7 +3087,7 @@ async fn capture_screenshot_cmd(
         lock.insert(0, item.clone());
         let _ = Storage::new(base_dir).save_captured_media(&lock);
     }
-    if !launcher::is_primestation_foreground() {
+    if running.is_some() || !launcher::is_primestation_foreground() {
         let subtitle = if let Some(ref b) = item.remote_backend {
             format!("{} • Save Vault ({})", item.game_title, b.to_uppercase())
         } else {
@@ -3095,9 +3098,9 @@ async fn capture_screenshot_cmd(
             toast_osd::OsdToastPayload {
                 id: 0,
                 title: if is_hu {
-                    "4K Screenshot mentve".into()
+                    "Screenshot mentve".into()
                 } else {
-                    "4K Screenshot Saved".into()
+                    "Screenshot Saved".into()
                 },
                 subtitle,
                 tag: if is_hu { "RÖGZÍTÉS".into() } else { "CAPTURE".into() },
@@ -3212,7 +3215,7 @@ async fn save_instant_replay_cmd(
         lock.insert(0, item.clone());
         let _ = Storage::new(base_dir).save_captured_media(&lock);
     }
-    if !launcher::is_primestation_foreground() {
+    if running.is_some() || !launcher::is_primestation_foreground() {
         let secs = item.duration_secs.unwrap_or(30);
         let subtitle = if let Some(ref b) = item.remote_backend {
             format!("{} • Save Vault ({})", item.game_title, b.to_uppercase())
@@ -3507,6 +3510,84 @@ async fn backup_all_game_saves_vault_cmd(
         }
     }
     Ok(saved)
+}
+
+#[tauri::command]
+async fn check_vault_sync_status_cmd(state: State<'_, AppState>) -> Result<VaultSyncStatus, String> {
+    let (vault_cfg, profile_id) = state
+        .settings
+        .lock()
+        .map(|s| (s.save_vault.clone(), s.active_profile_id.clone()))
+        .unwrap_or_default();
+    let games = state
+        .games
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let base_dir = state.storage.base_dir.clone();
+    Ok(save_vault::check_sync_status(&vault_cfg, &base_dir, &games, &profile_id).await)
+}
+
+#[tauri::command]
+async fn restore_primestation_vault_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AppSettings, String> {
+    let (vault_cfg, profile_id) = state
+        .settings
+        .lock()
+        .map(|s| (s.save_vault.clone(), s.active_profile_id.clone()))
+        .unwrap_or_default();
+    let base_dir = state.storage.base_dir.clone();
+    let _ = save_vault::restore_primestation_bundle(Some(&app), &vault_cfg, &base_dir, &profile_id)
+        .await?;
+
+    // Reload restored state cleanly into memory
+    let st = Storage::new(base_dir);
+    let new_settings = st.load_settings();
+    let new_games = st.load_games();
+    let new_bookmarks = st.load_bookmarks();
+    let new_trophies = st.load_trophies();
+    let new_media = st.load_captured_media();
+
+    if let Ok(mut g) = state.settings.lock() {
+        *g = new_settings.clone();
+    }
+    if let Ok(mut g) = state.games.lock() {
+        *g = new_games.clone();
+    }
+    if let Ok(mut g) = state.bookmarks.lock() {
+        *g = new_bookmarks;
+    }
+    if let Ok(mut g) = state.trophies.lock() {
+        *g = new_trophies;
+    }
+    if let Ok(mut g) = state.captured_media.lock() {
+        *g = new_media;
+    }
+    let _ = app.emit("games-updated", new_games);
+    Ok(new_settings)
+}
+
+#[tauri::command]
+async fn restore_game_saves_vault_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game_id: String,
+) -> Result<String, String> {
+    let (vault_cfg, profile_id) = state
+        .settings
+        .lock()
+        .map(|s| (s.save_vault.clone(), s.active_profile_id.clone()))
+        .unwrap_or_default();
+    let game = {
+        let lock = state.games.lock().map_err(|e| e.to_string())?;
+        lock.iter()
+            .find(|g| g.id == game_id)
+            .cloned()
+            .ok_or_else(|| "Game not found".to_string())?
+    };
+    save_vault::restore_game_saves(Some(&app), &vault_cfg, &game, &profile_id).await
 }
 
 #[tauri::command]
@@ -4006,6 +4087,7 @@ pub fn run() {
             }
 
             capture::set_tools_dir(storage.base_dir.join("tools"));
+            toast_osd::prewarm(&app.handle());
             let captured_media_list = storage.load_captured_media();
             let trophies_list = storage.load_trophies();
             let vault_records_list = storage.load_vault_records();
@@ -4270,6 +4352,9 @@ pub fn run() {
             backup_primestation_vault_cmd,
             backup_game_saves_vault_cmd,
             backup_all_game_saves_vault_cmd,
+            check_vault_sync_status_cmd,
+            restore_primestation_vault_cmd,
+            restore_game_saves_vault_cmd,
             list_vault_records_cmd,
             get_true_console_boot_cmd,
             set_true_console_boot_cmd,

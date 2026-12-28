@@ -40,6 +40,8 @@ export const MediaGalleryScreen: React.FC = () => {
   const setActiveScreen = usePrimeStore((s) => s.setActiveScreen);
   const activeScreen = usePrimeStore((s) => s.activeScreen);
   const controlCenterOpen = usePrimeStore((s) => s.controlCenterOpen);
+  const videoPlayer = usePrimeStore((s) => s.videoPlayer);
+  const openVideoPlayer = usePrimeStore((s) => s.openVideoPlayer);
   const pushToast = usePrimeStore((s) => s.pushToast);
   const vaultTransfer = usePrimeStore((s) => s.vaultTransfer);
 
@@ -83,6 +85,53 @@ export const MediaGalleryScreen: React.FC = () => {
   const openViewer = useCallback(
     async (item: CapturedMediaItem) => {
       ps5Audio.playSelect();
+
+      // Videos open directly in PrimeStation's native controller-first VideoPlayerModal (same player as Trailers!)
+      if (item.kind === "video") {
+        let resolvedUrl = item.localPath ? resolveAssetUrl(item.localPath) : null;
+        if (!resolvedUrl && isTauriRuntime()) {
+          setViewerItem(item);
+          setViewerUrl(null);
+          setViewerLoading(true);
+          try {
+            const localCached = await api.resolveCapturedMediaPath(item.id);
+            resolvedUrl = resolveAssetUrl(localCached);
+          } catch (e) {
+            pushToast({
+              title: isHu ? "Save Vault letöltési hiba" : "Save Vault Fetch Error",
+              subtitle: String(e),
+              kind: "warning",
+            });
+          } finally {
+            setViewerLoading(false);
+            setViewerItem(null);
+          }
+        }
+        if (resolvedUrl) {
+          const playableVideos = filtered.filter(
+            (m) => m.kind === "video" && (m.id === item.id || Boolean(m.localPath)),
+          );
+          const tracks = playableVideos.map((v) => ({
+            id: v.id,
+            title: v.gameTitle,
+            subtitle: v.fileName,
+            streamUrl:
+              v.id === item.id
+                ? resolvedUrl!
+                : resolveAssetUrl(v.localPath) || resolvedUrl!,
+            thumbnail: resolveAssetUrl(v.thumbPath) || undefined,
+            badge: "Instant Replay",
+          }));
+          const startIdx = Math.max(
+            0,
+            tracks.findIndex((tr) => tr.id === item.id),
+          );
+          openVideoPlayer(tracks, startIdx);
+        }
+        return;
+      }
+
+      // Screenshots open in edge-to-edge fullscreen photo viewer
       setViewerItem(item);
       setViewerUrl(null);
       if (item.localPath) {
@@ -108,7 +157,7 @@ export const MediaGalleryScreen: React.FC = () => {
         setViewerLoading(false);
       }
     },
-    [isHu, pushToast],
+    [isHu, pushToast, filtered, openVideoPlayer],
   );
 
   const stepViewer = useCallback(
@@ -124,7 +173,7 @@ export const MediaGalleryScreen: React.FC = () => {
 
   useConsoleInput(
     10,
-    activeScreen === "media_gallery" && !controlCenterOpen,
+    activeScreen === "media_gallery" && !controlCenterOpen && !videoPlayer,
     useCallback(
       (action) => {
         if (viewerItem) {
