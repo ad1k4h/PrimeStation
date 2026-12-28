@@ -484,6 +484,10 @@ export function App() {
       usePrimeStore.getState().openTrophyModal(gameId || null, true);
     }).then((u) => unlisteners.push(u));
 
+    void safeListen<import("./types").VaultTransferProgress>("vault-transfer-progress", (ev) => {
+      usePrimeStore.getState().setVaultTransfer(ev?.active ? ev : null);
+    }).then((u) => unlisteners.push(u));
+
     void safeListen<import("./types").SaveBackupRecord>("vault-backup-completed", (rec) => {
       const st = usePrimeStore.getState();
       const isHu = st.settings.language === "hu";

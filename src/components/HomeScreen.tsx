@@ -60,7 +60,7 @@ type MediaTile = {
   title: string;
   subtitle: string;
   accent: string;
-  kind: "browser" | "transmission" | "media_gallery" | "webapp" | "add_bookmark";
+  kind: "browser" | "transmission" | "media_gallery" | "trophies" | "webapp" | "add_bookmark";
   url?: string;
   custom?: boolean;
 };
@@ -186,6 +186,7 @@ export const HomeScreen: React.FC = () => {
   const trophyModalOpen = usePrimeStore((s) => s.trophyModalOpen);
   const openTrophyModal = usePrimeStore((s) => s.openTrophyModal);
   const hardwareHistory = usePrimeStore((s) => s.hardwareHistory);
+  const telemetry = usePrimeStore((s) => s.telemetry);
   const hardwareChangeModalOpen = usePrimeStore((s) => s.hardwareChangeModalOpen);
   const openHardwareChangeModal = usePrimeStore((s) => s.openHardwareChangeModal);
 
@@ -231,6 +232,16 @@ export const HomeScreen: React.FC = () => {
             : "Browse captured 4K screenshots and Instant Replay clips filtered by game (local + Save Vault).",
         accent: "#8b5cf6",
         kind: "media_gallery",
+      },
+      {
+        id: "trophies",
+        title: settings.language === "hu" ? "Trófeák" : "Trophies",
+        subtitle:
+          settings.language === "hu"
+            ? "Megszerzett Platina, Arany, Ezüst és Bronz trófeák teljes listája játékonként."
+            : "Browse all unlocked Platinum, Gold, Silver, and Bronze trophies across your games.",
+        accent: "#f59e0b",
+        kind: "trophies",
       },
     ];
     bookmarks.forEach((bm) => {
@@ -534,6 +545,8 @@ export const HomeScreen: React.FC = () => {
         setActiveScreen("torrents");
       } else if (activeMediaTile.kind === "media_gallery") {
         setActiveScreen("media_gallery");
+      } else if (activeMediaTile.kind === "trophies") {
+        openTrophyModal(null, false);
       } else if (activeMediaTile.kind === "add_bookmark") {
         openAddBookmarkModal();
       } else if (activeMediaTile.url) {
@@ -1112,6 +1125,7 @@ export const HomeScreen: React.FC = () => {
                             if (tile.kind === "browser") setActiveScreen("browser");
                             else if (tile.kind === "transmission") setActiveScreen("torrents");
                             else if (tile.kind === "media_gallery") setActiveScreen("media_gallery");
+                            else if (tile.kind === "trophies") openTrophyModal(null, false);
                             else if (tile.url) openBrowserWithUrl(tile.url);
                           }}
                           onMouseMove={(e) =>
@@ -1141,6 +1155,8 @@ export const HomeScreen: React.FC = () => {
                           <span className="relative z-10 w-11 h-11 rounded-2xl bg-black/25 backdrop-blur-sm border border-white/15 flex items-center justify-center shadow-inner">
                             {tile.kind === "media_gallery" ? (
                               <Camera className="w-6 h-6 text-white drop-shadow-md" />
+                            ) : tile.kind === "trophies" ? (
+                              <Trophy className="w-6 h-6 text-amber-200 drop-shadow-md" />
                             ) : (
                               <BrandIcon
                                 idOrUrl={iconKey}
@@ -1957,6 +1973,25 @@ export const HomeScreen: React.FC = () => {
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                       {activeGamePerf.allProfiles.map((prof) => {
                         const isCur = prof.profileId === hardwareHistory?.currentProfile?.id;
+                        const hwSpec =
+                          (isCur
+                            ? hardwareHistory?.currentProfile
+                            : hardwareHistory?.previousProfiles?.find(
+                                (hp) => hp.id === prof.profileId,
+                              )) ?? null;
+                        const gpuFullName = hwSpec?.gpuName || prof.gpuName;
+                        const gpuVramGb =
+                          hwSpec?.gpuVramGb && hwSpec.gpuVramGb > 0
+                            ? hwSpec.gpuVramGb
+                            : isCur && telemetry?.gpuVramTotalMb
+                              ? telemetry.gpuVramTotalMb / 1024
+                              : null;
+                        const ramGb =
+                          hwSpec?.ramGb && hwSpec.ramGb > 0
+                            ? hwSpec.ramGb
+                            : isCur && telemetry?.ramTotalGb
+                              ? telemetry.ramTotalGb
+                              : null;
                         return (
                           <div
                             key={prof.profileId}
@@ -1966,12 +2001,41 @@ export const HomeScreen: React.FC = () => {
                                 : "bg-white/[0.04] border-white/10"
                             }`}
                           >
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-2 min-w-0">
-                                <Cpu className="w-4 h-4 text-sky-300 shrink-0" />
-                                <p className="text-xs font-semibold text-white truncate">
-                                  {shortGpuName(prof.gpuName)} • {shortCpuName(prof.cpuName)}
-                                </p>
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0 space-y-1">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <Flame className="w-4 h-4 text-emerald-300 shrink-0" />
+                                  <p className="text-xs font-bold text-white truncate">
+                                    {gpuFullName}
+                                  </p>
+                                </div>
+                                <div className="flex items-center gap-2 flex-wrap text-[10px] text-white/65 tabular-nums pl-6">
+                                  {gpuVramGb != null && (
+                                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/30 text-emerald-200 font-semibold">
+                                      {gpuVramGb.toFixed(0)} GB VRAM
+                                    </span>
+                                  )}
+                                  {isCur && telemetry?.gpuDriver && (
+                                    <span className="px-1.5 py-0.5 rounded bg-white/8 text-white/75">
+                                      Driver {telemetry.gpuDriver}
+                                    </span>
+                                  )}
+                                  {isCur && telemetry?.gpuClockMhz != null && telemetry.gpuClockMhz > 0 && (
+                                    <span className="text-sky-200">{telemetry.gpuClockMhz} MHz</span>
+                                  )}
+                                  {prof.avgGpuUsagePct != null && (
+                                    <span className="text-emerald-200">
+                                      GPU {Math.round(prof.avgGpuUsagePct)}%
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-1.5 text-[10px] text-white/55 pl-6 truncate">
+                                  <Cpu className="w-3 h-3 text-sky-300 shrink-0" />
+                                  <span className="truncate">
+                                    {shortCpuName(prof.cpuName)}
+                                    {ramGb != null ? ` • ${Math.round(ramGb)} GB RAM` : ""}
+                                  </span>
+                                </div>
                               </div>
                               <span
                                 className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${

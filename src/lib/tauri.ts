@@ -332,6 +332,8 @@ export const api = {
     invoke<import("../types").SaveBackupRecord>("backup_primestation_vault_cmd"),
   backupGameSavesVault: (gameId: string) =>
     invoke<import("../types").SaveBackupRecord>("backup_game_saves_vault_cmd", { gameId }),
+  backupAllGameSavesVault: () =>
+    invoke<import("../types").SaveBackupRecord[]>("backup_all_game_saves_vault_cmd"),
   listVaultRecords: () =>
     invoke<import("../types").SaveBackupRecord[]>("list_vault_records_cmd"),
 

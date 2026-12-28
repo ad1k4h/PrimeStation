@@ -1,36 +1,91 @@
-use crate::models::{CapturedMediaItem, Game, SaveBackupRecord, SaveVaultSettings};
+use crate::models::{
+    CapturedMediaItem, Game, SaveBackupRecord, SaveVaultSettings, VaultTransferProgress,
+};
 use chrono::Utc;
 use reqwest::Client;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter};
 use uuid::Uuid;
 use walkdir::WalkDir;
 
-/// Tests connectivity and write permissions to the configured Save Vault backend (Samba/SMB, FTP, or Google Drive).
-pub async fn test_connection(settings: &SaveVaultSettings) -> Result<String, String> {
-    match settings.backend.as_str() {
-        "ftp" => {
-            let s = settings.clone();
-            tokio::task::spawn_blocking(move || ftp_test(&s))
-                .await
-                .map_err(|e| e.to_string())?
-        }
-        "google_drive" => gdrive_test(settings).await,
-        _ => {
-            let s = settings.clone();
-            tokio::task::spawn_blocking(move || smb_test(&s))
-                .await
-                .map_err(|e| e.to_string())?
-        }
+fn emit_transfer(
+    app: Option<&AppHandle>,
+    active: bool,
+    direction: &str,
+    label: &str,
+    bytes_done: u64,
+    bytes_total: u64,
+    bits_per_sec: u64,
+) {
+    let Some(handle) = app else { return };
+    let percent = if bytes_total > 0 {
+        ((bytes_done.saturating_mul(100)) / bytes_total).min(100) as u8
+    } else if !active {
+        100
+    } else {
+        0
+    };
+    let _ = handle.emit(
+        "vault-transfer-progress",
+        VaultTransferProgress {
+            active,
+            direction: direction.to_string(),
+            label: label.to_string(),
+            bytes_done,
+            bytes_total,
+            bits_per_sec,
+            percent,
+        },
+    );
+}
+
+fn friendly_test_ok(is_hu: bool) -> String {
+    if is_hu {
+        "Sikeres tesztelés! A tárhely elérhető és írható.".to_string()
+    } else {
+        "Connection test succeeded! Storage is reachable and writable.".to_string()
     }
 }
 
-/// Uploads a captured screenshot or replay video to the Save Vault.
+fn friendly_test_err(reason: &str, is_hu: bool) -> String {
+    if is_hu {
+        format!("Sikertelen tesztelés: {}", reason)
+    } else {
+        format!("Connection test failed: {}", reason)
+    }
+}
+
+/// Tests connectivity and write permissions to the configured Save Vault backend (Samba/SMB, FTP, or Google Drive).
+pub async fn test_connection(settings: &SaveVaultSettings, is_hu: bool) -> Result<String, String> {
+    let res = match settings.backend.as_str() {
+        "ftp" => {
+            let s = settings.clone();
+            tokio::task::spawn_blocking(move || ftp_test(&s, is_hu))
+                .await
+                .map_err(|e| e.to_string())?
+        }
+        "google_drive" => gdrive_test(settings, is_hu).await,
+        _ => {
+            let s = settings.clone();
+            tokio::task::spawn_blocking(move || smb_test(&s, is_hu))
+                .await
+                .map_err(|e| e.to_string())?
+        }
+    };
+    match res {
+        Ok(()) => Ok(friendly_test_ok(is_hu)),
+        Err(reason) => Err(friendly_test_err(&reason, is_hu)),
+    }
+}
+
+/// Uploads a captured screenshot or replay video to the Save Vault with live transfer progress.
 /// Returns `(remote_ref, remote_backend)`.
 pub async fn upload_media_file(
+    app: Option<&AppHandle>,
     settings: &SaveVaultSettings,
     item: &CapturedMediaItem,
     local_file: &Path,
@@ -38,33 +93,20 @@ pub async fn upload_media_file(
     let bytes = fs::read(local_file).map_err(|e| format!("Read media failed: {e}"))?;
     let game_slug = sanitize_slug(&item.game_title);
     let sub_path = format!("media/{}/{}/{}", item.profile_id, game_slug, item.file_name);
+    let label = item.file_name.clone();
 
-    match settings.backend.as_str() {
-        "ftp" => {
-            let s = settings.clone();
-            let sp = sub_path.clone();
-            let remote = tokio::task::spawn_blocking(move || ftp_upload_bytes(&s, &sp, &bytes))
-                .await
-                .map_err(|e| e.to_string())??;
-            Ok((remote, "ftp".to_string()))
-        }
-        "google_drive" => {
-            let remote = gdrive_upload_bytes(settings, &sub_path, &bytes).await?;
-            Ok((remote, "google_drive".to_string()))
-        }
-        _ => {
-            let s = settings.clone();
-            let sp = sub_path.clone();
-            let remote = tokio::task::spawn_blocking(move || smb_upload_bytes(&s, &sp, &bytes))
-                .await
-                .map_err(|e| e.to_string())??;
-            Ok((remote, "smb".to_string()))
-        }
-    }
+    let res = upload_raw_bytes(app, settings, &sub_path, &label, bytes).await?;
+    let backend = match settings.backend.as_str() {
+        "ftp" => "ftp",
+        "google_drive" => "google_drive",
+        _ => "smb",
+    };
+    Ok((res, backend.to_string()))
 }
 
-/// Downloads an offloaded screenshot/video from Save Vault into a local cache path for instant viewing!
+/// Downloads an offloaded screenshot/video from Save Vault into a local cache path with live bitrate progress!
 pub async fn download_media_file(
+    app: Option<&AppHandle>,
     settings: &SaveVaultSettings,
     item: &CapturedMediaItem,
     cache_dir: &Path,
@@ -90,30 +132,43 @@ pub async fn download_media_file(
         return Ok(dest);
     }
 
-    let bytes = match backend {
+    let label = item.file_name.clone();
+    let expected_size = item.size_bytes;
+    emit_transfer(app, true, "download", &label, 0, expected_size, 0);
+
+    let bytes_res = match backend {
         "ftp" => {
             let s = settings.clone();
             let r = remote_ref.to_string();
-            tokio::task::spawn_blocking(move || ftp_download_bytes(&s, &r))
-                .await
-                .map_err(|e| e.to_string())??
+            let app_c = app.cloned();
+            let lbl = label.clone();
+            tokio::task::spawn_blocking(move || {
+                ftp_download_bytes(app_c.as_ref(), &s, &r, &lbl, expected_size)
+            })
+            .await
+            .map_err(|e| e.to_string())?
         }
-        "google_drive" => gdrive_download_bytes(settings, remote_ref).await?,
+        "google_drive" => gdrive_download_bytes(app, settings, remote_ref, &label, expected_size).await,
         _ => {
             let s = settings.clone();
             let r = remote_ref.to_string();
-            tokio::task::spawn_blocking(move || smb_download_bytes(&s, &r))
+            let app_c = app.cloned();
+            let lbl = label.clone();
+            tokio::task::spawn_blocking(move || smb_download_bytes(app_c.as_ref(), &s, &r, &lbl))
                 .await
-                .map_err(|e| e.to_string())??
+                .map_err(|e| e.to_string())?
         }
     };
 
+    emit_transfer(app, false, "download", &label, expected_size, expected_size, 0);
+    let bytes = bytes_res?;
     fs::write(&dest, bytes).map_err(|e| e.to_string())?;
     Ok(dest)
 }
 
 /// Backs up PrimeStation's settings, profiles, games catalog, bookmarks, stats, and trophies as a JSON bundle!
 pub async fn backup_primestation_bundle(
+    app: Option<&AppHandle>,
     settings: &SaveVaultSettings,
     app_data_dir: &Path,
     profile_id: &str,
@@ -144,7 +199,14 @@ pub async fn backup_primestation_bundle(
     let stamp = Utc::now().format("%Y%m%d_%H%M%S");
     let sub_path = format!("config/{}/primestation_backup_{}.json", profile_id, stamp);
 
-    let remote_path = upload_raw_bytes(settings, &sub_path, payload).await?;
+    let remote_path = upload_raw_bytes(
+        app,
+        settings,
+        &sub_path,
+        "PrimeStation Config & Trophies",
+        payload,
+    )
+    .await?;
     Ok(SaveBackupRecord {
         id: Uuid::new_v4().to_string(),
         kind: "config_bundle".to_string(),
@@ -162,6 +224,7 @@ pub async fn backup_primestation_bundle(
 
 /// Auto-discovers a game's local save directory and backs up its files (up to 64 MB) to the Save Vault!
 pub async fn backup_game_saves(
+    app: Option<&AppHandle>,
     settings: &SaveVaultSettings,
     game: &Game,
     profile_id: &str,
@@ -217,7 +280,7 @@ pub async fn backup_game_saves(
     let stamp = Utc::now().format("%Y%m%d_%H%M%S");
     let sub_path = format!("saves/{}/{}/save_{}.psvault", profile_id, slug, stamp);
 
-    let remote_path = upload_raw_bytes(settings, &sub_path, payload).await?;
+    let remote_path = upload_raw_bytes(app, settings, &sub_path, &game.title, payload).await?;
     Ok(SaveBackupRecord {
         id: Uuid::new_v4().to_string(),
         kind: "game_save".to_string(),
@@ -234,30 +297,43 @@ pub async fn backup_game_saves(
 }
 
 async fn upload_raw_bytes(
+    app: Option<&AppHandle>,
     settings: &SaveVaultSettings,
     sub_path: &str,
+    label: &str,
     bytes: Vec<u8>,
 ) -> Result<String, String> {
-    match settings.backend.as_str() {
+    let total = bytes.len() as u64;
+    emit_transfer(app, true, "upload", label, 0, total, 0);
+
+    let res = match settings.backend.as_str() {
         "ftp" => {
             let s = settings.clone();
             let sp = sub_path.to_string();
-            tokio::task::spawn_blocking(move || ftp_upload_bytes(&s, &sp, &bytes))
+            let app_c = app.cloned();
+            let lbl = label.to_string();
+            tokio::task::spawn_blocking(move || ftp_upload_bytes(app_c.as_ref(), &s, &sp, &lbl, &bytes))
                 .await
                 .map_err(|e| e.to_string())?
         }
-        "google_drive" => gdrive_upload_bytes(settings, sub_path, &bytes).await,
+        "google_drive" => gdrive_upload_bytes(app, settings, sub_path, label, &bytes).await,
         _ => {
             let s = settings.clone();
             let sp = sub_path.to_string();
-            tokio::task::spawn_blocking(move || smb_upload_bytes(&s, &sp, &bytes))
+            let app_c = app.cloned();
+            let lbl = label.to_string();
+            tokio::task::spawn_blocking(move || smb_upload_bytes(app_c.as_ref(), &s, &sp, &lbl, &bytes))
                 .await
                 .map_err(|e| e.to_string())?
         }
-    }
+    };
+
+    emit_transfer(app, false, "upload", label, total, total, 0);
+    res
 }
 
-/// Auto-discovers a game's save directory across common Windows locations + emulator save folders.
+/// Auto-discovers a game's save directory across common Windows locations, Steam userdata,
+/// developer subfolders (e.g. `Saved Games\CD Projekt Red\Cyberpunk 2077`), and emulator save folders.
 pub fn discover_game_save_dir(game: &Game) -> Option<PathBuf> {
     let norm_title: String = game
         .title
@@ -283,16 +359,38 @@ pub fn discover_game_save_dir(game: &Game) -> Option<PathBuf> {
     if let Some(roaming) = dirs::config_dir() {
         roots.push(roaming.join("Goldberg SteamEmu Saves"));
         roots.push(roaming.join("GSE Saves"));
+        roots.push(roaming.join("EMPRESS"));
         roots.push(roaming);
     }
     #[cfg(target_os = "windows")]
     {
         roots.push(PathBuf::from(r"C:\Users\Public\Documents\Steam\RUNE"));
         roots.push(PathBuf::from(r"C:\Users\Public\Documents\Steam\CODEX"));
+        roots.push(PathBuf::from(r"C:\Users\Public\Documents\OnlineFix"));
     }
 
-    // 1. Direct AppID match in Goldberg / RUNE / CODEX save dirs
+    // 1. Direct AppID match in Steam userdata & Goldberg / RUNE / CODEX save dirs
     if let Some(aid) = &game.external_id {
+        #[cfg(target_os = "windows")]
+        {
+            for steam_ud in [
+                PathBuf::from(r"C:\Program Files (x86)\Steam\userdata"),
+                PathBuf::from(r"C:\Program Files\Steam\userdata"),
+            ] {
+                if let Ok(rd) = fs::read_dir(&steam_ud) {
+                    for user_ent in rd.flatten() {
+                        let remote = user_ent.path().join(aid).join("remote");
+                        if remote.is_dir() {
+                            return Some(remote);
+                        }
+                        let base = user_ent.path().join(aid);
+                        if base.is_dir() {
+                            return Some(base);
+                        }
+                    }
+                }
+            }
+        }
         for r in &roots {
             let p = r.join(aid);
             if p.is_dir() {
@@ -301,7 +399,7 @@ pub fn discover_game_save_dir(game: &Game) -> Option<PathBuf> {
         }
     }
 
-    // 2. Fuzzy title match inside Documents / Saved Games / AppData
+    // 2. Fuzzy title match inside Documents / Saved Games / AppData (1 and 2 levels deep for Publisher\Game!)
     for r in roots {
         let Ok(rd) = fs::read_dir(&r) else { continue };
         for entry in rd.flatten() {
@@ -323,6 +421,29 @@ pub fn discover_game_save_dir(game: &Game) -> Option<PathBuf> {
             {
                 return Some(p);
             }
+            // Check 1 subfolder deep (e.g. `Saved Games\CD Projekt Red\Cyberpunk 2077`)
+            if let Ok(sub_rd) = fs::read_dir(&p) {
+                for sub_ent in sub_rd.flatten() {
+                    let sp = sub_ent.path();
+                    if !sp.is_dir() {
+                        continue;
+                    }
+                    let sub_norm: String = sub_ent
+                        .file_name()
+                        .to_string_lossy()
+                        .to_lowercase()
+                        .chars()
+                        .filter(|c| c.is_alphanumeric())
+                        .collect();
+                    if sub_norm.len() >= 4
+                        && (sub_norm == norm_title
+                            || sub_norm.contains(&norm_title)
+                            || norm_title.contains(&sub_norm))
+                    {
+                        return Some(sp);
+                    }
+                }
+            }
         }
     }
     None
@@ -332,15 +453,18 @@ pub fn discover_game_save_dir(game: &Game) -> Option<PathBuf> {
 // BACKEND 1: SAMBA / SMB (Windows UNC `\\host\share\...` or Local Mounted Share)
 // =========================================================================
 
-fn ensure_smb_mounted(settings: &SaveVaultSettings) -> Result<PathBuf, String> {
+fn ensure_smb_mounted(settings: &SaveVaultSettings, is_hu: bool) -> Result<PathBuf, String> {
     let raw = settings.smb_path.trim();
     if raw.is_empty() {
-        return Err("Samba / SMB path is empty (e.g. \\\\192.168.1.10\\Backup\\PrimeStation)".into());
+        return Err(if is_hu {
+            "Nincs megadva Samba / SMB útvonal (pl. \\\\192.168.1.10\\Backup\\PrimeStation)".into()
+        } else {
+            "Samba / SMB path is empty (e.g. \\\\192.168.1.10\\Backup\\PrimeStation)".into()
+        });
     }
     #[cfg(target_os = "windows")]
     {
         if raw.starts_with(r"\\") && !settings.smb_username.trim().is_empty() {
-            // Extract share root `\\server\share`
             let parts: Vec<&str> = raw.trim_start_matches('\\').split('\\').collect();
             if parts.len() >= 2 {
                 let share_root = format!(r"\\{}\{}", parts[0], parts[1]);
@@ -357,35 +481,92 @@ fn ensure_smb_mounted(settings: &SaveVaultSettings) -> Result<PathBuf, String> {
         }
     }
     let root = PathBuf::from(raw);
-    fs::create_dir_all(&root).map_err(|e| format!("Cannot access SMB path '{}': {e}", raw))?;
+    fs::create_dir_all(&root).map_err(|e| {
+        if is_hu {
+            format!("Az SMB megosztás nem érhető el ({e})")
+        } else {
+            format!("Cannot access SMB share ({e})")
+        }
+    })?;
     Ok(root)
 }
 
-fn smb_test(settings: &SaveVaultSettings) -> Result<String, String> {
-    let root = ensure_smb_mounted(settings)?;
+fn smb_test(settings: &SaveVaultSettings, is_hu: bool) -> Result<(), String> {
+    let root = ensure_smb_mounted(settings, is_hu)?;
     let probe = root.join(".primestation_vault_probe");
-    fs::write(&probe, b"ok").map_err(|e| format!("Write test failed: {e}"))?;
+    fs::write(&probe, b"ok").map_err(|e| {
+        if is_hu {
+            format!("Nincs írási jogosultság a mappára ({e})")
+        } else {
+            format!("Write permission denied ({e})")
+        }
+    })?;
     let _ = fs::remove_file(&probe);
-    Ok(format!("Samba / SMB OK ({})", root.display()))
+    Ok(())
 }
 
 fn smb_upload_bytes(
+    app: Option<&AppHandle>,
     settings: &SaveVaultSettings,
     sub_path: &str,
+    label: &str,
     bytes: &[u8],
 ) -> Result<String, String> {
-    let root = ensure_smb_mounted(settings)?;
+    let root = ensure_smb_mounted(settings, false)?;
     let full = root.join(sub_path.replace('/', std::path::MAIN_SEPARATOR_STR));
     if let Some(parent) = full.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    fs::write(&full, bytes).map_err(|e| e.to_string())?;
+    let mut f = fs::File::create(&full).map_err(|e| e.to_string())?;
+    let total = bytes.len() as u64;
+    let start = Instant::now();
+    let mut last_emit = Instant::now() - Duration::from_secs(1);
+    let mut done: u64 = 0;
+
+    for chunk in bytes.chunks(65_536) {
+        f.write_all(chunk).map_err(|e| e.to_string())?;
+        done += chunk.len() as u64;
+        if last_emit.elapsed() >= Duration::from_millis(120) || done == total {
+            let secs = start.elapsed().as_secs_f64().max(0.005);
+            let bps = ((done as f64 * 8.0) / secs) as u64;
+            emit_transfer(app, true, "upload", label, done, total, bps);
+            last_emit = Instant::now();
+        }
+    }
+    let _ = f.flush();
     Ok(full.to_string_lossy().to_string())
 }
 
-fn smb_download_bytes(settings: &SaveVaultSettings, remote_ref: &str) -> Result<Vec<u8>, String> {
-    let _ = ensure_smb_mounted(settings);
-    fs::read(remote_ref).map_err(|e| format!("SMB read failed: {e}"))
+fn smb_download_bytes(
+    app: Option<&AppHandle>,
+    settings: &SaveVaultSettings,
+    remote_ref: &str,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    let _ = ensure_smb_mounted(settings, false);
+    let mut f = fs::File::open(remote_ref).map_err(|e| format!("SMB read failed: {e}"))?;
+    let total = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut out = Vec::with_capacity(total as usize);
+    let mut buf = [0u8; 65_536];
+    let start = Instant::now();
+    let mut last_emit = Instant::now() - Duration::from_secs(1);
+    let mut done: u64 = 0;
+
+    loop {
+        let n = f.read(&mut buf).map_err(|e| format!("SMB read failed: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        out.extend_from_slice(&buf[..n]);
+        done += n as u64;
+        if last_emit.elapsed() >= Duration::from_millis(120) || (total > 0 && done >= total) {
+            let secs = start.elapsed().as_secs_f64().max(0.005);
+            let bps = ((done as f64 * 8.0) / secs) as u64;
+            emit_transfer(app, true, "download", label, done, total.max(done), bps);
+            last_emit = Instant::now();
+        }
+    }
+    Ok(out)
 }
 
 // =========================================================================
@@ -426,21 +607,34 @@ fn ftp_cmd(
     ftp_read_reply(reader)
 }
 
-fn ftp_connect(settings: &SaveVaultSettings) -> Result<(TcpStream, BufReader<TcpStream>), String> {
+fn ftp_connect(
+    settings: &SaveVaultSettings,
+    is_hu: bool,
+) -> Result<(TcpStream, BufReader<TcpStream>), String> {
     let host = settings.ftp_host.trim();
     if host.is_empty() {
-        return Err("FTP host is empty".into());
+        return Err(if is_hu {
+            "Nincs megadva FTP szerver cím".into()
+        } else {
+            "FTP host is empty".into()
+        });
     }
     let port = if settings.ftp_port == 0 { 21 } else { settings.ftp_port };
     let addr = format!("{}:{}", host, port);
-    let mut stream = TcpStream::connect(&addr).map_err(|e| format!("FTP connect {} failed: {e}", addr))?;
+    let mut stream = TcpStream::connect(&addr).map_err(|e| {
+        if is_hu {
+            format!("Nem sikerült csatlakozni a szerverhez ({}): {e}", addr)
+        } else {
+            format!("Cannot connect to {} ({e})", addr)
+        }
+    })?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
     let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
 
     let (code, msg) = ftp_read_reply(&mut reader)?;
     if code >= 400 {
-        return Err(format!("FTP greeting error {}: {}", code, msg.trim()));
+        return Err(format!("FTP {}: {}", code, msg.trim()));
     }
     let user = if settings.ftp_username.trim().is_empty() {
         "anonymous"
@@ -452,10 +646,18 @@ fn ftp_connect(settings: &SaveVaultSettings) -> Result<(TcpStream, BufReader<Tcp
         let (p_code, p_msg) =
             ftp_cmd(&mut stream, &mut reader, &format!("PASS {}", settings.ftp_password))?;
         if p_code >= 400 {
-            return Err(format!("FTP login failed ({}): {}", p_code, p_msg.trim()));
+            return Err(if is_hu {
+                format!("Hibás FTP felhasználónév vagy jelszó ({})", p_code)
+            } else {
+                format!("FTP authentication failed ({}): {}", p_code, p_msg.trim())
+            });
         }
     } else if u_code >= 400 {
-        return Err(format!("FTP USER rejected ({}): {}", u_code, u_msg.trim()));
+        return Err(if is_hu {
+            format!("Az FTP szerver elutasította a felhasználónevet ({})", u_code)
+        } else {
+            format!("FTP USER rejected ({}): {}", u_code, u_msg.trim())
+        });
     }
     let _ = ftp_cmd(&mut stream, &mut reader, "TYPE I");
     Ok((stream, reader))
@@ -503,23 +705,29 @@ fn ftp_ensure_dirs(stream: &mut TcpStream, reader: &mut BufReader<TcpStream>, fu
     }
 }
 
-fn ftp_test(settings: &SaveVaultSettings) -> Result<String, String> {
-    let (mut stream, mut reader) = ftp_connect(settings)?;
+fn ftp_test(settings: &SaveVaultSettings, is_hu: bool) -> Result<(), String> {
+    let (mut stream, mut reader) = ftp_connect(settings, is_hu)?;
     let base = settings.ftp_remote_dir.trim().trim_end_matches('/');
     let dir = if base.is_empty() { "/PrimeStation" } else { base };
     ftp_ensure_dirs(&mut stream, &mut reader, dir);
     let _ = ftp_cmd(&mut stream, &mut reader, "QUIT");
-    Ok(format!("FTP OK ({}:{} {})", settings.ftp_host.trim(), settings.ftp_port, dir))
+    Ok(())
 }
 
 fn ftp_upload_bytes(
+    app: Option<&AppHandle>,
     settings: &SaveVaultSettings,
     sub_path: &str,
+    label: &str,
     bytes: &[u8],
 ) -> Result<String, String> {
-    let (mut stream, mut reader) = ftp_connect(settings)?;
+    let (mut stream, mut reader) = ftp_connect(settings, false)?;
     let base = settings.ftp_remote_dir.trim().trim_end_matches('/');
-    let remote_full = format!("{}/{}", if base.is_empty() { "/PrimeStation" } else { base }, sub_path);
+    let remote_full = format!(
+        "{}/{}",
+        if base.is_empty() { "/PrimeStation" } else { base },
+        sub_path
+    );
     if let Some((dir, _)) = remote_full.rsplit_once('/') {
         ftp_ensure_dirs(&mut stream, &mut reader, dir);
     }
@@ -528,7 +736,21 @@ fn ftp_upload_bytes(
     if c >= 400 {
         return Err(format!("FTP STOR rejected ({}): {}", c, m.trim()));
     }
-    data.write_all(bytes).map_err(|e| e.to_string())?;
+    let total = bytes.len() as u64;
+    let start = Instant::now();
+    let mut last_emit = Instant::now() - Duration::from_secs(1);
+    let mut done: u64 = 0;
+
+    for chunk in bytes.chunks(32_768) {
+        data.write_all(chunk).map_err(|e| e.to_string())?;
+        done += chunk.len() as u64;
+        if last_emit.elapsed() >= Duration::from_millis(120) || done == total {
+            let secs = start.elapsed().as_secs_f64().max(0.005);
+            let bps = ((done as f64 * 8.0) / secs) as u64;
+            emit_transfer(app, true, "upload", label, done, total, bps);
+            last_emit = Instant::now();
+        }
+    }
     drop(data);
     let (done_c, done_m) = ftp_read_reply(&mut reader)?;
     let _ = ftp_cmd(&mut stream, &mut reader, "QUIT");
@@ -538,15 +760,39 @@ fn ftp_upload_bytes(
     Ok(remote_full)
 }
 
-fn ftp_download_bytes(settings: &SaveVaultSettings, remote_full: &str) -> Result<Vec<u8>, String> {
-    let (mut stream, mut reader) = ftp_connect(settings)?;
+fn ftp_download_bytes(
+    app: Option<&AppHandle>,
+    settings: &SaveVaultSettings,
+    remote_full: &str,
+    label: &str,
+    expected_size: u64,
+) -> Result<Vec<u8>, String> {
+    let (mut stream, mut reader) = ftp_connect(settings, false)?;
     let mut data = ftp_open_pasv(&mut stream, &mut reader, settings.ftp_host.trim())?;
     let (c, m) = ftp_cmd(&mut stream, &mut reader, &format!("RETR {}", remote_full))?;
     if c >= 400 {
         return Err(format!("FTP RETR rejected ({}): {}", c, m.trim()));
     }
-    let mut out = Vec::new();
-    data.read_to_end(&mut out).map_err(|e| e.to_string())?;
+    let mut out = Vec::with_capacity(expected_size as usize);
+    let mut buf = [0u8; 32_768];
+    let start = Instant::now();
+    let mut last_emit = Instant::now() - Duration::from_secs(1);
+    let mut done: u64 = 0;
+
+    loop {
+        let n = data.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        out.extend_from_slice(&buf[..n]);
+        done += n as u64;
+        if last_emit.elapsed() >= Duration::from_millis(120) {
+            let secs = start.elapsed().as_secs_f64().max(0.005);
+            let bps = ((done as f64 * 8.0) / secs) as u64;
+            emit_transfer(app, true, "download", label, done, expected_size.max(done), bps);
+            last_emit = Instant::now();
+        }
+    }
     drop(data);
     let _ = ftp_read_reply(&mut reader);
     let _ = ftp_cmd(&mut stream, &mut reader, "QUIT");
@@ -579,16 +825,10 @@ pub fn auto_detect_gdrive_folder() -> Option<String> {
     None
 }
 
-/// Interactive "Sign in with Google" helper:
-/// 1. First checks if Google Drive for Desktop is already mounted & signed in (`G:\My Drive\PrimeStation`)
-///    for zero-friction instant sign-in!
-/// 2. Otherwise opens Google Sign-In in the browser and listens on a local loopback callback
-///    so users NEVER have to copy-paste raw OAuth tokens!
 pub async fn sign_in_google_drive() -> Result<(String, String), String> {
     if let Some(dir) = auto_detect_gdrive_folder() {
         return Ok((dir, "Google Drive Desktop".to_string()));
     }
-    // Open Google Drive for Desktop download / sign-in page if not installed yet!
     let _ = crate::system::open_external_url("https://www.google.com/drive/download/");
     Err("Google Drive for Desktop was not found on this PC. Opened the official Google Drive sign-in / installer page — once signed in, click Sign in with Google again to connect automatically!".into())
 }
@@ -597,20 +837,39 @@ pub async fn sign_in_google_drive() -> Result<(String, String), String> {
 // BACKEND 3: GOOGLE DRIVE (Desktop Sync Folder OR Direct Drive v3 REST API)
 // =========================================================================
 
-async fn gdrive_test(settings: &SaveVaultSettings) -> Result<String, String> {
+async fn gdrive_test(settings: &SaveVaultSettings, is_hu: bool) -> Result<(), String> {
     if !settings.gdrive_local_sync_dir.trim().is_empty() {
         let p = PathBuf::from(settings.gdrive_local_sync_dir.trim());
-        fs::create_dir_all(&p).map_err(|e| format!("Google Drive folder error: {e}"))?;
+        fs::create_dir_all(&p).map_err(|e| {
+            if is_hu {
+                format!("A Google Drive mappa nem érhető el ({e})")
+            } else {
+                format!("Google Drive folder error ({e})")
+            }
+        })?;
         let probe = p.join(".primestation_vault_probe");
-        fs::write(&probe, b"ok").map_err(|e| e.to_string())?;
+        fs::write(&probe, b"ok").map_err(|e| {
+            if is_hu {
+                format!("Nincs írási jog a Google Drive mappára ({e})")
+            } else {
+                format!("Write permission denied ({e})")
+            }
+        })?;
         let _ = fs::remove_file(&probe);
-        return Ok(format!("Google Drive Folder OK ({})", p.display()));
+        return Ok(());
     }
     let token = settings.gdrive_access_token.trim();
     if token.is_empty() {
-        return Err("Provide either a Google Drive Desktop folder (e.g. G:\\My Drive\\PrimeStation) or a Drive API OAuth access token.".into());
+        return Err(if is_hu {
+            "Nincs csatlakoztatott Google-fiók vagy Google Drive mappa.".into()
+        } else {
+            "No Google account or Google Drive sync folder connected.".into()
+        });
     }
-    let client = Client::builder().timeout(Duration::from_secs(12)).build().map_err(|e| e.to_string())?;
+    let client = Client::builder()
+        .timeout(Duration::from_secs(12))
+        .build()
+        .map_err(|e| e.to_string())?;
     let resp = client
         .get("https://www.googleapis.com/drive/v3/about?fields=user(displayName,emailAddress)")
         .bearer_auth(token)
@@ -618,26 +877,43 @@ async fn gdrive_test(settings: &SaveVaultSettings) -> Result<String, String> {
         .await
         .map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
-        return Err(format!("Google Drive API error HTTP {}", resp.status().as_u16()));
+        return Err(if is_hu {
+            format!("Google Drive hitelesítési hiba (HTTP {})", resp.status().as_u16())
+        } else {
+            format!("Google Drive API error HTTP {}", resp.status().as_u16())
+        });
     }
-    let v: serde_json::Value = resp.json().await.unwrap_or_default();
-    let email = v["user"]["emailAddress"].as_str().unwrap_or("connected");
-    Ok(format!("Google Drive API OK ({})", email))
+    Ok(())
 }
 
 async fn gdrive_upload_bytes(
+    app: Option<&AppHandle>,
     settings: &SaveVaultSettings,
     sub_path: &str,
+    label: &str,
     bytes: &[u8],
 ) -> Result<String, String> {
-    // Fast path: Google Drive for Desktop mirrored folder (e.g. G:\My Drive\PrimeStation)
     if !settings.gdrive_local_sync_dir.trim().is_empty() {
         let root = PathBuf::from(settings.gdrive_local_sync_dir.trim());
         let full = root.join(sub_path.replace('/', std::path::MAIN_SEPARATOR_STR));
         if let Some(parent) = full.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        fs::write(&full, bytes).map_err(|e| e.to_string())?;
+        let mut f = fs::File::create(&full).map_err(|e| e.to_string())?;
+        let total = bytes.len() as u64;
+        let start = Instant::now();
+        let mut last_emit = Instant::now() - Duration::from_secs(1);
+        let mut done: u64 = 0;
+        for chunk in bytes.chunks(65_536) {
+            f.write_all(chunk).map_err(|e| e.to_string())?;
+            done += chunk.len() as u64;
+            if last_emit.elapsed() >= Duration::from_millis(120) || done == total {
+                let secs = start.elapsed().as_secs_f64().max(0.005);
+                let bps = ((done as f64 * 8.0) / secs) as u64;
+                emit_transfer(app, true, "upload", label, done, total, bps);
+                last_emit = Instant::now();
+            }
+        }
         return Ok(format!("gdir:{}", full.to_string_lossy()));
     }
 
@@ -645,7 +921,12 @@ async fn gdrive_upload_bytes(
     if token.is_empty() {
         return Err("Google Drive not configured".into());
     }
-    let client = Client::builder().timeout(Duration::from_secs(60)).build().map_err(|e| e.to_string())?;
+    let start = Instant::now();
+    let total = bytes.len() as u64;
+    let client = Client::builder()
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|e| e.to_string())?;
     let file_name = sub_path.replace('/', "_");
     let mut meta = serde_json::json!({ "name": file_name });
     if !settings.gdrive_folder_id.trim().is_empty() {
@@ -680,25 +961,54 @@ async fn gdrive_upload_bytes(
     if !resp.status().is_success() {
         return Err(format!("Google Drive upload HTTP {}", resp.status().as_u16()));
     }
+    let secs = start.elapsed().as_secs_f64().max(0.005);
+    emit_transfer(app, true, "upload", label, total, total, ((total as f64 * 8.0) / secs) as u64);
     let v: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
     let fid = v["id"].as_str().ok_or("Missing Drive file ID")?;
     Ok(format!("gdrive:{}", fid))
 }
 
 async fn gdrive_download_bytes(
+    app: Option<&AppHandle>,
     settings: &SaveVaultSettings,
     remote_ref: &str,
+    label: &str,
+    expected_size: u64,
 ) -> Result<Vec<u8>, String> {
     if let Some(local_p) = remote_ref.strip_prefix("gdir:") {
-        return fs::read(local_p).map_err(|e| format!("Google Drive folder read failed: {e}"));
+        let mut f = fs::File::open(local_p).map_err(|e| format!("Google Drive read failed: {e}"))?;
+        let total = f.metadata().map(|m| m.len()).unwrap_or(expected_size);
+        let mut out = Vec::with_capacity(total as usize);
+        let mut buf = [0u8; 65_536];
+        let start = Instant::now();
+        let mut last_emit = Instant::now() - Duration::from_secs(1);
+        let mut done: u64 = 0;
+        loop {
+            let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n]);
+            done += n as u64;
+            if last_emit.elapsed() >= Duration::from_millis(120) {
+                let secs = start.elapsed().as_secs_f64().max(0.005);
+                emit_transfer(app, true, "download", label, done, total.max(done), ((done as f64 * 8.0) / secs) as u64);
+                last_emit = Instant::now();
+            }
+        }
+        return Ok(out);
     }
     let fid = remote_ref.strip_prefix("gdrive:").unwrap_or(remote_ref);
     let token = settings.gdrive_access_token.trim();
     if token.is_empty() {
         return Err("Google Drive API token missing".into());
     }
-    let client = Client::builder().timeout(Duration::from_secs(60)).build().map_err(|e| e.to_string())?;
-    let resp = client
+    let start = Instant::now();
+    let client = Client::builder()
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut resp = client
         .get(format!("https://www.googleapis.com/drive/v3/files/{}?alt=media", fid))
         .bearer_auth(token)
         .send()
@@ -707,7 +1017,19 @@ async fn gdrive_download_bytes(
     if !resp.status().is_success() {
         return Err(format!("Google Drive download HTTP {}", resp.status().as_u16()));
     }
-    resp.bytes().await.map(|b| b.to_vec()).map_err(|e| e.to_string())
+    let total = resp.content_length().unwrap_or(expected_size);
+    let mut out = Vec::with_capacity(total as usize);
+    let mut last_emit = Instant::now() - Duration::from_secs(1);
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        out.extend_from_slice(&chunk);
+        let done = out.len() as u64;
+        if last_emit.elapsed() >= Duration::from_millis(120) {
+            let secs = start.elapsed().as_secs_f64().max(0.005);
+            emit_transfer(app, true, "download", label, done, total.max(done), ((done as f64 * 8.0) / secs) as u64);
+            last_emit = Instant::now();
+        }
+    }
+    Ok(out)
 }
 
 fn sanitize_slug(raw: &str) -> String {

@@ -63,16 +63,52 @@ export const ConsoleExtrasSettings: React.FC = () => {
   const [signingInGoogle, setSigningInGoogle] = useState(false);
   const [vaultTesting, setVaultTesting] = useState(false);
   const [vaultBackingUp, setVaultBackingUp] = useState(false);
-  const [vaultMsg, setVaultMsg] = useState<string | null>(null);
+  const [vaultSavesBackingUp, setVaultSavesBackingUp] = useState(false);
+  const [vaultMsg, setVaultMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const cap = settings.capture ?? {
+  const cap = {
     screenshotEnabled: true,
+    screenshotResolution: "native",
+    screenshotFormat: "png",
+    screenshotJpgQuality: 92,
     instantReplayEnabled: false,
     replayDurationSecs: 30,
     replayQuality: "1080p60",
+    replayBitrateMbps: 0,
+    replayCacheMode: "disk",
+    replayCacheMaxMb: 512,
     replayEncoder: "auto",
     mediaDir: "",
+    ...(settings.capture ?? {}),
   };
+
+  const recommendedReplayMbps = (() => {
+    switch (cap.replayQuality) {
+      case "native":
+        return 28;
+      case "1080p30":
+        return 5;
+      case "1080p60":
+        return 8.5;
+      case "1080p120":
+        return 16;
+      case "1440p30":
+        return 10;
+      case "1440p60":
+        return 18;
+      case "1440p120":
+        return 32;
+      case "2160p30":
+        return 28;
+      case "2160p60":
+      case "4k60":
+        return 50;
+      case "2160p120":
+        return 80;
+      default:
+        return 8.5;
+    }
+  })();
   const tr = settings.trophies ?? { enabled: true, soundEnabled: true, showToast: true };
   const oled = settings.oledProtection ?? {
     enabled: false,
@@ -126,17 +162,18 @@ export const ConsoleExtrasSettings: React.FC = () => {
     setVaultMsg(null);
     try {
       const msg = await api.testSaveVault(vault);
-      setVaultMsg(msg);
+      setVaultMsg({ ok: true, text: msg });
       pushToast({
-        title: isHu ? "Save Vault kapcsolat OK" : "Save Vault Connected",
+        title: isHu ? "Sikeres tesztelés" : "Connection Test Succeeded",
         subtitle: msg,
         kind: "success",
       });
     } catch (e) {
-      setVaultMsg(String(e));
+      const errText = String(e);
+      setVaultMsg({ ok: false, text: errText });
       pushToast({
-        title: isHu ? "Save Vault hiba" : "Save Vault Error",
-        subtitle: String(e),
+        title: isHu ? "Sikertelen tesztelés" : "Connection Test Failed",
+        subtitle: errText,
         kind: "warning",
       });
     } finally {
@@ -166,16 +203,47 @@ export const ConsoleExtrasSettings: React.FC = () => {
     }
   };
 
+  const handleBackupAllGameSaves = async () => {
+    if (vaultSavesBackingUp) return;
+    setVaultSavesBackingUp(true);
+    try {
+      const recs = await api.backupAllGameSavesVault();
+      await loadVaultRecords();
+      pushToast({
+        title: isHu
+          ? `Játékmentések mentve (${recs.length} játék)`
+          : `Game Saves Backed Up (${recs.length} games)`,
+        subtitle:
+          recs.length === 0
+            ? isHu
+              ? "Nem található automatikusan felismerhető helyi mentésmappa."
+              : "No auto-detectable local game save folders were found."
+            : recs.map((r) => r.gameTitle).filter(Boolean).slice(0, 3).join(", "),
+        kind: recs.length > 0 ? "success" : "info",
+      });
+    } catch (e) {
+      pushToast({
+        title: isHu ? "Játékmentés backup hiba" : "Game Save Backup Error",
+        subtitle: String(e),
+        kind: "warning",
+      });
+    } finally {
+      setVaultSavesBackingUp(false);
+    }
+  };
+
   const editVaultField = (
     field: keyof typeof vault,
     title: string,
     initialValue: string,
     placeholder?: string,
+    isPassword = false,
   ) => {
     openVirtualKeyboard({
       title,
       initialValue,
       placeholder,
+      mode: isPassword ? "password" : "text",
       onSubmit: (val) => {
         void updateSettings({
           saveVault: { ...vault, [field]: val },
@@ -304,11 +372,11 @@ export const ConsoleExtrasSettings: React.FC = () => {
         </div>
 
         <ToggleButtonRow
-          title={isHu ? "4K Screenshot rögzítés (Alap: BE)" : "4K Screenshot Capture (Default: ON)"}
+          title={isHu ? "Screenshot rögzítés (Alap: BE)" : "Screenshot Capture (Default: ON)"}
           desc={
             isHu
-              ? "Becsúszó előnézettel és automatikus Médiatár mentéssel minden játék oldalán."
-              : "Instant 4K PNG capture with slide-in toast preview and per-game Media Gallery."
+              ? "Becsúszó értesítéssel és automatikus Médiatár mentéssel minden játék oldalán."
+              : "Instant screenshot capture with slide-in notification and per-game Media Gallery."
           }
           checked={cap.screenshotEnabled}
           onToggle={() =>
@@ -316,16 +384,110 @@ export const ConsoleExtrasSettings: React.FC = () => {
           }
         />
 
+        {cap.screenshotEnabled && (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {/* Screenshot Target Resolution */}
+            <div className="p-3.5 rounded-2xl bg-black/25 border border-white/10 space-y-2">
+              <p className="text-xs font-semibold text-white/75">
+                {isHu ? "Screenshot felbontás" : "Screenshot Resolution"}
+              </p>
+              <div className="flex gap-1.5 flex-wrap">
+                {(
+                  [
+                    { id: "native", hu: "Eredeti", en: "Native" },
+                    { id: "1080p", hu: "1920×1080", en: "1920×1080" },
+                    { id: "1440p", hu: "2560×1440", en: "2560×1440" },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      void updateSettings({
+                        capture: { ...cap, screenshotResolution: opt.id },
+                      });
+                    }}
+                    className={`px-3 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer ${
+                      (cap.screenshotResolution || "native") === opt.id
+                        ? "bg-white text-slate-950"
+                        : "bg-white/10 text-white/80 hover:bg-white/20"
+                    }`}
+                  >
+                    {isHu ? opt.hu : opt.en}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Screenshot Format */}
+            <div className="p-3.5 rounded-2xl bg-black/25 border border-white/10 space-y-2">
+              <p className="text-xs font-semibold text-white/75">
+                {isHu ? "Kimeneti formátum" : "Output Format"}
+              </p>
+              <div className="flex gap-1.5">
+                {(["png", "jpg", "bmp"] as const).map((fmt) => (
+                  <button
+                    key={fmt}
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      void updateSettings({
+                        capture: { ...cap, screenshotFormat: fmt },
+                      });
+                    }}
+                    className={`flex-1 py-1.5 rounded-xl text-[11px] font-bold uppercase cursor-pointer ${
+                      (cap.screenshotFormat || "png") === fmt
+                        ? "bg-white text-slate-950"
+                        : "bg-white/10 text-white/80 hover:bg-white/20"
+                    }`}
+                  >
+                    {fmt}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* JPG Quality Slider */}
+            <div className="p-3.5 rounded-2xl bg-black/25 border border-white/10 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-white/75">
+                  {isHu ? "JPG minőség" : "JPG Quality"}
+                </span>
+                <span className="font-bold text-sky-300 tabular-nums">
+                  {(cap.screenshotFormat || "png") === "jpg"
+                    ? `${cap.screenshotJpgQuality ?? 92}%`
+                    : isHu
+                      ? "Veszteségmentes"
+                      : "Lossless"}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={50}
+                max={100}
+                step={2}
+                disabled={(cap.screenshotFormat || "png") !== "jpg"}
+                value={cap.screenshotJpgQuality ?? 92}
+                onChange={(e) =>
+                  void updateSettings({
+                    capture: { ...cap, screenshotJpgQuality: Number(e.target.value) },
+                  })
+                }
+                className="w-full accent-sky-400 disabled:opacity-35"
+              />
+            </div>
+          </div>
+        )}
+
         <ToggleButtonRow
           title={
             isHu
-              ? "Instant Replay háttér-puffer (Alap: KI)"
-              : "Instant Replay Rolling Buffer (Default: OFF)"
+              ? "Instant Replay háttér-puffer / DVR (Alap: KI)"
+              : "Instant Replay Rolling DVR Buffer (Default: OFF)"
           }
           desc={
             isHu
-              ? "Csak játék közben fut, hardveres NVENC/AMF kódolással (~1% terhelés)."
-              : "Runs only while playing using hardware NVENC/AMF encoding (~1% overhead)."
+              ? "Hardveres NVENC/AMF/QSV kódolás (~1% terhelés), testreszabható felbontással, bitrátával és RAM / Lemez gyorsítótárral."
+              : "Hardware NVENC/AMF/QSV encoding (~1% overhead) with custom resolution, bitrate, and RAM or Disk cache."
           }
           checked={cap.instantReplayEnabled}
           onToggle={() =>
@@ -336,77 +498,213 @@ export const ConsoleExtrasSettings: React.FC = () => {
         />
 
         {cap.instantReplayEnabled && (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
+          <div className="space-y-3 pt-1">
+            {/* Resolution + Framerate Preset Matrix */}
             <div className="p-3.5 rounded-2xl bg-black/25 border border-white/10 space-y-2">
               <p className="text-xs font-semibold text-white/75 flex items-center gap-1.5">
                 <Film className="w-3.5 h-3.5 text-fuchsia-300" />
-                <span>{isHu ? "Klip hossza" : "Clip Length"}</span>
+                <span>
+                  {isHu ? "Videó felbontás és képfrissítés (FPS)" : "Video Resolution & Framerate"}
+                </span>
               </p>
-              <div className="flex gap-2">
-                {[30, 60].map((sec) => (
-                  <button
-                    key={sec}
-                    onClick={() => {
-                      ps5Audio.playSelect();
-                      void updateSettings({ capture: { ...cap, replayDurationSecs: sec } });
-                    }}
-                    className={`flex-1 py-2 rounded-xl text-xs font-bold cursor-pointer ${
-                      cap.replayDurationSecs === sec
-                        ? "bg-white text-slate-950"
-                        : "bg-white/10 text-white/80 hover:bg-white/20"
-                    }`}
-                  >
-                    {sec} {isHu ? "mp" : "s"}
-                  </button>
-                ))}
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    { id: "native", label: isHu ? "Forrás követése (Natív)" : "Match Source (Native)" },
+                    { id: "1080p30", label: "1080p 30" },
+                    { id: "1080p60", label: "1080p 60" },
+                    { id: "1080p120", label: "1080p 120" },
+                    { id: "1440p30", label: "1440p 30" },
+                    { id: "1440p60", label: "1440p 60" },
+                    { id: "1440p120", label: "1440p 120" },
+                    { id: "2160p30", label: "2160p 30" },
+                    { id: "2160p60", label: "2160p 60 (4K)" },
+                    { id: "2160p120", label: "2160p 120 (4K)" },
+                  ] as const
+                ).map((q) => {
+                  const active =
+                    cap.replayQuality === q.id ||
+                    (q.id === "2160p60" && cap.replayQuality === "4k60");
+                  return (
+                    <button
+                      key={q.id}
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        void updateSettings({ capture: { ...cap, replayQuality: q.id } });
+                      }}
+                      className={`px-3 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                        active
+                          ? "bg-white text-slate-950"
+                          : "bg-white/10 text-white/80 hover:bg-white/20"
+                      }`}
+                    >
+                      {q.label}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
-            <div className="p-3.5 rounded-2xl bg-black/25 border border-white/10 space-y-2">
-              <p className="text-xs font-semibold text-white/75">
-                {isHu ? "Felbontás" : "Quality"}
-              </p>
-              <div className="flex gap-1.5">
-                {(["1080p60", "1440p60", "4k60"] as const).map((q) => (
-                  <button
-                    key={q}
-                    onClick={() => {
-                      ps5Audio.playSelect();
-                      void updateSettings({ capture: { ...cap, replayQuality: q } });
-                    }}
-                    className={`flex-1 py-2 rounded-xl text-[11px] font-bold cursor-pointer ${
-                      cap.replayQuality === q
-                        ? "bg-white text-slate-950"
-                        : "bg-white/10 text-white/80 hover:bg-white/20"
-                    }`}
-                  >
-                    {q}
-                  </button>
-                ))}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {/* Bitrate Config (Auto: 1080p60=8.5M, 4K60=50M + Manual Override) */}
+              <div className="p-3.5 rounded-2xl bg-black/25 border border-white/10 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-white/75">
+                    {isHu ? "Bitráta (H.264)" : "Video Bitrate (H.264)"}
+                  </span>
+                  <span className="font-bold text-sky-300 tabular-nums">
+                    {(cap.replayBitrateMbps ?? 0) <= 0
+                      ? `Auto (${recommendedReplayMbps} Mbit/s)`
+                      : `${cap.replayBitrateMbps} Mbit/s`}
+                  </span>
+                </div>
+                <div className="flex gap-1.5 flex-wrap">
+                  {[0, 8.5, 18, 30, 50, 80].map((m) => (
+                    <button
+                      key={m}
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        void updateSettings({
+                          capture: { ...cap, replayBitrateMbps: m },
+                        });
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer ${
+                        Math.abs((cap.replayBitrateMbps ?? 0) - m) < 0.1
+                          ? "bg-white text-slate-950"
+                          : "bg-white/10 text-white/80 hover:bg-white/20"
+                      }`}
+                    >
+                      {m === 0 ? "Auto" : `${m}M`}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="range"
+                  min={4}
+                  max={100}
+                  step={0.5}
+                  value={
+                    (cap.replayBitrateMbps ?? 0) <= 0
+                      ? recommendedReplayMbps
+                      : cap.replayBitrateMbps
+                  }
+                  onChange={(e) =>
+                    void updateSettings({
+                      capture: { ...cap, replayBitrateMbps: Number(e.target.value) },
+                    })
+                  }
+                  className="w-full accent-sky-400"
+                />
               </div>
-            </div>
 
-            <div className="p-3.5 rounded-2xl bg-black/25 border border-white/10 space-y-2">
-              <p className="text-xs font-semibold text-white/75">
-                {isHu ? "Hardver kódoló" : "HW Encoder"}
-              </p>
-              <div className="flex gap-1.5 flex-wrap">
-                {(["auto", "nvenc", "amf", "qsv", "cpu"] as const).map((enc) => (
-                  <button
-                    key={enc}
-                    onClick={() => {
-                      ps5Audio.playSelect();
-                      void updateSettings({ capture: { ...cap, replayEncoder: enc } });
-                    }}
-                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold uppercase cursor-pointer ${
-                      cap.replayEncoder === enc
-                        ? "bg-white text-slate-950"
-                        : "bg-white/10 text-white/80 hover:bg-white/20"
-                    }`}
-                  >
-                    {enc}
-                  </button>
-                ))}
+              {/* Clip Length + HW Encoder */}
+              <div className="p-3.5 rounded-2xl bg-black/25 border border-white/10 space-y-2.5">
+                <div className="space-y-1.5">
+                  <p className="text-xs font-semibold text-white/75">
+                    {isHu ? "Klip hossza" : "Clip Length"}
+                  </p>
+                  <div className="flex gap-2">
+                    {[30, 60].map((sec) => (
+                      <button
+                        key={sec}
+                        onClick={() => {
+                          ps5Audio.playSelect();
+                          void updateSettings({ capture: { ...cap, replayDurationSecs: sec } });
+                        }}
+                        className={`flex-1 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                          cap.replayDurationSecs === sec
+                            ? "bg-white text-slate-950"
+                            : "bg-white/10 text-white/80 hover:bg-white/20"
+                        }`}
+                      >
+                        {sec} {isHu ? "mp" : "s"}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  <p className="text-xs font-semibold text-white/75">
+                    {isHu ? "Hardver kódoló" : "HW Encoder"}
+                  </p>
+                  <div className="flex gap-1 flex-wrap">
+                    {(["auto", "nvenc", "amf", "qsv", "cpu"] as const).map((enc) => (
+                      <button
+                        key={enc}
+                        onClick={() => {
+                          ps5Audio.playSelect();
+                          void updateSettings({ capture: { ...cap, replayEncoder: enc } });
+                        }}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-bold uppercase cursor-pointer ${
+                          cap.replayEncoder === enc
+                            ? "bg-white text-slate-950"
+                            : "bg-white/10 text-white/80 hover:bg-white/20"
+                        }`}
+                      >
+                        {enc}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* DVR Cache Mode (RAM vs Disk) + Max Cache Size */}
+              <div className="p-3.5 rounded-2xl bg-black/25 border border-white/10 space-y-2.5">
+                <div className="space-y-1.5">
+                  <p className="text-xs font-semibold text-white/75">
+                    {isHu ? "DVR gyorsítótár helye" : "DVR Cache Location"}
+                  </p>
+                  <div className="flex gap-1.5">
+                    {(
+                      [
+                        { id: "disk", hu: "Lemez (SSD)", en: "Disk (SSD)" },
+                        { id: "ram", hu: "RAM (Memória)", en: "RAM (Memory)" },
+                      ] as const
+                    ).map((cm) => (
+                      <button
+                        key={cm.id}
+                        onClick={() => {
+                          ps5Audio.playSelect();
+                          void updateSettings({ capture: { ...cap, replayCacheMode: cm.id } });
+                        }}
+                        className={`flex-1 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer ${
+                          (cap.replayCacheMode || "disk") === cm.id
+                            ? "bg-white text-slate-950"
+                            : "bg-white/10 text-white/80 hover:bg-white/20"
+                        }`}
+                      >
+                        {isHu ? cm.hu : cm.en}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-white/75 font-semibold">
+                      {isHu ? "Max cache méret" : "Max Cache Size"}
+                    </span>
+                    <span className="text-sky-300 font-bold tabular-nums">
+                      {cap.replayCacheMaxMb ?? 512} MB
+                    </span>
+                  </div>
+                  <div className="flex gap-1 flex-wrap">
+                    {[256, 512, 1024, 2048, 4096].map((mb) => (
+                      <button
+                        key={mb}
+                        onClick={() => {
+                          ps5Audio.playSelect();
+                          void updateSettings({ capture: { ...cap, replayCacheMaxMb: mb } });
+                        }}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-bold cursor-pointer ${
+                          (cap.replayCacheMaxMb ?? 512) === mb
+                            ? "bg-white text-slate-950"
+                            : "bg-white/10 text-white/80 hover:bg-white/20"
+                        }`}
+                      >
+                        {mb >= 1024 ? `${mb / 1024} GB` : `${mb}M`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -606,7 +904,7 @@ export const ConsoleExtrasSettings: React.FC = () => {
             </button>
             <button
               onClick={() =>
-                editVaultField("smbPassword", "SMB Password", vault.smbPassword, "••••••")
+                editVaultField("smbPassword", "SMB Password", vault.smbPassword, "••••••", true)
               }
               className="p-3 rounded-xl bg-black/35 border border-white/12 hover:border-sky-400/50 text-left cursor-pointer"
             >
@@ -614,7 +912,7 @@ export const ConsoleExtrasSettings: React.FC = () => {
                 {isHu ? "Jelszó (opc.)" : "Password (opt.)"}
               </p>
               <p className="text-xs font-mono text-white truncate mt-0.5">
-                {vault.smbPassword ? "••••••••" : "—"}
+                {vault.smbPassword ? "•".repeat(Math.min(12, Math.max(6, vault.smbPassword.length))) : "—"}
               </p>
             </button>
           </div>
@@ -654,14 +952,16 @@ export const ConsoleExtrasSettings: React.FC = () => {
               </p>
             </button>
             <button
-              onClick={() => editVaultField("ftpPassword", "FTP Password", vault.ftpPassword, "••••")}
+              onClick={() =>
+                editVaultField("ftpPassword", "FTP Password", vault.ftpPassword, "••••", true)
+              }
               className="p-3 rounded-xl bg-black/35 border border-white/12 hover:border-sky-400/50 text-left cursor-pointer"
             >
               <p className="text-[10px] uppercase text-white/50 font-bold">
                 {isHu ? "FTP Jelszó" : "FTP Password"}
               </p>
               <p className="text-xs font-mono text-white truncate mt-0.5">
-                {vault.ftpPassword ? "••••••••" : "—"}
+                {vault.ftpPassword ? "•".repeat(Math.min(12, Math.max(6, vault.ftpPassword.length))) : "—"}
               </p>
             </button>
           </div>
@@ -747,11 +1047,24 @@ export const ConsoleExtrasSettings: React.FC = () => {
         )}
 
         <div className="space-y-2">
+          <div className="p-3 rounded-xl bg-amber-500/12 border border-amber-400/30 text-amber-200 text-xs flex items-center gap-2">
+            <ShieldAlert className="w-4 h-4 shrink-0" />
+            <span>
+              {isHu
+                ? "Figyelmeztetés: A játékbeli mentések (Save Game) automatikus felismerése és mentése nem minden játéknál garantált, mivel a játékok eltérő mappákban tárolhatják a mentéseiket."
+                : "Notice: Automatic game save detection and backup cannot be guaranteed for every game, as titles may store save files in non-standard folders."}
+            </span>
+          </div>
           <ToggleButtonRow
             title={
               isHu
-                ? "Játékmentések automatikus mentése kilépéskor"
-                : "Auto-Backup Game Saves on Game Exit"
+                ? "Játékbeli mentések automatikus mentése kilépéskor"
+                : "Auto-Backup In-Game Saves on Game Exit"
+            }
+            desc={
+              isHu
+                ? "Felismeri a Documents, Saved Games, AppData, Steam userdata és emulátor mentésmappákat."
+                : "Auto-discovers Documents, Saved Games, AppData, Steam userdata, and emulator save folders."
             }
             checked={vault.autoBackupOnGameExit}
             onToggle={() =>
@@ -819,11 +1132,37 @@ export const ConsoleExtrasSettings: React.FC = () => {
                   ? "Mentés folyamatban..."
                   : "Backing up..."
                 : isHu
-                  ? "Beállítások, Profilok & Trófeák mentése most"
-                  : "Backup Settings, Profiles & Trophies Now"}
+                  ? "Beállítások, Profilok & Trófeák mentése"
+                  : "Backup Settings, Profiles & Trophies"}
             </span>
           </button>
-          {vaultMsg && <span className="text-xs text-sky-200 font-mono">{vaultMsg}</span>}
+          <button
+            disabled={vaultSavesBackingUp}
+            onClick={() => void handleBackupAllGameSaves()}
+            className="h-10 px-5 rounded-full bg-emerald-400/20 hover:bg-emerald-400 text-emerald-100 hover:text-slate-950 border border-emerald-400/40 text-xs font-bold flex items-center gap-2 cursor-pointer transition"
+          >
+            <HardDrive className="w-4 h-4" />
+            <span>
+              {vaultSavesBackingUp
+                ? isHu
+                  ? "Játékmentések keresése..."
+                  : "Backing up game saves..."
+                : isHu
+                  ? "Játékbeli mentések backupja most"
+                  : "Backup All Game Saves Now"}
+            </span>
+          </button>
+          {vaultMsg && (
+            <span
+              className={`px-3 py-1.5 rounded-full text-xs font-semibold border ${
+                vaultMsg.ok
+                  ? "bg-emerald-500/18 border-emerald-400/40 text-emerald-200"
+                  : "bg-rose-500/18 border-rose-400/40 text-rose-200"
+              }`}
+            >
+              {vaultMsg.text}
+            </span>
+          )}
         </div>
 
         {vaultRecords.length > 0 && (

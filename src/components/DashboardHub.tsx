@@ -25,6 +25,7 @@ import {
   Sparkles,
   Thermometer,
   TrendingUp,
+  Trophy,
   Wifi,
   WifiOff,
   Zap,
@@ -174,6 +175,38 @@ export const DashboardHub: React.FC<{
   const controlCenterOpen = usePrimeStore((s) => s.controlCenterOpen);
   const returnToGame = usePrimeStore((s) => s.returnToGame);
   const pushToast = usePrimeStore((s) => s.pushToast);
+  const trophiesByGame = usePrimeStore((s) => s.trophiesByGame);
+  const lastUnlockedTrophy = usePrimeStore((s) => s.lastUnlockedTrophy);
+  const openTrophyModal = usePrimeStore((s) => s.openTrophyModal);
+  const [allTrophies, setAllTrophies] = useState<import("../types").GameTrophyProgress[]>([]);
+
+  useEffect(() => {
+    if (!isTauriRuntime() || settings.trophies?.enabled === false) return;
+    void api.listAllTrophies().then(setAllTrophies).catch(() => {});
+  }, [settings.trophies?.enabled, trophiesByGame, lastUnlockedTrophy]);
+
+  const trophySummary = React.useMemo(() => {
+    const map = new Map<string, import("../types").GameTrophyProgress>();
+    for (const item of allTrophies) map.set(item.gameId, item);
+    for (const item of Object.values(trophiesByGame)) map.set(item.gameId, item);
+    const list = Array.from(map.values());
+    let unlocked = 0;
+    let total = 0;
+    let platinum = 0;
+    let gold = 0;
+    let silver = 0;
+    let bronze = 0;
+    for (const g of list) {
+      unlocked += g.unlocked;
+      total += g.total;
+      platinum += g.platinum;
+      gold += g.gold;
+      silver += g.silver;
+      bronze += g.bronze;
+    }
+    list.sort((a, b) => b.unlocked - a.unlocked);
+    return { list, unlocked, total, platinum, gold, silver, bronze };
+  }, [allTrophies, trophiesByGame]);
 
   const t = getTranslations(settings.language);
   const w = settings.widgets;
@@ -649,23 +682,31 @@ export const DashboardHub: React.FC<{
                   ["showStorage", t.dashboard.storageTile],
                   ["showController", t.dashboard.controllerTile],
                   ["showTorrents", t.dashboard.torrentsTile],
+                  ["showTrophies", settings.language === "hu" ? "Trófeák" : "Trophies"],
                   ["showRecentGames", t.dashboard.recentGamesTile],
                   ["showNews", t.dashboard.newsTile],
                 ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  onClick={() => toggleWidget(key)}
-                  className={`px-4 py-2 rounded-full text-xs font-semibold transition cursor-pointer ${
-                    w[key]
-                      ? "bg-sky-500 text-white shadow"
-                      : "bg-white/10 text-white/60 hover:bg-white/18"
-                  }`}
-                >
-                  {w[key] ? "✓ " : "+ "}
-                  {label}
-                </button>
-              ))}
+              ).map(([key, label]) => {
+                const isOn = key === "showTrophies" ? w.showTrophies !== false : Boolean(w[key]);
+                return (
+                  <button
+                    key={key}
+                    onClick={() =>
+                      void updateSettings({
+                        widgets: { ...w, [key]: !isOn },
+                      })
+                    }
+                    className={`px-4 py-2 rounded-full text-xs font-semibold transition cursor-pointer ${
+                      isOn
+                        ? "bg-sky-500 text-white shadow"
+                        : "bg-white/10 text-white/60 hover:bg-white/18"
+                    }`}
+                  >
+                    {isOn ? "✓ " : "+ "}
+                    {label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -1434,7 +1475,85 @@ export const DashboardHub: React.FC<{
           </div>
         )}
 
-        {/* 5. FULL-WIDTH QUICK LAUNCH SHELF (12 COLS — 100% FITS ABOVE BOTTOM BAR ON 1080p/1440p/4K!) */}
+        {/* 5. FULL-WIDTH TROPHIES SHOWCASE WIDGET (Default: ON!) */}
+        {w.showTrophies !== false && settings.trophies?.enabled !== false && (
+          <motion.div
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.25, delay: 0.11 }}
+            className="col-span-12 ps5-glass ps5-card-sheen rounded-[22px] p-4 flex flex-col gap-3"
+          >
+            <div data-spatial-row="true" className="flex items-center justify-between gap-3 flex-wrap">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Trophy className="w-4 h-4 text-amber-300 shrink-0" />
+                <h3 className="text-sm font-semibold text-white">
+                  {settings.language === "hu" ? "Trófeák" : "Trophies"}
+                </h3>
+                <span className="px-2.5 py-0.5 rounded-full bg-amber-400/18 border border-amber-300/35 text-amber-200 text-[10px] font-bold tabular-nums">
+                  {trophySummary.unlocked}
+                  {trophySummary.total > 0 ? ` / ${trophySummary.total}` : ""}
+                </span>
+                <div className="hidden sm:flex items-center gap-2.5 text-[11px] font-bold tabular-nums ml-1">
+                  <span className="text-sky-200">💎 {trophySummary.platinum}</span>
+                  <span className="text-amber-300">🥇 {trophySummary.gold}</span>
+                  <span className="text-slate-200">🥈 {trophySummary.silver}</span>
+                  <span className="text-orange-300">🥉 {trophySummary.bronze}</span>
+                </div>
+              </div>
+              <button
+                onClick={() => {
+                  ps5Audio.playSelect();
+                  openTrophyModal(
+                    lastUnlockedTrophy?.gameId ?? trophySummary.list[0]?.gameId ?? null,
+                    false,
+                  );
+                }}
+                className="px-3.5 py-1.5 rounded-full bg-amber-400/20 hover:bg-amber-400 text-amber-100 hover:text-slate-950 border border-amber-300/40 text-[11px] font-bold transition cursor-pointer shrink-0"
+              >
+                {settings.language === "hu" ? "Teljes trófealista" : "Open Trophy List"}
+              </button>
+            </div>
+
+            {trophySummary.list.length > 0 ? (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                {trophySummary.list.slice(0, 3).map((tp) => {
+                  const pct = tp.total > 0 ? Math.round((tp.unlocked / tp.total) * 100) : 0;
+                  return (
+                    <button
+                      key={tp.gameId}
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        openTrophyModal(tp.gameId, false);
+                      }}
+                      className="rounded-2xl bg-white/[0.05] hover:bg-white/[0.11] border border-white/10 hover:border-amber-300/45 px-3.5 py-2.5 text-left transition cursor-pointer space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-white truncate">{tp.gameTitle}</span>
+                        <span className="text-amber-300 font-bold tabular-nums shrink-0">
+                          {tp.unlocked}/{tp.total} ({pct}%)
+                        </span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-gradient-to-r from-amber-400 to-yellow-300"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-xs text-white/55">
+                {settings.language === "hu"
+                  ? "Indíts el egy játékot, és a PrimeStation automatikusan figyeli a megszerzett trófeákat. Kattints a Teljes trófealista gombra a részletekért."
+                  : "Launch a game and PrimeStation will automatically track unlocked trophies. Click Open Trophy List to browse."}
+              </p>
+            )}
+          </motion.div>
+        )}
+
+        {/* 6. FULL-WIDTH QUICK LAUNCH SHELF (12 COLS — 100% FITS ABOVE BOTTOM BAR ON 1080p/1440p/4K!) */}
         {w.showRecentGames && (
           <motion.div
             initial={{ opacity: 0, y: 10 }}

@@ -1557,7 +1557,8 @@ mod win32_diag_hud {
                     .map(|g| g.clone())
                     .unwrap_or_default();
                 let is_game = game_running.load(Ordering::Relaxed);
-                let should_show = cfg.enabled && (cfg.visibility != "in_game_only" || is_game);
+                // Strictly display Diagnostic Overlay ONLY while a game is actively running (never over PrimeStation's menu UI!)
+                let should_show = cfg.enabled && is_game;
 
                 if !should_show {
                     if was_visible {

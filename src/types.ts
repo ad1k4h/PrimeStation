@@ -174,11 +174,39 @@ export interface HowLongToBeatInfo {
 
 export interface CaptureSettings {
   screenshotEnabled: boolean;
+  screenshotResolution?: "native" | "1080p" | "1440p" | string;
+  screenshotFormat?: "png" | "jpg" | "bmp" | string;
+  screenshotJpgQuality?: number;
   instantReplayEnabled: boolean;
   replayDurationSecs: number;
-  replayQuality: "1080p60" | "1440p60" | "4k60" | string;
+  replayQuality:
+    | "native"
+    | "1080p30"
+    | "1080p60"
+    | "1080p120"
+    | "1440p30"
+    | "1440p60"
+    | "1440p120"
+    | "2160p30"
+    | "2160p60"
+    | "2160p120"
+    | "4k60"
+    | string;
+  replayBitrateMbps?: number;
+  replayCacheMode?: "disk" | "ram" | string;
+  replayCacheMaxMb?: number;
   replayEncoder: "auto" | "nvenc" | "amf" | "qsv" | "cpu" | string;
   mediaDir: string;
+}
+
+export interface VaultTransferProgress {
+  active: boolean;
+  direction: "upload" | "download" | string;
+  label: string;
+  bytesDone: number;
+  bytesTotal: number;
+  bitsPerSec: number;
+  percent: number;
 }
 
 export interface CaptureStatusInfo {
@@ -401,6 +429,7 @@ export interface WidgetSettings {
   showStorage: boolean;
   showController: boolean;
   showTorrents: boolean;
+  showTrophies?: boolean;
   showRecentGames: boolean;
   showNews: boolean;
   topBarCpuTemp: boolean;

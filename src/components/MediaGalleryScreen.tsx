@@ -23,6 +23,7 @@ import { api, isTauriRuntime, resolveAssetUrl } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import type { CapturedMediaItem } from "../types";
 import { BottomHintBar } from "./BottomHintBar";
+import { formatBitrate } from "./TopBar";
 
 /**
  * Full-Screen Console Media Gallery (Saját Médiatár) accessible from the Media Tab:
@@ -40,6 +41,7 @@ export const MediaGalleryScreen: React.FC = () => {
   const activeScreen = usePrimeStore((s) => s.activeScreen);
   const controlCenterOpen = usePrimeStore((s) => s.controlCenterOpen);
   const pushToast = usePrimeStore((s) => s.pushToast);
+  const vaultTransfer = usePrimeStore((s) => s.vaultTransfer);
 
   const isHu = settings.language === "hu";
   const [selectedGameId, setSelectedGameId] = useState<string>("all");
@@ -360,11 +362,34 @@ export const MediaGalleryScreen: React.FC = () => {
             className="fixed inset-0 z-[185] w-screen h-screen bg-black flex items-center justify-center overflow-hidden"
           >
             {viewerLoading ? (
-              <div className="flex flex-col items-center gap-3 text-white/85">
-                <Loader2 className="w-12 h-12 animate-spin text-sky-400" />
-                <p className="text-sm font-medium">
-                  {isHu ? "Betöltés a Save Vault tárhelyről..." : "Loading from Save Vault..."}
-                </p>
+              <div className="flex flex-col items-center gap-4 text-white/90 w-full max-w-md px-6">
+                <div className="relative w-16 h-16 rounded-3xl bg-sky-500/18 border border-sky-400/40 flex items-center justify-center shadow-[0_0_32px_rgba(56,189,248,0.35)]">
+                  <Loader2 className="w-9 h-9 animate-spin text-sky-400" />
+                </div>
+                <div className="text-center space-y-1">
+                  <p className="text-base font-bold text-white">
+                    {isHu ? "Betöltés a Save Vault tárhelyről..." : "Loading from Save Vault..."}
+                  </p>
+                  <p className="text-xs font-mono text-sky-300 tabular-nums">
+                    {vaultTransfer?.active
+                      ? `${formatBitrate(vaultTransfer.bitsPerSec)} • ${vaultTransfer.percent}%`
+                      : isHu
+                        ? "Kapcsolódás a tárhelyhez..."
+                        : "Connecting to Vault..."}
+                  </p>
+                </div>
+                <div className="w-full h-2 rounded-full bg-white/12 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full bg-gradient-to-r from-sky-400 to-cyan-300 transition-all duration-150 ${
+                      vaultTransfer?.active && vaultTransfer.percent > 0 ? "" : "w-1/3 animate-pulse"
+                    }`}
+                    style={
+                      vaultTransfer?.active && vaultTransfer.percent > 0
+                        ? { width: `${vaultTransfer.percent}%` }
+                        : undefined
+                    }
+                  />
+                </div>
               </div>
             ) : viewerItem.kind === "video" && viewerUrl ? (
               <video

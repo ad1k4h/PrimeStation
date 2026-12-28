@@ -172,6 +172,12 @@ async fn save_settings(
         );
     }
 
+    let prev_cap = state
+        .settings
+        .lock()
+        .map(|s| s.capture.clone())
+        .unwrap_or_default();
+
     if let Ok(mut lock) = state.settings.lock() {
         *lock = settings.clone();
     }
@@ -189,9 +195,15 @@ async fn save_settings(
             rpc.set_menu_presence(game_cnt, &prof_name);
         });
     }
+    let replay_cfg_changed = prev_cap.replay_duration_secs != settings.capture.replay_duration_secs
+        || prev_cap.replay_quality != settings.capture.replay_quality
+        || (prev_cap.replay_bitrate_mbps - settings.capture.replay_bitrate_mbps).abs() > 0.05
+        || prev_cap.replay_cache_mode != settings.capture.replay_cache_mode
+        || prev_cap.replay_cache_max_mb != settings.capture.replay_cache_max_mb
+        || prev_cap.replay_encoder != settings.capture.replay_encoder;
     if !settings.capture.instant_replay_enabled {
         state.capture.stop_replay_buffer();
-    } else if !state.capture.is_replay_running() {
+    } else if !state.capture.is_replay_running() || replay_cfg_changed {
         let cap_arc = Arc::clone(&state.capture);
         let cap_cfg = settings.capture.clone();
         let app_ff = app.clone();
@@ -1682,9 +1694,14 @@ fn launch_game_cmd(
                     let app_v = app_for_save.clone();
                     let base_v = st.storage.base_dir.clone();
                     tauri::async_runtime::spawn(async move {
-                        if let Ok(rec) =
-                            save_vault::backup_game_saves(&vault_cfg, &g_exit, &prof_id).await
-                        {
+                        if let Ok(rec) = save_vault::backup_game_saves(
+                        Some(&app_v),
+                        &vault_cfg,
+                        &g_exit,
+                        &prof_id,
+                    )
+                    .await
+                    {
                             if let Ok(mut lock) = vault_records_arc.lock() {
                                 lock.insert(0, rec.clone());
                                 lock.truncate(80);
@@ -3051,7 +3068,7 @@ async fn capture_screenshot_cmd(
         if let Some(lp) = item.local_path.clone() {
             let p = PathBuf::from(&lp);
             if let Ok((remote_ref, backend)) =
-                save_vault::upload_media_file(&vault_cfg, &item, &p).await
+                save_vault::upload_media_file(Some(&app), &vault_cfg, &item, &p).await
             {
                 item.remote_ref = Some(remote_ref);
                 item.remote_backend = Some(backend);
@@ -3179,7 +3196,7 @@ async fn save_instant_replay_cmd(
         if let Some(lp) = item.local_path.clone() {
             let p = PathBuf::from(&lp);
             if let Ok((remote_ref, backend)) =
-                save_vault::upload_media_file(&vault_cfg, &item, &p).await
+                save_vault::upload_media_file(Some(&app), &vault_cfg, &item, &p).await
             {
                 item.remote_ref = Some(remote_ref);
                 item.remote_backend = Some(backend);
@@ -3273,6 +3290,7 @@ fn list_captured_media_cmd(
 
 #[tauri::command]
 async fn resolve_captured_media_path_cmd(
+    app: AppHandle,
     state: State<'_, AppState>,
     media_id: String,
 ) -> Result<String, String> {
@@ -3289,7 +3307,8 @@ async fn resolve_captured_media_path_cmd(
         .map(|s| s.save_vault.clone())
         .unwrap_or_default();
     let cache_dir = state.storage.base_dir.join("cache").join("vault_media");
-    let resolved = save_vault::download_media_file(&vault_cfg, &item, &cache_dir).await?;
+    let resolved =
+        save_vault::download_media_file(Some(&app), &vault_cfg, &item, &cache_dir).await?;
     Ok(resolved.to_string_lossy().to_string())
 }
 
@@ -3395,8 +3414,16 @@ async fn fetch_game_hltb_cmd(
 }
 
 #[tauri::command]
-async fn test_save_vault_cmd(vault: SaveVaultSettings) -> Result<String, String> {
-    save_vault::test_connection(&vault).await
+async fn test_save_vault_cmd(
+    state: State<'_, AppState>,
+    vault: SaveVaultSettings,
+) -> Result<String, String> {
+    let is_hu = state
+        .settings
+        .lock()
+        .map(|s| s.language == "hu")
+        .unwrap_or(false);
+    save_vault::test_connection(&vault, is_hu).await
 }
 
 #[tauri::command]
@@ -3410,7 +3437,9 @@ async fn backup_primestation_vault_cmd(
         .map(|s| (s.save_vault.clone(), s.active_profile_id.clone()))
         .unwrap_or_default();
     let base_dir = state.storage.base_dir.clone();
-    let rec = save_vault::backup_primestation_bundle(&vault_cfg, &base_dir, &profile_id).await?;
+    let rec =
+        save_vault::backup_primestation_bundle(Some(&app), &vault_cfg, &base_dir, &profile_id)
+            .await?;
     if let Ok(mut lock) = state.vault_records.lock() {
         lock.insert(0, rec.clone());
         lock.truncate(80);
@@ -3439,7 +3468,7 @@ async fn backup_game_saves_vault_cmd(
             .ok_or_else(|| "Game not found".to_string())?
     };
     let base_dir = state.storage.base_dir.clone();
-    let rec = save_vault::backup_game_saves(&vault_cfg, &game, &profile_id).await?;
+    let rec = save_vault::backup_game_saves(Some(&app), &vault_cfg, &game, &profile_id).await?;
     if let Ok(mut lock) = state.vault_records.lock() {
         lock.insert(0, rec.clone());
         lock.truncate(80);
@@ -3447,6 +3476,37 @@ async fn backup_game_saves_vault_cmd(
     }
     let _ = app.emit("vault-backup-completed", rec.clone());
     Ok(rec)
+}
+
+#[tauri::command]
+async fn backup_all_game_saves_vault_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<SaveBackupRecord>, String> {
+    let (vault_cfg, profile_id) = state
+        .settings
+        .lock()
+        .map(|s| (s.save_vault.clone(), s.active_profile_id.clone()))
+        .unwrap_or_default();
+    let games = state
+        .games
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let base_dir = state.storage.base_dir.clone();
+    let mut saved: Vec<SaveBackupRecord> = Vec::new();
+    for g in games.iter().filter(|x| !x.hidden) {
+        if let Ok(rec) = save_vault::backup_game_saves(Some(&app), &vault_cfg, g, &profile_id).await {
+            if let Ok(mut lock) = state.vault_records.lock() {
+                lock.insert(0, rec.clone());
+                lock.truncate(80);
+                let _ = Storage::new(base_dir.clone()).save_vault_records(&lock);
+            }
+            let _ = app.emit("vault-backup-completed", rec.clone());
+            saved.push(rec);
+        }
+    }
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -4209,6 +4269,7 @@ pub fn run() {
             test_save_vault_cmd,
             backup_primestation_vault_cmd,
             backup_game_saves_vault_cmd,
+            backup_all_game_saves_vault_cmd,
             list_vault_records_cmd,
             get_true_console_boot_cmd,
             set_true_console_boot_cmd,

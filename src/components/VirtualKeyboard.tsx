@@ -194,7 +194,13 @@ export const VirtualKeyboard: React.FC = () => {
                       className="px-3 py-1 rounded-full bg-white/10 hover:bg-white/20 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                     >
                       {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                      {showPassword ? "Hide" : "Show"}
+                      {showPassword
+                        ? settings.language === "hu"
+                          ? "Elrejtés"
+                          : "Hide"
+                        : settings.language === "hu"
+                          ? "Mutatás"
+                          : "Show"}
                     </button>
                   )}
                   <button

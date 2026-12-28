@@ -637,6 +637,7 @@ export const SettingsScreen: React.FC = () => {
         title: `${t.settings.wifiPasswordPrompt}: ${net.ssid}`,
         initialValue: "",
         placeholder: "Wi-Fi Password",
+        mode: "password",
         onSubmit: async (pwd) => {
           if (!isTauriRuntime()) return;
           try {
@@ -2258,7 +2259,7 @@ export const SettingsScreen: React.FC = () => {
               scale: 1.0,
               bgColor: "#060912",
               bgOpacity: 42,
-              visibility: "always",
+              visibility: "in_game_only",
               refreshMs: 500,
               showFps: true,
               showFrametime: true,
@@ -2801,33 +2802,15 @@ export const SettingsScreen: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
+                  <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-2">
                     <p className="text-sm font-medium text-white">
-                      {isHu ? "Mikor jelenjen meg?" : "Overlay Visibility"}
+                      {isHu ? "Megjelenítés" : "Overlay Visibility"}
                     </p>
-                    <div className="flex flex-wrap gap-2">
-                      {(
-                        [
-                          ["always", isHu ? "Mindig (UI + Játék)" : "Always (UI + Games)"],
-                          ["in_game_only", isHu ? "Csak játék közben" : "In-Game Only"],
-                        ] as const
-                      ).map(([vis, lbl]) => (
-                        <button
-                          key={vis}
-                          onClick={() => {
-                            ps5Audio.playSelect();
-                            patchDiag({ visibility: vis });
-                          }}
-                          className={`px-3.5 py-1.5 rounded-full text-xs font-semibold cursor-pointer transition ${
-                            diag.visibility === vis
-                              ? "bg-white text-slate-950"
-                              : "bg-white/10 text-white/80 hover:bg-white/20"
-                          }`}
-                        >
-                          {lbl}
-                        </button>
-                      ))}
-                    </div>
+                    <p className="text-xs text-sky-200/85 leading-relaxed">
+                      {isHu
+                        ? "A Diagnosztikus Overlay automatikusan csak játék közben jelenik meg — a PrimeStation felületén rejtve marad."
+                        : "The Diagnostic Overlay automatically appears only while a game is running — hidden on PrimeStation menus."}
+                    </p>
                   </div>
 
                   <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">

@@ -440,6 +440,7 @@ pub struct WidgetSettings {
     pub show_storage: bool,
     pub show_controller: bool,
     pub show_torrents: bool,
+    pub show_trophies: bool,
     pub show_recent_games: bool,
     pub show_news: bool,
     // Top-right status bar pinned mini-widgets
@@ -456,6 +457,7 @@ impl Default for WidgetSettings {
             show_storage: true,
             show_controller: true,
             show_torrents: true,
+            show_trophies: true,
             show_recent_games: true,
             show_news: true,
             top_bar_cpu_temp: true,
@@ -561,7 +563,7 @@ impl Default for DiagnosticOverlaySettings {
             scale: 1.0,
             bg_color: "#060912".to_string(),
             bg_opacity: 42,
-            visibility: "always".to_string(),
+            visibility: "in_game_only".to_string(),
             refresh_ms: 500,
             show_fps: true,
             show_fps_lows: true,
@@ -722,12 +724,24 @@ pub struct NewsPortalInfo {
 pub struct CaptureSettings {
     /// Screenshot capture on Share/Create short press (default: ON)
     pub screenshot_enabled: bool,
+    /// Target screenshot resolution: "native" | "1080p" | "1440p"
+    pub screenshot_resolution: String,
+    /// Output screenshot format: "png" | "jpg" | "bmp"
+    pub screenshot_format: String,
+    /// JPEG quality slider (50..=100, default 92)
+    pub screenshot_jpg_quality: u8,
     /// Instant Replay rolling hardware-encoded video buffer (default: OFF — asked on install/patch!)
     pub instant_replay_enabled: bool,
     /// Buffer length in seconds: 30 or 60
     pub replay_duration_secs: u32,
-    /// Target capture resolution/framerate: "1080p60" | "1440p60" | "4k60"
+    /// Target capture resolution/framerate: "native" | "1080p30" | "1080p60" | "1080p120" | "1440p30" | "1440p60" | "1440p120" | "2160p30" | "2160p60" | "2160p120"
     pub replay_quality: String,
+    /// Video bitrate in Mbit/s (0.0 = Auto recommended per profile, e.g. 8.5 Mbit/s for 1080p60, 50 Mbit/s for 2160p60)
+    pub replay_bitrate_mbps: f32,
+    /// DVR rolling cache location: "disk" | "ram"
+    pub replay_cache_mode: String,
+    /// Maximum DVR cache footprint in MB (128..=4096)
+    pub replay_cache_max_mb: u32,
     /// Hardware encoder preference: "auto" | "nvenc" | "amf" | "qsv" | "cpu"
     pub replay_encoder: String,
     /// Optional custom output directory (empty -> <AppData>/media)
@@ -738,13 +752,32 @@ impl Default for CaptureSettings {
     fn default() -> Self {
         Self {
             screenshot_enabled: true,
+            screenshot_resolution: "native".to_string(),
+            screenshot_format: "png".to_string(),
+            screenshot_jpg_quality: 92,
             instant_replay_enabled: false,
             replay_duration_secs: 30,
             replay_quality: "1080p60".to_string(),
+            replay_bitrate_mbps: 0.0,
+            replay_cache_mode: "disk".to_string(),
+            replay_cache_max_mb: 512,
             replay_encoder: "auto".to_string(),
             media_dir: String::new(),
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultTransferProgress {
+    pub active: bool,
+    /// "upload" | "download"
+    pub direction: String,
+    pub label: String,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub bits_per_sec: u64,
+    pub percent: u8,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

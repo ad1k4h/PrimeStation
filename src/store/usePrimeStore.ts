@@ -111,6 +111,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     showStorage: true,
     showController: true,
     showTorrents: true,
+    showTrophies: true,
     showRecentGames: true,
     showNews: true,
     topBarCpuTemp: true,
@@ -158,7 +159,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     scale: 1.0,
     bgColor: "#060912",
     bgOpacity: 42,
-    visibility: "always",
+    visibility: "in_game_only",
     refreshMs: 500,
     showFps: true,
     showFpsLows: true,
@@ -178,9 +179,15 @@ const DEFAULT_SETTINGS: AppSettings = {
   },
   capture: {
     screenshotEnabled: true,
+    screenshotResolution: "native",
+    screenshotFormat: "png",
+    screenshotJpgQuality: 92,
     instantReplayEnabled: false,
     replayDurationSecs: 30,
     replayQuality: "1080p60",
+    replayBitrateMbps: 0,
+    replayCacheMode: "disk",
+    replayCacheMaxMb: 512,
     replayEncoder: "auto",
     mediaDir: "",
   },
@@ -340,6 +347,7 @@ interface PrimeStore {
   trophyModalGameId: string | null;
   trophyModalFromInGame: boolean;
   vaultRecords: import("../types").SaveBackupRecord[];
+  vaultTransfer: import("../types").VaultTransferProgress | null;
   telemetryHistoryOpen: boolean;
   addGameModalOpen: boolean;
   addGameInitialExe: string | null;
@@ -401,6 +409,7 @@ interface PrimeStore {
   closeTrophyModal: () => void;
   fetchGameHltb: (gameId: string, force?: boolean) => Promise<import("../types").HowLongToBeatInfo | null>;
   loadVaultRecords: () => Promise<void>;
+  setVaultTransfer: (progress: import("../types").VaultTransferProgress | null) => void;
   setTelemetryHistoryOpen: (open: boolean) => void;
   openAddGameModal: (initialExe?: string | null) => void;
   closeAddGameModal: () => void;
@@ -554,6 +563,7 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   trophyModalGameId: null,
   trophyModalFromInGame: false,
   vaultRecords: [],
+  vaultTransfer: null,
   telemetryHistoryOpen: false,
   addGameModalOpen: false,
   addGameInitialExe: null,
@@ -1126,6 +1136,7 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
       set({ vaultRecords: recs });
     } catch {}
   },
+  setVaultTransfer: (progress) => set({ vaultTransfer: progress }),
   setTileCropGameId: (id) => set({ tileCropGameId: id }),
   setExePickerGameId: (id) => set({ exePickerGameId: id }),
   snoozeExePicker: (id) =>

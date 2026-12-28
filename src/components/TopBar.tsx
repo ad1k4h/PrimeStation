@@ -1,5 +1,8 @@
 import React, { useEffect, useState } from "react";
 import {
+  ArrowDown,
+  ArrowUp,
+  Cloud,
   Cpu,
   Download,
   Flame,
@@ -29,6 +32,13 @@ export function formatSpeed(bytesPerSec: number): string {
   if (bytesPerSec < 1024) return `${bytesPerSec} B/s`;
   if (bytesPerSec < 1024 * 1024) return `${(bytesPerSec / 1024).toFixed(0)} KB/s`;
   return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
+}
+
+export function formatBitrate(bitsPerSec: number): string {
+  if (!Number.isFinite(bitsPerSec) || bitsPerSec <= 0) return "0 Kbit/s";
+  if (bitsPerSec >= 1_000_000_000) return `${(bitsPerSec / 1_000_000_000).toFixed(2)} Gbit/s`;
+  if (bitsPerSec >= 1_000_000) return `${(bitsPerSec / 1_000_000).toFixed(1)} Mbit/s`;
+  return `${Math.max(1, Math.round(bitsPerSec / 1000))} Kbit/s`;
 }
 
 function tempColor(c: number): string {
@@ -90,6 +100,7 @@ export const TopBar: React.FC<TopBarProps> = ({ topBarRef }) => {
   const updateInfo = usePrimeStore((s) => s.updateInfo);
   const runningGame = usePrimeStore((s) => s.runningGame);
   const returnToGame = usePrimeStore((s) => s.returnToGame);
+  const vaultTransfer = usePrimeStore((s) => s.vaultTransfer);
 
   const t = getTranslations(settings.language);
   const w = settings.widgets;
@@ -215,6 +226,35 @@ export const TopBar: React.FC<TopBarProps> = ({ topBarRef }) => {
           >
             <MemoryStick className="w-3.5 h-3.5 text-emerald-400" />
             <span>{Math.round(telemetry.ramPercent)}%</span>
+          </button>
+        )}
+
+        {/* Live Save Vault Upload / Download Activity Pill (Animated Direction + Kbit/s / Mbit/s / Gbit/s!) */}
+        {vaultTransfer?.active && (
+          <button
+            onClick={() => {
+              ps5Audio.playSelect();
+              openSettingsCategory("console_extras");
+            }}
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-full border text-xs font-semibold tabular-nums transition cursor-pointer shrink-0 ${
+              vaultTransfer.direction === "download"
+                ? "bg-cyan-500/20 border-cyan-400/45 text-cyan-100 hover:bg-cyan-500/30"
+                : "bg-indigo-500/22 border-indigo-400/45 text-indigo-100 hover:bg-indigo-500/32"
+            }`}
+          >
+            <Cloud className="w-3.5 h-3.5 shrink-0" />
+            {vaultTransfer.direction === "download" ? (
+              <ArrowDown className="w-3.5 h-3.5 text-cyan-300 animate-bounce shrink-0" />
+            ) : (
+              <ArrowUp className="w-3.5 h-3.5 text-indigo-300 animate-bounce shrink-0" />
+            )}
+            <span>Vault</span>
+            <span className="font-bold">
+              {formatBitrate(vaultTransfer.bitsPerSec)}
+            </span>
+            {vaultTransfer.percent > 0 && vaultTransfer.percent < 100 && (
+              <span className="opacity-75">{vaultTransfer.percent}%</span>
+            )}
           </button>
         )}
 
