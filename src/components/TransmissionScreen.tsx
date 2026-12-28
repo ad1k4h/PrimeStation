@@ -36,7 +36,6 @@ import {
 } from "../input/controllerEngine";
 import {
   activateSpatialFocus,
-  clearSpatialFocus,
   focusFirstIn,
   moveSpatialFocus,
 } from "../input/spatialNav";
@@ -125,7 +124,10 @@ export const TransmissionScreen: React.FC = () => {
   const fileBrowser = usePrimeStore((s) => s.fileBrowser);
 
   const t = getTranslations(settings.language);
-  const [focusZone, setFocusZone] = useState<"header" | "list" | "row_actions">("list");
+  const [focusZone, setFocusZone] = useState<"header" | "subbar" | "list" | "row_actions" | "offline">("list");
+  const [headerIdx, setHeaderIdx] = useState(1);
+  const [subbarIdx, setSubbarIdx] = useState(1);
+  const [offlineIdx, setOfflineIdx] = useState(0);
   const [rowActionIdx, setRowActionIdx] = useState(0);
   const [tabIdx, setTabIdx] = useState(0);
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -134,7 +136,6 @@ export const TransmissionScreen: React.FC = () => {
   // Legal & Ethical Notice Modal displayed whenever PrimeTorrent is opened
   const [legalNoticeOpen, setLegalNoticeOpen] = useState(true);
   const [legalBtnIdx, setLegalBtnIdx] = useState(0); // 0 = Acknowledge & Continue, 1 = Back to Home
-  const headerRef = useRef<HTMLDivElement | null>(null);
   const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
   const lastMouse = useRef({ x: -1, y: -1 });
   const lastScrollTs = useRef(0);
@@ -183,13 +184,23 @@ export const TransmissionScreen: React.FC = () => {
   const clampedIdx = Math.max(0, Math.min(selectedIdx, Math.max(0, filtered.length - 1)));
   const selectedTorrent = filtered[clampedIdx] ?? null;
 
-  // Automatically focus the Top Header Bar when the torrent list is empty so controller users
-  // can immediately navigate Back, Mount ISO, Add Magnet, Add .torrent, Settings, and Power!
+  // Automatically keep focus on an interactive bar when the torrent list is empty
+  // (never kick the user out of "header", "subbar", or "offline" while navigating them!).
   useEffect(() => {
-    if (filtered.length === 0 && focusZone !== "header") {
-      setFocusZone("header");
+    if (!transmission.connected) {
+      if (focusZone === "list" || focusZone === "row_actions") {
+        setFocusZone("offline");
+      }
+      return;
     }
-  }, [filtered.length, focusZone]);
+    if (focusZone === "offline") {
+      setFocusZone(filtered.length > 0 ? "list" : "header");
+      return;
+    }
+    if (filtered.length === 0 && (focusZone === "list" || focusZone === "row_actions")) {
+      setFocusZone(transmission.torrents.length > 0 ? "subbar" : "header");
+    }
+  }, [transmission.connected, transmission.torrents.length, filtered.length, focusZone]);
 
   // Clamp rowActionIdx safely when the selected row or its available actions change
   const selectedRowActions = useMemo(
@@ -201,15 +212,29 @@ export const TransmissionScreen: React.FC = () => {
     Math.min(rowActionIdx, Math.max(0, selectedRowActions.length - 1)),
   );
 
-  useEffect(() => {
-    if (focusZone === "header" && !isoModalOpen && !actionMenuTorrent) {
-      focusFirstIn(headerRef.current, true);
-      const id = window.setTimeout(() => focusFirstIn(headerRef.current, true), 50);
-      return () => window.clearTimeout(id);
-    } else {
-      clearSpatialFocus(headerRef.current);
+  // Deterministic items for Row 1 (Top Header Bar) & Row 2 (Folder + Filter Tabs + Resume/Pause All)
+  const HEADER_ITEMS = [
+    "back",
+    "turtle",
+    "mount_iso",
+    "add_magnet",
+    "add_file",
+    "settings",
+    "power",
+  ] as const;
+
+  const subbarItems = useMemo(() => {
+    const items: Array<
+      "folder" | "tab_all" | "tab_downloading" | "tab_seeding" | "tab_paused" | "resume_all" | "pause_all"
+    > = ["folder", "tab_all", "tab_downloading", "tab_seeding", "tab_paused"];
+    if (transmission.connected && transmission.torrents.length > 0) {
+      items.push("resume_all", "pause_all");
     }
-  }, [focusZone, isoModalOpen, actionMenuTorrent]);
+    return items;
+  }, [transmission.connected, transmission.torrents.length]);
+
+  const clampedHeaderIdx = Math.max(0, Math.min(headerIdx, HEADER_ITEMS.length - 1));
+  const clampedSubbarIdx = Math.max(0, Math.min(subbarIdx, subbarItems.length - 1));
 
   const handleMountIsoPath = useCallback(
     async (isoPath: string) => {
@@ -334,6 +359,40 @@ export const TransmissionScreen: React.FC = () => {
       },
     });
   }, [openFileBrowser, t.torrents.addFile, requestTorrentImport]);
+
+  const handleToggleTurtleMode = useCallback(() => {
+    ps5Audio.playSelect();
+    const nextAlt = !transmission.altSpeedEnabled;
+    if (isTauriRuntime()) {
+      void api
+        .transmissionSetOptions(nextAlt)
+        .then(() => pollTransmission())
+        .catch(() => {});
+    }
+  }, [transmission.altSpeedEnabled, pollTransmission]);
+
+  const handleChangeDownloadFolder = useCallback(() => {
+    ps5Audio.playSelect();
+    openFileBrowser({
+      title: t.torrents.changeFolder,
+      mode: "folder",
+      onSelect: async (dir) => {
+        const nextDirs = Array.from(
+          new Set(
+            [
+              dir,
+              ...(settings.transmission.downloadDirs ?? []),
+              settings.transmission.downloadDir,
+            ].filter(Boolean),
+          ),
+        );
+        await updateSettings({
+          transmission: { ...settings.transmission, downloadDir: dir, downloadDirs: nextDirs },
+        });
+        await applyTorrentSettings();
+      },
+    });
+  }, [openFileBrowser, t.torrents.changeFolder, settings.transmission, updateSettings, applyTorrentSettings]);
 
   const handleStartDaemon = useCallback(async () => {
     if (!isTauriRuntime()) return;
@@ -571,31 +630,149 @@ export const TransmissionScreen: React.FC = () => {
         }
         if (action === "l1") {
           ps5Audio.playTab();
-          setTabIdx((i) => (i - 1 + TABS.length) % TABS.length);
+          const nextTab = (tabIdx - 1 + TABS.length) % TABS.length;
+          setTabIdx(nextTab);
           setSelectedIdx(0);
-          setFocusZone("list");
+          if (focusZone === "subbar") {
+            setSubbarIdx(1 + nextTab);
+          } else {
+            setFocusZone("list");
+          }
           return true;
         }
         if (action === "r1") {
           ps5Audio.playTab();
-          setTabIdx((i) => (i + 1) % TABS.length);
+          const nextTab = (tabIdx + 1) % TABS.length;
+          setTabIdx(nextTab);
           setSelectedIdx(0);
-          setFocusZone("list");
+          if (focusZone === "subbar") {
+            setSubbarIdx(1 + nextTab);
+          } else {
+            setFocusZone("list");
+          }
           return true;
         }
 
-        // 100% DualSense Top Header Bar Navigation (Back, Turtle Mode, Mount ISO, Add Magnet, Add .torrent, Settings, Power!)
+        // 100% Deterministic D-Pad Top Header Bar Navigation (Back, Turtle Mode, Mount ISO, Add Magnet, Add .torrent, Settings, Power)
+        // Works regardless of UI scale or flex-wrap onto 2 rows!
         if (focusZone === "header") {
-          if (action === "left" || action === "right") {
-            moveSpatialFocus(headerRef.current, action);
-          } else if (action === "down" && filtered.length > 0) {
+          if (action === "left") {
+            if (clampedHeaderIdx > 0) {
+              ps5Audio.playMove();
+              setHeaderIdx(clampedHeaderIdx - 1);
+            }
+          } else if (action === "right") {
+            if (clampedHeaderIdx < HEADER_ITEMS.length - 1) {
+              ps5Audio.playMove();
+              setHeaderIdx(clampedHeaderIdx + 1);
+            }
+          } else if (action === "down") {
             ps5Audio.playMove();
-            setFocusZone("list");
-          } else if (action === "create" && filtered.length > 0) {
-            ps5Audio.playMove();
-            setFocusZone("list");
+            setFocusZone("subbar");
+          } else if (action === "create") {
+            if (filtered.length > 0) {
+              ps5Audio.playMove();
+              setFocusZone("list");
+            }
           } else if (action === "cross") {
-            activateSpatialFocus(headerRef.current);
+            const item = HEADER_ITEMS[clampedHeaderIdx];
+            if (item === "back") {
+              ps5Audio.playBack();
+              setActiveScreen("home");
+            } else if (item === "turtle") {
+              handleToggleTurtleMode();
+            } else if (item === "mount_iso") {
+              handlePickStandaloneIso();
+            } else if (item === "add_magnet") {
+              handleAddMagnet();
+            } else if (item === "add_file") {
+              handleAddFile();
+            } else if (item === "settings") {
+              ps5Audio.playSelect();
+              openSettingsCategory("transmission");
+            } else if (item === "power") {
+              openPowerMenu();
+            }
+          }
+          return true;
+        }
+
+        // Row 2: Download Folder + Filter Tabs (All/Downloading/Seeding/Paused) + Resume/Pause All
+        if (focusZone === "subbar") {
+          if (action === "left") {
+            if (clampedSubbarIdx > 0) {
+              ps5Audio.playMove();
+              setSubbarIdx(clampedSubbarIdx - 1);
+            }
+          } else if (action === "right") {
+            if (clampedSubbarIdx < subbarItems.length - 1) {
+              ps5Audio.playMove();
+              setSubbarIdx(clampedSubbarIdx + 1);
+            }
+          } else if (action === "up" || action === "create") {
+            ps5Audio.playMove();
+            setFocusZone("header");
+          } else if (action === "down") {
+            if (!transmission.connected) {
+              ps5Audio.playMove();
+              setFocusZone("offline");
+            } else if (filtered.length > 0) {
+              ps5Audio.playMove();
+              setFocusZone("list");
+            }
+          } else if (action === "cross") {
+            const item = subbarItems[clampedSubbarIdx];
+            if (item === "folder") {
+              handleChangeDownloadFolder();
+            } else if (item === "tab_all") {
+              ps5Audio.playTab();
+              setTabIdx(0);
+              setSelectedIdx(0);
+            } else if (item === "tab_downloading") {
+              ps5Audio.playTab();
+              setTabIdx(1);
+              setSelectedIdx(0);
+            } else if (item === "tab_seeding") {
+              ps5Audio.playTab();
+              setTabIdx(2);
+              setSelectedIdx(0);
+            } else if (item === "tab_paused") {
+              ps5Audio.playTab();
+              setTabIdx(3);
+              setSelectedIdx(0);
+            } else if (item === "resume_all") {
+              ps5Audio.playSelect();
+              void controlSelected(0, "start-all");
+            } else if (item === "pause_all") {
+              ps5Audio.playSelect();
+              void controlSelected(0, "stop-all");
+            }
+          }
+          return true;
+        }
+
+        // Offline Daemon Recovery Buttons (Start Daemon / Settings)
+        if (focusZone === "offline") {
+          if (action === "left") {
+            if (offlineIdx > 0) {
+              ps5Audio.playMove();
+              setOfflineIdx(0);
+            }
+          } else if (action === "right") {
+            if (offlineIdx < 1) {
+              ps5Audio.playMove();
+              setOfflineIdx(1);
+            }
+          } else if (action === "up" || action === "create") {
+            ps5Audio.playMove();
+            setFocusZone("subbar");
+          } else if (action === "cross") {
+            if (offlineIdx === 0) {
+              void handleStartDaemon();
+            } else {
+              ps5Audio.playSelect();
+              openSettingsCategory("transmission");
+            }
           }
           return true;
         }
@@ -621,7 +798,7 @@ export const TransmissionScreen: React.FC = () => {
           if (action === "up") {
             ps5Audio.playMove();
             if (clampedIdx === 0) {
-              setFocusZone("header");
+              setFocusZone("subbar");
             } else {
               setSelectedIdx((i) => Math.max(0, i - 1));
               setFocusZone("list");
@@ -693,8 +870,8 @@ export const TransmissionScreen: React.FC = () => {
         if (action === "up") {
           ps5Audio.playMove();
           if (clampedIdx === 0) {
-            // Pressing Up from the top torrent jumps cleanly into the Top Header Bar!
-            setFocusZone("header");
+            // Pressing Up from the top torrent climbs cleanly into Row 2 (subbar) -> Row 1 (header)!
+            setFocusZone("subbar");
           } else {
             setSelectedIdx((i) => Math.max(0, i - 1));
           }
@@ -718,6 +895,12 @@ export const TransmissionScreen: React.FC = () => {
         legalNoticeOpen,
         legalBtnIdx,
         focusZone,
+        tabIdx,
+        clampedHeaderIdx,
+        clampedSubbarIdx,
+        subbarItems,
+        offlineIdx,
+        transmission.connected,
         clampedIdx,
         clampedRowActionIdx,
         selectedRowActions,
@@ -728,8 +911,14 @@ export const TransmissionScreen: React.FC = () => {
         filtered.length,
         selectedTorrent,
         setActiveScreen,
+        openSettingsCategory,
+        openPowerMenu,
+        handleToggleTurtleMode,
+        handlePickStandaloneIso,
         handleAddMagnet,
         handleAddFile,
+        handleChangeDownloadFolder,
+        handleStartDaemon,
         handleMountIsoPath,
         moveTorrentQueue,
         controlSelected,
@@ -745,22 +934,26 @@ export const TransmissionScreen: React.FC = () => {
       transition={{ duration: 0.22 }}
       className="relative z-20 flex flex-col h-full w-full overflow-hidden px-4 xl:px-7 pt-2.5 pb-11"
     >
-      {/* Compact Single-Screen Header Bar (100% Controller Navigable via Up / Create!) */}
+      {/* Compact Single-Screen Header Bar (100% D-Pad Navigable: Up -> Row 2 -> Row 1!) */}
       <div
-        ref={headerRef}
         className={`flex items-center justify-between gap-2 flex-wrap mb-2 px-2.5 py-1.5 rounded-2xl transition shrink-0 ${
           focusZone === "header"
-            ? "bg-white/[0.06] border border-sky-400/55 shadow-[0_0_22px_rgba(56,189,248,0.18)]"
+            ? "bg-white/[0.08] border border-sky-400/60 shadow-[0_0_24px_rgba(56,189,248,0.22)]"
             : "border border-transparent"
         }`}
       >
         <div className="flex items-center gap-3 min-w-0">
           <button
+            onMouseEnter={() => setHeaderIdx(0)}
             onClick={() => {
               ps5Audio.playBack();
               setActiveScreen("home");
             }}
-            className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center transition cursor-pointer shrink-0"
+            className={`w-9 h-9 rounded-full flex items-center justify-center transition cursor-pointer shrink-0 ${
+              focusZone === "header" && clampedHeaderIdx === 0
+                ? "bg-white text-slate-950 ring-2 ring-sky-300 shadow-[0_0_22px_rgba(255,255,255,0.6)] scale-110"
+                : "bg-white/10 hover:bg-white/20 text-white"
+            }`}
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
@@ -789,20 +982,14 @@ export const TransmissionScreen: React.FC = () => {
 
         <div className="flex items-center gap-2 flex-wrap shrink-0">
           <button
-            onClick={() => {
-              ps5Audio.playSelect();
-              const nextAlt = !transmission.altSpeedEnabled;
-              if (isTauriRuntime()) {
-                void api
-                  .transmissionSetOptions(nextAlt)
-                  .then(() => pollTransmission())
-                  .catch(() => {});
-              }
-            }}
+            onMouseEnter={() => setHeaderIdx(1)}
+            onClick={handleToggleTurtleMode}
             className={`h-9 px-3 rounded-full text-xs font-semibold flex items-center gap-1.5 border transition cursor-pointer ${
-              transmission.altSpeedEnabled
-                ? "bg-amber-400/25 border-amber-400/50 text-amber-200"
-                : "bg-white/8 border-white/15 text-white/80 hover:bg-white/15"
+              focusZone === "header" && clampedHeaderIdx === 1
+                ? "bg-white text-slate-950 border-white ring-2 ring-sky-300 shadow-[0_0_22px_rgba(255,255,255,0.6)] scale-105"
+                : transmission.altSpeedEnabled
+                  ? "bg-amber-400/25 border-amber-400/50 text-amber-200"
+                  : "bg-white/8 border-white/15 text-white/80 hover:bg-white/15"
             }`}
           >
             <Gauge className="w-3.5 h-3.5" />
@@ -810,16 +997,26 @@ export const TransmissionScreen: React.FC = () => {
           </button>
 
           <button
+            onMouseEnter={() => setHeaderIdx(2)}
             onClick={handlePickStandaloneIso}
-            className="h-9 px-3 rounded-full bg-indigo-500/25 hover:bg-indigo-500/40 border border-indigo-400/40 text-indigo-100 font-semibold text-xs flex items-center gap-1.5 transition cursor-pointer"
+            className={`h-9 px-3 rounded-full font-semibold text-xs flex items-center gap-1.5 border transition cursor-pointer ${
+              focusZone === "header" && clampedHeaderIdx === 2
+                ? "bg-white text-slate-950 border-white ring-2 ring-sky-300 shadow-[0_0_22px_rgba(255,255,255,0.6)] scale-105"
+                : "bg-indigo-500/25 hover:bg-indigo-500/40 border-indigo-400/40 text-indigo-100"
+            }`}
           >
             <Disc3 className="w-3.5 h-3.5" />
             <span>{t.torrents.mountIsoFile}</span>
           </button>
 
           <button
+            onMouseEnter={() => setHeaderIdx(3)}
             onClick={handleAddMagnet}
-            className="h-9 px-3.5 rounded-full bg-white text-slate-950 font-semibold text-xs flex items-center gap-1.5 hover:bg-sky-100 transition cursor-pointer"
+            className={`h-9 px-3.5 rounded-full font-semibold text-xs flex items-center gap-1.5 transition cursor-pointer ${
+              focusZone === "header" && clampedHeaderIdx === 3
+                ? "bg-sky-300 text-slate-950 ring-2 ring-white shadow-[0_0_24px_rgba(56,189,248,0.8)] scale-105"
+                : "bg-white text-slate-950 hover:bg-sky-100"
+            }`}
           >
             <PSButtonGlyph button="triangle" />
             <Link2 className="w-3.5 h-3.5" />
@@ -827,8 +1024,13 @@ export const TransmissionScreen: React.FC = () => {
           </button>
 
           <button
+            onMouseEnter={() => setHeaderIdx(4)}
             onClick={handleAddFile}
-            className="h-9 px-3.5 rounded-full bg-white/12 hover:bg-white/22 border border-white/15 text-white font-medium text-xs flex items-center gap-1.5 transition cursor-pointer"
+            className={`h-9 px-3.5 rounded-full border font-medium text-xs flex items-center gap-1.5 transition cursor-pointer ${
+              focusZone === "header" && clampedHeaderIdx === 4
+                ? "bg-white text-slate-950 border-white ring-2 ring-sky-300 shadow-[0_0_22px_rgba(255,255,255,0.6)] scale-105 font-semibold"
+                : "bg-white/12 hover:bg-white/22 border-white/15 text-white"
+            }`}
           >
             <PSButtonGlyph button="square" />
             <FilePlus2 className="w-3.5 h-3.5" />
@@ -836,28 +1038,44 @@ export const TransmissionScreen: React.FC = () => {
           </button>
 
           <button
+            onMouseEnter={() => setHeaderIdx(5)}
             onClick={() => {
               ps5Audio.playSelect();
               openSettingsCategory("transmission");
             }}
             title={t.torrents.engineSettings}
-            className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 flex items-center justify-center transition cursor-pointer"
+            className={`w-9 h-9 rounded-full border flex items-center justify-center transition cursor-pointer ${
+              focusZone === "header" && clampedHeaderIdx === 5
+                ? "bg-white text-slate-950 border-white ring-2 ring-sky-300 shadow-[0_0_22px_rgba(255,255,255,0.6)] scale-110"
+                : "bg-white/10 hover:bg-white/20 border-white/15 text-white"
+            }`}
           >
             <Settings className="w-4 h-4" />
           </button>
 
           <button
+            onMouseEnter={() => setHeaderIdx(6)}
             onClick={() => openPowerMenu()}
             title={`${t.controlCenter.powerTitle} (${t.controlCenter.exitApp})`}
-            className="w-9 h-9 rounded-full bg-white/10 hover:bg-rose-500 text-white border border-white/15 hover:border-rose-400/60 flex items-center justify-center transition cursor-pointer"
+            className={`w-9 h-9 rounded-full border flex items-center justify-center transition cursor-pointer ${
+              focusZone === "header" && clampedHeaderIdx === 6
+                ? "bg-rose-500 text-white border-white ring-2 ring-white shadow-[0_0_22px_rgba(244,63,94,0.8)] scale-110"
+                : "bg-white/10 hover:bg-rose-500 text-white border-white/15 hover:border-rose-400/60"
+            }`}
           >
             <Power className="w-4 h-4" />
           </button>
         </div>
       </div>
 
-      {/* Unified Compact Telemetry + Filter Tabs + Download Directory Strip (fits 1080p/1440p/4K cleanly!) */}
-      <div className="ps5-glass rounded-2xl px-3.5 py-2 mb-3 flex items-center justify-between gap-3 flex-wrap shrink-0">
+      {/* Unified Compact Telemetry + Filter Tabs + Download Directory Strip (Row 2 — 100% D-Pad Navigable!) */}
+      <div
+        className={`ps5-glass rounded-2xl px-3.5 py-2 mb-3 flex items-center justify-between gap-3 flex-wrap shrink-0 transition ${
+          focusZone === "subbar"
+            ? "border border-sky-400/60 shadow-[0_0_24px_rgba(56,189,248,0.22)]"
+            : ""
+        }`}
+      >
         {/* Live Speed & Active Counters */}
         <div className="flex items-center gap-2.5 flex-wrap text-xs tabular-nums">
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-sky-500/12 border border-sky-400/25 text-sky-300 font-semibold">
@@ -873,31 +1091,22 @@ export const TransmissionScreen: React.FC = () => {
             {transmission.activeCount} / {transmission.torrents.length}
           </span>
           <button
-            onClick={() =>
-              openFileBrowser({
-                title: t.torrents.changeFolder,
-                mode: "folder",
-                onSelect: async (dir) => {
-                  const nextDirs = Array.from(
-                    new Set(
-                      [
-                        dir,
-                        ...(settings.transmission.downloadDirs ?? []),
-                        settings.transmission.downloadDir,
-                      ].filter(Boolean),
-                    ),
-                  );
-                  await updateSettings({
-                    transmission: { ...settings.transmission, downloadDir: dir, downloadDirs: nextDirs },
-                  });
-                  await applyTorrentSettings();
-                },
-              })
-            }
+            onMouseEnter={() => setSubbarIdx(0)}
+            onClick={handleChangeDownloadFolder}
             title={transmission.downloadDir || settings.transmission.downloadDir}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/[0.06] hover:bg-white/15 border border-white/10 hover:border-sky-400/45 text-white/80 text-[11px] font-mono max-w-[16rem] truncate transition cursor-pointer"
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-[11px] font-mono max-w-[16rem] truncate transition cursor-pointer ${
+              focusZone === "subbar" && subbarItems[clampedSubbarIdx] === "folder"
+                ? "bg-white text-slate-950 border-white ring-2 ring-sky-300 shadow-[0_0_18px_rgba(255,255,255,0.55)] scale-105 font-bold"
+                : "bg-white/[0.06] hover:bg-white/15 border-white/10 hover:border-sky-400/45 text-white/80"
+            }`}
           >
-            <HardDrive className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+            <HardDrive
+              className={`w-3.5 h-3.5 shrink-0 ${
+                focusZone === "subbar" && subbarItems[clampedSubbarIdx] === "folder"
+                  ? "text-sky-600"
+                  : "text-sky-300"
+              }`}
+            />
             <span className="truncate">
               {transmission.downloadDir || settings.transmission.downloadDir}
             </span>
@@ -908,37 +1117,54 @@ export const TransmissionScreen: React.FC = () => {
         <div className="flex items-center gap-2 flex-wrap">
           <div className="flex items-center gap-1.5">
             <PSButtonGlyph button="l1" />
-            {TABS.map((key, idx) => (
-              <button
-                key={key}
-                onClick={() => {
-                  ps5Audio.playTab();
-                  setTabIdx(idx);
-                  setSelectedIdx(0);
-                }}
-                className={`px-3 py-1 rounded-full text-xs font-medium transition cursor-pointer ${
-                  idx === tabIdx
-                    ? "bg-white text-slate-950 font-semibold"
-                    : "bg-white/8 text-white/70 hover:bg-white/15"
-                }`}
-              >
-                {t.torrents.tabs[key]}
-              </button>
-            ))}
+            {TABS.map((key, idx) => {
+              const subId = (`tab_${key}`) as (typeof subbarItems)[number];
+              const isFocused = focusZone === "subbar" && subbarItems[clampedSubbarIdx] === subId;
+              return (
+                <button
+                  key={key}
+                  onMouseEnter={() => setSubbarIdx(1 + idx)}
+                  onClick={() => {
+                    ps5Audio.playTab();
+                    setTabIdx(idx);
+                    setSelectedIdx(0);
+                  }}
+                  className={`px-3 py-1 rounded-full text-xs transition cursor-pointer ${
+                    isFocused
+                      ? "bg-sky-300 text-slate-950 font-bold ring-2 ring-white shadow-[0_0_18px_rgba(56,189,248,0.75)] scale-105"
+                      : idx === tabIdx
+                        ? "bg-white text-slate-950 font-semibold"
+                        : "bg-white/8 text-white/70 hover:bg-white/15 font-medium"
+                  }`}
+                >
+                  {t.torrents.tabs[key]}
+                </button>
+              );
+            })}
             <PSButtonGlyph button="r1" />
           </div>
 
           {transmission.connected && transmission.torrents.length > 0 && (
             <div className="flex items-center gap-1.5 pl-1 border-l border-white/12">
               <button
+                onMouseEnter={() => setSubbarIdx(5)}
                 onClick={() => void controlSelected(0, "start-all")}
-                className="px-2.5 py-1 rounded-full bg-white/8 hover:bg-white/18 text-[11px] font-medium cursor-pointer"
+                className={`px-2.5 py-1 rounded-full text-[11px] font-medium transition cursor-pointer ${
+                  focusZone === "subbar" && subbarItems[clampedSubbarIdx] === "resume_all"
+                    ? "bg-white text-slate-950 font-bold ring-2 ring-sky-300 shadow-[0_0_18px_rgba(255,255,255,0.6)] scale-105"
+                    : "bg-white/8 hover:bg-white/18 text-white"
+                }`}
               >
                 {t.torrents.resumeAll}
               </button>
               <button
+                onMouseEnter={() => setSubbarIdx(6)}
                 onClick={() => void controlSelected(0, "stop-all")}
-                className="px-2.5 py-1 rounded-full bg-white/8 hover:bg-white/18 text-[11px] font-medium cursor-pointer"
+                className={`px-2.5 py-1 rounded-full text-[11px] font-medium transition cursor-pointer ${
+                  focusZone === "subbar" && subbarItems[clampedSubbarIdx] === "pause_all"
+                    ? "bg-white text-slate-950 font-bold ring-2 ring-sky-300 shadow-[0_0_18px_rgba(255,255,255,0.6)] scale-105"
+                    : "bg-white/8 hover:bg-white/18 text-white"
+                }`}
               >
                 {t.torrents.pauseAll}
               </button>
@@ -960,15 +1186,25 @@ export const TransmissionScreen: React.FC = () => {
             </p>
             <div className="flex items-center gap-3 mt-2">
               <button
+                onMouseEnter={() => setOfflineIdx(0)}
                 onClick={() => void handleStartDaemon()}
-                className="h-12 px-7 rounded-full bg-white text-slate-950 font-semibold text-sm flex items-center gap-2 cursor-pointer"
+                className={`h-12 px-7 rounded-full font-semibold text-sm flex items-center gap-2 transition cursor-pointer ${
+                  focusZone === "offline" && offlineIdx === 0
+                    ? "bg-white text-slate-950 ring-2 ring-sky-300 shadow-[0_0_24px_rgba(255,255,255,0.6)] scale-105"
+                    : "bg-white/90 text-slate-950 hover:bg-white"
+                }`}
               >
                 <RefreshCw className="w-4 h-4" />
                 {t.torrents.startDaemon}
               </button>
               <button
+                onMouseEnter={() => setOfflineIdx(1)}
                 onClick={() => openSettingsCategory("transmission")}
-                className="h-12 px-6 rounded-full bg-white/12 hover:bg-white/22 text-white text-sm font-medium cursor-pointer"
+                className={`h-12 px-6 rounded-full text-sm font-medium transition cursor-pointer ${
+                  focusZone === "offline" && offlineIdx === 1
+                    ? "bg-white text-slate-950 font-semibold ring-2 ring-sky-300 shadow-[0_0_24px_rgba(255,255,255,0.6)] scale-105"
+                    : "bg-white/12 hover:bg-white/22 text-white"
+                }`}
               >
                 {t.common.settings}
               </button>
@@ -1561,7 +1797,10 @@ export const TransmissionScreen: React.FC = () => {
           {
             button: "cross",
             label:
-              focusZone === "header" || focusZone === "row_actions"
+              focusZone === "header" ||
+              focusZone === "subbar" ||
+              focusZone === "offline" ||
+              focusZone === "row_actions"
                 ? t.hints.select
                 : "Play / Pause",
           },
