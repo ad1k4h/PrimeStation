@@ -1115,7 +1115,7 @@ export const SettingsScreen: React.FC = () => {
                 <button
                   onClick={() => {
                     pushToast({
-                      title: "PrimeStation v1.0.0",
+                      title: "PrimeStation v1.1.0",
                       subtitle:
                         settings.language === "hu"
                           ? "Konzol értesítés sikeresen megjelenítve!"
@@ -6379,7 +6379,7 @@ export const SettingsScreen: React.FC = () => {
                     <div className="flex items-center gap-2.5">
                       <h3 className="text-xl font-semibold text-white">PrimeStation</h3>
                       <span className="px-2.5 py-0.5 rounded-full bg-sky-500/25 border border-sky-400/40 text-xs font-semibold text-sky-200">
-                        v{systemInfo?.appVersion || "1.0.0"}
+                        v{systemInfo?.appVersion || "1.1.0"}
                         {systemInfo?.buildNumber ? ` • Build #${systemInfo.buildNumber}` : ""}
                       </span>
                     </div>
@@ -6413,7 +6413,7 @@ export const SettingsScreen: React.FC = () => {
                     <p className="text-xs text-white/65 mt-0.5">
                       {t.settings.currentVersion}:{" "}
                       <span className="text-sky-300 font-semibold">
-                        v{systemInfo?.appVersion || "1.0.0"}
+                        v{systemInfo?.appVersion || "1.1.0"}
                         {systemInfo?.buildNumber ? ` (Build #${systemInfo.buildNumber})` : ""}
                       </span>{" "}
                       • github.com/ad1k4h/PrimeStation

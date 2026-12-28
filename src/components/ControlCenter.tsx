@@ -1470,7 +1470,7 @@ export const ControlCenter: React.FC = () => {
                                   replayCacheMaxMb: 512,
                                   replayEncoder: "auto",
                                   replayCodec: "h264",
-                                  replayPreset: "balanced",
+                                  replayPreset: "fast",
                                   replayRateControl: "cbr",
                                   mediaDir: "",
                                   autoUploadToVault: false,
@@ -1711,7 +1711,7 @@ export const ControlCenter: React.FC = () => {
             {dockItems[dockIdx]?.label}
           </p>
           <p className="mt-0.5 text-[11px] text-white/40 tracking-wide">
-            {t.controlCenter.holdPsHint} • PrimeStation v1.0.0 • PrimeStation 2027 © Adam &quot;ad1k4h&quot; Kecskes
+            {t.controlCenter.holdPsHint} • PrimeStation v1.1.0 • PrimeStation 2027 © Adam &quot;ad1k4h&quot; Kecskes
           </p>
 
           {/* Authentic PS5 Floating OPTIONS Context Menu for Closing a Running Application */}

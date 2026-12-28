@@ -14,7 +14,7 @@ static SHARED_HTTP: Lazy<Client> = Lazy::new(|| {
         .timeout(Duration::from_secs(11))
         .pool_max_idle_per_host(4)
         .pool_idle_timeout(Duration::from_secs(30))
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) PrimeStation/1.0.0")
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) PrimeStation/1.1.0")
         .build()
         .unwrap_or_else(|_| Client::new())
 });

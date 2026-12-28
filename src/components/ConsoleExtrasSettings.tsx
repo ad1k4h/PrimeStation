@@ -83,8 +83,8 @@ export const ConsoleExtrasSettings: React.FC = () => {
     replayCacheMaxMb: 512,
     replayEncoder: "auto",
     replayCodec: "h264",
-    replayPreset: "balanced",
-    replayRateControl: "vbr",
+    replayPreset: "fast",
+    replayRateControl: "cbr",
     mediaDir: "",
     ...(settings.capture ?? {}),
   };
@@ -815,8 +815,8 @@ export const ConsoleExtrasSettings: React.FC = () => {
                         [
                           {
                             id: "fast",
-                            hu: cap.replayEncoder === "nvenc" ? "p2 Gyors" : cap.replayEncoder === "cpu" ? "ultrafast" : "Gyors",
-                            en: cap.replayEncoder === "nvenc" ? "p2 Fast" : cap.replayEncoder === "cpu" ? "ultrafast" : "Fast",
+                            hu: cap.replayEncoder === "nvenc" ? "p2 Gyors (Ajánlott)" : cap.replayEncoder === "cpu" ? "ultrafast (Ajánlott)" : "Gyors (Ajánlott)",
+                            en: cap.replayEncoder === "nvenc" ? "p2 Fast (Recommended)" : cap.replayEncoder === "cpu" ? "ultrafast (Recommended)" : "Fast (Recommended)",
                           },
                           {
                             id: "balanced",
@@ -839,7 +839,7 @@ export const ConsoleExtrasSettings: React.FC = () => {
                             });
                           }}
                           className={`flex-1 py-1.5 px-2 rounded-xl text-[11px] font-bold cursor-pointer ${
-                            (cap.replayPreset || "balanced") === p.id
+                            (cap.replayPreset || "fast") === p.id
                               ? "bg-white text-slate-950"
                               : "bg-white/10 text-white/80 hover:bg-white/20"
                           }`}
@@ -858,9 +858,9 @@ export const ConsoleExtrasSettings: React.FC = () => {
                     <div className="flex gap-1.5">
                       {(
                         [
-                          { id: "vbr", label: "VBR (Ajánlott)" },
-                          { id: "cbr", label: "CBR" },
-                          { id: "cqp", label: cap.replayEncoder === "cpu" ? "CRF 20" : "CQP" },
+                          { id: "cbr", label: isHu ? "CBR (Ajánlott)" : "CBR (Recommended)" },
+                          { id: "vbr", label: "VBR" },
+                          { id: "cqp", label: cap.replayEncoder === "cpu" ? "CRF 23" : "CQP" },
                         ] as const
                       ).map((rc) => (
                         <button
@@ -872,12 +872,12 @@ export const ConsoleExtrasSettings: React.FC = () => {
                             });
                           }}
                           className={`flex-1 py-1.5 px-2 rounded-xl text-[11px] font-bold cursor-pointer ${
-                            (cap.replayRateControl || "vbr") === rc.id
+                            (cap.replayRateControl || "cbr") === rc.id
                               ? "bg-white text-slate-950"
                               : "bg-white/10 text-white/80 hover:bg-white/20"
                           }`}
                         >
-                          {rc.id === "vbr" && !isHu ? "VBR (Auto)" : rc.label}
+                          {rc.label}
                         </button>
                       ))}
                     </div>

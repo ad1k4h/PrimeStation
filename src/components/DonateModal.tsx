@@ -161,7 +161,7 @@ export const DonateModal: React.FC = () => {
                 <Sparkles className="w-3.5 h-3.5 text-sky-400" />
                 PrimeStation 2027 © Adam &quot;ad1k4h&quot; Kecskes
               </span>
-              <span className="font-mono text-white/45">v1.0.0</span>
+              <span className="font-mono text-white/45">v1.1.0</span>
             </div>
           </motion.div>
         </motion.div>

@@ -21,8 +21,8 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::Mutex as AsyncMutex;
 
-const PEER_CLIENT_NAME: &str = "PrimeStation 1.0.0";
-const PEER_ID_PREFIX_LABEL: &str = "-PS1000- (PrimeStation 1.0.0)";
+const PEER_CLIENT_NAME: &str = "PrimeStation 1.1.0";
+const PEER_ID_PREFIX_LABEL: &str = "-PS1100- (PrimeStation 1.1.0)";
 
 pub struct TransmissionManager {
     session: AsyncMutex<Option<Arc<Session>>>,

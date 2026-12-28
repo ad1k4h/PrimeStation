@@ -585,7 +585,7 @@ export const OnboardingWizard: React.FC = () => {
                     <div className="text-center max-w-2xl mx-auto space-y-3 pt-2">
                       <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-sky-500/15 border border-sky-400/35 text-sky-200 text-xs font-semibold">
                         <Sparkles className="w-3.5 h-3.5" />
-                        <span>PrimeStation v1.0.0 • Living-Room Console OS</span>
+                        <span>PrimeStation v1.1.0 • Living-Room Console OS</span>
                       </div>
                       <h2 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white">
                         {isHu

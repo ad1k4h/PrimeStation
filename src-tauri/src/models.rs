@@ -769,8 +769,8 @@ impl Default for CaptureSettings {
             replay_cache_max_mb: 512,
             replay_encoder: "auto".to_string(),
             replay_codec: "h264".to_string(),
-            replay_preset: "balanced".to_string(),
-            replay_rate_control: "vbr".to_string(),
+            replay_preset: "fast".to_string(),
+            replay_rate_control: "cbr".to_string(),
             media_dir: String::new(),
         }
     }

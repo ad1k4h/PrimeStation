@@ -74,7 +74,7 @@ pub async fn check_github_update(github_token: &str) -> Result<UpdateInfo, Strin
 
     let client = Client::builder()
         .timeout(Duration::from_secs(14))
-        .user_agent("PrimeStation-Updater/1.0.0")
+        .user_agent("PrimeStation-Updater/1.1.0")
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -352,7 +352,7 @@ pub async fn download_and_install_update(
 ) -> Result<String, String> {
     let client = Client::builder()
         .timeout(Duration::from_secs(300))
-        .user_agent("PrimeStation-Updater/1.0.0")
+        .user_agent("PrimeStation-Updater/1.1.0")
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -522,8 +522,8 @@ async fn check_public_release_html_fallback(
     let tag = final_url
         .split("/releases/tag/")
         .nth(1)
-        .map(|s| s.split(['?', '#', '/']).next().unwrap_or("v1.0.0"))
-        .unwrap_or("v1.0.0")
+        .map(|s| s.split(['?', '#', '/']).next().unwrap_or("v1.1.0"))
+        .unwrap_or("v1.1.0")
         .to_string();
     let latest_ver = tag.trim_start_matches('v').to_string();
 

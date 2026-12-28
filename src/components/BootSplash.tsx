@@ -25,7 +25,7 @@ export const BootSplash: React.FC<BootSplashProps> = ({ onFinish }) => {
 
   const [act, setAct] = useState<1 | 2>(1);
 
-  const appVersion = systemInfo?.appVersion || "1.0.0";
+  const appVersion = systemInfo?.appVersion || "1.1.0";
   const buildNumber = systemInfo?.buildNumber ?? 0;
   const buildSha = systemInfo?.buildSha && systemInfo.buildSha !== "local" ? systemInfo.buildSha : "";
   const buildText =

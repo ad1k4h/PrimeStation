@@ -486,11 +486,11 @@ fn spawn_ffmpeg_dvr_process(
 
     if is_nvenc {
         // OBS ZERO-STUTTER NVENC ASIC PROFILE:
-        // - `p1`/`p2` + `-tune ll` + `-bf 0` + `-spatial-aq 0` + `-temporal-aq 0` + `-rc-lookahead 0`
-        // Runs 100% on NVIDIA's dedicated NVENC silicon block with ZERO 3D CUDA shader contention!
+        // Default `fast` = `p2` (ultra-fast dedicated NVENC ASIC, zero game stutter!),
+        // `balanced` = `p4`, `quality` = `p6` — always with `-tune ll -bf 0 -spatial-aq 0`!
         let nv_preset = match preset_mode {
-            "fast" => "p1",
-            "quality" => "p4",
+            "quality" => "p6",
+            "balanced" => "p4",
             _ => "p2",
         };
         cmd.args([
@@ -529,7 +529,7 @@ fn spawn_ffmpeg_dvr_process(
                 ]);
             }
             _ => {
-                // CBR: rock-steady flat bitrate like OBS / ShadowPlay, zero spike stalls!
+                // CBR (Default & Recommended): rock-steady flat bitrate like OBS / ShadowPlay!
                 cmd.args([
                     "-rc",
                     "cbr",
@@ -1133,19 +1133,32 @@ impl CaptureManager {
         let mut concat_body = String::new();
         let mut chunk_count = 0usize;
 
+        // Wait briefly (~260ms) so `-tune ll -zerolatency 1 -flush_packets 1` flushes the EXACT
+        // frames from the moment the user pressed Save into the live tail `.ts` segment!
+        std::thread::sleep(std::time::Duration::from_millis(260));
+
+        // Helper: writes only complete 188-byte MPEG-TS packets so the actively-written live tail
+        // segment is 100% playable right up to the exact moment of the button press!
+        let write_aligned_ts = |raw: &[u8], dst: &Path| -> bool {
+            let valid_len = (raw.len() / 188) * 188;
+            if valid_len < 188 {
+                return false;
+            }
+            fs::write(dst, &raw[..valid_len]).is_ok()
+        };
+
+        // Include +1 chunk slot since the live newest tail chunk is partial (0.2s–2.0s)
+        let take_chunks = wanted_chunks.saturating_add(1);
+
         if is_ram {
             let mut ram_chunks: Vec<Vec<u8>> = self
                 .ram_ring
                 .lock()
                 .map(|r| r.iter().cloned().collect())
                 .unwrap_or_default();
+            // Include ALL `.ts` files on disk INCLUDING the live newest tail segment right up to now!
             let disk_list = list_monotonic_ts_segments(&seg_dir);
-            let completed_disk = if disk_list.len() >= 2 {
-                &disk_list[..disk_list.len() - 1]
-            } else {
-                &disk_list[..]
-            };
-            for (_, _, p) in completed_disk {
+            for (_, _, p) in &disk_list {
                 if let Ok(b) = fs::read(p) {
                     if b.len() >= 188 {
                         ram_chunks.push(b);
@@ -1173,10 +1186,10 @@ impl CaptureManager {
                 let _ = fs::remove_dir_all(&snap_dir);
                 return Err("REPLAY_EMPTY".to_string());
             }
-            let start_idx = ram_chunks.len().saturating_sub(wanted_chunks);
+            let start_idx = ram_chunks.len().saturating_sub(take_chunks);
             for (i, bytes) in ram_chunks[start_idx..].iter().enumerate() {
                 let dst = snap_dir.join(format!("c_{:04}.ts", i));
-                if fs::write(&dst, bytes).is_ok() {
+                if write_aligned_ts(bytes, &dst) {
                     let escaped = dst
                         .to_string_lossy()
                         .replace('\\', "/")
@@ -1195,19 +1208,20 @@ impl CaptureManager {
                 let _ = fs::remove_dir_all(&snap_dir);
                 return Err("REPLAY_EMPTY".to_string());
             }
-            if segments.len() >= 2 {
-                segments.pop();
-            }
-            let start_idx = segments.len().saturating_sub(wanted_chunks);
+            // Include ALL newest segments INCLUDING the live active tail segment (188-byte aligned)
+            // so the video ends at the EXACT instant the user pressed Save!
+            let start_idx = segments.len().saturating_sub(take_chunks);
             for (i, (_, _, p)) in segments[start_idx..].iter().enumerate() {
                 let dst = snap_dir.join(format!("c_{:04}.ts", i));
-                if fs::copy(p, &dst).is_ok() {
-                    let escaped = dst
-                        .to_string_lossy()
-                        .replace('\\', "/")
-                        .replace('\'', "'\\''");
-                    concat_body.push_str(&format!("file '{}'\n", escaped));
-                    chunk_count += 1;
+                if let Ok(bytes) = fs::read(p) {
+                    if write_aligned_ts(&bytes, &dst) {
+                        let escaped = dst
+                            .to_string_lossy()
+                            .replace('\\', "/")
+                            .replace('\'', "'\\''");
+                        concat_body.push_str(&format!("file '{}'\n", escaped));
+                        chunk_count += 1;
+                    }
                 }
             }
         }
@@ -1393,7 +1407,7 @@ pub async fn install_ffmpeg_binary() -> Result<String, String> {
 
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(240))
-            .user_agent("PrimeStation/1.0.0")
+            .user_agent("PrimeStation/1.1.0")
             .build()
             .map_err(|e| e.to_string())?;
 
