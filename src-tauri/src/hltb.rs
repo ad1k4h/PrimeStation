@@ -2,10 +2,11 @@ use crate::models::HowLongToBeatInfo;
 use chrono::Utc;
 use regex::Regex;
 use reqwest::Client;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Fetches HowLongToBeat completion time estimates (Main Story, Main + Extra, Completionist)
-/// using HLTB's search endpoint with dynamic route discovery and safe fault tolerance.
+/// using HLTB's live Next.js App Router endpoint (`/api/search/site` + `/init?t=...` `x-auth-token`)
+/// with dynamic chunk route discovery as fallback.
 pub async fn fetch_how_long_to_beat(title: &str) -> Option<HowLongToBeatInfo> {
     let clean = clean_hltb_query(title);
     if clean.len() < 2 {
@@ -13,7 +14,7 @@ pub async fn fetch_how_long_to_beat(title: &str) -> Option<HowLongToBeatInfo> {
     }
 
     let client = Client::builder()
-        .timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(10))
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
         .build()
         .ok()?;
@@ -23,7 +24,7 @@ pub async fn fetch_how_long_to_beat(title: &str) -> Option<HowLongToBeatInfo> {
         "searchType": "games",
         "searchTerms": terms,
         "searchPage": 1,
-        "size": 8,
+        "size": 10,
         "searchOptions": {
             "games": {
                 "userId": 0,
@@ -44,29 +45,55 @@ pub async fn fetch_how_long_to_beat(title: &str) -> Option<HowLongToBeatInfo> {
         "useCache": true
     });
 
-    // Discover HLTB's current search endpoint (HLTB rotates the `/api/<slug>` token periodically)
-    let mut endpoints = vec!["https://howlongtobeat.com/api/search".to_string()];
-    if let Some(dynamic_ep) = discover_hltb_endpoint(&client).await {
-        endpoints.insert(0, dynamic_ep);
+    // Primary current HLTB endpoint + dynamically discovered chunk endpoint if HLTB rotates it
+    let mut endpoints = vec!["https://howlongtobeat.com/api/search/site".to_string()];
+    if let Some(dyn_ep) = discover_hltb_endpoint(&client).await {
+        if !endpoints.contains(&dyn_ep) {
+            endpoints.insert(0, dyn_ep);
+        }
     }
 
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+
     for url in endpoints {
-        let resp = client
+        // 1. Fetch HLTB security token from `<endpoint>/init?t=<ms>`
+        let init_url = format!("{}/init?t={}", url.trim_end_matches('/'), now_ms);
+        let token = match client
+            .get(&init_url)
+            .header("Referer", "https://howlongtobeat.com/")
+            .header("Origin", "https://howlongtobeat.com")
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => r
+                .json::<serde_json::Value>()
+                .await
+                .ok()
+                .and_then(|v| v.get("token").and_then(|t| t.as_str()).map(|s| s.to_string())),
+            _ => None,
+        };
+
+        let mut req = client
             .post(&url)
             .header("Referer", "https://howlongtobeat.com/")
             .header("Origin", "https://howlongtobeat.com")
             .header("Content-Type", "application/json")
-            .json(&payload)
-            .send()
-            .await;
+            .json(&payload);
 
-        let Ok(r) = resp else {
+        if let Some(ref tok) = token {
+            req = req.header("x-auth-token", tok);
+        }
+
+        let Ok(resp) = req.send().await else {
             continue;
         };
-        if !r.status().is_success() {
+        if !resp.status().is_success() {
             continue;
         }
-        let Ok(json) = r.json::<serde_json::Value>().await else {
+        let Ok(json) = resp.json::<serde_json::Value>().await else {
             continue;
         };
         if let Some(info) = pick_best_hltb_match(&clean, &json) {
@@ -87,23 +114,23 @@ async fn discover_hltb_endpoint(client: &Client) -> Option<String> {
         .await
         .ok()?;
 
-    let re_script = Regex::new(r#"/_next/static/chunks/pages/_app-[^"']+\.js"#).ok()?;
-    let script_path = re_script.find(&html)?.as_str();
-    let js = client
-        .get(format!("https://howlongtobeat.com{}", script_path))
-        .send()
-        .await
-        .ok()?
-        .text()
-        .await
-        .ok()?;
+    let re_chunk = Regex::new(r#"/_next/static/chunks/[^"']+\.js"#).ok()?;
+    let re_api = Regex::new(r#"fetch\s*\(\s*["'](/api/search[a-zA-Z0-9_/-]*)["']"#).ok()?;
 
-    let re_api = Regex::new(r#"fetch\s*\(\s*["'](/api/[a-zA-Z0-9_/-]+)["']"#).ok()?;
-    for caps in re_api.captures_iter(&js) {
-        if let Some(m) = caps.get(1) {
-            let p = m.as_str();
-            if p.contains("search") || p.contains("finder") || p.contains("locate") {
-                return Some(format!("https://howlongtobeat.com{}", p));
+    for m in re_chunk.find_iter(&html).take(12) {
+        let url = format!("https://howlongtobeat.com{}", m.as_str());
+        let Ok(resp) = client.get(&url).send().await else {
+            continue;
+        };
+        let Ok(js) = resp.text().await else {
+            continue;
+        };
+        if let Some(caps) = re_api.captures(&js) {
+            if let Some(ep) = caps.get(1) {
+                let p = ep.as_str().trim_end_matches('/');
+                if !p.ends_with("/init") {
+                    return Some(format!("https://howlongtobeat.com{}", p));
+                }
             }
         }
     }

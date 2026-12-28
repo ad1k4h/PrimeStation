@@ -25,6 +25,7 @@ import { MediaGalleryScreen } from "./components/MediaGalleryScreen";
 import { OledBurnInOverlay } from "./components/OledBurnInOverlay";
 import { ProfileSwitcherModal } from "./components/ProfileSwitcherModal";
 import { ToastContainer } from "./components/ToastContainer";
+import { TrophyListModal } from "./components/TrophyListModal";
 import { TorrentDestModal } from "./components/TorrentDestModal";
 import { TransmissionScreen } from "./components/TransmissionScreen";
 import { UpdateModal } from "./components/UpdateModal";
@@ -86,6 +87,7 @@ export function App() {
   const openInGameOverlay = usePrimeStore((s) => s.openInGameOverlay);
   const controlCenterOpen = usePrimeStore((s) => s.controlCenterOpen);
   const setControlCenterOpen = usePrimeStore((s) => s.setControlCenterOpen);
+  const trophyModalOpen = usePrimeStore((s) => s.trophyModalOpen);
   const inputGlyphs = usePrimeStore((s) => s.inputGlyphs);
   const settings = usePrimeStore((s) => s.settings);
   const t = getTranslations(settings.language);
@@ -96,15 +98,15 @@ export function App() {
 
   const perf = settings.performance;
   const isGameLaunching = Boolean(runningGame && runningGame.phase === "launching");
-  const isGameActiveRunning = Boolean(runningGame && runningGame.phase !== "launching");
+  const isGameActiveRunning = Boolean(runningGame && runningGame.phase === "running");
   const hasGameError = gameErrorDialogs.length > 0;
-  // Keep PrimeStation input UNLOCKED during "launching" AND whenever an embedded Game Error Modal is open!
+  // Keep PrimeStation input UNLOCKED during "launching", "closing", Trophy Modal, AND embedded Game Error Modals!
   const inGameLocked =
-    isGameActiveRunning && !controlCenterOpen && !inGameUiUnlocked && !hasGameError;
+    isGameActiveRunning && !controlCenterOpen && !trophyModalOpen && !inGameUiUnlocked && !hasGameError;
   // TRUE TRANSPARENT IN-GAME OVERLAY:
-  // When a game is running and the user opens the Overlay (Control Center) WITHOUT explicitly
+  // When a game is running and the user opens the Overlay (Control Center / Trophy Modal) WITHOUT explicitly
   // returning to PrimeStation's full UI, keep PrimeStation's background 100% transparent so the
-  // ACTUAL PAUSED GAME remains crystal-clear right behind the floating Control Center!
+  // ACTUAL PAUSED GAME remains crystal-clear right behind the floating overlay!
   const isTransparentInGameOverlay = Boolean(
     isGameActiveRunning && !inGameUiUnlocked && !hasGameError,
   );
@@ -407,9 +409,15 @@ export function App() {
     void safeListen<string>("capture-replay-error", (err) => {
       const st = usePrimeStore.getState();
       const isHu = st.settings.language === "hu";
+      const msg =
+        err === "FFMPEG_MISSING"
+          ? isHu
+            ? "Hiányzik az FFmpeg — telepítsd a Beállítások → Driverek vagy Rögzítés menüben."
+            : "FFmpeg is not installed — install it in Settings → Drivers or Capture."
+          : err;
       st.pushToast({
-        title: isHu ? "Instant Replay" : "Instant Replay",
-        subtitle: err,
+        title: "Instant Replay",
+        subtitle: msg,
         kind: "warning",
       });
     }).then((u) => unlisteners.push(u));
@@ -423,21 +431,22 @@ export function App() {
         title:
           item.kind === "video"
             ? isHu
-              ? `🎬 Instant Replay mentve (${item.durationSecs ?? 30} mp)`
-              : `🎬 Instant Replay Saved (${item.durationSecs ?? 30}s)`
+              ? `Instant Replay mentve (${item.durationSecs ?? 30} mp)`
+              : `Instant Replay Saved (${item.durationSecs ?? 30}s)`
             : isHu
-              ? "📸 4K Screenshot mentve"
-              : "📸 4K Screenshot Saved",
+              ? "4K Screenshot mentve"
+              : "4K Screenshot Saved",
         subtitle: item.remoteBackend
           ? `${item.gameTitle} • Save Vault (${item.remoteBackend.toUpperCase()})`
           : item.gameTitle,
-        kind: "success",
+        kind: item.kind === "video" ? "replay" : "screenshot",
       });
     }).then((u) => unlisteners.push(u));
 
     void safeListen<import("./types").TrophyUnlockEvent>("trophy-unlocked", (ev) => {
       const st = usePrimeStore.getState();
       const isHu = st.settings.language === "hu";
+      st.setLastUnlockedTrophy(ev);
       if (st.settings.trophies?.enabled === false) return;
       if (st.settings.trophies?.soundEnabled !== false) {
         ps5Audio.playSelect();
@@ -460,12 +469,19 @@ export function App() {
                   ? "Bronz"
                   : "Bronze";
         st.pushToast({
-          title: `🏆 ${tierLabel} ${isHu ? "Trófea" : "Trophy"}: ${ev.trophy.title}`,
-          subtitle: `${ev.gameTitle} (${ev.totalUnlocked}/${ev.totalCount})`,
-          kind: "success",
+          title: ev.trophy.title,
+          subtitle: `${tierLabel} • ${ev.gameTitle} (${ev.totalUnlocked}/${ev.totalCount})`,
+          kind: "trophy",
+          tier: ev.trophy.tier,
+          showGuideHint: true,
+          gameId: ev.gameId,
         });
       }
       void st.loadGameTrophies(ev.gameId);
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<string>("open-trophy-modal", (gameId) => {
+      usePrimeStore.getState().openTrophyModal(gameId || null, true);
     }).then((u) => unlisteners.push(u));
 
     void safeListen<import("./types").SaveBackupRecord>("vault-backup-completed", (rec) => {
@@ -984,13 +1000,21 @@ export function App() {
     };
   }, []);
 
-  // Global PS Button -> Toggle Control Center (or In-Game Overlay when a game is running!)
+  // Global PS / Xbox Guide Button -> Jump to Trophy List if a Trophy toast is visible,
+  // otherwise toggle Control Center (or In-Game Overlay when a game is running!)
   useConsoleInput(
     55,
     bootComplete,
     useCallback(
       (action) => {
         if (action === "ps") {
+          const st = usePrimeStore.getState();
+          const activeToast = st.toasts[0];
+          if (activeToast?.kind === "trophy" && !st.trophyModalOpen) {
+            ps5Audio.playSelect();
+            st.openTrophyModal(activeToast.gameId ?? null, false);
+            return true;
+          }
           if (runningGame && !controlCenterOpen) {
             openInGameOverlay();
           } else {
@@ -1041,6 +1065,7 @@ export function App() {
 
       {/* Overlays & Modals */}
       <ControlCenter />
+      <TrophyListModal />
       <GameErrorModal />
       <HardwareUpgradeModal />
       {!hibernateUiInGame && (
@@ -1067,23 +1092,8 @@ export function App() {
       <OledBurnInOverlay />
 
       {/* Note: During active gameplay without Control Center open, PrimeStation stays cleanly transparent
-          behind the running game (zero opaque lock screen flash when summoning the In-Game Overlay!). */}
-
-      {/* Floating Quick-Return Pill when user explicitly returned to PrimeStation while a game runs in background */}
-      {isGameActiveRunning && inGameUiUnlocked && !controlCenterOpen && runningGame && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[110] flex items-center gap-2.5 px-4 py-1.5 rounded-full bg-[#0a1224]/92 border border-emerald-400/40 shadow-xl">
-          <span className="w-2 h-2 rounded-full bg-emerald-400" />
-          <span className="text-xs font-semibold text-white max-w-[200px] truncate">
-            {runningGame.title}
-          </span>
-          <button
-            onClick={() => void returnToGame()}
-            className="px-3 py-1 rounded-full bg-white text-slate-950 text-[11px] font-bold hover:bg-sky-100 cursor-pointer transition"
-          >
-            {t.controlCenter.returnToGame}
-          </button>
-        </div>
-      )}
+          behind the running game (zero opaque lock screen flash when summoning the In-Game Overlay!).
+          "Return to Game" now lives directly inside TopBar so D-Pad Up -> Left/Right reaches it natively! */}
 
       {/* Active ISO Installer / 3-Second Touchpad Forced Controller-Mouse Guide Banner */}
       {(runningInstaller || desktopMouse.active) && !controlCenterOpen && (

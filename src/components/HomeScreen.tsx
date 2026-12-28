@@ -183,6 +183,8 @@ export const HomeScreen: React.FC = () => {
   const fetchGameHltb = usePrimeStore((s) => s.fetchGameHltb);
   const loadGameTrophies = usePrimeStore((s) => s.loadGameTrophies);
   const trophiesByGame = usePrimeStore((s) => s.trophiesByGame);
+  const trophyModalOpen = usePrimeStore((s) => s.trophyModalOpen);
+  const openTrophyModal = usePrimeStore((s) => s.openTrophyModal);
   const hardwareHistory = usePrimeStore((s) => s.hardwareHistory);
   const hardwareChangeModalOpen = usePrimeStore((s) => s.hardwareChangeModalOpen);
   const openHardwareChangeModal = usePrimeStore((s) => s.openHardwareChangeModal);
@@ -297,10 +299,16 @@ export const HomeScreen: React.FC = () => {
     }
     if (!activeGame.hltb && !requestedHltbRef.current.has(activeGame.id)) {
       requestedHltbRef.current.add(activeGame.id);
+      const gid = activeGame.id;
       timers.push(
         window.setTimeout(() => {
-          void fetchGameHltb(activeGame.id);
-        }, 650),
+          void fetchGameHltb(gid).then((res) => {
+            if (!res) {
+              // Allow retrying later if HLTB had a transient network failure
+              requestedHltbRef.current.delete(gid);
+            }
+          });
+        }, 450),
       );
     }
     if (settings.trophies?.enabled !== false) {
@@ -469,7 +477,7 @@ export const HomeScreen: React.FC = () => {
   // Right Analog Stick smooth scrolling inside Dashboard & Game Hub
   useEffect(() => {
     return controllerBus.subscribeSticks((st) => {
-      if (activeScreen !== "home" || controlCenterOpen || donateModalOpen || isOnboardingActive || telemetryHistoryOpen || addGameModalOpen || gameOptionsGameId || tileCropGameId || virtualKeyboard || fileBrowser || videoPlayer) {
+      if (activeScreen !== "home" || controlCenterOpen || trophyModalOpen || donateModalOpen || isOnboardingActive || telemetryHistoryOpen || addGameModalOpen || gameOptionsGameId || tileCropGameId || virtualKeyboard || fileBrowser || videoPlayer) {
         return;
       }
       if (Math.abs(st.ry) > 0.36 && Math.abs(st.ry) > Math.abs(st.rx) * 1.15) {
@@ -583,6 +591,7 @@ export const HomeScreen: React.FC = () => {
   const isInputActive =
     activeScreen === "home" &&
     !controlCenterOpen &&
+    !trophyModalOpen &&
     !donateModalOpen &&
     !isOnboardingActive &&
     !telemetryHistoryOpen &&
@@ -1310,6 +1319,22 @@ export const HomeScreen: React.FC = () => {
                           {activeGame.videos.length}
                         </span>
                       )}
+                      {activeGame.hltb &&
+                        (activeGame.hltb.mainHours != null ||
+                          activeGame.hltb.mainExtraHours != null) && (
+                          <span className="px-2.5 py-0.5 rounded-md bg-indigo-500/22 border border-indigo-400/40 text-indigo-100 text-xs font-semibold flex items-center gap-1 tabular-nums">
+                            <Clock className="w-3 h-3 text-sky-300" />
+                            <span>
+                              HLTB{" "}
+                              {activeGame.hltb.mainHours != null
+                                ? `${activeGame.hltb.mainHours}h`
+                                : `${activeGame.hltb.mainExtraHours}h`}
+                              {activeGame.hltb.completionistHours != null
+                                ? ` / 100%: ${activeGame.hltb.completionistHours}h`
+                                : ""}
+                            </span>
+                          </span>
+                        )}
                       {activeGame.controllerSupport === "xbox" && (
                         <span className="px-2.5 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-xs font-semibold flex items-center gap-1">
                           <Gamepad2 className="w-3 h-3" />
@@ -1532,6 +1557,62 @@ export const HomeScreen: React.FC = () => {
                         {formatPlaytime(activeGame.playtimeMinutes)}
                       </span>
                     </div>
+
+                    {/* Compact HowLongToBeat Strip directly inside the floating Game Info Card! */}
+                    {activeGame.hltb &&
+                      (activeGame.hltb.mainHours != null ||
+                        activeGame.hltb.mainExtraHours != null ||
+                        activeGame.hltb.completionistHours != null) && (
+                        <div className="border-t border-white/10 pt-2.5 space-y-1.5">
+                          <div className="flex items-center justify-between text-[10px]">
+                            <span className="uppercase tracking-wider text-indigo-300 font-bold">
+                              HowLongToBeat
+                            </span>
+                            {activeGame.hltb.mainHours != null && activeGame.hltb.mainHours > 0 && (
+                              <span className="text-white/60 tabular-nums">
+                                {Math.min(
+                                  100,
+                                  Math.round(
+                                    (activeGame.playtimeMinutes / 60 / activeGame.hltb.mainHours) *
+                                      100,
+                                  ),
+                                )}
+                                %
+                              </span>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-3 gap-1.5 text-center tabular-nums">
+                            <div className="rounded-xl bg-white/[0.06] border border-white/10 py-1.5 px-1">
+                              <p className="text-[9px] uppercase text-white/50">
+                                {settings.language === "hu" ? "Sztori" : "Main"}
+                              </p>
+                              <p className="text-xs font-bold text-white mt-0.5">
+                                {activeGame.hltb.mainHours != null
+                                  ? `${activeGame.hltb.mainHours}h`
+                                  : "—"}
+                              </p>
+                            </div>
+                            <div className="rounded-xl bg-white/[0.06] border border-white/10 py-1.5 px-1">
+                              <p className="text-[9px] uppercase text-white/50">
+                                {settings.language === "hu" ? "+ Extra" : "+ Extra"}
+                              </p>
+                              <p className="text-xs font-bold text-sky-300 mt-0.5">
+                                {activeGame.hltb.mainExtraHours != null
+                                  ? `${activeGame.hltb.mainExtraHours}h`
+                                  : "—"}
+                              </p>
+                            </div>
+                            <div className="rounded-xl bg-white/[0.06] border border-white/10 py-1.5 px-1">
+                              <p className="text-[9px] uppercase text-white/50">100%</p>
+                              <p className="text-xs font-bold text-amber-300 mt-0.5">
+                                {activeGame.hltb.completionistHours != null
+                                  ? `${activeGame.hltb.completionistHours}h`
+                                  : "—"}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                      )}
 
                     {/* Per-Game Recorded Deep Telemetry (Avg / 1% / 0.1% / Peak FPS, Frametime, Smoothness, Thermals, FPS/W & Gain!) */}
                     {activeGamePerf?.displayPerf ? (
@@ -2225,6 +2306,17 @@ export const HomeScreen: React.FC = () => {
                                   </div>
                                 ))}
                             </div>
+                            <button
+                              onClick={() => {
+                                ps5Audio.playSelect();
+                                openTrophyModal(activeGame.id, false);
+                              }}
+                              className="w-full py-2 rounded-xl bg-amber-400/18 hover:bg-amber-400 text-amber-200 hover:text-slate-950 border border-amber-300/35 text-xs font-bold transition cursor-pointer"
+                            >
+                              {settings.language === "hu"
+                                ? "Teljes trófealista megnyitása"
+                                : "View Full Trophy List"}
+                            </button>
                           </div>
                         );
                       })()}

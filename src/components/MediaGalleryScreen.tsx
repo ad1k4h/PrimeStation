@@ -1,6 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { ArrowLeft, Camera, Cloud, Film, Loader2, Play, Trash2, X } from "lucide-react";
+import {
+  ArrowLeft,
+  Camera,
+  ChevronLeft,
+  ChevronRight,
+  Cloud,
+  Film,
+  Loader2,
+  Play,
+  Trash2,
+  X,
+} from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { useConsoleInput } from "../input/controllerEngine";
 import {
@@ -98,6 +109,17 @@ export const MediaGalleryScreen: React.FC = () => {
     [isHu, pushToast],
   );
 
+  const stepViewer = useCallback(
+    (delta: number) => {
+      if (!viewerItem || filtered.length <= 1) return;
+      const idx = filtered.findIndex((x) => x.id === viewerItem.id);
+      if (idx < 0) return;
+      const next = filtered[(idx + delta + filtered.length) % filtered.length];
+      if (next) void openViewer(next);
+    },
+    [viewerItem, filtered, openViewer],
+  );
+
   useConsoleInput(
     10,
     activeScreen === "media_gallery" && !controlCenterOpen,
@@ -107,6 +129,14 @@ export const MediaGalleryScreen: React.FC = () => {
           if (action === "circle") {
             ps5Audio.playBack();
             setViewerItem(null);
+            return true;
+          }
+          if (action === "left") {
+            stepViewer(-1);
+            return true;
+          }
+          if (action === "right") {
+            stepViewer(1);
             return true;
           }
           if (action === "square") {
@@ -132,7 +162,7 @@ export const MediaGalleryScreen: React.FC = () => {
         }
         return true;
       },
-      [viewerItem, deleteCapturedMedia, setActiveScreen],
+      [viewerItem, stepViewer, deleteCapturedMedia, setActiveScreen],
     ),
   );
 
@@ -320,63 +350,91 @@ export const MediaGalleryScreen: React.FC = () => {
         )}
       </div>
 
-      {/* Fullscreen Viewer */}
+      {/* True Edge-to-Edge Fullscreen Viewer (4K Photos & Instant Replay Clips) */}
       <AnimatePresence>
         {viewerItem && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            onClick={() => setViewerItem(null)}
-            className="fixed inset-0 z-[165] bg-black/92 backdrop-blur-2xl flex items-center justify-center p-6"
+            className="fixed inset-0 z-[185] w-screen h-screen bg-black flex items-center justify-center overflow-hidden"
           >
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="relative max-w-6xl w-full flex flex-col items-center gap-4"
-            >
-              <div className="self-end flex items-center gap-2">
+            {viewerLoading ? (
+              <div className="flex flex-col items-center gap-3 text-white/85">
+                <Loader2 className="w-12 h-12 animate-spin text-sky-400" />
+                <p className="text-sm font-medium">
+                  {isHu ? "Betöltés a Save Vault tárhelyről..." : "Loading from Save Vault..."}
+                </p>
+              </div>
+            ) : viewerItem.kind === "video" && viewerUrl ? (
+              <video
+                src={viewerUrl}
+                controls
+                autoPlay
+                className="w-screen h-screen object-contain bg-black"
+              />
+            ) : viewerUrl ? (
+              <img
+                src={viewerUrl}
+                alt={viewerItem.fileName}
+                className="w-screen h-screen object-contain select-none"
+                draggable={false}
+              />
+            ) : null}
+
+            {/* Floating Fullscreen Top Overlay Bar */}
+            <div className="fixed top-0 inset-x-0 z-[190] px-6 py-4 bg-gradient-to-b from-black/80 via-black/40 to-transparent flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-white truncate">
+                  {viewerItem.gameTitle}
+                  {filtered.length > 1 && (
+                    <span className="ml-2 text-xs font-semibold text-white/60 tabular-nums">
+                      ({filtered.findIndex((x) => x.id === viewerItem.id) + 1} / {filtered.length})
+                    </span>
+                  )}
+                </p>
+                <p className="text-xs text-white/60 truncate">
+                  {viewerItem.fileName}
+                  {viewerItem.remoteBackend ? ` • Save Vault (${viewerItem.remoteBackend})` : ""}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {filtered.length > 1 && (
+                  <>
+                    <button
+                      onClick={() => stepViewer(-1)}
+                      className="w-10 h-10 rounded-full bg-white/15 hover:bg-white hover:text-slate-950 text-white flex items-center justify-center cursor-pointer transition"
+                      aria-label="Previous"
+                    >
+                      <ChevronLeft className="w-5 h-5" />
+                    </button>
+                    <button
+                      onClick={() => stepViewer(1)}
+                      className="w-10 h-10 rounded-full bg-white/15 hover:bg-white hover:text-slate-950 text-white flex items-center justify-center cursor-pointer transition"
+                      aria-label="Next"
+                    >
+                      <ChevronRight className="w-5 h-5" />
+                    </button>
+                  </>
+                )}
                 <button
                   onClick={() => {
                     void deleteCapturedMedia(viewerItem.id);
                     setViewerItem(null);
                   }}
-                  className="px-4 h-10 rounded-full bg-rose-500/25 hover:bg-rose-500 text-rose-100 hover:text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition"
+                  className="px-4 h-10 rounded-full bg-rose-500/30 hover:bg-rose-500 text-rose-100 hover:text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition"
                 >
                   <Trash2 className="w-4 h-4" />
                   <span>{isHu ? "Törlés" : "Delete"}</span>
                 </button>
                 <button
                   onClick={() => setViewerItem(null)}
-                  className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/30 text-white flex items-center justify-center cursor-pointer"
+                  className="w-10 h-10 rounded-full bg-white/15 hover:bg-white hover:text-slate-950 text-white flex items-center justify-center cursor-pointer transition"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
-              {viewerLoading ? (
-                <div className="py-24 flex flex-col items-center gap-3 text-white/80">
-                  <Loader2 className="w-10 h-10 animate-spin text-sky-400" />
-                  <p className="text-sm font-medium">
-                    {isHu ? "Betöltés a Save Vault tárhelyről..." : "Loading from Save Vault..."}
-                  </p>
-                </div>
-              ) : viewerItem.kind === "video" && viewerUrl ? (
-                <video
-                  src={viewerUrl}
-                  controls
-                  autoPlay
-                  className="max-h-[78vh] w-full rounded-2xl shadow-2xl bg-black"
-                />
-              ) : viewerUrl ? (
-                <img
-                  src={viewerUrl}
-                  alt={viewerItem.fileName}
-                  className="max-h-[78vh] max-w-full rounded-2xl shadow-2xl object-contain"
-                />
-              ) : null}
-              <p className="text-xs text-white/60">
-                {viewerItem.gameTitle} • {viewerItem.fileName}
-                {viewerItem.remoteBackend ? ` • Save Vault (${viewerItem.remoteBackend})` : ""}
-              </p>
             </div>
           </motion.div>
         )}

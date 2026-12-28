@@ -6,6 +6,7 @@ import {
   MemoryStick,
   Minus,
   Network,
+  Play,
   Power,
   Search,
   Settings,
@@ -87,6 +88,8 @@ export const TopBar: React.FC<TopBarProps> = ({ topBarRef }) => {
   const telemetry = usePrimeStore((s) => s.telemetry);
   const networkStatus = usePrimeStore((s) => s.networkStatus);
   const updateInfo = usePrimeStore((s) => s.updateInfo);
+  const runningGame = usePrimeStore((s) => s.runningGame);
+  const returnToGame = usePrimeStore((s) => s.returnToGame);
 
   const t = getTranslations(settings.language);
   const w = settings.widgets;
@@ -160,8 +163,24 @@ export const TopBar: React.FC<TopBarProps> = ({ topBarRef }) => {
         </div>
       </div>
 
-      {/* Right: 100% Controller-Reachable Pinned Mini-Widgets + Search + Settings + Player + DualSense + Network + Clock */}
+      {/* Right: 100% Controller-Reachable Return-to-Game + Pinned Mini-Widgets + Search + Settings + Player + DualSense + Network + Clock */}
       <div className="flex items-center justify-end gap-2 min-w-0">
+        {/* 100% D-Pad Reachable "Return to Game" Button when a game runs in background! */}
+        {runningGame && runningGame.phase === "running" && (
+          <button
+            onClick={() => {
+              ps5Audio.playSelect();
+              void returnToGame();
+            }}
+            className="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-xs font-extrabold shadow-[0_0_20px_rgba(52,211,153,0.45)] transition cursor-pointer shrink-0"
+          >
+            <span className="w-2 h-2 rounded-full bg-slate-950 animate-pulse shrink-0" />
+            <Play className="w-3.5 h-3.5 fill-current shrink-0" />
+            <span className="max-w-[140px] truncate">{runningGame.title}</span>
+            <span className="hidden 2xl:inline opacity-75">• {t.controlCenter.returnToGame}</span>
+          </button>
+        )}
+
         {/* Pinned Top-Bar Hardware Mini-Widgets */}
         {w.topBarCpuTemp && telemetry && (
           <button

@@ -3193,19 +3193,43 @@ fn run_controller_loop(
                         }
                     }
                 } else if slots[idx].ps_pressed_since.is_some() {
-                    if !slots[idx].ps_long_fired && !game_locked {
-                        let minimized = app
-                            .get_webview_window("main")
-                            .and_then(|w| w.is_minimized().ok())
-                            .unwrap_or(false);
-                        if !minimized {
-                            switch_glyphs(
-                                &app,
-                                &mut active_input_family,
-                                "playstation",
-                                &mut status_dirty,
-                            );
-                            emit_action(&app, "ps");
+                    if !slots[idx].ps_long_fired {
+                        if game_locked {
+                            // Short-pressing PS right after a Trophy unlock jumps straight into the Trophy List modal!
+                            if let Some(trophy_gid) = crate::toast_osd::recent_trophy_game_id(15) {
+                                crate::toast_osd::clear_recent_trophy_unlock();
+                                switch_glyphs(
+                                    &app,
+                                    &mut active_input_family,
+                                    "playstation",
+                                    &mut status_dirty,
+                                );
+                                in_game_low_power = false;
+                                game_locked = false;
+                                if translator.is_active() {
+                                    translator.send_neutral();
+                                    last_virtual_rumble = (0, 0);
+                                }
+                                slots[idx].active_rumble =
+                                    Some(((70, 70), Instant::now() + Duration::from_millis(65)));
+                                slots[idx].pending_output = true;
+                                slots[idx].urgent_haptic = true;
+                                crate::summon_in_game_trophy_modal(&app, &trophy_gid);
+                            }
+                        } else {
+                            let minimized = app
+                                .get_webview_window("main")
+                                .and_then(|w| w.is_minimized().ok())
+                                .unwrap_or(false);
+                            if !minimized {
+                                switch_glyphs(
+                                    &app,
+                                    &mut active_input_family,
+                                    "playstation",
+                                    &mut status_dirty,
+                                );
+                                emit_action(&app, "ps");
+                            }
                         }
                     }
                     slots[idx].ps_pressed_since = None;
@@ -4252,7 +4276,9 @@ fn run_controller_loop(
                     }
                     xs.active_rumble = Some(((95, 95), Instant::now() + Duration::from_millis(95)));
                     if let Some(st) = app.try_state::<crate::AppState>() {
-                        if st.launcher.get_running().is_some() {
+                        if st.launcher.get_running().is_some()
+                            || !crate::launcher::is_primestation_foreground()
+                        {
                             crate::summon_in_game_overlay(&app);
                         } else {
                             crate::restore_main_window_from_taskbar(&app);
@@ -4264,14 +4290,29 @@ fn run_controller_loop(
                     }
                 }
             } else if xs.ps_pressed_since.is_some() {
-                if !xs.ps_long_fired && !game_locked {
-                    let minimized = app
-                        .get_webview_window("main")
-                        .and_then(|w| w.is_minimized().ok())
-                        .unwrap_or(false);
-                    if !minimized {
-                        switch_glyphs(&app, &mut active_input_family, "xbox", &mut status_dirty);
-                        emit_action(&app, "ps");
+                if !xs.ps_long_fired {
+                    if game_locked {
+                        if let Some(trophy_gid) = crate::toast_osd::recent_trophy_game_id(15) {
+                            crate::toast_osd::clear_recent_trophy_unlock();
+                            switch_glyphs(&app, &mut active_input_family, "xbox", &mut status_dirty);
+                            in_game_low_power = false;
+                            game_locked = false;
+                            if translator.is_active() {
+                                translator.send_neutral();
+                            }
+                            xs.active_rumble =
+                                Some(((70, 70), Instant::now() + Duration::from_millis(65)));
+                            crate::summon_in_game_trophy_modal(&app, &trophy_gid);
+                        }
+                    } else {
+                        let minimized = app
+                            .get_webview_window("main")
+                            .and_then(|w| w.is_minimized().ok())
+                            .unwrap_or(false);
+                        if !minimized {
+                            switch_glyphs(&app, &mut active_input_family, "xbox", &mut status_dirty);
+                            emit_action(&app, "ps");
+                        }
                     }
                 }
                 xs.ps_pressed_since = None;

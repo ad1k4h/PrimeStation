@@ -335,6 +335,10 @@ interface PrimeStore {
   profilePickedThisSession: boolean;
   capturedMedia: import("../types").CapturedMediaItem[];
   trophiesByGame: Record<string, import("../types").GameTrophyProgress>;
+  lastUnlockedTrophy: import("../types").TrophyUnlockEvent | null;
+  trophyModalOpen: boolean;
+  trophyModalGameId: string | null;
+  trophyModalFromInGame: boolean;
   vaultRecords: import("../types").SaveBackupRecord[];
   telemetryHistoryOpen: boolean;
   addGameModalOpen: boolean;
@@ -392,6 +396,9 @@ interface PrimeStore {
   saveInstantReplay: (gameId?: string | null, gameTitle?: string | null) => Promise<import("../types").CapturedMediaItem | null>;
   deleteCapturedMedia: (mediaId: string) => Promise<void>;
   loadGameTrophies: (gameId: string) => Promise<import("../types").GameTrophyProgress | null>;
+  setLastUnlockedTrophy: (ev: import("../types").TrophyUnlockEvent | null) => void;
+  openTrophyModal: (gameId?: string | null, fromInGame?: boolean) => void;
+  closeTrophyModal: () => void;
   fetchGameHltb: (gameId: string, force?: boolean) => Promise<import("../types").HowLongToBeatInfo | null>;
   loadVaultRecords: () => Promise<void>;
   setTelemetryHistoryOpen: (open: boolean) => void;
@@ -542,6 +549,10 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   profilePickedThisSession: false,
   capturedMedia: [],
   trophiesByGame: {},
+  lastUnlockedTrophy: null,
+  trophyModalOpen: false,
+  trophyModalGameId: null,
+  trophyModalFromInGame: false,
   vaultRecords: [],
   telemetryHistoryOpen: false,
   addGameModalOpen: false,
@@ -992,9 +1003,17 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
       get().pushCapturedMedia(item);
       return item;
     } catch (e) {
+      const isHu = get().settings.language === "hu";
+      const code = String(e).trim();
+      const subtitle =
+        code === "SCREENSHOT_DISABLED"
+          ? isHu
+            ? "A Screenshot funkció ki van kapcsolva a Beállításokban."
+            : "Screenshots are disabled in Settings."
+          : code;
       get().pushToast({
-        title: get().settings.language === "hu" ? "Screenshot sikertelen" : "Screenshot Failed",
-        subtitle: String(e),
+        title: isHu ? "Screenshot sikertelen" : "Screenshot Failed",
+        subtitle,
         kind: "warning",
       });
       return null;
@@ -1008,9 +1027,33 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
       get().pushCapturedMedia(item);
       return item;
     } catch (e) {
+      const isHu = get().settings.language === "hu";
+      const code = String(e).trim();
+      const subtitle =
+        code === "REPLAY_DISABLED"
+          ? isHu
+            ? "Az Instant Replay ki van kapcsolva a Beállításokban."
+            : "Instant Replay is disabled in Settings."
+          : code === "FFMPEG_MISSING"
+            ? isHu
+              ? "Hiányzik az FFmpeg — telepítsd a Beállítások → Driverek vagy Rögzítés menüben."
+              : "FFmpeg is not installed — install it in Settings → Drivers or Capture."
+            : code === "REPLAY_NOT_ACTIVE"
+              ? isHu
+                ? "Az Instant Replay puffer indítása folyamatban — próbáld újra pár másodperc múlva."
+                : "Instant Replay buffer is starting — try again in a few seconds."
+              : code === "REPLAY_EMPTY"
+                ? isHu
+                  ? "A felvételi puffer éppen most indult el — próbáld újra 2 másodperc múlva."
+                  : "Replay buffer just started — try again in 2 seconds."
+                : code === "REPLAY_MUX_FAILED"
+                  ? isHu
+                    ? "A klip összeillesztése sikertelen volt — ellenőrizd a szabad tárhelyet."
+                    : "Failed to save replay clip — check available disk space."
+                  : code;
       get().pushToast({
-        title: get().settings.language === "hu" ? "Instant Replay hiba" : "Instant Replay Error",
-        subtitle: String(e),
+        title: isHu ? "Instant Replay hiba" : "Instant Replay Error",
+        subtitle,
         kind: "warning",
       });
       return null;
@@ -1038,6 +1081,26 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
       return prog;
     } catch {
       return null;
+    }
+  },
+
+  setLastUnlockedTrophy: (ev) => set({ lastUnlockedTrophy: ev }),
+
+  openTrophyModal: (gameId = null, fromInGame = false) => {
+    set({
+      trophyModalOpen: true,
+      trophyModalGameId: gameId ?? get().lastUnlockedTrophy?.gameId ?? get().runningGame?.gameId ?? null,
+      trophyModalFromInGame: fromInGame,
+      controlCenterOpen: false,
+    });
+  },
+
+  closeTrophyModal: () => {
+    const wasFromInGame = get().trophyModalFromInGame;
+    const isRunning = Boolean(get().runningGame && get().runningGame?.phase === "running");
+    set({ trophyModalOpen: false, trophyModalFromInGame: false });
+    if (wasFromInGame && isRunning) {
+      void get().returnToGame();
     }
   },
 

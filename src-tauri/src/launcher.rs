@@ -509,6 +509,99 @@ pub mod win32_focus {
         set_window_topmost_sync(game_hwnd as isize, false, false);
     }
 
+    /// Returns true if an executable name belongs to a third-party game storefront or bridge
+    /// launcher (GOG Galaxy, Steam, Epic, REDlauncher, EA, Ubisoft, Rockstar, Battle.net).
+    pub fn is_storefront_launcher_exe(name_lower: &str) -> bool {
+        matches!(
+            name_lower,
+            "galaxyclient.exe"
+                | "galaxyclient helper.exe"
+                | "steam.exe"
+                | "steamwebhelper.exe"
+                | "epicgameslauncher.exe"
+                | "epicwebhelper.exe"
+                | "redlauncher.exe"
+                | "redprelauncher.exe"
+                | "eadesktop.exe"
+                | "ealauncher.exe"
+                | "upc.exe"
+                | "ubisoftconnect.exe"
+                | "launcher.exe"
+                | "rockstarservice.exe"
+                | "battle.net.exe"
+                | "battlenet.exe"
+        ) || name_lower.contains("galaxyclient")
+            || name_lower.contains("redlauncher")
+            || name_lower.contains("redprelauncher")
+            || name_lower.contains("epicgameslauncher")
+            || name_lower.contains("ubisoftconnect")
+            || name_lower.contains("eadesktop")
+    }
+
+    struct MinimizeStoreCtx {
+        target_pids: HashSet<u32>,
+        self_pid: u32,
+        minimized_count: u32,
+    }
+
+    extern "system" fn minimize_store_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        unsafe {
+            let ctx = &mut *(lparam as *mut MinimizeStoreCtx);
+            if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+                return 1;
+            }
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == 0 || pid == ctx.self_pid || !ctx.target_pids.contains(&pid) {
+                return 1;
+            }
+            let mut rect = RECT::default();
+            if GetWindowRect(hwnd, &mut rect) == 0 {
+                return 1;
+            }
+            if (rect.right - rect.left) < 200 || (rect.bottom - rect.top) < 120 {
+                return 1;
+            }
+            set_window_topmost_sync(hwnd as isize, false, true);
+            let _ = ShowWindow(hwnd, SW_MINIMIZE);
+            if IsIconic(hwnd) == 0 {
+                let _ = ShowWindow(hwnd, SW_FORCEMINIMIZE);
+            }
+            ctx.minimized_count += 1;
+            1
+        }
+    }
+
+    /// Minimizes all visible storefront / launcher bridge windows (GOG Galaxy, Steam, Epic,
+    /// REDlauncher, EA, Ubisoft, Rockstar, Battle.net) to the taskbar once the real game window
+    /// launches — leaving ONLY PrimeStation behind and the real game cleanly on top!
+    pub fn minimize_storefront_launchers(sys: &sysinfo::System, active_game_pid: u32) -> u32 {
+        let self_pid = std::process::id();
+        let mut store_pids = HashSet::new();
+        for (pid, proc_info) in sys.processes() {
+            let raw = pid.as_u32();
+            if raw == self_pid || raw == active_game_pid {
+                continue;
+            }
+            let name_l = proc_info.name().to_string_lossy().to_lowercase();
+            if is_storefront_launcher_exe(&name_l) {
+                store_pids.insert(raw);
+            }
+        }
+        if store_pids.is_empty() {
+            return 0;
+        }
+        let mut ctx = MinimizeStoreCtx {
+            target_pids: store_pids,
+            self_pid,
+            minimized_count: 0,
+        };
+        unsafe {
+            EnumWindows(minimize_store_cb, (&mut ctx as *mut MinimizeStoreCtx) as LPARAM);
+        }
+        ctx.minimized_count
+    }
+
     pub fn find_visible_window_for_pids(
         pids: &HashSet<u32>,
         min_w: i64,
@@ -2392,12 +2485,37 @@ pub fn launch_game(
                         if let Some((game_hwnd, win_pid)) = found {
                             window_lost_since = None;
                             closing_announced = false;
+                            let prev_hwnd = last_focused_hwnd;
                             if last_focused_hwnd != 0 && last_focused_hwnd != game_hwnd {
                                 win32_focus::release_game_topmost(last_focused_hwnd);
                             }
                             last_focused_hwnd = game_hwnd;
                             last_focused_pid = win_pid;
                             active_hwnd_clone.store(game_hwnd, Ordering::SeqCst);
+
+                            // Minimize storefront / launcher bridge windows (GOG Galaxy, Steam, Epic, REDlauncher, etc.)
+                            // the moment a real game window takes over!
+                            let win_is_storefront = sys
+                                .process(sysinfo::Pid::from_u32(win_pid))
+                                .map(|p| {
+                                    win32_focus::is_storefront_launcher_exe(
+                                        &p.name().to_string_lossy().to_lowercase(),
+                                    )
+                                })
+                                .unwrap_or(false);
+                            if !win_is_storefront && (!window_ready || prev_hwnd != game_hwnd) {
+                                let minimized =
+                                    win32_focus::minimize_storefront_launchers(&sys, win_pid);
+                                if minimized > 0 {
+                                    crate::logger::info(
+                                        "launcher",
+                                        &format!(
+                                            "Minimized {} storefront window(s) beneath game PID={}",
+                                            minimized, win_pid
+                                        ),
+                                    );
+                                }
+                            }
 
                             let enforce_game_top = is_force_game_on_top_enabled();
                             let needs_enforce = !window_ready
@@ -2771,12 +2889,35 @@ pub fn launch_game(
                     }
 
                     if let Some((game_hwnd, win_pid)) = found {
+                        let prev_hwnd = last_focused_hwnd;
                         if last_focused_hwnd != 0 && last_focused_hwnd != game_hwnd {
                             win32_focus::release_game_topmost(last_focused_hwnd);
                         }
                         last_focused_hwnd = game_hwnd;
                         last_focused_pid = win_pid;
                         active_hwnd_clone.store(game_hwnd, Ordering::SeqCst);
+
+                        let win_is_storefront = sys
+                            .process(sysinfo::Pid::from_u32(win_pid))
+                            .map(|p| {
+                                win32_focus::is_storefront_launcher_exe(
+                                    &p.name().to_string_lossy().to_lowercase(),
+                                )
+                            })
+                            .unwrap_or(false);
+                        if !win_is_storefront && (!window_ready || prev_hwnd != game_hwnd) {
+                            let minimized =
+                                win32_focus::minimize_storefront_launchers(&sys, win_pid);
+                            if minimized > 0 {
+                                crate::logger::info(
+                                    "launcher",
+                                    &format!(
+                                        "Minimized {} storefront window(s) beneath URI game PID={}",
+                                        minimized, win_pid
+                                    ),
+                                );
+                            }
+                        }
 
                         let needs_enforce = !window_ready
                             || (!overlay_open

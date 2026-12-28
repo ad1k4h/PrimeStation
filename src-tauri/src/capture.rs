@@ -65,7 +65,8 @@ impl CaptureManager {
             .unwrap_or_else(|_| "inactive".to_string())
     }
 
-    /// Start the rolling hardware-encoded Instant Replay buffer (NVENC / AMF / QSV / fallback).
+    /// Start the rolling hardware-encoded Instant Replay buffer with automatic capture/encoder
+    /// health verification & fallback (`ddagrab`/`gdigrab` + `h264_nvenc` -> `h264_amf` -> `h264_qsv` -> `libx264`).
     /// Zero overhead when Instant Replay is disabled!
     pub fn start_replay_buffer(&self, settings: &CaptureSettings) -> Result<String, String> {
         self.stop_replay_buffer();
@@ -74,92 +75,224 @@ impl CaptureManager {
         }
 
         let ffmpeg = find_ffmpeg_binary().ok_or_else(|| {
-            "FFmpeg not found in PATH or PrimeStation folder (install FFmpeg to enable NVENC/AMF Instant Replay)".to_string()
+            "FFmpeg not found — install FFmpeg from Settings -> Drivers or Capture settings".to_string()
         })?;
 
         let seg_dir = std::env::temp_dir().join(format!("primestation_replay_{}", Uuid::new_v4()));
         fs::create_dir_all(&seg_dir).map_err(|e| e.to_string())?;
 
-        let encoder = detect_best_hw_encoder(&ffmpeg, &settings.replay_encoder);
-        let seg_secs = 2u32;
+        let seg_secs = 1u32;
         let duration = settings.replay_duration_secs.clamp(15, 120);
-        let wrap_count = ((duration / seg_secs) + 3).max(8);
+        let wrap_count = ((duration / seg_secs) + 6).max(20);
 
-        let (vf_scale, bitrate) = match settings.replay_quality.as_str() {
-            "4k60" => ("scale=3840:2160:flags=bilinear", "24M"),
-            "1440p60" => ("scale=2560:1440:flags=bilinear", "14M"),
-            _ => ("scale=1920:1080:flags=bilinear", "8M"),
+        let (scale_wh, bitrate) = match settings.replay_quality.as_str() {
+            "4k60" => ("3840:2160", "22M"),
+            "1440p60" => ("2560:1440", "14M"),
+            _ => ("1920:1080", "8M"),
         };
+        let scale_filter = format!(
+            "scale={}:force_original_aspect_ratio=decrease:flags=bilinear,pad=ceil(iw/2)*2:ceil(ih/2)*2",
+            scale_wh
+        );
 
-        let mut cmd = Command::new(&ffmpeg);
-        cmd.args(["-hide_banner", "-loglevel", "error", "-y"]);
+        // Build prioritized encoder candidate list (hardware first, guaranteed CPU fallback last!)
+        let preferred = detect_best_hw_encoder(&ffmpeg, &settings.replay_encoder);
+        let mut encoders: Vec<String> = vec![preferred];
+        for cand in ["h264_nvenc", "h264_amf", "h264_qsv", "libx264"] {
+            if !encoders.iter().any(|e| e == cand) {
+                encoders.push(cand.to_string());
+            }
+        }
 
         #[cfg(target_os = "windows")]
-        {
-            cmd.args(["-f", "gdigrab", "-framerate", "60", "-draw_mouse", "0", "-i", "desktop"]);
-        }
-        #[cfg(target_os = "macos")]
-        {
-            cmd.args(["-f", "avfoundation", "-framerate", "30", "-i", "1:none"]);
-        }
-        #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-        {
-            cmd.args(["-f", "x11grab", "-framerate", "30", "-i", ":0.0"]);
-        }
-
-        cmd.args(["-vf", vf_scale, "-c:v", &encoder, "-b:v", bitrate, "-pix_fmt", "yuv420p"]);
-        if encoder == "h264_nvenc" {
-            cmd.args(["-preset", "p1", "-tune", "ll", "-rc", "cbr"]);
-        } else if encoder == "h264_amf" {
-            cmd.args(["-quality", "speed", "-usage", "lowlatency"]);
-        } else if encoder == "h264_qsv" {
-            cmd.args(["-preset", "veryfast"]);
-        } else {
-            cmd.args(["-preset", "ultrafast", "-tune", "zerolatency"]);
-        }
+        let capture_modes: &[&str] = &["ddagrab", "gdigrab"];
+        #[cfg(not(target_os = "windows"))]
+        let capture_modes: &[&str] = &["default"];
 
         let seg_pattern = seg_dir.join("seg_%03d.ts");
-        cmd.args([
-            "-f",
-            "segment",
-            "-segment_time",
-            &seg_secs.to_string(),
-            "-segment_wrap",
-            &wrap_count.to_string(),
-            "-reset_timestamps",
-            "1",
-            seg_pattern.to_string_lossy().as_ref(),
-        ]);
+        let mut last_err = String::new();
 
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+        'cap_loop: for &cap_mode in capture_modes {
+            for encoder in &encoders {
+                // Clean any partial attempt files
+                if let Ok(rd) = fs::read_dir(&seg_dir) {
+                    for e in rd.flatten() {
+                        let _ = fs::remove_file(e.path());
+                    }
+                }
 
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
+                let mut cmd = Command::new(&ffmpeg);
+                cmd.args(["-hide_banner", "-loglevel", "warning", "-y"]);
+
+                #[cfg(target_os = "windows")]
+                {
+                    if cap_mode == "ddagrab" {
+                        // DXGI Desktop Duplication: GPU-native, captures DirectX/Vulkan games!
+                        cmd.args([
+                            "-filter_complex",
+                            &format!(
+                                "ddagrab=framerate=30:draw_mouse=0,hwdownload,format=bgra,{},format=yuv420p",
+                                scale_filter
+                            ),
+                        ]);
+                    } else {
+                        cmd.args(["-f", "gdigrab", "-framerate", "30", "-draw_mouse", "0", "-i", "desktop"]);
+                        cmd.args(["-vf", &format!("{},format=yuv420p", scale_filter)]);
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    let _ = cap_mode;
+                    cmd.args(["-f", "avfoundation", "-framerate", "30", "-i", "1:none"]);
+                    cmd.args(["-vf", &format!("{},format=yuv420p", scale_filter)]);
+                }
+                #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+                {
+                    let _ = cap_mode;
+                    cmd.args(["-f", "x11grab", "-framerate", "30", "-i", ":0.0"]);
+                    cmd.args(["-vf", &format!("{},format=yuv420p", scale_filter)]);
+                }
+
+                cmd.args([
+                    "-c:v",
+                    encoder.as_str(),
+                    "-b:v",
+                    bitrate,
+                    "-g",
+                    "30",
+                    "-keyint_min",
+                    "30",
+                    "-force_key_frames",
+                    "expr:gte(t,n_forced*1)",
+                ]);
+                if encoder == "h264_nvenc" {
+                    cmd.args(["-preset", "fast"]);
+                } else if encoder == "h264_amf" {
+                    cmd.args(["-quality", "speed"]);
+                } else if encoder == "h264_qsv" {
+                    cmd.args(["-preset", "veryfast"]);
+                } else {
+                    cmd.args(["-preset", "ultrafast", "-tune", "zerolatency"]);
+                }
+
+                cmd.args([
+                    "-flush_packets",
+                    "1",
+                    "-f",
+                    "segment",
+                    "-segment_time",
+                    &seg_secs.to_string(),
+                    "-segment_wrap",
+                    &wrap_count.to_string(),
+                    "-reset_timestamps",
+                    "1",
+                    seg_pattern.to_string_lossy().as_ref(),
+                ]);
+
+                let log_path = seg_dir.join("ffmpeg_err.log");
+                let err_file = fs::File::create(&log_path).ok();
+                cmd.stdin(Stdio::null()).stdout(Stdio::null());
+                if let Some(f) = err_file {
+                    cmd.stderr(Stdio::from(f));
+                } else {
+                    cmd.stderr(Stdio::null());
+                }
+
+                #[cfg(target_os = "windows")]
+                {
+                    use std::os::windows::process::CommandExt;
+                    cmd.creation_flags(0x0800_0000);
+                }
+
+                match cmd.spawn() {
+                    Ok(mut child) => {
+                        // ACTIVE FOOTAGE VERIFICATION: wait up to 3.2s confirming BOTH that FFmpeg
+                        // stays alive AND actually flushes real `.ts` bytes (>= 188B) to disk!
+                        // Guarantees we NEVER keep a silently stalled pipeline (e.g. broken ddagrab/NVENC)!
+                        let mut produced_bytes = false;
+                        let mut exited_status: Option<std::process::ExitStatus> = None;
+                        for _ in 0..13 {
+                            std::thread::sleep(std::time::Duration::from_millis(250));
+                            match child.try_wait() {
+                                Ok(Some(st)) => {
+                                    exited_status = Some(st);
+                                    break;
+                                }
+                                Ok(None) => {
+                                    let has_ts = fs::read_dir(&seg_dir)
+                                        .ok()
+                                        .into_iter()
+                                        .flatten()
+                                        .flatten()
+                                        .any(|e| {
+                                            e.path().extension().and_then(|x| x.to_str())
+                                                == Some("ts")
+                                                && e.metadata().map(|m| m.len() >= 188).unwrap_or(false)
+                                        });
+                                    if has_ts {
+                                        produced_bytes = true;
+                                        break;
+                                    }
+                                }
+                                Err(_) => {
+                                    break;
+                                }
+                            }
+                        }
+
+                        if produced_bytes && exited_status.is_none() {
+                            let label = format!("{} ({})", encoder, cap_mode);
+                            if let Ok(mut g) = self.replay_child.lock() {
+                                *g = Some(child);
+                            }
+                            if let Ok(mut d) = self.replay_temp_dir.lock() {
+                                *d = Some(seg_dir);
+                            }
+                            if let Ok(mut e) = self.active_encoder.lock() {
+                                *e = label.clone();
+                            }
+                            crate::logger::info(
+                                "capture",
+                                &format!(
+                                    "Instant Replay buffer VERIFIED RUNNING ({}s, {}, {})",
+                                    duration, settings.replay_quality, label
+                                ),
+                            );
+                            return Ok(label);
+                        }
+
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        let stderr_txt = fs::read_to_string(&log_path).unwrap_or_default();
+                        last_err = format!(
+                            "{}/{} failed ({:?}): {}",
+                            cap_mode,
+                            encoder,
+                            exited_status,
+                            stderr_txt.lines().last().unwrap_or("no footage written")
+                        );
+                        crate::logger::warn("capture", &last_err);
+
+                        // If capture source itself is unsupported (e.g. ddagrab missing/HDR error), jump straight to gdigrab!
+                        let err_l = stderr_txt.to_lowercase();
+                        if cap_mode == "ddagrab"
+                            && (err_l.contains("no such filter")
+                                || err_l.contains("ddagrab")
+                                || err_l.contains("hwdownload")
+                                || err_l.contains("desktop duplication"))
+                        {
+                            continue 'cap_loop;
+                        }
+                    }
+                    Err(e) => {
+                        last_err = e.to_string();
+                    }
+                }
+            }
         }
 
-        let child = cmd.spawn().map_err(|e| format!("Failed to start Instant Replay: {e}"))?;
-        if let Ok(mut g) = self.replay_child.lock() {
-            *g = Some(child);
-        }
-        if let Ok(mut d) = self.replay_temp_dir.lock() {
-            *d = Some(seg_dir);
-        }
-        if let Ok(mut e) = self.active_encoder.lock() {
-            *e = encoder.clone();
-        }
-        crate::logger::info(
-            "capture",
-            &format!(
-                "Instant Replay buffer started ({}s, {}, encoder={})",
-                duration, settings.replay_quality, encoder
-            ),
-        );
-        Ok(encoder)
+        let _ = fs::remove_dir_all(&seg_dir);
+        Err(format!("Failed to start Instant Replay: {}", last_err))
     }
 
     pub fn stop_replay_buffer(&self) {
@@ -188,40 +321,56 @@ impl CaptureManager {
         game_title: &str,
         profile_id: &str,
     ) -> Result<CapturedMediaItem, String> {
+        // Auto-start buffer cleanly if it wasn't running yet!
+        if !self.is_replay_running() {
+            let _ = self.start_replay_buffer(settings);
+        }
+
         let seg_dir = self
             .replay_temp_dir
             .lock()
             .ok()
             .and_then(|d| d.clone())
-            .ok_or_else(|| "Instant Replay buffer is not active".to_string())?;
+            .ok_or_else(|| "REPLAY_NOT_ACTIVE".to_string())?;
 
-        let ffmpeg = find_ffmpeg_binary()
-            .ok_or_else(|| "FFmpeg not found for Instant Replay export".to_string())?;
+        let ffmpeg = find_ffmpeg_binary().ok_or_else(|| "FFMPEG_MISSING".to_string())?;
 
-        let mut segments: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(&seg_dir)
-            .map_err(|e| e.to_string())?
-            .flatten()
-            .filter_map(|e| {
-                let p = e.path();
-                if p.extension().and_then(|x| x.to_str()) != Some("ts") {
-                    return None;
-                }
-                let meta = e.metadata().ok()?;
-                if meta.len() < 4096 {
-                    return None;
-                }
-                let mtime = meta.modified().ok()?;
-                Some((mtime, p))
-            })
-            .collect();
+        let collect_segments = || -> Vec<(std::time::SystemTime, PathBuf)> {
+            let mut list: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(&seg_dir)
+                .ok()
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|e| {
+                    let p = e.path();
+                    if p.extension().and_then(|x| x.to_str()) != Some("ts") {
+                        return None;
+                    }
+                    let meta = e.metadata().ok()?;
+                    if meta.len() < 188 {
+                        return None;
+                    }
+                    let mtime = meta.modified().ok()?;
+                    Some((mtime, p))
+                })
+                .collect();
+            list.sort_by_key(|(t, _)| *t);
+            list
+        };
 
+        // Always save whatever footage is already recorded — wait up to 2.5s only if literally 0 bytes exist yet!
+        let mut segments = collect_segments();
         if segments.is_empty() {
-            return Err("Replay buffer has no recorded footage yet — wait a few seconds".into());
+            std::thread::sleep(std::time::Duration::from_millis(2400));
+            segments = collect_segments();
         }
-        segments.sort_by_key(|(t, _)| *t);
-        // Drop the newest segment if currently being written, keep up to duration/2 segments
-        let wanted = ((settings.replay_duration_secs.clamp(15, 120) / 2) as usize).max(2);
-        if segments.len() > 2 {
+        if segments.is_empty() {
+            return Err("REPLAY_EMPTY".to_string());
+        }
+
+        let wanted = (settings.replay_duration_secs.clamp(15, 120) as usize).max(1);
+        // Only skip the very newest actively-written chunk if we already have >= 3 completed chunks!
+        if segments.len() >= 3 {
             segments.pop();
         }
         let start_idx = segments.len().saturating_sub(wanted);
@@ -237,11 +386,23 @@ impl CaptureManager {
         let thumb_name = format!("thumb_{}_{}.jpg", stamp, &id[..6]);
         let thumb_path = out_root.join(&thumb_name);
 
-        let concat_file = seg_dir.join(format!("concat_{}.txt", &id[..6]));
+        // Snapshot chosen .ts files first so live FFmpeg segment wrap NEVER overwrites them while muxing!
+        let snap_dir = seg_dir.join(format!("snap_{}", &id[..6]));
+        fs::create_dir_all(&snap_dir).map_err(|e| e.to_string())?;
+        let concat_file = snap_dir.join("concat.txt");
         let mut concat_body = String::new();
-        for (_, p) in chosen {
-            let escaped = p.to_string_lossy().replace('\'', "'\\''");
-            concat_body.push_str(&format!("file '{}'\n", escaped));
+        let mut copied_count = 0usize;
+        for (i, (_, p)) in chosen.iter().enumerate() {
+            let dst = snap_dir.join(format!("c_{:03}.ts", i));
+            if fs::copy(p, &dst).is_ok() {
+                let escaped = dst.to_string_lossy().replace('\\', "/").replace('\'', "'\\''");
+                concat_body.push_str(&format!("file '{}'\n", escaped));
+                copied_count += 1;
+            }
+        }
+        if copied_count == 0 {
+            let _ = fs::remove_dir_all(&snap_dir);
+            return Err("REPLAY_EMPTY".to_string());
         }
         fs::write(&concat_file, concat_body).map_err(|e| e.to_string())?;
 
@@ -269,9 +430,9 @@ impl CaptureManager {
             cmd.creation_flags(0x0800_0000);
         }
         let status = cmd.status().map_err(|e| e.to_string())?;
-        let _ = fs::remove_file(&concat_file);
+        let _ = fs::remove_dir_all(&snap_dir);
         if !status.success() || !out_path.exists() {
-            return Err("Failed to mux Instant Replay MP4".into());
+            return Err("REPLAY_MUX_FAILED".to_string());
         }
 
         // Extract a crisp JPEG preview thumbnail from the saved clip
@@ -316,7 +477,7 @@ impl CaptureManager {
             remote_ref: None,
             remote_backend: None,
             size_bytes,
-            duration_secs: Some((chosen.len() as u32) * 2),
+            duration_secs: Some((chosen.len() as u32).max(1)),
             width: None,
             height: None,
         })

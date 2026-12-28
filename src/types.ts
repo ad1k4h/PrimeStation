@@ -1018,7 +1018,31 @@ export interface ToastItem {
   id: string;
   title: string;
   subtitle?: string;
-  kind: "info" | "success" | "warning" | "download" | "controller";
+  kind:
+    | "info"
+    | "success"
+    | "warning"
+    | "download"
+    | "controller"
+    | "trophy"
+    | "screenshot"
+    | "replay";
+  tier?: "bronze" | "silver" | "gold" | "platinum" | string;
+  showGuideHint?: boolean;
+  gameId?: string;
+}
+
+export interface OsdToastPayload {
+  id: number;
+  title: string;
+  subtitle: string;
+  tag: string;
+  kind: "screenshot" | "replay" | "trophy" | "warning" | "success" | string;
+  tier?: string | null;
+  showGuideHint: boolean;
+  glyphFamily: "playstation" | "xbox" | string;
+  language: "hu" | "en" | string;
+  durationMs: number;
 }
 
 export interface VirtualKeyboardRequest {

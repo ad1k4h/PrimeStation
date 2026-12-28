@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capability for PrimeStation main console window",
-  "windows": ["main"],
+  "windows": ["main", "toast_osd"],
   "permissions": [
     "core:default",
     "core:window:allow-set-fullscreen",

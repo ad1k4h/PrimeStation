@@ -29,6 +29,7 @@ import {
   RotateCcw,
   Settings,
   Square,
+  Trophy,
   Volume2,
   VolumeX,
   Wifi,
@@ -118,6 +119,7 @@ export const ControlCenter: React.FC = () => {
   const unlockPrimeStationInGame = usePrimeStore((s) => s.unlockPrimeStationInGame);
   const stopRunningGame = usePrimeStore((s) => s.stopRunningGame);
   const pushToast = usePrimeStore((s) => s.pushToast);
+  const openTrophyModal = usePrimeStore((s) => s.openTrophyModal);
   const notifications = usePrimeStore((s) => s.notifications);
   const clearNotifications = usePrimeStore((s) => s.clearNotifications);
   const virtualKeyboard = usePrimeStore((s) => s.virtualKeyboard);
@@ -677,7 +679,7 @@ export const ControlCenter: React.FC = () => {
                   )}
 
                   {/* Quick Screen Switcher Shortcuts */}
-                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5 pt-2 border-t border-white/10">
+                  <div className="grid grid-cols-3 sm:grid-cols-7 gap-2.5 pt-2 border-t border-white/10">
                     {[
                       { label: t.controlCenter.home, screen: "home" as const, icon: Home },
                       { label: t.library.title, screen: "library" as const, icon: Layers },
@@ -703,6 +705,21 @@ export const ControlCenter: React.FC = () => {
                         </button>
                       );
                     })}
+                    {settings.trophies?.enabled !== false && (
+                      <button
+                        onClick={() => {
+                          ps5Audio.playSelect();
+                          setExpandedPanel(null);
+                          openTrophyModal(runningGame?.gameId ?? null, Boolean(summonedInGame));
+                        }}
+                        className="p-3 rounded-2xl bg-amber-400/16 border border-amber-300/30 text-amber-200 hover:bg-amber-300 hover:text-slate-950 transition flex flex-col items-center gap-1.5 cursor-pointer"
+                      >
+                        <Trophy className="w-5 h-5" />
+                        <span className="text-[11px] font-semibold truncate max-w-full">
+                          {settings.language === "hu" ? "Trófeák" : "Trophies"}
+                        </span>
+                      </button>
+                    )}
                     <button
                       onClick={() => {
                         const next = !settings.startFullscreen;

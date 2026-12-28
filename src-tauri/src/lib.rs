@@ -24,6 +24,7 @@ mod scanner;
 mod sensors;
 mod storage;
 mod system;
+mod toast_osd;
 mod translator;
 mod transmission;
 mod trophies;
@@ -305,6 +306,109 @@ pub fn summon_in_game_overlay(app: &AppHandle) {
             }
         }
     });
+}
+
+/// Summons the Trophy List Modal directly over a running game (when the user short-presses the
+/// PS / Xbox Guide button after a Trophy unlock notification!).
+pub fn summon_in_game_trophy_modal(app: &AppHandle, game_id: &str) {
+    let auto_pause = app
+        .try_state::<AppState>()
+        .and_then(|st| {
+            st.launcher.set_overlay_active(true);
+            st.launcher.set_user_minimized(false);
+            st.launcher.set_external_handoff(false);
+            st.settings
+                .lock()
+                .ok()
+                .map(|s| s.performance.auto_pause_game_on_overlay)
+        })
+        .unwrap_or(true);
+
+    let live_snapshot = launcher::capture_foreground_game_backdrop_data_url();
+    if auto_pause {
+        dualsense::tap_escape_to_pause_game();
+    }
+
+    let _ = app.emit("in-game-overlay-backdrop", live_snapshot);
+    let _ = app.emit("open-trophy-modal", game_id.to_string());
+
+    let app_clone = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(85));
+        if let Some(st) = app_clone.try_state::<AppState>() {
+            if st.launcher.is_overlay_active() {
+                launcher::bring_primestation_over_game_overlay(&app_clone, &st.launcher);
+                hide_and_park_cursor_if_controller_mode(&app_clone);
+            }
+        }
+    });
+}
+
+fn localize_capture_error_text(code: &str, is_hu: bool) -> String {
+    match code {
+        "SCREENSHOT_DISABLED" => {
+            if is_hu {
+                "A Screenshot funkció ki van kapcsolva a Beállításokban.".into()
+            } else {
+                "Screenshots are disabled in Settings.".into()
+            }
+        }
+        "REPLAY_DISABLED" => {
+            if is_hu {
+                "Az Instant Replay ki van kapcsolva a Beállításokban.".into()
+            } else {
+                "Instant Replay is disabled in Settings.".into()
+            }
+        }
+        "FFMPEG_MISSING" => {
+            if is_hu {
+                "Hiányzik az FFmpeg — telepítsd a Beállítások → Driverek vagy Rögzítés menüben.".into()
+            } else {
+                "FFmpeg is not installed — install it in Settings → Drivers or Capture.".into()
+            }
+        }
+        "REPLAY_NOT_ACTIVE" => {
+            if is_hu {
+                "Az Instant Replay puffer indítása folyamatban — próbáld újra pár másodperc múlva.".into()
+            } else {
+                "Instant Replay buffer is starting — please try again in a few seconds.".into()
+            }
+        }
+        "REPLAY_EMPTY" => {
+            if is_hu {
+                "A felvételi puffer éppen most indult el — próbáld újra 2 másodperc múlva.".into()
+            } else {
+                "Replay buffer just initialized — try again in 2 seconds.".into()
+            }
+        }
+        "REPLAY_MUX_FAILED" => {
+            if is_hu {
+                "A klip összeillesztése sikertelen volt — ellenőrizd a tárhelyet.".into()
+            } else {
+                "Failed to save replay clip — please check available disk space.".into()
+            }
+        }
+        other => other.to_string(),
+    }
+}
+
+fn current_osd_context(app: &AppHandle) -> (bool, String) {
+    if let Some(st) = app.try_state::<AppState>() {
+        let is_hu = st
+            .settings
+            .lock()
+            .map(|s| s.language == "hu")
+            .unwrap_or(false);
+        let glyphs = st.dualsense.get_status().input_glyphs;
+        let fam = if glyphs == "xbox" {
+            "xbox".to_string()
+        } else {
+            "playstation".to_string()
+        };
+        (is_hu, fam)
+    } else {
+        (false, "playstation".to_string())
+    }
 }
 
 /// Restores PrimeStation cleanly from the Windows taskbar (or background).
@@ -1386,7 +1490,7 @@ fn launch_game_cmd(
                     .lock()
                     .map(|s| (s.capture.clone(), s.trophies.clone(), s.active_profile_id.clone()))
                     .unwrap_or_default();
-                if cap_cfg.instant_replay_enabled {
+                if cap_cfg.instant_replay_enabled && !st.capture.is_replay_running() {
                     let cap_arc = Arc::clone(&st.capture);
                     std::thread::spawn(move || {
                         let _ = cap_arc.start_replay_buffer(&cap_cfg);
@@ -1436,12 +1540,48 @@ fn launch_game_cmd(
                                 let newly = trophies::diff_newly_unlocked(prev.as_ref(), &curr);
                                 if !newly.is_empty() {
                                     for tr in newly {
-                                        overlay_hud::show_in_game_toast(
-                                            &format!("Trophy Unlocked: {}", tr.title),
-                                            &format!("{} ({}/{})", g_t.title, curr.unlocked, curr.total),
-                                            0x0024BFFA,
-                                            4200,
-                                        );
+                                        toast_osd::record_trophy_unlock(&g_t.id);
+                                        if trophy_cfg.show_toast
+                                            && !launcher::is_primestation_foreground()
+                                        {
+                                            let (is_hu, glyph_family) = current_osd_context(&app_t);
+                                            let tier_lbl = match tr.tier.as_str() {
+                                                "platinum" => {
+                                                    if is_hu { "Platina" } else { "Platinum" }
+                                                }
+                                                "gold" => {
+                                                    if is_hu { "Arany" } else { "Gold" }
+                                                }
+                                                "silver" => {
+                                                    if is_hu { "Ezüst" } else { "Silver" }
+                                                }
+                                                _ => {
+                                                    if is_hu { "Bronz" } else { "Bronze" }
+                                                }
+                                            };
+                                            toast_osd::show_toast(
+                                                &app_t,
+                                                toast_osd::OsdToastPayload {
+                                                    id: 0,
+                                                    title: tr.title.clone(),
+                                                    subtitle: format!(
+                                                        "{} • {} ({}/{})",
+                                                        tier_lbl, g_t.title, curr.unlocked, curr.total
+                                                    ),
+                                                    tag: if is_hu {
+                                                        "TRÓFEA MEGSZEREZVE".into()
+                                                    } else {
+                                                        "TROPHY UNLOCKED".into()
+                                                    },
+                                                    kind: "trophy".into(),
+                                                    tier: Some(tr.tier.clone()),
+                                                    show_guide_hint: true,
+                                                    glyph_family,
+                                                    language: if is_hu { "hu".into() } else { "en".into() },
+                                                    duration_ms: 5600,
+                                                },
+                                            );
+                                        }
                                         let _ = app_t.emit(
                                             "trophy-unlocked",
                                             TrophyUnlockEvent {
@@ -2849,6 +2989,11 @@ fn get_capture_status_cmd(state: State<AppState>) -> CaptureStatusInfo {
 }
 
 #[tauri::command]
+fn get_latest_osd_toast_cmd() -> Option<toast_osd::OsdToastPayload> {
+    toast_osd::get_latest_toast()
+}
+
+#[tauri::command]
 async fn capture_screenshot_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -2861,8 +3006,28 @@ async fn capture_screenshot_cmd(
         .map(|s| (s.capture.clone(), s.save_vault.clone(), s.active_profile_id.clone()))
         .unwrap_or_default();
 
+    let (is_hu, glyph_family) = current_osd_context(&app);
+
     if !cap_cfg.screenshot_enabled {
-        return Err("Screenshots are disabled in Settings".into());
+        let msg = localize_capture_error_text("SCREENSHOT_DISABLED", is_hu);
+        if !launcher::is_primestation_foreground() {
+            toast_osd::show_toast(
+                &app,
+                toast_osd::OsdToastPayload {
+                    id: 0,
+                    title: if is_hu { "Screenshot letiltva".into() } else { "Screenshots Disabled".into() },
+                    subtitle: msg,
+                    tag: if is_hu { "FIGYELMEZTETÉS".into() } else { "ALERT".into() },
+                    kind: "warning".into(),
+                    tier: None,
+                    show_guide_hint: false,
+                    glyph_family,
+                    language: if is_hu { "hu".into() } else { "en".into() },
+                    duration_ms: 3600,
+                },
+            );
+        }
+        return Err("SCREENSHOT_DISABLED".into());
     }
 
     let running = state.launcher.get_running();
@@ -2902,7 +3067,32 @@ async fn capture_screenshot_cmd(
         lock.insert(0, item.clone());
         let _ = Storage::new(base_dir).save_captured_media(&lock);
     }
-    overlay_hud::show_in_game_toast("4K Screenshot Saved", &item.game_title, 0x00F8BD38, 3200);
+    if !launcher::is_primestation_foreground() {
+        let subtitle = if let Some(ref b) = item.remote_backend {
+            format!("{} • Save Vault ({})", item.game_title, b.to_uppercase())
+        } else {
+            item.game_title.clone()
+        };
+        toast_osd::show_toast(
+            &app,
+            toast_osd::OsdToastPayload {
+                id: 0,
+                title: if is_hu {
+                    "4K Screenshot mentve".into()
+                } else {
+                    "4K Screenshot Saved".into()
+                },
+                subtitle,
+                tag: if is_hu { "RÖGZÍTÉS".into() } else { "CAPTURE".into() },
+                kind: "screenshot".into(),
+                tier: None,
+                show_guide_hint: false,
+                glyph_family,
+                language: if is_hu { "hu".into() } else { "en".into() },
+                duration_ms: 3400,
+            },
+        );
+    }
     let _ = app.emit("media-captured", item.clone());
     Ok(item)
 }
@@ -2920,8 +3110,28 @@ async fn save_instant_replay_cmd(
         .map(|s| (s.capture.clone(), s.save_vault.clone(), s.active_profile_id.clone()))
         .unwrap_or_default();
 
+    let (is_hu, glyph_family) = current_osd_context(&app);
+
     if !cap_cfg.instant_replay_enabled {
-        return Err("Instant Replay is disabled in Settings".into());
+        let msg = localize_capture_error_text("REPLAY_DISABLED", is_hu);
+        if !launcher::is_primestation_foreground() {
+            toast_osd::show_toast(
+                &app,
+                toast_osd::OsdToastPayload {
+                    id: 0,
+                    title: if is_hu { "Instant Replay letiltva".into() } else { "Instant Replay Disabled".into() },
+                    subtitle: msg,
+                    tag: if is_hu { "FIGYELMEZTETÉS".into() } else { "ALERT".into() },
+                    kind: "warning".into(),
+                    tier: None,
+                    show_guide_hint: false,
+                    glyph_family,
+                    language: if is_hu { "hu".into() } else { "en".into() },
+                    duration_ms: 3600,
+                },
+            );
+        }
+        return Err("REPLAY_DISABLED".into());
     }
 
     let running = state.launcher.get_running();
@@ -2935,11 +3145,35 @@ async fn save_instant_replay_cmd(
     let default_media_dir = state.storage.media_dir.clone();
     let base_dir = state.storage.base_dir.clone();
     let cap_arc = Arc::clone(&state.capture);
-    let mut item = tauri::async_runtime::spawn_blocking(move || {
+    let save_res = tauri::async_runtime::spawn_blocking(move || {
         cap_arc.save_instant_replay(&cap_cfg, &default_media_dir, &gid, &gtitle, &profile_id)
     })
     .await
-    .map_err(|e| e.to_string())??;
+    .map_err(|e| e.to_string())?;
+
+    let mut item = match save_res {
+        Ok(it) => it,
+        Err(code) => {
+            if !launcher::is_primestation_foreground() {
+                toast_osd::show_toast(
+                    &app,
+                    toast_osd::OsdToastPayload {
+                        id: 0,
+                        title: if is_hu { "Instant Replay".into() } else { "Instant Replay".into() },
+                        subtitle: localize_capture_error_text(&code, is_hu),
+                        tag: if is_hu { "FIGYELMEZTETÉS".into() } else { "ALERT".into() },
+                        kind: "warning".into(),
+                        tier: None,
+                        show_guide_hint: false,
+                        glyph_family,
+                        language: if is_hu { "hu".into() } else { "en".into() },
+                        duration_ms: 4000,
+                    },
+                );
+            }
+            return Err(code);
+        }
+    };
 
     if vault_cfg.enabled && vault_cfg.upload_captured_media {
         if let Some(lp) = item.local_path.clone() {
@@ -2961,12 +3195,33 @@ async fn save_instant_replay_cmd(
         lock.insert(0, item.clone());
         let _ = Storage::new(base_dir).save_captured_media(&lock);
     }
-    overlay_hud::show_in_game_toast(
-        &format!("Instant Replay Saved ({}s)", item.duration_secs.unwrap_or(30)),
-        &item.game_title,
-        0x00F472B6,
-        3600,
-    );
+    if !launcher::is_primestation_foreground() {
+        let secs = item.duration_secs.unwrap_or(30);
+        let subtitle = if let Some(ref b) = item.remote_backend {
+            format!("{} • Save Vault ({})", item.game_title, b.to_uppercase())
+        } else {
+            item.game_title.clone()
+        };
+        toast_osd::show_toast(
+            &app,
+            toast_osd::OsdToastPayload {
+                id: 0,
+                title: if is_hu {
+                    format!("Instant Replay mentve ({} mp)", secs)
+                } else {
+                    format!("Instant Replay Saved ({}s)", secs)
+                },
+                subtitle,
+                tag: "INSTANT REPLAY".into(),
+                kind: "replay".into(),
+                tier: None,
+                show_guide_hint: false,
+                glyph_family,
+                language: if is_hu { "hu".into() } else { "en".into() },
+                duration_ms: 3800,
+            },
+        );
+    }
     let _ = app.emit("media-captured", item.clone());
     Ok(item)
 }
@@ -3940,6 +4195,7 @@ pub fn run() {
             reveal_path_cmd,
             open_external_url_cmd,
             get_capture_status_cmd,
+            get_latest_osd_toast_cmd,
             capture_screenshot_cmd,
             save_instant_replay_cmd,
             install_ffmpeg_cmd,

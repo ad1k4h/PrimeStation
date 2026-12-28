@@ -1,7 +1,18 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Camera, Cloud, Film, Loader2, Play, Trash2, X } from "lucide-react";
+import {
+  Camera,
+  ChevronLeft,
+  ChevronRight,
+  Cloud,
+  Film,
+  Loader2,
+  Play,
+  Trash2,
+  X,
+} from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
+import { useConsoleInput } from "../input/controllerEngine";
 import { api, isTauriRuntime, resolveAssetUrl } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import type { CapturedMediaItem, Game } from "../types";
@@ -37,33 +48,78 @@ export const GameMediaGallery: React.FC<GameMediaGalleryProps> = ({ game }) => {
     [capturedMedia, game.id],
   );
 
-  const openViewer = async (item: CapturedMediaItem) => {
-    ps5Audio.playSelect();
-    setViewerItem(item);
-    setViewerUrl(null);
-    if (item.localPath) {
-      setViewerUrl(resolveAssetUrl(item.localPath));
-      return;
-    }
-    if (!isTauriRuntime()) {
-      setViewerUrl(resolveAssetUrl(item.thumbPath));
-      return;
-    }
-    setViewerLoading(true);
-    try {
-      const localCached = await api.resolveCapturedMediaPath(item.id);
-      setViewerUrl(resolveAssetUrl(localCached));
-    } catch (e) {
-      pushToast({
-        title: isHu ? "Save Vault letöltési hiba" : "Save Vault Fetch Error",
-        subtitle: String(e),
-        kind: "warning",
-      });
-      setViewerUrl(resolveAssetUrl(item.thumbPath));
-    } finally {
-      setViewerLoading(false);
-    }
-  };
+  const openViewer = useCallback(
+    async (item: CapturedMediaItem) => {
+      ps5Audio.playSelect();
+      setViewerItem(item);
+      setViewerUrl(null);
+      if (item.localPath) {
+        setViewerUrl(resolveAssetUrl(item.localPath));
+        return;
+      }
+      if (!isTauriRuntime()) {
+        setViewerUrl(resolveAssetUrl(item.thumbPath));
+        return;
+      }
+      setViewerLoading(true);
+      try {
+        const localCached = await api.resolveCapturedMediaPath(item.id);
+        setViewerUrl(resolveAssetUrl(localCached));
+      } catch (e) {
+        pushToast({
+          title: isHu ? "Save Vault letöltési hiba" : "Save Vault Fetch Error",
+          subtitle: String(e),
+          kind: "warning",
+        });
+        setViewerUrl(resolveAssetUrl(item.thumbPath));
+      } finally {
+        setViewerLoading(false);
+      }
+    },
+    [isHu, pushToast],
+  );
+
+  const stepViewer = useCallback(
+    (delta: number) => {
+      if (!viewerItem || items.length <= 1) return;
+      const idx = items.findIndex((x) => x.id === viewerItem.id);
+      if (idx < 0) return;
+      const next = items[(idx + delta + items.length) % items.length];
+      if (next) void openViewer(next);
+    },
+    [viewerItem, items, openViewer],
+  );
+
+  useConsoleInput(
+    80,
+    Boolean(viewerItem),
+    useCallback(
+      (action) => {
+        if (!viewerItem) return false;
+        if (action === "circle") {
+          ps5Audio.playBack();
+          setViewerItem(null);
+          return true;
+        }
+        if (action === "left") {
+          stepViewer(-1);
+          return true;
+        }
+        if (action === "right") {
+          stepViewer(1);
+          return true;
+        }
+        if (action === "square") {
+          ps5Audio.playBack();
+          void deleteCapturedMedia(viewerItem.id);
+          setViewerItem(null);
+          return true;
+        }
+        return true;
+      },
+      [viewerItem, stepViewer, deleteCapturedMedia],
+    ),
+  );
 
   return (
     <div className="ps5-glass rounded-3xl p-6 space-y-4">
@@ -162,53 +218,79 @@ export const GameMediaGallery: React.FC<GameMediaGalleryProps> = ({ game }) => {
         </div>
       )}
 
-      {/* Fullscreen Media Viewer / Replay Player */}
+      {/* True Edge-to-Edge Fullscreen Media Viewer / Replay Player */}
       <AnimatePresence>
         {viewerItem && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            onClick={() => setViewerItem(null)}
-            className="fixed inset-0 z-[165] bg-black/92 backdrop-blur-2xl flex items-center justify-center p-6"
+            className="fixed inset-0 z-[185] w-screen h-screen bg-black flex items-center justify-center overflow-hidden"
           >
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="relative max-w-6xl w-full flex flex-col items-center gap-4"
-            >
-              <button
-                onClick={() => setViewerItem(null)}
-                className="self-end w-10 h-10 rounded-full bg-white/15 hover:bg-white/30 text-white flex items-center justify-center cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-              {viewerLoading ? (
-                <div className="py-24 flex flex-col items-center gap-3 text-white/80">
-                  <Loader2 className="w-10 h-10 animate-spin text-sky-400" />
-                  <p className="text-sm font-medium">
-                    {isHu
-                      ? "Betöltés a Save Vault tárhelyről..."
-                      : "Streaming from Save Vault..."}
-                  </p>
-                </div>
-              ) : viewerItem.kind === "video" && viewerUrl ? (
-                <video
-                  src={viewerUrl}
-                  controls
-                  autoPlay
-                  className="max-h-[78vh] w-full rounded-2xl shadow-2xl bg-black"
-                />
-              ) : viewerUrl ? (
-                <img
-                  src={viewerUrl}
-                  alt={viewerItem.fileName}
-                  className="max-h-[78vh] max-w-full rounded-2xl shadow-2xl object-contain"
-                />
-              ) : null}
-              <p className="text-xs text-white/60">
-                {viewerItem.gameTitle} • {viewerItem.fileName}
-                {viewerItem.remoteBackend ? ` • Save Vault (${viewerItem.remoteBackend})` : ""}
-              </p>
+            {viewerLoading ? (
+              <div className="flex flex-col items-center gap-3 text-white/85">
+                <Loader2 className="w-12 h-12 animate-spin text-sky-400" />
+                <p className="text-sm font-medium">
+                  {isHu
+                    ? "Betöltés a Save Vault tárhelyről..."
+                    : "Streaming from Save Vault..."}
+                </p>
+              </div>
+            ) : viewerItem.kind === "video" && viewerUrl ? (
+              <video
+                src={viewerUrl}
+                controls
+                autoPlay
+                className="w-screen h-screen object-contain bg-black"
+              />
+            ) : viewerUrl ? (
+              <img
+                src={viewerUrl}
+                alt={viewerItem.fileName}
+                className="w-screen h-screen object-contain select-none"
+                draggable={false}
+              />
+            ) : null}
+
+            <div className="fixed top-0 inset-x-0 z-[190] px-6 py-4 bg-gradient-to-b from-black/80 via-black/40 to-transparent flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-white truncate">
+                  {viewerItem.gameTitle}
+                  {items.length > 1 && (
+                    <span className="ml-2 text-xs font-semibold text-white/60 tabular-nums">
+                      ({items.findIndex((x) => x.id === viewerItem.id) + 1} / {items.length})
+                    </span>
+                  )}
+                </p>
+                <p className="text-xs text-white/60 truncate">
+                  {viewerItem.fileName}
+                  {viewerItem.remoteBackend ? ` • Save Vault (${viewerItem.remoteBackend})` : ""}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {items.length > 1 && (
+                  <>
+                    <button
+                      onClick={() => stepViewer(-1)}
+                      className="w-10 h-10 rounded-full bg-white/15 hover:bg-white hover:text-slate-950 text-white flex items-center justify-center cursor-pointer transition"
+                    >
+                      <ChevronLeft className="w-5 h-5" />
+                    </button>
+                    <button
+                      onClick={() => stepViewer(1)}
+                      className="w-10 h-10 rounded-full bg-white/15 hover:bg-white hover:text-slate-950 text-white flex items-center justify-center cursor-pointer transition"
+                    >
+                      <ChevronRight className="w-5 h-5" />
+                    </button>
+                  </>
+                )}
+                <button
+                  onClick={() => setViewerItem(null)}
+                  className="w-10 h-10 rounded-full bg-white/15 hover:bg-white hover:text-slate-950 text-white flex items-center justify-center cursor-pointer transition"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
           </motion.div>
         )}

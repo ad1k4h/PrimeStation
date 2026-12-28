@@ -1,6 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
+import { ToastOsdWindow } from "./components/ToastOsdWindow";
 import "./index.css";
 
 interface ErrorBoundaryState {
@@ -44,8 +45,15 @@ class PrimeErrorBoundary extends React.Component<
   }
 }
 
+const isToastOsdRoute =
+  typeof window !== "undefined" && window.location.hash.startsWith("#/toast-osd");
+
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <PrimeErrorBoundary>
-    <App />
-  </PrimeErrorBoundary>,
+  isToastOsdRoute ? (
+    <ToastOsdWindow />
+  ) : (
+    <PrimeErrorBoundary>
+      <App />
+    </PrimeErrorBoundary>
+  ),
 );
