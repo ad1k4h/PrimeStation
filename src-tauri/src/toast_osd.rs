@@ -1,9 +1,9 @@
 //! Transparent Topmost Click-Through Shadowless In-Game Toast OSD Window (`toast_osd`).
 //!
-//! Renders PrimeStation's EXACT animated frosted-glass React toast directly OVER fullscreen games
-//! with ZERO window drop-shadow (disables Win32 DWM non-client shadow + border), prewarms on app
-//! startup for instant 0ms slide-in on Screenshots, Instant Replay, and Trophy unlocks, never
-//! steals focus, and hides itself when idle (~0% CPU / GPU).
+//! Renders PrimeStation's EXACT animated frosted-glass `<PrimeToastCard />` directly OVER
+//! fullscreen games with true DWM per-pixel alpha transparency (ZERO dark outer box, ZERO
+//! drop-shadow, ZERO border), matching the main window's exact 4K/1440p/1080p `--ps-res-base`
+//! and `data-ui-scale`, prewarmed on startup for instant 0ms slide-in!
 
 use once_cell::sync::Lazy;
 use serde::Serialize;
@@ -25,6 +25,8 @@ pub struct OsdToastPayload {
     pub glyph_family: String, // "playstation" | "xbox"
     pub language: String,     // "hu" | "en"
     pub duration_ms: u32,
+    pub res_base_px: f32,
+    pub ui_scale: String,
 }
 
 static OSD_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -58,6 +60,33 @@ pub fn get_latest_toast() -> Option<OsdToastPayload> {
     LATEST_TOAST.lock().ok().and_then(|g| g.clone())
 }
 
+/// Computes the exact `--ps-res-base` value that `src/index.css` applies to the fullscreen `main`
+/// window on the user's primary monitor so `toast_osd` renders at the EXACT same 4K/1440p/1080p scale!
+fn compute_main_res_base_px(app: &AppHandle) -> f32 {
+    if let Ok(Some(mon)) = app.primary_monitor() {
+        let scale = mon.scale_factor().max(1.0);
+        let css_w = mon.size().width as f64 / scale;
+        let css_h = mon.size().height as f64 / scale;
+        if css_w >= 3200.0 && css_h >= 1800.0 {
+            return 23.5;
+        }
+        if css_w >= 2200.0 && css_h >= 1200.0 {
+            return 18.0;
+        }
+        if css_w >= 1600.0 {
+            return 15.0;
+        }
+        return 13.75;
+    }
+    16.0
+}
+
+fn current_ui_scale(app: &AppHandle) -> String {
+    app.try_state::<crate::AppState>()
+        .and_then(|st| st.settings.lock().ok().map(|s| s.appearance.ui_scale.clone()))
+        .unwrap_or_else(|| "small".to_string())
+}
+
 #[cfg(target_os = "windows")]
 mod win32_osd {
     use std::ffi::c_void;
@@ -78,13 +107,21 @@ mod win32_osd {
     const SWP_SHOWWINDOW: UINT = 0x0040;
     const SW_HIDE: i32 = 0;
 
-    // DWM attributes to completely eliminate Windows 11/10 native rectangular drop-shadow & border!
-    const DWMWA_NCRENDERING_POLICY: u32 = 2;
-    const DWMNCRP_DISABLED: u32 = 1;
+    // Keep DWM composition ENABLED (NEVER set DWMNCRP_DISABLED — that kills WebView2 per-pixel
+    // alpha transparency and paints an opaque rectangular box behind rounded corners!).
+    // Instead, extend the DWM glass frame across the full client area (-1) + remove Win11 border.
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
     const DWMWCP_DONOTROUND: u32 = 1;
     const DWMWA_BORDER_COLOR: u32 = 34;
     const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
+
+    #[repr(C)]
+    struct MARGINS {
+        cx_left_width: i32,
+        cx_right_width: i32,
+        cy_top_height: i32,
+        cy_bottom_height: i32,
+    }
 
     #[link(name = "user32")]
     extern "system" {
@@ -110,21 +147,23 @@ mod win32_osd {
             pvAttribute: *const c_void,
             cbAttribute: u32,
         ) -> i32;
+        fn DwmExtendFrameIntoClientArea(hwnd: HWND, pMarInset: *const MARGINS) -> i32;
     }
 
-    pub fn strip_dwm_shadow(hwnd_raw: isize) {
+    pub fn enable_clean_transparent_composition(hwnd_raw: isize) {
         if hwnd_raw == 0 {
             return;
         }
         unsafe {
             let hwnd = hwnd_raw as HWND;
-            let ncrp: u32 = DWMNCRP_DISABLED;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_NCRENDERING_POLICY,
-                (&ncrp as *const u32) as *const c_void,
-                std::mem::size_of::<u32>() as u32,
-            );
+            let margins = MARGINS {
+                cx_left_width: -1,
+                cx_right_width: -1,
+                cy_top_height: -1,
+                cy_bottom_height: -1,
+            };
+            let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+
             let corner: u32 = DWMWCP_DONOTROUND;
             let _ = DwmSetWindowAttribute(
                 hwnd,
@@ -146,7 +185,7 @@ mod win32_osd {
         if hwnd_raw == 0 {
             return;
         }
-        strip_dwm_shadow(hwnd_raw);
+        enable_clean_transparent_composition(hwnd_raw);
         unsafe {
             let hwnd = hwnd_raw as HWND;
             let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -182,8 +221,9 @@ fn ensure_toast_window(app_ui: &AppHandle) -> Option<WebviewWindow> {
         return Some(existing);
     }
 
-    let win_w = 408.0_f64;
-    let win_h = 138.0_f64;
+    // Generous transparent canvas so 4K / large / xlarge UI scale + trophy guide hint NEVER clips!
+    let win_w = 430.0_f64;
+    let win_h = 220.0_f64;
 
     let mut builder = WebviewWindowBuilder::new(
         app_ui,
@@ -211,8 +251,9 @@ fn ensure_toast_window(app_ui: &AppHandle) -> Option<WebviewWindow> {
         let mon_w = mon.size().width as f64 / scale;
         let mon_x = mon.position().x as f64 / scale;
         let mon_y = mon.position().y as f64 / scale;
-        let x = (mon_x + mon_w - win_w - 22.0).max(mon_x);
-        let y = mon_y + 20.0;
+        // Exact same top-right coordinates as `ToastContainer` (`top-6 right-7`)!
+        let x = (mon_x + mon_w - win_w - 28.0).max(mon_x);
+        let y = mon_y + 24.0;
         builder = builder.position(x, y);
     }
 
@@ -221,7 +262,7 @@ fn ensure_toast_window(app_ui: &AppHandle) -> Option<WebviewWindow> {
             let _ = w.set_ignore_cursor_events(true);
             #[cfg(target_os = "windows")]
             if let Ok(hwnd) = w.hwnd() {
-                win32_osd::strip_dwm_shadow(hwnd.0 as isize);
+                win32_osd::enable_clean_transparent_composition(hwnd.0 as isize);
             }
             Some(w)
         }
@@ -237,7 +278,7 @@ fn ensure_toast_window(app_ui: &AppHandle) -> Option<WebviewWindow> {
 pub fn prewarm(app: &AppHandle) {
     let app_ui = app.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(2400));
+        std::thread::sleep(Duration::from_millis(1600));
         let app_m = app_ui.clone();
         let _ = app_ui.run_on_main_thread(move || {
             let _ = ensure_toast_window(&app_m);
@@ -252,6 +293,12 @@ pub fn show_toast(app: &AppHandle, mut payload: OsdToastPayload) {
     payload.id = seq;
     let duration_ms = payload.duration_ms.clamp(2400, 9000);
     payload.duration_ms = duration_ms;
+    if payload.res_base_px <= 1.0 {
+        payload.res_base_px = compute_main_res_base_px(app);
+    }
+    if payload.ui_scale.is_empty() {
+        payload.ui_scale = current_ui_scale(app);
+    }
 
     if let Ok(mut g) = LATEST_TOAST.lock() {
         *g = Some(payload.clone());
@@ -283,14 +330,14 @@ pub fn show_toast(app: &AppHandle, mut payload: OsdToastPayload) {
     let app_reemit = app.clone();
     let payload_reemit = payload;
     std::thread::spawn(move || {
-        for wait_ms in [180u64, 320u64] {
+        for wait_ms in [120u64, 280u64] {
             std::thread::sleep(Duration::from_millis(wait_ms));
             if OSD_SEQ.load(Ordering::SeqCst) != seq {
                 return;
             }
             let _ = app_reemit.emit_to("toast_osd", "osd-toast", payload_reemit.clone());
         }
-        std::thread::sleep(Duration::from_millis(duration_ms as u64));
+        std::thread::sleep(Duration::from_millis(duration_ms as u64 + 350));
         if OSD_SEQ.load(Ordering::SeqCst) == seq {
             let app_hide = app_reemit.clone();
             let _ = app_reemit.run_on_main_thread(move || {

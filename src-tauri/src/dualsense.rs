@@ -3250,7 +3250,7 @@ fn run_controller_loop(
                                 Some(((110, 70), Instant::now() + Duration::from_millis(120)));
                             slots[idx].pending_output = true;
                             slots[idx].urgent_haptic = true;
-                            let _ = app.emit("capture-replay-request", ());
+                            crate::trigger_in_game_replay(&app);
                         }
                     } else if slots[idx].create_pressed_since.is_some() {
                         if !slots[idx].create_long_fired {
@@ -3258,7 +3258,7 @@ fn run_controller_loop(
                                 Some(((60, 60), Instant::now() + Duration::from_millis(55)));
                             slots[idx].pending_output = true;
                             slots[idx].urgent_haptic = true;
-                            let _ = app.emit("capture-screenshot-request", ());
+                            crate::trigger_in_game_screenshot(&app);
                         }
                         slots[idx].create_pressed_since = None;
                         slots[idx].create_long_fired = false;

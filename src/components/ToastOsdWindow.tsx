@@ -8,13 +8,15 @@ import { PrimeToastCard } from "./PrimeToastCard";
 /**
  * Transparent Topmost Click-Through Shadowless In-Game Toast OSD Window (`#/toast-osd`).
  * Renders the EXACT same `<PrimeToastCard />` component used inside PrimeStation's main UI —
- * zero drop shadow, zero rectangular window artifacts, instant 0ms slide-in over fullscreen games!
+ * matching the main window's exact 4K/1440p/1080p `--ps-res-base` & `data-ui-scale`, with zero
+ * drop shadow, zero dark outer box, and instant 0ms slide-in over fullscreen games!
  */
 export const ToastOsdWindow: React.FC = () => {
   const [toast, setToast] = useState<OsdToastPayload | null>(null);
 
   useEffect(() => {
     document.documentElement.style.background = "transparent";
+    document.body.classList.remove("bg-[#05070e]");
     document.body.style.background = "transparent";
     const root = document.getElementById("root");
     if (root) root.style.background = "transparent";
@@ -24,6 +26,12 @@ export const ToastOsdWindow: React.FC = () => {
     const schedule = (payload: OsdToastPayload) => {
       if (payload.id <= lastShownId) return;
       lastShownId = payload.id;
+      if (payload.resBasePx && payload.resBasePx > 1) {
+        document.documentElement.style.setProperty("--ps-res-base", `${payload.resBasePx}px`);
+      }
+      if (payload.uiScale) {
+        document.documentElement.dataset.uiScale = payload.uiScale;
+      }
       setToast(payload);
       if (hideTimer !== null) window.clearTimeout(hideTimer);
       hideTimer = window.setTimeout(() => {
@@ -52,7 +60,7 @@ export const ToastOsdWindow: React.FC = () => {
 
   return (
     <div className="w-screen h-screen bg-transparent overflow-hidden p-0 pointer-events-none select-none flex items-start justify-end">
-      <div className="w-[405px]">
+      <div className="w-[405px] max-w-full">
         <AnimatePresence mode="wait">
           {toast && (
             <PrimeToastCard

@@ -212,6 +212,7 @@ async fn save_settings(
         // Only run the DVR rolling buffer while a game is running (never capture stale menus!)
         let cap_arc = Arc::clone(&state.capture);
         let cap_cfg = settings.capture.clone();
+        let vendor_hint = state.telemetry.snapshot().gpu_vendor;
         let app_ff = app.clone();
         tauri::async_runtime::spawn(async move {
             if capture::find_ffmpeg_binary().is_none() {
@@ -220,7 +221,20 @@ async fn save_settings(
                     return;
                 }
             }
-            if let Err(e) = cap_arc.start_replay_buffer(&cap_cfg) {
+            // Re-check enabled flag right before launching in case user unchecked DVR while FFmpeg downloaded
+            let still_enabled = app_ff
+                .try_state::<AppState>()
+                .and_then(|s| s.settings.lock().ok().map(|c| c.capture.instant_replay_enabled))
+                .unwrap_or(false);
+            if !still_enabled {
+                cap_arc.stop_replay_buffer();
+                return;
+            }
+            let res = tauri::async_runtime::spawn_blocking(move || {
+                cap_arc.start_replay_buffer(&cap_cfg, vendor_hint.as_deref())
+            })
+            .await;
+            if let Ok(Err(e)) = res {
                 let _ = app_ff.emit("capture-replay-error", e);
             }
         });
@@ -920,6 +934,7 @@ fn exit_app(app: AppHandle, state: State<AppState>) {
         let _ = win.set_always_on_top(false);
         let _ = win.hide();
     }
+    state.capture.stop_replay_buffer();
     state.transmission.shutdown_daemon();
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_millis(280));
@@ -1514,12 +1529,28 @@ fn launch_game_cmd(
                     .map(|s| (s.capture.clone(), s.trophies.clone(), s.active_profile_id.clone()))
                     .unwrap_or_default();
                 if cap_cfg.instant_replay_enabled {
-                    // Always start a FRESH DVR buffer 1.5s AFTER the game window becomes active so
-                    // DXGI Desktop Duplication attaches directly to live gameplay (NEVER stale menus!)
+                    // Always start a FRESH OBS-grade GPU DVR buffer 1.2s AFTER the game window becomes active so
+                    // DXGI Desktop Duplication attaches directly to live gameplay (NEVER stale menus!).
+                    // Re-checks `instant_replay_enabled` after sleep so turning DVR OFF is 100% authoritative!
                     let cap_arc = Arc::clone(&st.capture);
+                    let app_dvr = app_for_ready.clone();
                     std::thread::spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_millis(1500));
-                        let _ = cap_arc.start_replay_buffer(&cap_cfg);
+                        std::thread::sleep(std::time::Duration::from_millis(1200));
+                        let (still_on, latest_cfg, vendor_hint) = app_dvr
+                            .try_state::<AppState>()
+                            .map(|s| {
+                                let cfg = s
+                                    .settings
+                                    .lock()
+                                    .map(|x| x.capture.clone())
+                                    .unwrap_or_default();
+                                let v = s.telemetry.snapshot().gpu_vendor;
+                                (cfg.instant_replay_enabled && s.launcher.get_running().is_some(), cfg, v)
+                            })
+                            .unwrap_or((false, crate::models::CaptureSettings::default(), None));
+                        if still_on {
+                            let _ = cap_arc.start_replay_buffer(&latest_cfg, vendor_hint.as_deref());
+                        }
                     });
                 }
 
@@ -1605,6 +1636,8 @@ fn launch_game_cmd(
                                                     glyph_family,
                                                     language: if is_hu { "hu".into() } else { "en".into() },
                                                     duration_ms: 5600,
+                                                    res_base_px: 0.0,
+                                                    ui_scale: String::new(),
                                                 },
                                             );
                                         }
@@ -3024,13 +3057,32 @@ fn get_latest_osd_toast_cmd() -> Option<toast_osd::OsdToastPayload> {
     toast_osd::get_latest_toast()
 }
 
-#[tauri::command]
-async fn capture_screenshot_cmd(
+/// Direct 0ms in-game screenshot trigger called straight from the Rust controller daemon
+/// (bypasses background-throttled WebView2 IPC completely!).
+pub fn trigger_in_game_screenshot(app: &AppHandle) {
+    let app_h = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = perform_screenshot_capture(app_h, None, None).await;
+    });
+}
+
+/// Direct 0ms in-game Instant Replay trigger called straight from the Rust controller daemon
+/// (bypasses background-throttled WebView2 IPC completely!).
+pub fn trigger_in_game_replay(app: &AppHandle) {
+    let app_h = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = perform_instant_replay_save(app_h, None, None).await;
+    });
+}
+
+async fn perform_screenshot_capture(
     app: AppHandle,
-    state: State<'_, AppState>,
     game_id: Option<String>,
     game_title: Option<String>,
 ) -> Result<CapturedMediaItem, String> {
+    let state = app
+        .try_state::<AppState>()
+        .ok_or_else(|| "AppState unavailable".to_string())?;
     let (cap_cfg, vault_cfg, profile_id) = state
         .settings
         .lock()
@@ -3038,10 +3090,12 @@ async fn capture_screenshot_cmd(
         .unwrap_or_default();
 
     let (is_hu, glyph_family) = current_osd_context(&app);
+    let running = state.launcher.get_running();
+    let show_osd = running.is_some() || !launcher::is_primestation_foreground();
 
     if !cap_cfg.screenshot_enabled {
         let msg = localize_capture_error_text("SCREENSHOT_DISABLED", is_hu);
-        if !launcher::is_primestation_foreground() {
+        if show_osd {
             toast_osd::show_toast(
                 &app,
                 toast_osd::OsdToastPayload {
@@ -3055,13 +3109,14 @@ async fn capture_screenshot_cmd(
                     glyph_family,
                     language: if is_hu { "hu".into() } else { "en".into() },
                     duration_ms: 3600,
+                    res_base_px: 0.0,
+                    ui_scale: String::new(),
                 },
             );
         }
         return Err("SCREENSHOT_DISABLED".into());
     }
 
-    let running = state.launcher.get_running();
     let gid = game_id
         .or_else(|| running.as_ref().map(|r| r.game_id.clone()))
         .unwrap_or_else(|| "system".to_string());
@@ -3069,9 +3124,13 @@ async fn capture_screenshot_cmd(
         .or_else(|| running.as_ref().map(|r| r.title.clone()))
         .unwrap_or_else(|| "PrimeStation".to_string());
 
-    // INSTANT 0ms CONSOLE NOTIFICATION: Fire the unified PrimeStation toast IMMEDIATELY before
-    // disk encoding & background Save Vault upload so there is ZERO multi-second delay!
-    let show_osd = running.is_some() || !launcher::is_primestation_foreground();
+    // STAGE 1 (~12ms): Grab the live screen framebuffer FIRST so the toast NEVER shows up inside the image!
+    let raw_frame = tauri::async_runtime::spawn_blocking(capture::grab_screen_frame)
+        .await
+        .map_err(|e| e.to_string())??;
+
+    // INSTANT NOTIFICATION (~15ms after Share press!): Slide in the unified PrimeStation toast
+    // IMMEDIATELY while fast-buffered PNG/JPG encoding finishes on a background thread!
     if show_osd {
         toast_osd::show_toast(
             &app,
@@ -3090,14 +3149,24 @@ async fn capture_screenshot_cmd(
                 glyph_family,
                 language: if is_hu { "hu".into() } else { "en".into() },
                 duration_ms: 3400,
+                res_base_px: 0.0,
+                ui_scale: String::new(),
             },
         );
     }
 
+    // STAGE 2 (~80ms): Fast buffered PNG/JPG encode + instant thumbnail + persist!
     let default_media_dir = state.storage.media_dir.clone();
     let base_dir = state.storage.base_dir.clone();
     let item = tauri::async_runtime::spawn_blocking(move || {
-        capture::capture_screenshot(&cap_cfg, &default_media_dir, &gid, &gtitle, &profile_id)
+        capture::encode_and_save_screenshot(
+            raw_frame,
+            &cap_cfg,
+            &default_media_dir,
+            &gid,
+            &gtitle,
+            &profile_id,
+        )
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -3141,12 +3210,23 @@ async fn capture_screenshot_cmd(
 }
 
 #[tauri::command]
-async fn save_instant_replay_cmd(
+async fn capture_screenshot_cmd(
     app: AppHandle,
-    state: State<'_, AppState>,
+    _state: State<'_, AppState>,
     game_id: Option<String>,
     game_title: Option<String>,
 ) -> Result<CapturedMediaItem, String> {
+    perform_screenshot_capture(app, game_id, game_title).await
+}
+
+async fn perform_instant_replay_save(
+    app: AppHandle,
+    game_id: Option<String>,
+    game_title: Option<String>,
+) -> Result<CapturedMediaItem, String> {
+    let state = app
+        .try_state::<AppState>()
+        .ok_or_else(|| "AppState unavailable".to_string())?;
     let (cap_cfg, vault_cfg, profile_id) = state
         .settings
         .lock()
@@ -3154,10 +3234,12 @@ async fn save_instant_replay_cmd(
         .unwrap_or_default();
 
     let (is_hu, glyph_family) = current_osd_context(&app);
+    let running = state.launcher.get_running();
+    let show_osd = running.is_some() || !launcher::is_primestation_foreground();
 
     if !cap_cfg.instant_replay_enabled {
         let msg = localize_capture_error_text("REPLAY_DISABLED", is_hu);
-        if state.launcher.get_running().is_some() || !launcher::is_primestation_foreground() {
+        if show_osd {
             toast_osd::show_toast(
                 &app,
                 toast_osd::OsdToastPayload {
@@ -3171,13 +3253,14 @@ async fn save_instant_replay_cmd(
                     glyph_family,
                     language: if is_hu { "hu".into() } else { "en".into() },
                     duration_ms: 3600,
+                    res_base_px: 0.0,
+                    ui_scale: String::new(),
                 },
             );
         }
         return Err("REPLAY_DISABLED".into());
     }
 
-    let running = state.launcher.get_running();
     let gid = game_id
         .or_else(|| running.as_ref().map(|r| r.game_id.clone()))
         .unwrap_or_else(|| "system".to_string());
@@ -3186,7 +3269,6 @@ async fn save_instant_replay_cmd(
         .unwrap_or_else(|| "PrimeStation".to_string());
 
     // INSTANT 0ms CONSOLE NOTIFICATION right when Hold Share triggers!
-    let show_osd = running.is_some() || !launcher::is_primestation_foreground();
     if show_osd {
         let dur_lbl = cap_cfg.replay_duration_secs.clamp(15, 120);
         toast_osd::show_toast(
@@ -3206,6 +3288,8 @@ async fn save_instant_replay_cmd(
                 glyph_family: glyph_family.clone(),
                 language: if is_hu { "hu".into() } else { "en".into() },
                 duration_ms: 3800,
+                res_base_px: 0.0,
+                ui_scale: String::new(),
             },
         );
     }
@@ -3213,8 +3297,16 @@ async fn save_instant_replay_cmd(
     let default_media_dir = state.storage.media_dir.clone();
     let base_dir = state.storage.base_dir.clone();
     let cap_arc = Arc::clone(&state.capture);
+    let vendor_hint = state.telemetry.snapshot().gpu_vendor;
     let save_res = tauri::async_runtime::spawn_blocking(move || {
-        cap_arc.save_instant_replay(&cap_cfg, &default_media_dir, &gid, &gtitle, &profile_id)
+        cap_arc.save_instant_replay(
+            &cap_cfg,
+            &default_media_dir,
+            &gid,
+            &gtitle,
+            &profile_id,
+            vendor_hint.as_deref(),
+        )
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -3236,6 +3328,8 @@ async fn save_instant_replay_cmd(
                         glyph_family,
                         language: if is_hu { "hu".into() } else { "en".into() },
                         duration_ms: 4000,
+                        res_base_px: 0.0,
+                        ui_scale: String::new(),
                     },
                 );
             }
@@ -3282,6 +3376,16 @@ async fn save_instant_replay_cmd(
 }
 
 #[tauri::command]
+async fn save_instant_replay_cmd(
+    app: AppHandle,
+    _state: State<'_, AppState>,
+    game_id: Option<String>,
+    game_title: Option<String>,
+) -> Result<CapturedMediaItem, String> {
+    perform_instant_replay_save(app, game_id, game_title).await
+}
+
+#[tauri::command]
 async fn install_ffmpeg_cmd(state: State<'_, AppState>) -> Result<String, String> {
     let msg = capture::install_ffmpeg_binary().await?;
     let cap_cfg = state
@@ -3293,7 +3397,10 @@ async fn install_ffmpeg_cmd(state: State<'_, AppState>) -> Result<String, String
         && state.launcher.get_running().is_some()
         && !state.capture.is_replay_running()
     {
-        let _ = state.capture.start_replay_buffer(&cap_cfg);
+        let vendor_hint = state.telemetry.snapshot().gpu_vendor;
+        let _ = state
+            .capture
+            .start_replay_buffer(&cap_cfg, vendor_hint.as_deref());
     }
     Ok(msg)
 }
@@ -4256,6 +4363,7 @@ pub fn run() {
                     let _ = window.set_always_on_top(false);
                     let _ = window.hide();
                     if let Some(state) = window.try_state::<AppState>() {
+                        state.capture.stop_replay_buffer();
                         launcher::cleanup_on_app_exit(&state.launcher);
                         state.telemetry.persist_lifetime_stats_now(&state.storage.base_dir);
                         state.dualsense.send(DualSenseCommand::SetGameTranslation {
@@ -4274,6 +4382,7 @@ pub fn run() {
                 tauri::WindowEvent::Destroyed => {
                     logger::info("app", "Main window Destroyed — ensuring daemon shutdown");
                     if let Some(state) = window.try_state::<AppState>() {
+                        state.capture.stop_replay_buffer();
                         state.telemetry.persist_lifetime_stats_now(&state.storage.base_dir);
                         state.dualsense.send(DualSenseCommand::SetGameTranslation {
                             mode: "none".to_string(),

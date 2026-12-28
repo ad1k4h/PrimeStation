@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Disc3,
   Download,
+  Film,
   Gamepad2,
   Gauge,
   Globe,
@@ -1443,8 +1444,66 @@ export const ControlCenter: React.FC = () => {
                     )}
                   </div>
 
-                  {/* Diagnostic Overlay (OSD) Toggle Checkbox + Settings Shortcut */}
-                  <div className="flex items-center gap-2 shrink-0">
+                  {/* Instant Replay DVR + Diagnostic Overlay (OSD) 1-Click Checkboxes + Settings Shortcut */}
+                  <div className="flex items-center gap-2 flex-wrap shrink-0">
+                    {(() => {
+                      const cap = settings.capture;
+                      const dvrOn = Boolean(cap?.instantReplayEnabled);
+                      const isHu = settings.language === "hu";
+                      const dur = cap?.replayDurationSecs ?? 30;
+                      return (
+                        <button
+                          onClick={() => {
+                            ps5Audio.playSelect();
+                            void updateSettings({
+                              capture: {
+                                ...(settings.capture ?? {
+                                  screenshotEnabled: true,
+                                  screenshotResolution: "native",
+                                  screenshotFormat: "png",
+                                  screenshotJpgQuality: 92,
+                                  instantReplayEnabled: false,
+                                  replayDurationSecs: 30,
+                                  replayQuality: "1080p60",
+                                  replayBitrateMbps: 0,
+                                  replayCacheMode: "disk",
+                                  replayCacheMaxMb: 512,
+                                  replayEncoder: "auto",
+                                  replayCodec: "h264",
+                                  replayPreset: "balanced",
+                                  replayRateControl: "cbr",
+                                  mediaDir: "",
+                                  autoUploadToVault: false,
+                                  deleteLocalAfterUpload: false,
+                                }),
+                                instantReplayEnabled: !dvrOn,
+                              },
+                            });
+                          }}
+                          className={`h-9 px-3.5 rounded-2xl border text-xs font-semibold flex items-center gap-2.5 transition cursor-pointer ${
+                            dvrOn
+                              ? "bg-fuchsia-500/22 border-fuchsia-400/55 text-fuchsia-100 hover:bg-fuchsia-500/32"
+                              : "bg-white/[0.07] border-white/15 text-white/80 hover:bg-white/16 hover:text-white"
+                          }`}
+                        >
+                          <span
+                            className={`w-4 h-4 rounded-md border flex items-center justify-center transition ${
+                              dvrOn
+                                ? "bg-fuchsia-400 border-fuchsia-300 text-slate-950"
+                                : "bg-black/40 border-white/35 text-transparent"
+                            }`}
+                          >
+                            <Check className="w-3 h-3 stroke-[3]" />
+                          </span>
+                          <Film className="w-3.5 h-3.5 text-fuchsia-300" />
+                          <span>{isHu ? "Instant Replay DVR" : "Instant Replay DVR"}</span>
+                          <span className="px-1.5 py-0.5 rounded-md bg-black/35 text-[10px] text-white/75">
+                            {dvrOn ? (isHu ? `BE • ${dur}mp` : `ON • ${dur}s`) : isHu ? "KI" : "OFF"}
+                          </span>
+                        </button>
+                      );
+                    })()}
+
                     {(() => {
                       const diag = settings.diagnosticOverlay;
                       const isOn = Boolean(diag?.enabled);

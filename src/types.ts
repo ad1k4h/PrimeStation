@@ -1093,6 +1093,8 @@ export interface OsdToastPayload {
   glyphFamily: "playstation" | "xbox" | string;
   language: "hu" | "en" | string;
   durationMs: number;
+  resBasePx?: number;
+  uiScale?: string;
 }
 
 export interface VirtualKeyboardRequest {

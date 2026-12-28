@@ -1396,6 +1396,54 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
         ...get().settings.diagnosticOverlay,
         ...(patch.diagnosticOverlay ?? {}),
       },
+      ...(patch.capture
+        ? {
+            capture: {
+              ...get().settings.capture,
+              ...patch.capture,
+            } as NonNullable<AppSettings["capture"]>,
+          }
+        : {}),
+      ...(patch.trophies
+        ? {
+            trophies: {
+              ...get().settings.trophies,
+              ...patch.trophies,
+            } as NonNullable<AppSettings["trophies"]>,
+          }
+        : {}),
+      ...(patch.oledProtection
+        ? {
+            oledProtection: {
+              ...get().settings.oledProtection,
+              ...patch.oledProtection,
+            } as NonNullable<AppSettings["oledProtection"]>,
+          }
+        : {}),
+      ...(patch.saveVault
+        ? {
+            saveVault: {
+              ...get().settings.saveVault,
+              ...patch.saveVault,
+            } as NonNullable<AppSettings["saveVault"]>,
+          }
+        : {}),
+      ...(patch.discordRpc
+        ? {
+            discordRpc: {
+              ...get().settings.discordRpc,
+              ...patch.discordRpc,
+            } as NonNullable<AppSettings["discordRpc"]>,
+          }
+        : {}),
+      ...(patch.trueConsoleBoot
+        ? {
+            trueConsoleBoot: {
+              ...get().settings.trueConsoleBoot,
+              ...patch.trueConsoleBoot,
+            } as NonNullable<AppSettings["trueConsoleBoot"]>,
+          }
+        : {}),
     };
     ps5Audio.configure(
       merged.uiSoundsEnabled,

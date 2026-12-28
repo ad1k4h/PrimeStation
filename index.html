@@ -12,6 +12,13 @@
     />
   </head>
   <body class="bg-[#05070e] text-white antialiased overflow-hidden select-none">
+    <script>
+      if (window.location.hash && window.location.hash.indexOf("#/toast-osd") === 0) {
+        document.documentElement.style.background = "transparent";
+        document.body.classList.remove("bg-[#05070e]");
+        document.body.style.background = "transparent";
+      }
+    </script>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

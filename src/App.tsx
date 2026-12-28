@@ -426,6 +426,9 @@ export function App() {
       const st = usePrimeStore.getState();
       const isHu = st.settings.language === "hu";
       st.pushCapturedMedia(item);
+      // When a game is running (or PrimeStation is in the background), `toast_osd` ALREADY displayed
+      // the instant 0ms pixel-identical toast over the game — do NOT queue a duplicate delayed toast!
+      if (st.runningGame || document.hidden) return;
       ps5Audio.playSelect();
       st.pushToast({
         title:
@@ -434,8 +437,8 @@ export function App() {
               ? `Instant Replay mentve (${item.durationSecs ?? 30} mp)`
               : `Instant Replay Saved (${item.durationSecs ?? 30}s)`
             : isHu
-              ? "4K Screenshot mentve"
-              : "4K Screenshot Saved",
+              ? "Screenshot mentve"
+              : "Screenshot Saved",
         subtitle: item.remoteBackend
           ? `${item.gameTitle} • Save Vault (${item.remoteBackend.toUpperCase()})`
           : item.gameTitle,
