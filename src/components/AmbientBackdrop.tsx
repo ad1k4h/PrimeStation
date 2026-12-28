@@ -570,6 +570,7 @@ export const AmbientBackdrop: React.FC<AmbientBackdropProps> = ({
     appearance?.wallpaperPreset === "custom" && appearance.customWallpaperPath
       ? resolveAssetUrl(appearance.customWallpaperPath)
       : null;
+  const hasCustomWallpaper = Boolean(customWallpaperUrl);
 
   const effectiveImageUrl = heroUrl || customWallpaperUrl;
   const rawAnimStyle = appearance?.animationStyle || "silk_waves";
@@ -604,7 +605,7 @@ export const AmbientBackdrop: React.FC<AmbientBackdropProps> = ({
   // - heroUrl is read via ref so switching games NEVER destroys/recreates the canvas!
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas || paused || ultraLight || (!liveScene && animStyle === "none")) {
+    if (!canvas || paused || ultraLight || hasCustomWallpaper || (!liveScene && animStyle === "none")) {
       if (canvas) {
         const ctx = canvas.getContext("2d");
         ctx?.clearRect(0, 0, canvas.width, canvas.height);
@@ -1012,7 +1013,7 @@ export const AmbientBackdrop: React.FC<AmbientBackdropProps> = ({
       cancelAnimationFrame(rafId);
       window.removeEventListener("resize", onResize);
     };
-  }, [paused, ultraLight, animStyle, liveScene, speedMult, particleCount, preset]);
+  }, [paused, ultraLight, hasCustomWallpaper, animStyle, liveScene, speedMult, particleCount, preset]);
 
   const effectiveAccent = heroUrl ? accentColor : appearance?.accentColor || accentColor;
 
@@ -1070,7 +1071,9 @@ export const AmbientBackdrop: React.FC<AmbientBackdropProps> = ({
         }}
       />
 
-      <canvas ref={canvasRef} className="absolute inset-0 w-full h-full opacity-85" />
+      {!hasCustomWallpaper && (
+        <canvas ref={canvasRef} className="absolute inset-0 w-full h-full opacity-85" />
+      )}
     </div>
   );
 };

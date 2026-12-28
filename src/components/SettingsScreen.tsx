@@ -1192,6 +1192,7 @@ export const SettingsScreen: React.FC = () => {
                             appearance: {
                               ...settings.appearance,
                               wallpaperPreset: wp.id,
+                              customWallpaperPath: null,
                               ...(wp.accentDefault ? { accentColor: wp.accentDefault } : {}),
                             },
                           });
@@ -1217,9 +1218,26 @@ export const SettingsScreen: React.FC = () => {
                 </div>
               </div>
 
-              {/* Background Animation Effect (including Auto-Seasonal, Snowfall, Sakura Petals & Autumn Leaves!) */}
-              <div className="p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3">
-                <p className="text-base font-medium text-white">{t.settings.appearanceAnimStyle}</p>
+              {/* Background Animation Effect (auto-disabled when a custom/4K image wallpaper is active) */}
+              <div
+                className={`p-5 rounded-2xl bg-white/[0.06] border border-white/10 space-y-3 transition ${
+                  settings.appearance.wallpaperPreset === "custom" &&
+                  settings.appearance.customWallpaperPath
+                    ? "opacity-60"
+                    : ""
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <p className="text-base font-medium text-white">{t.settings.appearanceAnimStyle}</p>
+                  {settings.appearance.wallpaperPreset === "custom" &&
+                    settings.appearance.customWallpaperPath && (
+                      <span className="px-2.5 py-1 rounded-full bg-amber-500/18 border border-amber-400/35 text-amber-200 text-[11px] font-semibold">
+                        {settings.language === "hu"
+                          ? "Háttérkép aktív — mozgó háttér kikapcsolva"
+                          : "Image wallpaper active — dynamic backdrop off"}
+                      </span>
+                    )}
+                </div>
                 <div className="flex flex-wrap gap-2">
                   {(
                     [
@@ -1378,8 +1396,20 @@ export const SettingsScreen: React.FC = () => {
                         ? `Oldal ${liveWpPage + 1} / 2 ⇄`
                         : `Page ${liveWpPage + 1} / 2 ⇄`}
                     </button>
-                    <span className="px-2.5 py-1 rounded-full bg-emerald-500/18 border border-emerald-400/35 text-emerald-200 text-[10px] font-bold uppercase tracking-wider">
-                      LIVE 4K
+                    <span
+                      className={`px-2.5 py-1 rounded-full border text-[10px] font-bold uppercase tracking-wider ${
+                        settings.appearance.wallpaperPreset === "custom" &&
+                        settings.appearance.customWallpaperPath
+                          ? "bg-amber-500/18 border-amber-400/35 text-amber-200"
+                          : "bg-emerald-500/18 border-emerald-400/35 text-emerald-200"
+                      }`}
+                    >
+                      {settings.appearance.wallpaperPreset === "custom" &&
+                      settings.appearance.customWallpaperPath
+                        ? settings.language === "hu"
+                          ? "Kép aktív • Ki"
+                          : "Image Active • Off"
+                        : "LIVE 4K"}
                     </span>
                   </div>
                 </div>
