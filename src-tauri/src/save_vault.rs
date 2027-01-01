@@ -1089,7 +1089,10 @@ fn copy_real_save_dir_1to1(src: &Path, dst: &Path) -> Result<usize, String> {
         }
         let fname = entry.file_name().to_string_lossy();
         if fname == "_primestation_save.json"
+            || fname == "_pending_restore.json"
+            || fname == "_restored_ok.json"
             || fname == "meta.json"
+            || fname == ".DS_Store"
             || fname.ends_with(".psvault")
         {
             continue;
@@ -1103,6 +1106,132 @@ fn copy_real_save_dir_1to1(src: &Path, dst: &Path) -> Result<usize, String> {
         copied += 1;
     }
     Ok(copied)
+}
+
+/// Processes any explicit one-shot `_pending_restore.json` recovery markers placed inside
+/// `saves/<profile_name>/<Game>/` on the Save Vault (SMB / Google Drive Desktop).
+/// Copies all real 1:1 save files back into `targetDir`, snapshots existing live files into
+/// `_safety` first, then replaces `_pending_restore.json` with `_restored_ok.json` so it runs
+/// EXACTLY ONCE and never overwrites future gameplay progress!
+pub async fn process_pending_vault_restores(
+    app_data_dir: &Path,
+    settings: &SaveVaultSettings,
+    games: &[Game],
+    profile_folder: &str,
+) -> Vec<(String, String, usize)> {
+    if !settings.enabled || !matches!(settings.backend.as_str(), "smb" | "google_drive") {
+        return Vec::new();
+    }
+    let adir = app_data_dir.to_path_buf();
+    let cfg = settings.clone();
+    let games_c = games.to_vec();
+    let prof_c = profile_folder.to_string();
+
+    tokio::task::spawn_blocking(move || {
+        let mut restored: Vec<(String, String, usize)> = Vec::new();
+        let vroot = match cfg.backend.as_str() {
+            "google_drive" => {
+                let sd = cfg.gdrive_local_sync_dir.trim();
+                if sd.is_empty() {
+                    return restored;
+                }
+                PathBuf::from(sd)
+            }
+            _ => match ensure_smb_mounted(&cfg, false) {
+                Ok(p) => p,
+                Err(_) => return restored,
+            },
+        };
+
+        let mut roots = vec![vroot.join("saves").join(&prof_c)];
+        if !prof_c.eq_ignore_ascii_case("default") {
+            let legacy = vroot.join("saves").join("default");
+            if legacy.is_dir() {
+                roots.push(legacy);
+            }
+        }
+
+        for saves_base in roots {
+            let Ok(rd) = fs::read_dir(&saves_base) else { continue };
+            for ent in rd.flatten() {
+                let gdir = ent.path();
+                if !gdir.is_dir() {
+                    continue;
+                }
+                let marker = gdir.join("_pending_restore.json");
+                if !marker.is_file() {
+                    continue;
+                }
+                let Ok(raw) = fs::read_to_string(&marker) else { continue };
+                let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else { continue };
+                let game_id = val["gameId"].as_str().unwrap_or("").to_string();
+                let game_title = val["gameTitle"]
+                    .as_str()
+                    .map(String::from)
+                    .unwrap_or_else(|| ent.file_name().to_string_lossy().replace('_', " "));
+                let target_opt = val["targetDir"]
+                    .as_str()
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+                    .or_else(|| {
+                        games_c
+                            .iter()
+                            .find(|g| g.id == game_id)
+                            .and_then(discover_game_save_dir)
+                    });
+                let Some(target_dir) = target_opt else { continue };
+
+                // Snapshot existing live files into timestamped `_safety` first!
+                if target_dir.is_dir() && count_save_files_quick(&target_dir) > 0 {
+                    if let Some(g) = games_c.iter().find(|g| g.id == game_id) {
+                        let _ = write_safety_snapshot(&adir, g, &target_dir);
+                    }
+                }
+
+                match copy_real_save_dir_1to1(&gdir, &target_dir) {
+                    Ok(copied) if copied > 0 => {
+                        let done_info = serde_json::json!({
+                            "gameId": game_id,
+                            "gameTitle": game_title,
+                            "targetDir": target_dir.to_string_lossy(),
+                            "copiedFiles": copied,
+                            "restoredAt": Utc::now().to_rfc3339(),
+                        });
+                        let _ = fs::write(
+                            gdir.join("_restored_ok.json"),
+                            serde_json::to_string_pretty(&done_info).unwrap_or_default(),
+                        );
+                        let _ = fs::remove_file(&marker);
+                        crate::logger::info(
+                            "save_vault",
+                            &format!(
+                                "Pending 1:1 restore completed for '{}' ({} files -> '{}')",
+                                game_title,
+                                copied,
+                                target_dir.display()
+                            ),
+                        );
+                        restored.push((
+                            game_title,
+                            target_dir.to_string_lossy().to_string(),
+                            copied,
+                        ));
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        crate::logger::warn(
+                            "save_vault",
+                            &format!("Pending restore failed for '{}': {}", game_title, e),
+                        );
+                    }
+                }
+            }
+        }
+        restored
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// Copies a game's raw 1:1 Save Vault backup folder directly back into the game's exact local save
@@ -2273,6 +2402,9 @@ pub async fn list_saved_game_backups(
                 let fname = ent.file_name().to_string_lossy().to_string();
                 if fname == "meta.json"
                     || fname == "_primestation_save.json"
+                    || fname == "_pending_restore.json"
+                    || fname == "_restored_ok.json"
+                    || fname == ".DS_Store"
                     || fname.ends_with(".psvault")
                 {
                     continue;

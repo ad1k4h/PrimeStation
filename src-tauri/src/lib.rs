@@ -5389,6 +5389,49 @@ pub fn run() {
             // and cleaned up locally (when `delete_local_media_after_upload` is enabled)!
             start_vault_media_sync_worker(app.handle().clone());
 
+            // Check for any explicit one-shot `_pending_restore.json` save recovery requests on Save Vault
+            {
+                let app_pr = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(2200)).await;
+                    let Some(state) = app_pr.try_state::<AppState>() else { return };
+                    let (vault_cfg, profile_folder) = state
+                        .settings
+                        .lock()
+                        .map(|s| {
+                            (
+                                s.save_vault.clone(),
+                                save_vault::profile_folder_name(&s, &s.active_profile_id),
+                            )
+                        })
+                        .unwrap_or_default();
+                    let games = state
+                        .games
+                        .lock()
+                        .map(|g| g.clone())
+                        .unwrap_or_default();
+                    let base_dir = state.storage.base_dir.clone();
+                    let restored = save_vault::process_pending_vault_restores(
+                        &base_dir,
+                        &vault_cfg,
+                        &games,
+                        &profile_folder,
+                    )
+                    .await;
+                    for (title, target_dir, count) in restored {
+                        notify_web_portal_event(
+                            &app_pr,
+                            "Játékmentés sikeresen visszaállítva!",
+                            "Game Save Restored Successfully!",
+                            &format!("{} ({} fájl → {})", title, count, target_dir),
+                            &format!("{} ({} files → {})", title, count, target_dir),
+                            "success",
+                            "SAVE VAULT",
+                        );
+                    }
+                });
+            }
+
             Ok(())
         })
         .on_window_event(|window, event| {
