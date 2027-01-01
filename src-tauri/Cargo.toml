@@ -38,6 +38,7 @@ crc32fast = "1"
 librqbit = { version = "9.1", default-features = false, features = ["rust-tls"] }
 webrtc = "0.12"
 bytes = "1"
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 hidapi = { version = "2.6", default-features = false, features = ["macos-shared-device"] }
@@ -50,7 +51,7 @@ winreg = "0.55"
 vigem-client = { version = "0.1.4", features = ["unstable_ds4", "unstable_xtarget_notification"] }
 
 [profile.release]
-panic = "abort"
+panic = "unwind"
 codegen-units = 1
 lto = true
 opt-level = "s"

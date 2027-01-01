@@ -4959,6 +4959,26 @@ fn get_games_vec(games: &Arc<Mutex<Vec<Game>>>) -> Vec<Game> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Install explicit Rustls CryptoProvider (`ring`) once at startup so reqwest, librqbit, and
+    // WebRTC DTLS (webrtc-dtls) NEVER panic over ambiguous `ring` vs `aws-lc-rs` features!
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    std::panic::set_hook(Box::new(|info| {
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown".to_string());
+        let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "non-string panic payload".to_string()
+        };
+        logger::error("panic", &format!("Thread panic at {}: {}", loc, msg));
+    }));
+
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {

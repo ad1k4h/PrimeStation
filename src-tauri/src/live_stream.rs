@@ -19,9 +19,12 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use webrtc::api::interceptor_registry::register_default_interceptors;
 use webrtc::api::media_engine::{MediaEngine, MIME_TYPE_H264};
+use webrtc::api::setting_engine::SettingEngine;
 use webrtc::api::APIBuilder;
 use webrtc::data_channel::data_channel_message::DataChannelMessage;
 use webrtc::data_channel::RTCDataChannel;
+use webrtc::ice::mdns::MulticastDnsMode;
+use webrtc::ice::network_type::NetworkType;
 use webrtc::interceptor::registry::Registry;
 use webrtc::media::Sample;
 use webrtc::peer_connection::configuration::RTCConfiguration;
@@ -288,6 +291,10 @@ impl LiveStreamManager {
         gpu_vendor_hint: Option<String>,
         offer_sdp: String,
     ) -> Result<(String, String, String), String> {
+        // Ensure Rustls CryptoProvider is installed before DTLS handshake starts!
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+
         // Cleanly stop any previous WebRTC/MSE video encoder (keep audio untouched if active)
         if let Ok(mut pc_lock) = self.active_pc.lock() {
             if let Some(old_pc) = pc_lock.take() {
@@ -317,7 +324,8 @@ impl LiveStreamManager {
         let encoder_name = session.encoder.clone();
         let capture_mode = session.capture_mode.clone();
 
-        // Build WebRTC MediaEngine + PeerConnection (pure Rust DTLS/ICE/SRTP, zero OpenSSL!)
+        // Build WebRTC MediaEngine + SettingEngine + PeerConnection (pure Rust DTLS/ICE/SRTP!)
+        // Use direct LAN IPv4 UDP without mDNS multicast binding for instant Windows compatibility.
         let mut media_engine = MediaEngine::default();
         media_engine
             .register_default_codecs()
@@ -327,9 +335,14 @@ impl LiveStreamManager {
         registry = register_default_interceptors(registry, &mut media_engine)
             .map_err(|e| format!("WebRTC interceptor error: {e}"))?;
 
+        let mut setting_engine = SettingEngine::default();
+        setting_engine.set_ice_multicast_dns_mode(MulticastDnsMode::Disabled);
+        setting_engine.set_network_types(vec![NetworkType::Udp4]);
+
         let api = APIBuilder::new()
             .with_media_engine(media_engine)
             .with_interceptor_registry(registry)
+            .with_setting_engine(setting_engine)
             .build();
 
         let pc = Arc::new(
@@ -1810,14 +1823,11 @@ mod wasapi_loopback {
                         if (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || data_ptr.is_null() {
                             out.resize(n * 4, 0u8);
                         } else if is_float && bytes_per_sample == 4 {
-                            let src = std::slice::from_raw_parts(
-                                data_ptr as *const f32,
-                                n * channels,
-                            );
+                            let f32_ptr = data_ptr as *const f32;
                             for f in 0..n {
-                                let l = to_i16(src[f * channels]);
+                                let l = to_i16(std::ptr::read_unaligned(f32_ptr.add(f * channels)));
                                 let r = if channels >= 2 {
-                                    to_i16(src[f * channels + 1])
+                                    to_i16(std::ptr::read_unaligned(f32_ptr.add(f * channels + 1)))
                                 } else {
                                     l
                                 };
@@ -1825,13 +1835,14 @@ mod wasapi_loopback {
                                 out.extend_from_slice(&r.to_le_bytes());
                             }
                         } else if bytes_per_sample == 2 {
-                            let src = std::slice::from_raw_parts(
-                                data_ptr as *const i16,
-                                n * channels,
-                            );
+                            let i16_ptr = data_ptr as *const i16;
                             for f in 0..n {
-                                let l = src[f * channels];
-                                let r = if channels >= 2 { src[f * channels + 1] } else { l };
+                                let l = std::ptr::read_unaligned(i16_ptr.add(f * channels));
+                                let r = if channels >= 2 {
+                                    std::ptr::read_unaligned(i16_ptr.add(f * channels + 1))
+                                } else {
+                                    l
+                                };
                                 out.extend_from_slice(&l.to_le_bytes());
                                 out.extend_from_slice(&r.to_le_bytes());
                             }
@@ -2168,4 +2179,131 @@ mod win_input {
     pub fn mouse_button(_btn: u8, _down: bool) {}
     pub fn mouse_wheel(_dx: i32, _dy: i32) {}
     pub fn key_event(_code: &str, _down: bool) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use webrtc::rtp_transceiver::rtp_codec::RTPCodecType;
+    use webrtc::rtp_transceiver::rtp_transceiver_direction::RTCRtpTransceiverDirection;
+    use webrtc::rtp_transceiver::RTCRtpTransceiverInit;
+
+    #[tokio::test]
+    async fn test_webrtc_offer_answer_and_sample_write() {
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+
+        // Browser side (exact same order as web_portal_html.rs!)
+        let mut c_me = MediaEngine::default();
+        c_me.register_default_codecs().unwrap();
+        let c_reg = register_default_interceptors(Registry::new(), &mut c_me).unwrap();
+        let mut c_se = SettingEngine::default();
+        c_se.set_ice_multicast_dns_mode(MulticastDnsMode::Disabled);
+        c_se.set_network_types(vec![NetworkType::Udp4]);
+        let c_api = APIBuilder::new()
+            .with_media_engine(c_me)
+            .with_interceptor_registry(c_reg)
+            .with_setting_engine(c_se)
+            .build();
+        let client_pc = Arc::new(c_api.new_peer_connection(RTCConfiguration::default()).await.unwrap());
+
+        let _dc = client_pc.create_data_channel("input", None).await.unwrap();
+        client_pc
+            .add_transceiver_from_kind(
+                RTPCodecType::Video,
+                Some(RTCRtpTransceiverInit {
+                    direction: RTCRtpTransceiverDirection::Recvonly,
+                    send_encodings: vec![],
+                }),
+            )
+            .await
+            .unwrap();
+
+        let offer = client_pc.create_offer(None).await.unwrap();
+        let mut c_gather = client_pc.gathering_complete_promise().await;
+        client_pc.set_local_description(offer).await.unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(2), c_gather.recv()).await;
+        let offer_sdp = client_pc.local_description().await.unwrap().sdp;
+
+        // Server side (exact same setup as create_webrtc_session!)
+        let mut s_me = MediaEngine::default();
+        s_me.register_default_codecs().unwrap();
+        let s_reg = register_default_interceptors(Registry::new(), &mut s_me).unwrap();
+        let mut s_se = SettingEngine::default();
+        s_se.set_ice_multicast_dns_mode(MulticastDnsMode::Disabled);
+        s_se.set_network_types(vec![NetworkType::Udp4]);
+        let s_api = APIBuilder::new()
+            .with_media_engine(s_me)
+            .with_interceptor_registry(s_reg)
+            .with_setting_engine(s_se)
+            .build();
+        let server_pc = Arc::new(s_api.new_peer_connection(RTCConfiguration::default()).await.unwrap());
+
+        let connected = Arc::new(AtomicBool::new(false));
+        let conn_notify = Arc::new(tokio::sync::Notify::new());
+        let c_flag = Arc::clone(&connected);
+        let c_not = Arc::clone(&conn_notify);
+        server_pc.on_peer_connection_state_change(Box::new(move |st| {
+            let cf = Arc::clone(&c_flag);
+            let cn = Arc::clone(&c_not);
+            Box::pin(async move {
+                if st == RTCPeerConnectionState::Connected {
+                    cf.store(true, Ordering::SeqCst);
+                    cn.notify_waiters();
+                }
+            })
+        }));
+
+        let video_track = Arc::new(TrackLocalStaticSample::new(
+            RTCRtpCodecCapability {
+                mime_type: MIME_TYPE_H264.to_owned(),
+                ..Default::default()
+            },
+            "primestation-video".to_owned(),
+            "primestation-stream".to_owned(),
+        ));
+        let _sender = server_pc
+            .add_track(Arc::clone(&video_track) as Arc<dyn TrackLocal + Send + Sync>)
+            .await
+            .unwrap();
+
+        let remote_offer = RTCSessionDescription::offer(offer_sdp).unwrap();
+        server_pc.set_remote_description(remote_offer).await.unwrap();
+        let answer = server_pc.create_answer(None).await.unwrap();
+        let mut s_gather = server_pc.gathering_complete_promise().await;
+        server_pc.set_local_description(answer).await.unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(2), s_gather.recv()).await;
+        let answer_sdp = server_pc.local_description().await.unwrap().sdp;
+
+        client_pc
+            .set_remote_description(RTCSessionDescription::answer(answer_sdp).unwrap())
+            .await
+            .unwrap();
+
+        // Wait for REAL DTLS + ICE + SRTP Connected handshake (zero panics!)
+        if !connected.load(Ordering::SeqCst) {
+            let _ = tokio::time::timeout(Duration::from_secs(4), conn_notify.notified()).await;
+        }
+        assert!(
+            connected.load(Ordering::SeqCst),
+            "WebRTC DTLS/ICE handshake must reach Connected state without CryptoProvider panic!"
+        );
+
+        let fake_au = Bytes::from_static(&[
+            0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1f,
+            0, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80,
+            0, 0, 0, 1, 0x65, 0x88, 0x84, 0x00, 0x10,
+        ]);
+        video_track
+            .write_sample(&Sample {
+                data: fake_au,
+                duration: Duration::from_millis(16),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        let _ = server_pc.close().await;
+        let _ = client_pc.close().await;
+    }
 }
