@@ -1812,6 +1812,56 @@ async fn handle_connection(
         return write_json(&mut stream, "200 OK", serde_json::json!({ "ok": true })).await;
     }
 
+    // Independent low-latency WASAPI Loopback stereo i16le PCM audio stream (decoupled from video!)
+    if req.path == "/api/stream/audio.pcm" && req.method == "GET" {
+        if !portal_cfg.allow_live_stream || !portal_cfg.stream_audio_enabled {
+            return write_response(
+                &mut stream,
+                "403 Forbidden",
+                "text/plain",
+                &[],
+                b"Live stream audio disabled",
+            )
+            .await;
+        }
+        let session = match state.live_stream.start_audio_stream() {
+            Ok(s) => s,
+            Err(e) => {
+                return write_response(
+                    &mut stream,
+                    "503 Service Unavailable",
+                    "text/plain",
+                    &[],
+                    e.as_bytes(),
+                )
+                .await;
+            }
+        };
+        let headers = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nX-Audio-Sample-Rate: {}\r\nX-Audio-Channels: {}\r\nCache-Control: no-store, no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+            session.sample_rate, session.channels
+        );
+        if stream.write_all(headers.as_bytes()).await.is_err() {
+            session.stop_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            return Ok(());
+        }
+        let mut rx = session.rx;
+        while let Some(chunk) = rx.recv().await {
+            let prefix = format!("{:x}\r\n", chunk.len());
+            if stream.write_all(prefix.as_bytes()).await.is_err()
+                || stream.write_all(&chunk).await.is_err()
+                || stream.write_all(b"\r\n").await.is_err()
+                || stream.flush().await.is_err()
+            {
+                break;
+            }
+        }
+        session.stop_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = stream.write_all(b"0\r\n\r\n").await;
+        let _ = stream.flush().await;
+        return Ok(());
+    }
+
     if req.path == "/api/stream/live.mp4" && req.method == "GET" {
         if !portal_cfg.allow_live_stream {
             return write_response(
@@ -1841,21 +1891,18 @@ async fn handle_connection(
         };
         let pid = session.child.id();
         let gen = session.generation;
-        let audio_stop = Arc::clone(&session.audio_stop);
         let Some(mut stdout) = session.child.stdout.take() else {
-            audio_stop.store(true, std::sync::atomic::Ordering::SeqCst);
             let _ = session.child.kill();
             state.live_stream.clear_pid_if_matches(pid);
             return write_response(&mut stream, "500 Internal Server Error", "text/plain", &[], b"Stream pipe unavailable").await;
         };
 
         let sub = format!(
-            "{} ({}) • {} {}fps • {}{}",
+            "{} ({}) • {} {}fps • {}",
             session.encoder,
             session.capture_mode,
             portal_cfg.stream_resolution,
             portal_cfg.stream_fps,
-            if session.has_audio { "Hang ON • " } else { "" },
             client_ip
         );
         state.web_portal.push_activity(
@@ -1875,13 +1922,11 @@ async fn handle_connection(
         );
 
         let headers = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nX-Stream-Audio: {}\r\nX-Stream-Encoder: {}\r\nX-Stream-Capture: {}\r\nCache-Control: no-store, no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
-            if session.has_audio { "1" } else { "0" },
+            "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nX-Stream-Encoder: {}\r\nX-Stream-Capture: {}\r\nCache-Control: no-store, no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
             session.encoder,
             session.capture_mode
         );
         if stream.write_all(headers.as_bytes()).await.is_err() {
-            audio_stop.store(true, std::sync::atomic::Ordering::SeqCst);
             let _ = session.child.kill();
             state.live_stream.clear_pid_if_matches(pid);
             return Ok(());
@@ -1906,7 +1951,6 @@ async fn handle_connection(
                     }
                 }
             }
-            audio_stop.store(true, std::sync::atomic::Ordering::SeqCst);
             let _ = child.kill();
             let _ = child.wait();
             live_arc.clear_pid_if_matches(pid);
@@ -1925,7 +1969,6 @@ async fn handle_connection(
         let _ = stream.write_all(b"0\r\n\r\n").await;
         let _ = stream.flush().await;
         drop(rx);
-        // Guarantee FFmpeg + WASAPI loopback stop immediately when TCP viewer closes!
         if state.live_stream.current_generation() == gen {
             state.live_stream.stop_stream();
         }

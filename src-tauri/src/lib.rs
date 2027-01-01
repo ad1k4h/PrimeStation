@@ -4874,12 +4874,78 @@ async fn install_update(
     download_url: String,
     asset_name: String,
 ) -> Result<String, String> {
-    let token = state
+    logger::info("updater", "install_update invoked — saving critical state & backing up saves before update...");
+
+    // 1. Always persist settings, trophies, media metadata, lifetime stats & local profile save backup!
+    persist_critical_state_and_saves_sync(&state);
+
+    // 2. If Save Vault backup is enabled, ALSO mirror saves + PrimeStation config bundle to Vault BEFORE installing update!
+    let (token, vault_cfg, active_profile_folder, active_profile_name, games_snapshot) = state
         .settings
         .lock()
-        .map(|s| s.github_token.clone())
-        .unwrap_or_default();
+        .map(|s| {
+            let folder = save_vault::profile_folder_name(&s, &s.active_profile_id);
+            let pname = s
+                .profiles
+                .iter()
+                .find(|p| p.id == s.active_profile_id)
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| folder.clone());
+            (
+                s.github_token.clone(),
+                s.save_vault.clone(),
+                folder,
+                pname,
+                get_games_vec(&state.games),
+            )
+        })
+        .unwrap_or_else(|_| {
+            (
+                String::new(),
+                models::SaveVaultSettings::default(),
+                "default".to_string(),
+                "Player 1".to_string(),
+                Vec::new(),
+            )
+        });
+
+    let base_dir = state.storage.base_dir.clone();
+    if vault_cfg.enabled {
+        if vault_cfg.game_save_sync_enabled {
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(20),
+                save_vault::backup_profile_saves_and_mirror_vault(
+                    Some(&app),
+                    &base_dir,
+                    &vault_cfg,
+                    &games_snapshot,
+                    &active_profile_folder,
+                    &active_profile_name,
+                    None,
+                ),
+            )
+            .await;
+        }
+        if vault_cfg.backup_settings_and_trophies {
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(12),
+                save_vault::backup_primestation_bundle(
+                    Some(&app),
+                    &vault_cfg,
+                    &base_dir,
+                    &active_profile_folder,
+                ),
+            )
+            .await;
+        }
+    }
+
+    // 3. Stop all background daemons/streams cleanly so NSIS can replace binaries smoothly
+    state.capture.stop_replay_buffer();
+    state.live_stream.stop_stream();
+    state.web_portal.stop();
     state.transmission.shutdown_daemon();
+
     updater::download_and_install_update(&app, &download_url, &asset_name, &token).await
 }
 

@@ -1,14 +1,11 @@
-//! OBS/ShadowPlay-Grade On-Demand LAN Live Screen Streaming (Zero-Copy DXGI `ddagrab` -> GPU ASIC)
-//! + Native Windows WASAPI Loopback System Audio (zero virtual cables!)
-//! + Full Remote Control Bridge:
-//!   - Mouse (1:1 absolute cursor + FPS Pointer Lock relative deltas + all buttons + wheel)
-//!   - Keyboard (full Win32 hardware scan-code SendInput — works in desktop, PrimeStation UI & games!)
-//!   - Gamepad (Browser XInput / DualSense Gamepad API -> PrimeStation UI & Windows ViGEmBus!)
-//!
-//! ZERO IDLE LOAD GUARANTEE:
-//! - FFmpeg and WASAPI Loopback are NEVER started until a browser explicitly requests `/api/stream/live.mp4`.
-//! - The exact millisecond the viewer stops or closes the browser tab, the entire FFmpeg process tree
-//!   and audio loopback thread are terminated cleanly -> 0% CPU / 0% GPU usage!
+//! OBS/ShadowPlay-Grade Decoupled Zero-Stutter LAN Live Streaming:
+//! - PURE VIDEO (`-an`): Zero-Copy DXGI `ddagrab` -> D3D11 NV12 -> NVENC/AMF/QSV/CPU with
+//!   `-refs 1 -bf 0 -flush_packets 1 -movflags frag_every_frame+empty_moov+default_base_moof`.
+//!   Zero A/V muxing interleave stalls, zero audio clock drift blocking video frames!
+//! - INDEPENDENT LIVE AUDIO (`/api/stream/audio.pcm`): Native Windows WASAPI Loopback streaming
+//!   low-latency stereo `i16le` PCM straight into Browser Web Audio API (~25ms latency, 0% CPU!).
+//! - FULL REMOTE CONTROL: Win32 hardware scan-code Keyboard + 1:1/FPS-Pointer-Lock Mouse + ViGEmBus Gamepad.
+//! - ZERO IDLE LOAD GUARANTEE: Nothing runs until a viewer clicks Start; everything stops immediately on disconnect.
 
 use crate::models::{DualSenseButtonEvent, WebPortalSettings};
 use serde::Deserialize;
@@ -24,7 +21,6 @@ use tauri::{AppHandle, Emitter};
 #[serde(rename_all = "camelCase", default)]
 pub struct RemoteGamepadFrame {
     pub connected: bool,
-    /// "xbox" | "dualsense" | "gamepad"
     pub kind: String,
     pub lx: f32,
     pub ly: f32,
@@ -100,8 +96,13 @@ pub struct LiveStreamSession {
     pub generation: u64,
     pub encoder: String,
     pub capture_mode: String,
-    pub has_audio: bool,
-    pub audio_stop: Arc<AtomicBool>,
+}
+
+pub struct LiveAudioSession {
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
+    pub stop_flag: Arc<AtomicBool>,
 }
 
 pub struct LiveStreamManager {
@@ -110,7 +111,6 @@ pub struct LiveStreamManager {
     active_audio_stop: Mutex<Option<Arc<AtomicBool>>>,
     active_encoder: Mutex<String>,
     active_capture: Mutex<String>,
-    active_has_audio: AtomicBool,
     menu_edge: Mutex<MenuEdgeState>,
     held_input: Mutex<HeldInputState>,
     last_gamepad_ms: AtomicU64,
@@ -127,7 +127,6 @@ impl LiveStreamManager {
             active_audio_stop: Mutex::new(None),
             active_encoder: Mutex::new("inactive".to_string()),
             active_capture: Mutex::new(String::new()),
-            active_has_audio: AtomicBool::new(false),
             menu_edge: Mutex::new(MenuEdgeState::default()),
             held_input: Mutex::new(HeldInputState::default()),
             last_gamepad_ms: AtomicU64::new(0),
@@ -136,7 +135,6 @@ impl LiveStreamManager {
             vigem: Arc::new(Mutex::new(None)),
         };
 
-        // Windows inactivity watchdog: unplug remote virtual controller after 6s of silence!
         #[cfg(target_os = "windows")]
         {
             let v_arc = Arc::clone(&mgr.vigem);
@@ -159,14 +157,10 @@ impl LiveStreamManager {
         mgr
     }
 
-    /// Stops any active FFmpeg stream & WASAPI audio loopback thread immediately -> 0% CPU/GPU load!
+    /// Stops any active FFmpeg stream & WASAPI audio loopback immediately -> 0% CPU/GPU load!
     pub fn stop_stream(&self) {
         self.active_gen.fetch_add(1, Ordering::SeqCst);
-        if let Ok(mut a) = self.active_audio_stop.lock() {
-            if let Some(flag) = a.take() {
-                flag.store(true, Ordering::SeqCst);
-            }
-        }
+        self.stop_audio_only();
         if let Ok(mut pid_lock) = self.active_pid.lock() {
             if let Some(pid) = pid_lock.take() {
                 kill_pid_tree(pid);
@@ -178,11 +172,18 @@ impl LiveStreamManager {
         if let Ok(mut c) = self.active_capture.lock() {
             c.clear();
         }
-        self.active_has_audio.store(false, Ordering::Relaxed);
         self.release_all_inputs();
         #[cfg(target_os = "windows")]
         if let Ok(mut v) = self.vigem.lock() {
             *v = None;
+        }
+    }
+
+    pub fn stop_audio_only(&self) {
+        if let Ok(mut a) = self.active_audio_stop.lock() {
+            if let Some(flag) = a.take() {
+                flag.store(true, Ordering::SeqCst);
+            }
         }
     }
 
@@ -208,7 +209,12 @@ impl LiveStreamManager {
             .lock()
             .map(|s| s.clone())
             .unwrap_or_default();
-        (enc, cap, self.active_has_audio.load(Ordering::Relaxed))
+        let has_audio = self
+            .active_audio_stop
+            .lock()
+            .map(|a| a.is_some())
+            .unwrap_or(false);
+        (enc, cap, has_audio)
     }
 
     pub fn remote_gamepad_active(&self) -> (bool, String) {
@@ -226,8 +232,25 @@ impl LiveStreamManager {
         (active, kind)
     }
 
-    /// Spawns an OBS/ShadowPlay-grade zero-copy DXGI `ddagrab` + hardware/CPU encoder + native
-    /// Windows WASAPI Loopback audio stream ON DEMAND (strictly when a viewer requests it!).
+    /// Starts an independent low-latency Windows WASAPI Loopback stereo `i16le` PCM audio stream.
+    /// Completely decoupled from video so audio can NEVER stall or add latency to video!
+    pub fn start_audio_stream(&self) -> Result<LiveAudioSession, String> {
+        self.stop_audio_only();
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let (sr, rx) = wasapi_loopback::start_pcm_stream(Arc::clone(&stop_flag))?;
+        if let Ok(mut a) = self.active_audio_stop.lock() {
+            *a = Some(Arc::clone(&stop_flag));
+        }
+        Ok(LiveAudioSession {
+            sample_rate: sr,
+            channels: 2,
+            rx,
+            stop_flag,
+        })
+    }
+
+    /// Spawns a pure-video (`-an`), zero-copy GPU `ddagrab` + hardware/CPU encoder fMP4 stream
+    /// with per-frame flushing (`frag_every_frame`) and zero decoder reorder delay (`-refs 1 -bf 0`).
     pub fn spawn_live_fmp4(
         &self,
         cfg: &WebPortalSettings,
@@ -237,11 +260,15 @@ impl LiveStreamManager {
             "FFmpeg not installed — install FFmpeg in Settings → Capture".to_string()
         })?;
 
-        // Always terminate any prior stream cleanly first
-        self.stop_stream();
+        // Kill any previous video stream cleanly (don't disturb audio if viewer just re-tuned video)
+        self.active_gen.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut pid_lock) = self.active_pid.lock() {
+            if let Some(pid) = pid_lock.take() {
+                kill_pid_tree(pid);
+            }
+        }
         let gen = self.active_gen.fetch_add(1, Ordering::SeqCst) + 1;
 
-        // Resolve ordered encoder candidates using the exact proven DVR encoder resolver!
         let codec_pref = if cfg.stream_codec.eq_ignore_ascii_case("h265")
             || cfg.stream_codec.eq_ignore_ascii_case("hevc")
         {
@@ -282,158 +309,115 @@ impl LiveStreamManager {
             Some((tw, th)) => tw != mon_w || th != mon_h,
         };
 
-        // Probe Windows WASAPI loopback audio format before launching FFmpeg (0% overhead if disabled)
-        let probed_audio_sr: Option<u32> = if cfg.stream_audio_enabled {
-            wasapi_loopback::probe_loopback_sample_rate()
-        } else {
-            None
-        };
-
-        // Pass 1: try with WASAPI audio (if enabled & available); Pass 2: automatic video-only fallback!
-        let audio_passes: Vec<Option<u32>> = if probed_audio_sr.is_some() {
-            vec![probed_audio_sr, None]
-        } else {
-            vec![None]
-        };
-
         let mut last_err = String::from("No compatible video capture/encoder pipeline found");
         let err_log_path = std::env::temp_dir().join("primestation_live_stream_ffmpeg.log");
 
-        for audio_sample_rate in audio_passes {
-            // Build candidate (encoder, cap_mode) pairs — plus a guaranteed final `libx264` + `gdigrab` safety net!
-            let mut pairs: Vec<(String, &'static str)> = Vec::new();
-            for encoder in &encoders {
-                let is_hw = encoder.ends_with("_nvenc")
-                    || encoder.ends_with("_amf")
-                    || encoder.ends_with("_qsv");
-
-                #[cfg(target_os = "windows")]
-                let cap_modes: Vec<&'static str> = if is_hw {
-                    if needs_scale {
-                        // 100% zero-copy VRAM capture + D3D11 GPU scaler -> NV12 directly into NVENC/AMF/QSV!
-                        vec!["ddagrab_gpu_scale", "ddagrab_sw", "gdigrab"]
-                    } else {
-                        // Native res: convert BGRA->NV12 in VRAM via D3D11 VideoProcessor first so Main-profile NVENC never rejects BGRA!
-                        vec!["ddagrab_gpu_nv12", "ddagrab_gpu", "ddagrab_sw", "gdigrab"]
-                    }
-                } else {
-                    vec!["ddagrab_sw", "gdigrab"]
-                };
-                #[cfg(not(target_os = "windows"))]
-                let cap_modes: Vec<&'static str> = {
-                    let _ = (is_hw, needs_scale);
-                    vec!["native"]
-                };
-
-                for cm in cap_modes {
-                    pairs.push((encoder.clone(), cm));
-                }
-            }
+        let mut pairs: Vec<(String, &'static str)> = Vec::new();
+        for encoder in &encoders {
+            let is_hw = encoder.ends_with("_nvenc")
+                || encoder.ends_with("_amf")
+                || encoder.ends_with("_qsv");
 
             #[cfg(target_os = "windows")]
-            if !pairs.iter().any(|(e, c)| e == "libx264" && *c == "gdigrab") {
-                pairs.push(("libx264".to_string(), "gdigrab"));
-            }
-
-            for (encoder, cap_mode) in pairs {
-                if self.current_generation() != gen {
-                    return Err("Stream cancelled".to_string());
+            let cap_modes: Vec<&'static str> = if is_hw {
+                if needs_scale {
+                    vec!["ddagrab_gpu_scale", "ddagrab_sw", "gdigrab"]
+                } else {
+                    vec!["ddagrab_gpu_nv12", "ddagrab_gpu", "ddagrab_sw", "gdigrab"]
                 }
-                match spawn_ffmpeg_live_candidate(
-                    &ffmpeg,
-                    cap_mode,
-                    &encoder,
-                    cfg,
-                    target_dims,
-                    audio_sample_rate,
-                    &err_log_path,
-                ) {
-                    Ok(mut child) => {
-                        let audio_stop = Arc::new(AtomicBool::new(false));
-                        let has_audio = audio_sample_rate.is_some();
+            } else {
+                vec!["ddagrab_sw", "gdigrab"]
+            };
+            #[cfg(not(target_os = "windows"))]
+            let cap_modes: Vec<&'static str> = {
+                let _ = (is_hw, needs_scale);
+                vec!["native"]
+            };
 
-                        if let (Some(sr), Some(stdin_pipe)) =
-                            (audio_sample_rate, child.stdin.take())
-                        {
-                            wasapi_loopback::spawn_loopback_feeder(
-                                stdin_pipe,
-                                sr,
-                                Arc::clone(&audio_stop),
-                            );
-                        }
+            for cm in cap_modes {
+                pairs.push((encoder.clone(), cm));
+            }
+        }
 
-                        // 450ms liveness check so incompatible D3D11/encoder combos fall back cleanly!
-                        std::thread::sleep(Duration::from_millis(450));
-                        match child.try_wait() {
-                            Ok(None) => {
-                                let pid = child.id();
-                                if let Ok(mut lock) = self.active_pid.lock() {
-                                    *lock = Some(pid);
-                                }
-                                if let Ok(mut a) = self.active_audio_stop.lock() {
-                                    *a = Some(Arc::clone(&audio_stop));
-                                }
-                                if let Ok(mut e) = self.active_encoder.lock() {
-                                    *e = encoder.clone();
-                                }
-                                if let Ok(mut c) = self.active_capture.lock() {
-                                    *c = cap_mode.to_string();
-                                }
-                                self.active_has_audio.store(has_audio, Ordering::Relaxed);
-                                crate::logger::info(
-                                    "live_stream",
-                                    &format!(
-                                        "Live stream active: capture={} encoder={} preset={} tune={} rc={} res={} {}fps {:.0}Mbps audio={} (pid={})",
-                                        cap_mode,
-                                        encoder,
-                                        cfg.stream_preset,
-                                        cfg.stream_tune,
-                                        cfg.stream_rate_control,
-                                        cfg.stream_resolution,
-                                        cfg.stream_fps,
-                                        cfg.stream_bitrate_mbps,
-                                        has_audio,
-                                        pid
-                                    ),
-                                );
-                                return Ok(LiveStreamSession {
-                                    child,
-                                    generation: gen,
+        #[cfg(target_os = "windows")]
+        if !pairs.iter().any(|(e, c)| e == "libx264" && *c == "gdigrab") {
+            pairs.push(("libx264".to_string(), "gdigrab"));
+        }
+
+        for (encoder, cap_mode) in pairs {
+            if self.current_generation() != gen {
+                return Err("Stream cancelled".to_string());
+            }
+            match spawn_ffmpeg_video_candidate(
+                &ffmpeg,
+                cap_mode,
+                &encoder,
+                cfg,
+                target_dims,
+                &err_log_path,
+            ) {
+                Ok(mut child) => {
+                    std::thread::sleep(Duration::from_millis(380));
+                    match child.try_wait() {
+                        Ok(None) => {
+                            let pid = child.id();
+                            if let Ok(mut lock) = self.active_pid.lock() {
+                                *lock = Some(pid);
+                            }
+                            if let Ok(mut e) = self.active_encoder.lock() {
+                                *e = encoder.clone();
+                            }
+                            if let Ok(mut c) = self.active_capture.lock() {
+                                *c = cap_mode.to_string();
+                            }
+                            crate::logger::info(
+                                "live_stream",
+                                &format!(
+                                    "Pure-video stream active: capture={} encoder={} preset={} tune={} rc={} res={} {}fps {:.0}Mbps (pid={})",
+                                    cap_mode,
                                     encoder,
-                                    capture_mode: cap_mode.to_string(),
-                                    has_audio,
-                                    audio_stop,
-                                });
-                            }
-                            Ok(Some(status)) => {
-                                audio_stop.store(true, Ordering::SeqCst);
-                                let err_tail = std::fs::read_to_string(&err_log_path)
-                                    .ok()
-                                    .map(|s| {
-                                        s.lines()
-                                            .rev()
-                                            .find(|l| !l.trim().is_empty())
-                                            .unwrap_or("")
-                                            .trim()
-                                            .to_string()
-                                    })
-                                    .unwrap_or_default();
-                                last_err = format!(
-                                    "{} + {} (audio={}) exited ({}): {}",
-                                    cap_mode, encoder, has_audio, status, err_tail
-                                );
-                                crate::logger::warn("live_stream", &last_err);
-                            }
-                            Err(e) => {
-                                audio_stop.store(true, Ordering::SeqCst);
-                                let _ = child.kill();
-                                last_err = e.to_string();
-                            }
+                                    cfg.stream_preset,
+                                    cfg.stream_tune,
+                                    cfg.stream_rate_control,
+                                    cfg.stream_resolution,
+                                    cfg.stream_fps,
+                                    cfg.stream_bitrate_mbps,
+                                    pid
+                                ),
+                            );
+                            return Ok(LiveStreamSession {
+                                child,
+                                generation: gen,
+                                encoder,
+                                capture_mode: cap_mode.to_string(),
+                            });
+                        }
+                        Ok(Some(status)) => {
+                            let err_tail = std::fs::read_to_string(&err_log_path)
+                                .ok()
+                                .map(|s| {
+                                    s.lines()
+                                        .rev()
+                                        .find(|l| !l.trim().is_empty())
+                                        .unwrap_or("")
+                                        .trim()
+                                        .to_string()
+                                })
+                                .unwrap_or_default();
+                            last_err = format!(
+                                "{} + {} exited ({}): {}",
+                                cap_mode, encoder, status, err_tail
+                            );
+                            crate::logger::warn("live_stream", &last_err);
+                        }
+                        Err(e) => {
+                            let _ = child.kill();
+                            last_err = e.to_string();
                         }
                     }
-                    Err(e) => {
-                        last_err = e;
-                    }
+                }
+                Err(e) => {
+                    last_err = e;
                 }
             }
         }
@@ -451,7 +435,6 @@ impl LiveStreamManager {
                 if let Ok(mut c) = self.active_capture.lock() {
                     c.clear();
                 }
-                self.active_has_audio.store(false, Ordering::Relaxed);
             }
         }
     }
@@ -661,13 +644,12 @@ impl LiveStreamManager {
     }
 }
 
-fn spawn_ffmpeg_live_candidate(
+fn spawn_ffmpeg_video_candidate(
     ffmpeg: &Path,
     cap_mode: &str,
     encoder: &str,
     cfg: &WebPortalSettings,
     target_dims: Option<(u32, u32)>,
-    audio_sample_rate: Option<u32>,
     err_log_path: &Path,
 ) -> Result<Child, String> {
     let fps = cfg.stream_fps.clamp(24, 120);
@@ -682,7 +664,6 @@ fn spawn_ffmpeg_live_candidate(
     let preset_mode = cfg.stream_preset.as_str();
     let tune_mode = cfg.stream_tune.as_str();
     let rc_mode = cfg.stream_rate_control.as_str();
-    let audio_kbps = cfg.stream_audio_bitrate_kbps.clamp(96, 320);
 
     let is_nvenc = encoder.ends_with("_nvenc");
     let is_amf = encoder.ends_with("_amf");
@@ -697,28 +678,12 @@ fn spawn_ffmpeg_live_candidate(
         "-loglevel",
         "error",
         "-fflags",
-        "+nobuffer+genpts",
+        "nobuffer",
         "-flags",
         "low_delay",
     ]);
 
-    // Optional Input #0: Native Windows WASAPI Loopback raw stereo f32le PCM on stdin (`pipe:0`)
-    if let Some(sr) = audio_sample_rate {
-        cmd.args([
-            "-thread_queue_size",
-            "256",
-            "-f",
-            "f32le",
-            "-ar",
-            &sr.to_string(),
-            "-ac",
-            "2",
-            "-i",
-            "pipe:0",
-        ]);
-    }
-
-    // Video capture source — captures the ENTIRE Windows monitor (PrimeStation UI + Desktop + Games + Cursor!)
+    // Pure Video Capture — captures PrimeStation UI, Desktop, Overlay, AND Games with cursor!
     #[cfg(target_os = "windows")]
     {
         let sw_scale = match target_dims {
@@ -775,7 +740,6 @@ fn spawn_ffmpeg_live_candidate(
             ]);
         } else {
             let pix_fmt = if is_hw { "nv12" } else { "yuv420p" };
-            let video_in_idx = if audio_sample_rate.is_some() { "1:v" } else { "0:v" };
             cmd.args([
                 "-thread_queue_size",
                 "64",
@@ -789,8 +753,6 @@ fn spawn_ffmpeg_live_candidate(
                 "1",
                 "-i",
                 "desktop",
-                "-map",
-                video_in_idx,
                 "-vf",
                 &format!("{},format={}", sw_scale, pix_fmt),
             ]);
@@ -835,26 +797,20 @@ fn spawn_ffmpeg_live_candidate(
         ]);
     }
 
-    // Map live WASAPI audio input when available
-    if audio_sample_rate.is_some() {
-        cmd.args([
-            "-map",
-            "0:a",
-            "-c:a",
-            "aac",
-            "-b:a",
-            &format!("{}k", audio_kbps),
-            "-ar",
-            "48000",
-            "-ac",
-            "2",
-        ]);
-    } else {
-        cmd.arg("-an");
-    }
-
-    // Video encoder profile — exact, battle-tested per-encoder presets & tunes!
-    cmd.args(["-c:v", encoder, "-g", &gop_str, "-keyint_min", &gop_str, "-bf", "0"]);
+    // Pure video (`-an`) + `-refs 1 -bf 0` = ZERO frame reorder delay in browser hardware decoder!
+    cmd.args([
+        "-an",
+        "-c:v",
+        encoder,
+        "-refs",
+        "1",
+        "-g",
+        &gop_str,
+        "-keyint_min",
+        &gop_str,
+        "-bf",
+        "0",
+    ]);
 
     if is_nvenc {
         let nv_preset = match preset_mode {
@@ -919,7 +875,7 @@ fn spawn_ffmpeg_live_candidate(
         }
         if is_hevc {
             cmd.args(["-tag:v", "hvc1"]);
-        } else {
+        } else if cap_mode != "ddagrab_gpu" {
             cmd.args(["-profile:v", "main"]);
         }
     } else if is_amf {
@@ -954,7 +910,7 @@ fn spawn_ffmpeg_live_candidate(
         ]);
         if is_hevc {
             cmd.args(["-tag:v", "hvc1"]);
-        } else {
+        } else if cap_mode != "ddagrab_gpu" {
             cmd.args(["-profile:v", "main"]);
         }
     } else if is_qsv {
@@ -982,7 +938,6 @@ fn spawn_ffmpeg_live_candidate(
             cmd.args(["-profile:v", "main"]);
         }
     } else {
-        // CPU encoder (libx264 / libx265) with REAL x264/x265 presets, tunes & configurable threads!
         let cpu_p = match preset_mode {
             "superfast" => "superfast",
             "veryfast" | "balanced" => "veryfast",
@@ -1041,32 +996,19 @@ fn spawn_ffmpeg_live_candidate(
         }
     }
 
-    // 40ms micro-fragments + bounded interleave delta so A/V muxer NEVER deadlocks!
+    // Per-frame immediate fMP4 flush (pure video — ZERO audio interleave delay!)
     cmd.args([
-        "-max_interleave_delta",
-        "500000",
-        "-muxpreload",
-        "0",
-        "-muxdelay",
-        "0",
         "-flush_packets",
         "1",
         "-f",
         "mp4",
-        "-frag_duration",
-        "40000",
         "-movflags",
-        "empty_moov+default_base_moof",
+        "frag_every_frame+empty_moov+default_base_moof",
         "pipe:1",
     ]);
 
     let err_file = std::fs::File::create(err_log_path).ok();
-    cmd.stdin(if audio_sample_rate.is_some() {
-        Stdio::piped()
-    } else {
-        Stdio::null()
-    })
-    .stdout(Stdio::piped());
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped());
     if let Some(f) = err_file {
         cmd.stderr(Stdio::from(f));
     } else {
@@ -1102,16 +1044,14 @@ fn kill_pid_tree(pid: u32) {
 }
 
 // =========================================================================
-// NATIVE WINDOWS WASAPI LOOPBACK AUDIO CAPTURE (ZERO VIRTUAL AUDIO CABLES!)
+// INDEPENDENT NATIVE WINDOWS WASAPI LOOPBACK -> STEREO i16le PCM STREAM
 // =========================================================================
 #[cfg(target_os = "windows")]
 mod wasapi_loopback {
     use std::ffi::c_void;
-    use std::io::Write;
-    use std::process::ChildStdin;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     #[repr(C)]
     #[derive(Copy, Clone, PartialEq, Eq)]
@@ -1208,7 +1148,6 @@ mod wasapi_loopback {
             return None;
         }
 
-        // IMMDeviceEnumerator::GetDefaultAudioEndpoint (vtable index 4): eRender=0, eConsole=0
         let evtbl = *(enumerator as *const *const usize);
         let get_default: extern "system" fn(*mut c_void, u32, u32, *mut *mut c_void) -> i32 =
             std::mem::transmute(*evtbl.add(4));
@@ -1219,7 +1158,6 @@ mod wasapi_loopback {
             return None;
         }
 
-        // IMMDevice::Activate (vtable index 3)
         let dvtbl = *(device as *const *const usize);
         let activate: extern "system" fn(
             *mut c_void,
@@ -1241,7 +1179,6 @@ mod wasapi_loopback {
             return None;
         }
 
-        // IAudioClient::GetMixFormat (vtable index 8)
         let acvtbl = *(audio_client as *const *const usize);
         let get_mix_fmt: extern "system" fn(*mut c_void, *mut *mut WAVEFORMATEX) -> i32 =
             std::mem::transmute(*acvtbl.add(8));
@@ -1257,7 +1194,6 @@ mod wasapi_loopback {
         let tag = (*pwfx).w_format_tag;
         let is_float = tag == 3 || (tag == 0xFFFE && bits == 32);
 
-        // IAudioClient::Initialize (vtable index 3): 40ms shared-mode loopback buffer
         let initialize: extern "system" fn(
             *mut c_void,
             u32,
@@ -1271,7 +1207,7 @@ mod wasapi_loopback {
             audio_client,
             AUDCLNT_SHAREMODE_SHARED,
             AUDCLNT_STREAMFLAGS_LOOPBACK,
-            400_000, // 40ms in 100ns units
+            250_000, // 25ms ultra-low latency buffer!
             0,
             pwfx,
             std::ptr::null(),
@@ -1282,7 +1218,6 @@ mod wasapi_loopback {
             return None;
         }
 
-        // IAudioClient::GetService (vtable index 14) -> IAudioCaptureClient
         let get_service: extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32 =
             std::mem::transmute(*acvtbl.add(14));
         let mut cap_client: *mut c_void = std::ptr::null_mut();
@@ -1293,7 +1228,6 @@ mod wasapi_loopback {
             return None;
         }
 
-        // IAudioClient::Start (vtable index 10)
         let start_fn: extern "system" fn(*mut c_void) -> i32 = std::mem::transmute(*acvtbl.add(10));
         if start_fn(audio_client) < 0 {
             com_release(cap_client);
@@ -1304,51 +1238,22 @@ mod wasapi_loopback {
         Some((audio_client, cap_client, sr, ch, bits, is_float))
     }
 
-    pub fn probe_loopback_sample_rate() -> Option<u32> {
-        unsafe {
-            let hr_co = CoInitializeEx(std::ptr::null_mut(), COINIT_MULTITHREADED);
-            let res = open_default_loopback();
-            let sr = if let Some((ac, cc, sr, _ch, _bits, _flt)) = res {
-                let acvtbl = *(ac as *const *const usize);
-                let stop_fn: extern "system" fn(*mut c_void) -> i32 =
-                    std::mem::transmute(*acvtbl.add(11));
-                let _ = stop_fn(ac);
-                com_release(cc);
-                com_release(ac);
-                Some(sr)
-            } else {
-                None
-            };
-            if hr_co >= 0 {
-                CoUninitialize();
-            }
-            sr
-        }
-    }
-
-    pub fn spawn_loopback_feeder(
-        mut pipe: ChildStdin,
-        expected_sr: u32,
+    pub fn start_pcm_stream(
         stop_flag: Arc<AtomicBool>,
-    ) {
+    ) -> Result<(u32, tokio::sync::mpsc::Receiver<Vec<u8>>), String> {
+        let (init_tx, init_rx) = std::sync::mpsc::channel::<Result<u32, String>>();
+        let (pcm_tx, pcm_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(12);
+
         std::thread::spawn(move || unsafe {
             let hr_co = CoInitializeEx(std::ptr::null_mut(), COINIT_MULTITHREADED);
-            let opened = open_default_loopback();
-            let Some((ac, cc, sr, ch, bits, is_float)) = opened else {
-                // Fallback steady silence if device vanished between probe & start
-                let chunk_frames = (expected_sr / 100).max(1) as usize;
-                let zeros = vec![0u8; chunk_frames * 8];
-                while !stop_flag.load(Ordering::Relaxed) {
-                    if pipe.write_all(&zeros).is_err() {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
-                }
+            let Some((ac, cc, sr, ch, bits, is_float)) = open_default_loopback() else {
+                let _ = init_tx.send(Err("Windows WASAPI Loopback device unavailable".into()));
                 if hr_co >= 0 {
                     CoUninitialize();
                 }
                 return;
             };
+            let _ = init_tx.send(Ok(sr));
 
             let ccvtbl = *(cc as *const *const usize);
             let get_buffer: extern "system" fn(
@@ -1366,12 +1271,10 @@ mod wasapi_loopback {
 
             let channels = ch as usize;
             let bytes_per_sample = (bits / 8).max(1) as usize;
-            let mut out_buf: Vec<u8> = Vec::with_capacity(16_384);
-            let start_t = Instant::now();
-            let mut frames_written: u64 = 0;
+            let to_i16 = |f: f32| -> i16 { (f.clamp(-1.0, 1.0) * 32767.0) as i16 };
 
             while !stop_flag.load(Ordering::Relaxed) {
-                let mut got_real = false;
+                let mut had_audio = false;
                 loop {
                     let mut pkt_frames: u32 = 0;
                     if get_next_pkt(cc, &mut pkt_frames) < 0 || pkt_frames == 0 {
@@ -1394,26 +1297,25 @@ mod wasapi_loopback {
                         break;
                     }
                     if num_frames > 0 {
-                        got_real = true;
-                        out_buf.clear();
+                        had_audio = true;
                         let n = num_frames as usize;
+                        let mut out = Vec::with_capacity(n * 4);
                         if (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || data_ptr.is_null() {
-                            out_buf.resize(n * 8, 0u8);
+                            out.resize(n * 4, 0u8);
                         } else if is_float && bytes_per_sample == 4 {
                             let src = std::slice::from_raw_parts(
                                 data_ptr as *const f32,
                                 n * channels,
                             );
-                            if channels == 2 {
-                                let raw = std::slice::from_raw_parts(data_ptr, n * 8);
-                                out_buf.extend_from_slice(raw);
-                            } else {
-                                for f in 0..n {
-                                    let l = src[f * channels];
-                                    let r = if channels >= 2 { src[f * channels + 1] } else { l };
-                                    out_buf.extend_from_slice(&l.to_le_bytes());
-                                    out_buf.extend_from_slice(&r.to_le_bytes());
-                                }
+                            for f in 0..n {
+                                let l = to_i16(src[f * channels]);
+                                let r = if channels >= 2 {
+                                    to_i16(src[f * channels + 1])
+                                } else {
+                                    l
+                                };
+                                out.extend_from_slice(&l.to_le_bytes());
+                                out.extend_from_slice(&r.to_le_bytes());
                             }
                         } else if bytes_per_sample == 2 {
                             let src = std::slice::from_raw_parts(
@@ -1421,58 +1323,30 @@ mod wasapi_loopback {
                                 n * channels,
                             );
                             for f in 0..n {
-                                let l = (src[f * channels] as f32) / 32768.0;
-                                let r = if channels >= 2 {
-                                    (src[f * channels + 1] as f32) / 32768.0
-                                } else {
-                                    l
-                                };
-                                out_buf.extend_from_slice(&l.to_le_bytes());
-                                out_buf.extend_from_slice(&r.to_le_bytes());
+                                let l = src[f * channels];
+                                let r = if channels >= 2 { src[f * channels + 1] } else { l };
+                                out.extend_from_slice(&l.to_le_bytes());
+                                out.extend_from_slice(&r.to_le_bytes());
                             }
                         } else {
-                            out_buf.resize(n * 8, 0u8);
+                            out.resize(n * 4, 0u8);
                         }
                         let _ = release_buffer(cc, num_frames);
-                        if pipe.write_all(&out_buf).is_err() {
-                            stop_flag.store(true, Ordering::SeqCst);
-                            break;
+                        // Non-blocking try_send: drop stale audio chunk rather than ever accumulating audio lag!
+                        match pcm_tx.try_send(out) {
+                            Ok(()) => {}
+                            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {}
+                            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                                stop_flag.store(true, Ordering::SeqCst);
+                                break;
+                            }
                         }
-                        frames_written += num_frames as u64;
                     } else {
                         let _ = release_buffer(cc, 0);
                         break;
                     }
                 }
-
-                // Steady wall-clock pacing & anti-drift anchor so FFmpeg's A/V muxer NEVER stalls
-                // or drifts even when Windows desktop audio transitions between sound and silence!
-                let expected_now =
-                    ((start_t.elapsed().as_secs_f64() * sr as f64) as u64).saturating_add(sr as u64 / 50);
-                if !got_real && !stop_flag.load(Ordering::Relaxed) {
-                    if expected_now > frames_written {
-                        let gap = expected_now - frames_written;
-                        // Cap burst to 40ms per tick; if audio stalled long, re-anchor cleanly
-                        let missing = gap.min(sr as u64 / 25) as usize;
-                        if missing > 0 {
-                            out_buf.clear();
-                            out_buf.resize(missing * 8, 0u8);
-                            if pipe.write_all(&out_buf).is_err() {
-                                break;
-                            }
-                            frames_written += missing as u64;
-                        }
-                        if gap > (sr as u64 / 10) {
-                            frames_written = expected_now;
-                        }
-                    }
-                    std::thread::sleep(Duration::from_millis(8));
-                } else {
-                    if frames_written > expected_now.saturating_add(sr as u64 / 10) {
-                        frames_written = expected_now;
-                    }
-                    std::thread::sleep(Duration::from_millis(4));
-                }
+                std::thread::sleep(Duration::from_millis(if had_audio { 4 } else { 10 }));
             }
 
             let acvtbl = *(ac as *const *const usize);
@@ -1485,24 +1359,23 @@ mod wasapi_loopback {
                 CoUninitialize();
             }
         });
+
+        let sr = init_rx
+            .recv_timeout(Duration::from_secs(2))
+            .map_err(|_| "WASAPI Loopback init timeout".to_string())??;
+        Ok((sr, pcm_rx))
     }
 }
 
 #[cfg(not(target_os = "windows"))]
 mod wasapi_loopback {
-    use std::process::ChildStdin;
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
 
-    pub fn probe_loopback_sample_rate() -> Option<u32> {
-        None
-    }
-
-    pub fn spawn_loopback_feeder(
-        _pipe: ChildStdin,
-        _expected_sr: u32,
+    pub fn start_pcm_stream(
         _stop_flag: Arc<AtomicBool>,
-    ) {
+    ) -> Result<(u32, tokio::sync::mpsc::Receiver<Vec<u8>>), String> {
+        Err("Live system audio loopback is supported on Windows".to_string())
     }
 }
 

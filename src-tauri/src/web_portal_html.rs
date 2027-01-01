@@ -2930,23 +2930,96 @@ document.getElementById("ls-lock-btn")?.addEventListener("click", () => {{
 }});
 
 let lsAudioMuted = false;
+let lsAudioAbort = null;
+let lsAudioCtx = null;
+let lsAudioGain = null;
+let lsAudioNextTime = 0;
+
+function stopLiveAudio() {{
+  if (lsAudioAbort) {{ try {{ lsAudioAbort.abort(); }} catch {{}} lsAudioAbort = null; }}
+  if (lsAudioCtx) {{ try {{ lsAudioCtx.close(); }} catch {{}} lsAudioCtx = null; lsAudioGain = null; }}
+  lsAudioNextTime = 0;
+}}
+
+async function startLiveAudio() {{
+  stopLiveAudio();
+  if (!lsStreaming || lsConfig.audioEnabled === false) return;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  lsAudioAbort = new AbortController();
+  try {{
+    const resp = await fetch(`/api/stream/audio.pcm?t=${{Date.now()}}`, {{ signal: lsAudioAbort.signal }});
+    if (!resp.ok || !resp.body) return;
+    const sr = Number(resp.headers.get("x-audio-sample-rate")) || 48000;
+    const ch = Number(resp.headers.get("x-audio-channels")) || 2;
+    lsAudioCtx = new AC({{ sampleRate: sr, latencyHint: "interactive" }});
+    lsAudioGain = lsAudioCtx.createGain();
+    const vol = Number(document.getElementById("ls-vol")?.value ?? 1);
+    lsAudioGain.gain.value = lsAudioMuted ? 0 : vol;
+    lsAudioGain.connect(lsAudioCtx.destination);
+    if (lsAudioCtx.state === "suspended") await lsAudioCtx.resume().catch(() => {{}});
+    lsAudioNextTime = lsAudioCtx.currentTime + 0.035;
+
+    const reader = resp.body.getReader();
+    let leftover = new Uint8Array(0);
+    const frameBytes = ch * 2; // stereo i16le = 4 bytes/frame
+    while (lsStreaming && lsAudioCtx) {{
+      const {{ value, done }} = await reader.read();
+      if (done) break;
+      if (!value || !value.byteLength) continue;
+      let buf = value;
+      if (leftover.byteLength) {{
+        const merged = new Uint8Array(leftover.byteLength + value.byteLength);
+        merged.set(leftover, 0);
+        merged.set(value, leftover.byteLength);
+        buf = merged;
+      }}
+      const usable = buf.byteLength - (buf.byteLength % frameBytes);
+      leftover = buf.slice(usable);
+      if (usable <= 0) continue;
+
+      const frames = usable / frameBytes;
+      const abuf = lsAudioCtx.createBuffer(ch, frames, sr);
+      const view = new DataView(buf.buffer, buf.byteOffset, usable);
+      const ch0 = abuf.getChannelData(0);
+      const ch1 = ch > 1 ? abuf.getChannelData(1) : null;
+      for (let i = 0; i < frames; i++) {{
+        ch0[i] = view.getInt16(i * frameBytes, true) / 32768;
+        if (ch1) ch1[i] = view.getInt16(i * frameBytes + 2, true) / 32768;
+      }}
+      const src = lsAudioCtx.createBufferSource();
+      src.buffer = abuf;
+      src.connect(lsAudioGain);
+      const now = lsAudioCtx.currentTime;
+      // Keep audio tightly locked to ~30ms latency (resync cleanly if it ever drifts > 140ms!)
+      if (lsAudioNextTime < now || lsAudioNextTime - now > 0.14) {{
+        lsAudioNextTime = now + 0.03;
+      }}
+      src.start(lsAudioNextTime);
+      lsAudioNextTime += abuf.duration;
+    }}
+  }} catch {{}}
+}}
+
 document.getElementById("ls-audio-btn")?.addEventListener("click", e => {{
   lsAudioMuted = !lsAudioMuted;
   e.currentTarget.classList.toggle("active", !lsAudioMuted);
   e.currentTarget.textContent = lsAudioMuted ? "🔇" : "🔊";
-  const vid = document.getElementById("ls-video");
-  if (vid) vid.muted = lsAudioMuted;
+  if (lsAudioGain && lsAudioCtx) {{
+    const vol = Number(document.getElementById("ls-vol")?.value ?? 1);
+    lsAudioGain.gain.setTargetAtTime(lsAudioMuted ? 0 : vol, lsAudioCtx.currentTime, 0.01);
+    if (!lsAudioMuted && lsAudioCtx.state === "suspended") lsAudioCtx.resume().catch(() => {{}});
+  }}
 }});
 document.getElementById("ls-vol")?.addEventListener("input", e => {{
-  const vid = document.getElementById("ls-video");
-  if (vid) {{
-    vid.volume = Number(e.target.value);
-    if (vid.volume > 0 && lsAudioMuted) {{
-      lsAudioMuted = false;
-      vid.muted = false;
-      const ab = document.getElementById("ls-audio-btn");
-      if (ab) {{ ab.classList.add("active"); ab.textContent = "🔊"; }}
-    }}
+  const v = Number(e.target.value);
+  if (v > 0 && lsAudioMuted) {{
+    lsAudioMuted = false;
+    const ab = document.getElementById("ls-audio-btn");
+    if (ab) {{ ab.classList.add("active"); ab.textContent = "🔊"; }}
+  }}
+  if (lsAudioGain && lsAudioCtx) {{
+    lsAudioGain.gain.setTargetAtTime(lsAudioMuted ? 0 : v, lsAudioCtx.currentTime, 0.01);
   }}
 }});
 window.addEventListener("beforeunload", () => {{
@@ -3284,17 +3357,16 @@ function startLatencySupervisor(vid) {{
         const start = vid.buffered.start(0);
         const end = vid.buffered.end(vid.buffered.length - 1);
         if (vid.currentTime < start) {{
-          vid.currentTime = Math.max(start, end - 0.05);
+          vid.currentTime = Math.max(start, end - 0.025);
         }}
         const lag = Math.max(0, end - vid.currentTime);
         lsLastBufMs = Math.round(lag * 1000);
-        if (lag > 0.75) {{
-          vid.currentTime = Math.max(start, end - 0.05);
+        // Butter-smooth steady 1.0x pacing (avoid playbackRate jitter below 220ms; snap immediately above 450ms!)
+        if (lag > 0.45) {{
+          vid.currentTime = Math.max(start, end - 0.025);
           vid.playbackRate = 1.0;
-        }} else if (lag > 0.18) {{
-          vid.playbackRate = 1.06;
-        }} else if (lag > 0.09) {{
-          vid.playbackRate = 1.02;
+        }} else if (lag > 0.22) {{
+          vid.playbackRate = 1.04;
         }} else if (vid.playbackRate !== 1.0) {{
           vid.playbackRate = 1.0;
         }}
@@ -3329,14 +3401,17 @@ async function startLiveStream(isReconnect = false) {{
     true,
     isReconnect ? "🔄" : "📡",
     isReconnect ? (IS_HU ? "Kapcsolat helyreállítása..." : "Reconnecting Stream...") : (IS_HU ? "Élő közvetítés indítása..." : "Starting Live Stream..."),
-    IS_HU ? "GPU hardveres kódoló és WASAPI hang csatlakoztatása..." : "Initializing hardware GPU encoder & WASAPI audio..."
+    IS_HU ? "Zero-copy GPU kódoló és független WASAPI hang csatlakoztatása..." : "Initializing zero-copy GPU encoder & decoupled WASAPI audio..."
   );
-  vid.muted = lsAudioMuted;
-  vid.volume = Number(document.getElementById("ls-vol")?.value ?? 1);
+  // Video element is pure video (muted for guaranteed instant autoplay); audio runs independently via 25ms Web Audio PCM!
+  vid.muted = true;
 
   const streamUrl = `/api/stream/live.mp4?t=${{Date.now()}}`;
   const isHevc = (lsConfig.codec || "h264") === "h265";
   lsAbort = new AbortController();
+
+  // Launch independent 25ms Web Audio WASAPI stream in parallel (never blocks or stalls video!)
+  startLiveAudio();
 
   try {{
     const resp = await fetch(streamUrl, {{ signal: lsAbort.signal }});
@@ -3344,28 +3419,23 @@ async function startLiveStream(isReconnect = false) {{
       const detail = await resp.text().catch(() => "");
       throw new Error(`HTTP ${{resp.status}}${{detail ? ": " + detail.slice(0, 140) : ""}}`);
     }}
-    const hasAudio = resp.headers.get("x-stream-audio") === "1";
     const encName = resp.headers.get("x-stream-encoder") || (lsConfig.codec || "h264");
     const capName = resp.headers.get("x-stream-capture") || "";
     const encEl = document.getElementById("lsd-enc");
     if (encEl) encEl.textContent = `${{encName}}${{capName ? " • " + capName.replace("ddagrab_", "DDA ") : ""}}`;
 
     const mimeCandidates = isHevc
-      ? (hasAudio
-          ? ['video/mp4; codecs="hvc1.1.6.L150.90, mp4a.40.2"', 'video/mp4; codecs="hvc1.1.6.L120.90, mp4a.40.2"', 'video/mp4; codecs="hev1.1.6.L120.90, mp4a.40.2"']
-          : ['video/mp4; codecs="hvc1.1.6.L150.90"', 'video/mp4; codecs="hvc1.1.6.L120.90"', 'video/mp4; codecs="hev1.1.6.L120.90"'])
-      : (hasAudio
-          ? ['video/mp4; codecs="avc1.4D4032, mp4a.40.2"', 'video/mp4; codecs="avc1.640032, mp4a.40.2"', 'video/mp4; codecs="avc1.4D4028, mp4a.40.2"', 'video/mp4; codecs="avc1.42E028, mp4a.40.2"']
-          : ['video/mp4; codecs="avc1.4D4032"', 'video/mp4; codecs="avc1.640032"', 'video/mp4; codecs="avc1.4D4028"', 'video/mp4; codecs="avc1.42E028"']);
+      ? ['video/mp4; codecs="hvc1.1.6.L150.90"', 'video/mp4; codecs="hvc1.1.6.L120.90"', 'video/mp4; codecs="hev1.1.6.L120.90"']
+      : ['video/mp4; codecs="avc1.4D4032"', 'video/mp4; codecs="avc1.640032"', 'video/mp4; codecs="avc1.4D4028"', 'video/mp4; codecs="avc1.42E028"'];
     const mseMime = window.MediaSource ? mimeCandidates.find(m => MediaSource.isTypeSupported(m)) : null;
 
     if (!mseMime) {{
       try {{ lsAbort.abort(); }} catch {{}}
       vid.src = streamUrl;
-      vid.play().catch(() => {{ vid.muted = true; vid.play().catch(() => {{}}); }});
+      vid.play().catch(() => {{}});
       startLatencySupervisor(vid);
       startStreamDiagnosticsLoop(vid);
-      stPill.textContent = `● ${{encName}}${{hasAudio ? " + 🔊" : ""}}`;
+      stPill.textContent = `● ${{encName}}${{lsConfig.audioEnabled !== false ? " + 🔊" : ""}}`;
       startRemoteGamepadLoop();
       return;
     }}
@@ -3381,6 +3451,7 @@ async function startLiveStream(isReconnect = false) {{
         sb.mode = "segments";
         const queue = [];
         let appending = false;
+        let jumpedLive = false;
 
         const pump = () => {{
           if (appending || sb.updating || !queue.length || ms.readyState !== "open") return;
@@ -3388,9 +3459,9 @@ async function startLiveStream(isReconnect = false) {{
             if (vid.buffered.length) {{
               const start = vid.buffered.start(0);
               const end = vid.buffered.end(vid.buffered.length - 1);
-              if (end - start > 7 && vid.currentTime - start > 3.5) {{
+              if (end - start > 12 && vid.currentTime - start > 5) {{
                 appending = true;
-                sb.remove(start, Math.max(start, vid.currentTime - 2.2));
+                sb.remove(start, Math.max(start, vid.currentTime - 3.5));
                 return;
               }}
             }}
@@ -3431,19 +3502,17 @@ async function startLiveStream(isReconnect = false) {{
 
         sb.addEventListener("updateend", () => {{
           appending = false;
-          if (vid.paused && vid.buffered.length && lsStreaming) {{
-            vid.play().catch(() => {{
-              vid.muted = true;
-              lsAudioMuted = true;
-              const ab = document.getElementById("ls-audio-btn");
-              if (ab) {{ ab.classList.remove("active"); ab.textContent = "🔇"; }}
-              vid.play().catch(() => {{}});
-            }});
+          if (vid.buffered.length && lsStreaming) {{
+            if (!jumpedLive) {{
+              jumpedLive = true;
+              try {{ vid.currentTime = Math.max(0, vid.buffered.end(vid.buffered.length - 1) - 0.015); }} catch {{}}
+            }}
+            if (vid.paused) vid.play().catch(() => {{}});
           }}
           pump();
         }});
 
-        stPill.textContent = `● ${{encName}}${{hasAudio ? " + 🔊" : ""}}`;
+        stPill.textContent = `● ${{encName}}${{lsConfig.audioEnabled !== false ? " + 🔊" : ""}}`;
         lsReconnectAttempt = 0;
         startLatencySupervisor(vid);
         startStreamDiagnosticsLoop(vid);
@@ -3478,6 +3547,7 @@ async function startLiveStream(isReconnect = false) {{
 
 function stopLiveStream(callApi = true, keepPlaceholderHidden = false) {{
   lsStreaming = false;
+  stopLiveAudio();
   clearTimeout(lsReconnectTimer);
   clearInterval(lsWatchdogTimer);
   clearInterval(lsDiagTimer);
@@ -3630,9 +3700,9 @@ if (!document.getElementById("app-view").classList.contains("hidden")) {{
   ]).then(() => {{
     requestAnimationFrame(() => requestAnimationFrame(hideBootPreloader));
   }});
-  setInterval(() => {{ if (activeTab === "diag") loadDiagnostics(false); }}, 1000);
-  setInterval(() => {{ if (activeTab === "torrents" && ALLOW_T) loadTorrents(); }}, 4000);
-  setInterval(() => {{ if (activeTab !== "diag") loadDiagnostics(false); }}, 4000);
+  setInterval(() => {{ if (activeTab === "diag" && !lsStreaming) loadDiagnostics(false); }}, 1000);
+  setInterval(() => {{ if (activeTab === "torrents" && ALLOW_T && !lsStreaming) loadTorrents(); }}, 4000);
+  setInterval(() => {{ if (activeTab !== "diag" && !lsStreaming) loadDiagnostics(false); }}, 4000);
 }} else {{
   requestAnimationFrame(() => setTimeout(hideBootPreloader, 180));
 }}
