@@ -802,6 +802,8 @@ pub struct GameSaveLocationInfo {
     pub local_pool_updated_at: Option<String>,
     pub local_pool_size_bytes: u64,
     pub live_file_count: usize,
+    #[serde(default)]
+    pub has_safety_backup: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -882,6 +884,8 @@ pub struct TrophySettings {
     pub enabled: bool,
     pub sound_enabled: bool,
     pub show_toast: bool,
+    /// Automatically saves an Instant Replay clip whenever a trophy unlocks (ONLY if Instant Replay DVR is enabled!)
+    pub auto_replay_on_unlock: bool,
 }
 
 impl Default for TrophySettings {
@@ -890,6 +894,7 @@ impl Default for TrophySettings {
             enabled: true,
             sound_enabled: true,
             show_toast: true,
+            auto_replay_on_unlock: true,
         }
     }
 }

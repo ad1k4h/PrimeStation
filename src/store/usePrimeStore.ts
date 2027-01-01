@@ -198,6 +198,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     enabled: true,
     soundEnabled: true,
     showToast: true,
+    autoReplayOnUnlock: true,
   },
   oledProtection: {
     enabled: false,

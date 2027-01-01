@@ -260,6 +260,86 @@ export const GameOptionsModal: React.FC = () => {
           });
         },
       },
+      ...(saveInfo?.hasLocalPool
+        ? [
+            {
+              id: "restore-profile-pool",
+              label:
+                settings.language === "hu"
+                  ? "Profil mentés visszaállítása a játékba"
+                  : "Restore Profile Backup to Game",
+              icon: RefreshCw,
+              danger: false,
+              action: () => {
+                if (!isTauriRuntime()) return;
+                void api
+                  .restoreProfilePoolSave(game.id)
+                  .then(async (restoredPath) => {
+                    const fresh = await api.getGameSaveStatus(game.id);
+                    setSaveInfo(fresh);
+                    pushToast({
+                      title:
+                        settings.language === "hu"
+                          ? "Profil mentés visszaállítva!"
+                          : "Profile Save Restored!",
+                      subtitle: restoredPath,
+                      kind: "success",
+                    });
+                  })
+                  .catch((e) => {
+                    pushToast({
+                      title:
+                        settings.language === "hu"
+                          ? "Mentés visszaállítási hiba"
+                          : "Save Restore Error",
+                      subtitle: String(e),
+                      kind: "warning",
+                    });
+                  });
+              },
+            },
+          ]
+        : []),
+      ...(saveInfo?.hasSafetyBackup
+        ? [
+            {
+              id: "restore-safety-save",
+              label:
+                settings.language === "hu"
+                  ? "Biztonsági mentés visszaállítása (_safety)"
+                  : "Recover Automatic Safety Backup (_safety)",
+              icon: Shield,
+              danger: false,
+              action: () => {
+                if (!isTauriRuntime()) return;
+                void api
+                  .restoreSafetySave(game.id)
+                  .then(async (restoredPath) => {
+                    const fresh = await api.getGameSaveStatus(game.id);
+                    setSaveInfo(fresh);
+                    pushToast({
+                      title:
+                        settings.language === "hu"
+                          ? "Biztonsági mentés visszaállítva!"
+                          : "Safety Backup Recovered!",
+                      subtitle: restoredPath,
+                      kind: "success",
+                    });
+                  })
+                  .catch((e) => {
+                    pushToast({
+                      title:
+                        settings.language === "hu"
+                          ? "Biztonsági visszaállítási hiba"
+                          : "Safety Recovery Error",
+                      subtitle: String(e),
+                      kind: "warning",
+                    });
+                  });
+              },
+            },
+          ]
+        : []),
       ...(game.customSaveDir
         ? [
             {

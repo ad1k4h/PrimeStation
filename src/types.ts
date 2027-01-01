@@ -173,6 +173,7 @@ export interface GameSaveLocationInfo {
   localPoolUpdatedAt: string | null;
   localPoolSizeBytes: number;
   liveFileCount: number;
+  hasSafetyBackup?: boolean;
 }
 
 export interface ProfileSyncProgressEvent {
@@ -288,6 +289,7 @@ export interface TrophySettings {
   enabled: boolean;
   soundEnabled: boolean;
   showToast: boolean;
+  autoReplayOnUnlock?: boolean;
 }
 
 export interface TrophyItem {

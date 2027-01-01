@@ -1207,7 +1207,11 @@ async fn handle_connection(
         let act_owned = act.to_string();
         let app_c = app.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(900));
+            if let Some(st) = app_c.try_state::<crate::AppState>() {
+                crate::persist_critical_state_and_saves_sync(&st);
+                st.capture.stop_replay_buffer();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(700));
             let _ = crate::system::system_power_action(&act_owned);
             if act_owned == "shutdown" || act_owned == "restart" {
                 if let Some(st) = app_c.try_state::<crate::AppState>() {

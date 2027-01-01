@@ -123,7 +123,12 @@ export const ConsoleExtrasSettings: React.FC = () => {
         return 8.5;
     }
   })();
-  const tr = settings.trophies ?? { enabled: true, soundEnabled: true, showToast: true };
+  const tr = settings.trophies ?? {
+    enabled: true,
+    soundEnabled: true,
+    showToast: true,
+    autoReplayOnUnlock: true,
+  };
   const oled = settings.oledProtection ?? {
     enabled: false,
     idleMinutes: 5,
@@ -1174,11 +1179,31 @@ export const ConsoleExtrasSettings: React.FC = () => {
           onToggle={() => void updateSettings({ trophies: { ...tr, enabled: !tr.enabled } })}
         />
         {tr.enabled && (
-          <ToggleButtonRow
-            title={isHu ? "Becsúszó Trófea értesítés játék közben" : "Slide-in Trophy Toast Notification"}
-            checked={tr.showToast}
-            onToggle={() => void updateSettings({ trophies: { ...tr, showToast: !tr.showToast } })}
-          />
+          <>
+            <ToggleButtonRow
+              title={isHu ? "Becsúszó Trófea értesítés játék közben" : "Slide-in Trophy Toast Notification"}
+              checked={tr.showToast}
+              onToggle={() => void updateSettings({ trophies: { ...tr, showToast: !tr.showToast } })}
+            />
+            <ToggleButtonRow
+              title={
+                isHu
+                  ? "Instant Replay készítése trófea szerzésekor (Alap: BE)"
+                  : "Save Instant Replay on Trophy Unlock (Default: ON)"
+              }
+              desc={
+                isHu
+                  ? "Ha az Instant Replay (DVR) be van kapcsolva, minden megszerzett trófeánál automatikusan elmenti az utolsó másodperceket."
+                  : "When Instant Replay (DVR) is enabled, automatically saves a replay clip whenever you unlock a trophy."
+              }
+              checked={tr.autoReplayOnUnlock ?? true}
+              onToggle={() =>
+                void updateSettings({
+                  trophies: { ...tr, autoReplayOnUnlock: !(tr.autoReplayOnUnlock ?? true) },
+                })
+              }
+            />
+          </>
         )}
       </div>
 

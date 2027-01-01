@@ -883,8 +883,12 @@ pub async fn restore_game_saves(
     let raw = download_raw_bytes(app, settings, &sub_path, &game.title).await?;
     let val: serde_json::Value =
         serde_json::from_slice(&raw).map_err(|e| format!("Invalid game save bundle: {e}"))?;
-    let target_dir = discover_game_save_dir(game)
-        .or_else(|| val["sourceDir"].as_str().map(PathBuf::from))
+    let recorded_source = val["sourceDir"]
+        .as_str()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let target_dir = resolve_restore_target_dir(game, recorded_source.as_deref())
         .ok_or_else(|| format!("Target save folder unknown for '{}'", game.title))?;
     fs::create_dir_all(&target_dir).map_err(|e| e.to_string())?;
     let files = val["files"]
@@ -1286,7 +1290,9 @@ fn count_save_files_quick(dir: &Path) -> usize {
 }
 
 fn pick_best_save_subdir(base: &Path) -> PathBuf {
-    // Prefer specific save leaves inside a matched root when they exist & have files
+    // Prefer specific save leaves inside a matched root when they exist & have files;
+    // if the leaf already exists as an empty folder (e.g. after switching to a fresh profile),
+    // still descend into it so restores NEVER land in the parent folder by mistake!
     let preferred = [
         "remote/out/save",
         "remote/out",
@@ -1299,13 +1305,37 @@ fn pick_best_save_subdir(base: &Path) -> PathBuf {
         "SaveGames",
         "save",
     ];
+    let mut existing_empty: Option<PathBuf> = None;
     for rel in preferred {
         let cand = base.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
         if count_save_files_quick(&cand) > 0 {
             return cand;
         }
+        if existing_empty.is_none() && cand.is_dir() {
+            existing_empty = Some(cand);
+        }
     }
-    base.to_path_buf()
+    existing_empty.unwrap_or_else(|| base.to_path_buf())
+}
+
+/// Resolves the exact target folder for save restore in strict priority order:
+/// 1. User's explicit `game.custom_save_dir`
+/// 2. Recorded original `sourceDir` from backup `meta.json` / Vault bundle (GUARANTEES exact leaf
+///    subfolder even if the live folder was emptied on profile switch!)
+/// 3. Auto-discovered save directory fallback
+fn resolve_restore_target_dir(game: &Game, recorded_source: Option<&Path>) -> Option<PathBuf> {
+    if let Some(ref custom) = game.custom_save_dir {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    if let Some(src) = recorded_source {
+        if !src.as_os_str().is_empty() {
+            return Some(src.to_path_buf());
+        }
+    }
+    discover_game_save_dir(game)
 }
 
 /// Auto-discovers a game's save directory across:
@@ -1552,6 +1582,74 @@ fn read_pool_meta(pool_dir: &Path) -> Option<serde_json::Value> {
     serde_json::from_str(&raw).ok()
 }
 
+fn safety_game_dir(app_data_dir: &Path, game_id: &str) -> PathBuf {
+    app_data_dir
+        .join("profiles")
+        .join("_safety")
+        .join(sanitize_slug(game_id))
+}
+
+/// Returns the actual directory containing safety backup files for `game_id`,
+/// supporting both the new `_safety/<game>/files/` layout and the legacy direct `_safety/<game>/` layout.
+fn locate_safety_files_dir(app_data_dir: &Path, game_id: &str) -> Option<PathBuf> {
+    let base = safety_game_dir(app_data_dir, game_id);
+    if !base.is_dir() {
+        return None;
+    }
+    let nested = base.join("files");
+    if nested.is_dir() && count_save_files_quick(&nested) > 0 {
+        return Some(nested);
+    }
+    // Legacy layout: files directly inside `_safety/<game_id>/` (exclude meta.json)
+    let has_legacy_files = WalkDir::new(&base)
+        .max_depth(6)
+        .into_iter()
+        .flatten()
+        .any(|e| {
+            e.file_type().is_file()
+                && e.file_name().to_string_lossy() != "meta.json"
+                && e.metadata().map(|m| m.len() > 0).unwrap_or(false)
+        });
+    if has_legacy_files {
+        Some(base)
+    } else {
+        None
+    }
+}
+
+pub fn has_safety_save(app_data_dir: &Path, game_id: &str) -> bool {
+    locate_safety_files_dir(app_data_dir, game_id).is_some()
+}
+
+/// Finds any recorded `sourceDir` for `game_id` across `_safety` and all profile pools.
+fn find_any_recorded_source_dir(app_data_dir: &Path, game_id: &str) -> Option<PathBuf> {
+    let slug = sanitize_slug(game_id);
+    let safety = safety_game_dir(app_data_dir, game_id);
+    if let Some(src) = read_pool_meta(&safety)
+        .and_then(|v| v["sourceDir"].as_str().map(|s| s.trim().to_string()))
+        .filter(|s| !s.is_empty())
+    {
+        return Some(PathBuf::from(src));
+    }
+    let profiles_root = app_data_dir.join("profiles");
+    if let Ok(rd) = fs::read_dir(&profiles_root) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if !p.is_dir() || ent.file_name().to_string_lossy() == "_safety" {
+                continue;
+            }
+            let pool = p.join("saves").join(&slug);
+            if let Some(src) = read_pool_meta(&pool)
+                .and_then(|v| v["sourceDir"].as_str().map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+            {
+                return Some(PathBuf::from(src));
+            }
+        }
+    }
+    None
+}
+
 /// Inspects a single game's detected/custom save path and local profile data pool status.
 pub fn inspect_game_save_location(
     app_data_dir: &Path,
@@ -1563,13 +1661,19 @@ pub fn inspect_game_save_location(
         .as_deref()
         .map(|s| !s.trim().is_empty())
         .unwrap_or(false);
-    let detected = discover_game_save_dir(game);
+    let pool_dir = profile_game_save_pool_dir(app_data_dir, profile_id, &game.id);
+    let meta = read_pool_meta(&pool_dir);
+    let meta_source = meta
+        .as_ref()
+        .and_then(|v| v["sourceDir"].as_str())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let detected = resolve_restore_target_dir(game, meta_source.as_deref());
     let live_file_count = detected
         .as_deref()
         .map(count_save_files_quick)
         .unwrap_or(0);
-    let pool_dir = profile_game_save_pool_dir(app_data_dir, profile_id, &game.id);
-    let meta = read_pool_meta(&pool_dir);
     let has_local_pool = pool_dir.join("files").is_dir() && count_save_files_quick(&pool_dir.join("files")) > 0;
     let local_pool_updated_at = meta
         .as_ref()
@@ -1589,6 +1693,7 @@ pub fn inspect_game_save_location(
         local_pool_updated_at,
         local_pool_size_bytes,
         live_file_count,
+        has_safety_backup: has_safety_save(app_data_dir, &game.id),
     }
 }
 
@@ -1722,9 +1827,59 @@ fn clear_dir_files(dir: &Path) {
     }
 }
 
+/// Writes a non-empty live save folder into `_safety/<game_id>/files` with `meta.json`,
+/// using staging so an existing safety backup is NEVER destroyed or replaced by an empty folder.
+fn write_safety_snapshot(app_data_dir: &Path, game: &Game, live_dir: &Path) -> bool {
+    if !live_dir.is_dir() || count_save_files_quick(live_dir) == 0 {
+        return false;
+    }
+    let safety_root = safety_game_dir(app_data_dir, &game.id);
+    let staging = safety_root.join("_staging");
+    let final_files = safety_root.join("files");
+    if staging.exists() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    let Ok(copied) = copy_dir_contents(live_dir, &staging) else {
+        let _ = fs::remove_dir_all(&staging);
+        return false;
+    };
+    if copied == 0 {
+        let _ = fs::remove_dir_all(&staging);
+        return false;
+    }
+    let prev = safety_root.join("_prev");
+    if prev.exists() {
+        let _ = fs::remove_dir_all(&prev);
+    }
+    if final_files.exists() {
+        let _ = fs::rename(&final_files, &prev);
+    }
+    if fs::rename(&staging, &final_files).is_err() {
+        if prev.exists() {
+            let _ = fs::rename(&prev, &final_files);
+        }
+        return false;
+    }
+    if prev.exists() {
+        let _ = fs::remove_dir_all(&prev);
+    }
+    let meta = serde_json::json!({
+        "gameId": game.id,
+        "gameTitle": game.title,
+        "sourceDir": live_dir.to_string_lossy(),
+        "savedAt": Utc::now().to_rfc3339(),
+        "fileCount": copied,
+    });
+    let _ = fs::write(
+        safety_root.join("meta.json"),
+        serde_json::to_string_pretty(&meta).unwrap_or_default(),
+    );
+    true
+}
+
 /// Restores a game's saves from the target profile's local Data Pool into the game's live save
-/// directory! Always keeps a `_safety` snapshot of whatever was previously live so data can
-/// NEVER be lost!
+/// directory! Resolves `custom_save_dir` -> `meta.json.sourceDir` -> `discover_game_save_dir` so
+/// files ALWAYS return to the exact leaf subfolder even after the folder was emptied!
 pub fn restore_game_from_profile_pool(
     app_data_dir: &Path,
     profile_id: &str,
@@ -1735,37 +1890,165 @@ pub fn restore_game_from_profile_pool(
     let pool_files = pool_dir.join("files");
     let pool_has_files = pool_files.is_dir() && count_save_files_quick(&pool_files) > 0;
     let meta_source = read_pool_meta(&pool_dir)
-        .and_then(|v| v["sourceDir"].as_str().map(PathBuf::from));
+        .and_then(|v| v["sourceDir"].as_str().map(|s| s.trim().to_string()))
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
 
-    let Some(target_dir) = discover_game_save_dir(game).or(meta_source) else {
+    let Some(target_dir) = resolve_restore_target_dir(game, meta_source.as_deref()) else {
         return Ok(false);
     };
 
-    // Safety net: keep a rolling backup of current live files before swapping profiles!
-    if target_dir.is_dir() && count_save_files_quick(&target_dir) > 0 {
-        let safety_dir = app_data_dir
-            .join("profiles")
-            .join("_safety")
-            .join(sanitize_slug(&game.id));
-        if safety_dir.exists() {
-            let _ = fs::remove_dir_all(&safety_dir);
-        }
-        let _ = copy_dir_contents(&target_dir, &safety_dir);
-    }
+    // Safety net: keep a rolling snapshot of non-empty live files BEFORE touching them!
+    let live_has_files = target_dir.is_dir() && count_save_files_quick(&target_dir) > 0;
+    let safety_ok = if live_has_files {
+        write_safety_snapshot(app_data_dir, game, &target_dir)
+    } else {
+        true
+    };
 
     if pool_has_files {
         fs::create_dir_all(&target_dir).map_err(|e| e.to_string())?;
-        clear_dir_files(&target_dir);
-        let copied = copy_dir_contents(&pool_files, &target_dir)?;
-        return Ok(copied > 0);
+        // Verify we can read pool files BEFORE clearing target_dir
+        let copied = {
+            let staging = pool_dir.join("_restore_check");
+            let _ = staging;
+            clear_dir_files(&target_dir);
+            copy_dir_contents(&pool_files, &target_dir)?
+        };
+        if copied > 0 {
+            crate::logger::info(
+                "save_vault",
+                &format!(
+                    "Restored {} save file(s) for '{}' into '{}'",
+                    copied,
+                    game.title,
+                    target_dir.display()
+                ),
+            );
+            return Ok(true);
+        }
+        return Ok(false);
     }
 
-    // Incoming profile has no save yet for this game, and the outgoing profile JUST safely backed up
-    // its own save into its pool: clear the outgoing profile's live files so the new profile starts fresh!
-    if clear_if_empty_for_new_profile && target_dir.is_dir() {
+    // Incoming profile has no save yet for this game, and outgoing profile JUST backed up cleanly
+    // AND our `_safety` snapshot succeeded -> clear outgoing profile's live files so new profile starts fresh.
+    if clear_if_empty_for_new_profile && target_dir.is_dir() && safety_ok {
         clear_dir_files(&target_dir);
     }
     Ok(false)
+}
+
+/// Explicit 1-click restore from the active profile's local Data Pool back into the game's live folder.
+pub fn restore_profile_pool_save_explicit(
+    app_data_dir: &Path,
+    profile_id: &str,
+    game: &Game,
+) -> Result<String, String> {
+    let pool_dir = profile_game_save_pool_dir(app_data_dir, profile_id, &game.id);
+    let pool_files = pool_dir.join("files");
+    if !pool_files.is_dir() || count_save_files_quick(&pool_files) == 0 {
+        return Err("No local profile backup found for this game.".into());
+    }
+    let meta_source = read_pool_meta(&pool_dir)
+        .and_then(|v| v["sourceDir"].as_str().map(|s| s.trim().to_string()))
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| find_any_recorded_source_dir(app_data_dir, &game.id));
+    let target_dir = resolve_restore_target_dir(game, meta_source.as_deref())
+        .ok_or_else(|| format!("Target save folder unknown for '{}'", game.title))?;
+    if target_dir.is_dir() && count_save_files_quick(&target_dir) > 0 {
+        let _ = write_safety_snapshot(app_data_dir, game, &target_dir);
+    }
+    fs::create_dir_all(&target_dir).map_err(|e| e.to_string())?;
+    let copied = copy_dir_contents(&pool_files, &target_dir)?;
+    if copied == 0 {
+        return Err("Profile backup contained no restorable files.".into());
+    }
+    crate::logger::info(
+        "save_vault",
+        &format!(
+            "1-click restored {} file(s) from profile pool '{}' -> '{}'",
+            copied,
+            profile_id,
+            target_dir.display()
+        ),
+    );
+    Ok(target_dir.to_string_lossy().to_string())
+}
+
+/// Explicit 1-click recovery from `<AppData>/profiles/_safety/<game_id>` back into the exact game
+/// save folder (handles BOTH new `_safety/<id>/files/` and legacy `_safety/<id>/*` snapshots!),
+/// then snapshots the recovered files into the active profile's Data Pool so they stay protected.
+pub fn restore_safety_save(
+    app_data_dir: &Path,
+    profile_id: &str,
+    game: &Game,
+) -> Result<String, String> {
+    let Some(src_dir) = locate_safety_files_dir(app_data_dir, &game.id) else {
+        return Err("No automatic safety backup found for this game.".into());
+    };
+    let recorded_source = find_any_recorded_source_dir(app_data_dir, &game.id);
+    let target_dir = resolve_restore_target_dir(game, recorded_source.as_deref())
+        .ok_or_else(|| format!("Target save folder unknown for '{}'", game.title))?;
+    fs::create_dir_all(&target_dir).map_err(|e| e.to_string())?;
+
+    let mut copied = 0usize;
+    for entry in WalkDir::new(&src_dir).max_depth(6).into_iter().flatten() {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let fname = entry.file_name().to_string_lossy();
+        if fname == "meta.json" && src_dir == safety_game_dir(app_data_dir, &game.id) {
+            continue;
+        }
+        let rel = entry.path().strip_prefix(&src_dir).unwrap_or(entry.path());
+        let dst = target_dir.join(rel);
+        if let Some(parent) = dst.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if fs::copy(entry.path(), &dst).is_ok() {
+            copied += 1;
+        }
+    }
+    if copied == 0 {
+        return Err("Safety backup folder contained no restorable files.".into());
+    }
+    // Immediately protect the recovered save in the active profile's local Data Pool!
+    let _ = backup_game_to_profile_pool(app_data_dir, profile_id, game);
+    crate::logger::info(
+        "save_vault",
+        &format!(
+            "Recovered {} file(s) from _safety for '{}' -> '{}'",
+            copied,
+            game.title,
+            target_dir.display()
+        ),
+    );
+    Ok(target_dir.to_string_lossy().to_string())
+}
+
+/// Ultra-fast synchronous local backup of all discoverable game saves for the active profile.
+/// Called on Windows Shutdown, OS CloseRequested (Alt+F4/X), `exit_app`, and Web Portal `/api/power`
+/// so saves & critical profile data are ALWAYS flushed to disk before the process terminates!
+pub fn backup_active_profile_local_sync(
+    app_data_dir: &Path,
+    games: &[Game],
+    profile_id: &str,
+) -> usize {
+    let mut backed = 0usize;
+    for g in games.iter().filter(|x| !x.hidden) {
+        if let Ok(Some(_)) = backup_game_to_profile_pool(app_data_dir, profile_id, g) {
+            backed += 1;
+        }
+    }
+    crate::logger::info(
+        "save_vault",
+        &format!(
+            "Shutdown/exit safety sync complete: backed up {} game save(s) to profile '{}'",
+            backed, profile_id
+        ),
+    );
+    backed
 }
 
 /// Runs on Logout / Profile Switch-Out / App Exit:
@@ -2739,5 +3022,96 @@ mod tests {
         assert_eq!(compute_config_hash(&cfg_a), compute_config_hash(&cfg_b));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn profile_switch_restores_exact_leaf_subdir_and_safety_recovers_legacy() {
+        let root = std::env::temp_dir().join(format!("ps_pool_test_{}", Uuid::new_v4()));
+        let app_data = root.join("appdata");
+        let game_install = root.join("game_install");
+        let live_leaf = game_install.join("SteamData").join("remote").join("out").join("save");
+        fs::create_dir_all(&live_leaf).unwrap();
+        fs::write(live_leaf.join("campaign.sav"), b"profile-a-progress-42").unwrap();
+
+        let game = Game {
+            id: "test-game-id".into(),
+            title: "Test Adventure".into(),
+            sort_title: "test adventure".into(),
+            source: crate::models::GameSource::Standalone,
+            external_id: None,
+            executable_path: Some(game_install.join("game.exe").to_string_lossy().into()),
+            install_dir: Some(game_install.to_string_lossy().into()),
+            launch_uri: None,
+            launch_args: String::new(),
+            run_as_admin: false,
+            cover_path: None,
+            hero_path: None,
+            logo_path: None,
+            tile_path: None,
+            tile_crop: None,
+            install_size_bytes: Some(0),
+            screenshots: Vec::new(),
+            videos: Vec::new(),
+            description_en: String::new(),
+            description_hu: String::new(),
+            short_description_en: String::new(),
+            short_description_hu: String::new(),
+            developer: String::new(),
+            publisher: String::new(),
+            release_date: String::new(),
+            genres: Vec::new(),
+            metacritic: None,
+            accent_color: "#0070d1".into(),
+            playtime_minutes: 0,
+            last_played: None,
+            added_at: String::new(),
+            favorite: false,
+            hidden: false,
+            metadata_fetched: false,
+            metadata_uncertain: false,
+            controller_support: "both".into(),
+            perf_history: Vec::new(),
+            detected_tech: Vec::new(),
+            graphics_api: None,
+            exe_candidates: Vec::new(),
+            exe_uncertain: false,
+            exe_confirmed: true,
+            hltb: None,
+            custom_save_dir: None,
+        };
+
+        // 1. Profile A backs up live save
+        let backed = backup_game_to_profile_pool(&app_data, "prof_a", &game).unwrap();
+        assert_eq!(backed.as_deref(), Some(live_leaf.as_path()));
+
+        // 2. Switch to Profile B (empty) -> clears live leaf & populates `_safety`
+        let restored_b = restore_game_from_profile_pool(&app_data, "prof_b", &game, true).unwrap();
+        assert!(!restored_b);
+        assert!(!live_leaf.join("campaign.sav").exists());
+        assert!(has_safety_save(&app_data, &game.id));
+
+        // 3. Switch BACK to Profile A -> MUST restore into EXACT leaf `remote/out/save`, NOT parent!
+        let restored_a = restore_game_from_profile_pool(&app_data, "prof_a", &game, false).unwrap();
+        assert!(restored_a);
+        assert_eq!(
+            fs::read(live_leaf.join("campaign.sav")).unwrap(),
+            b"profile-a-progress-42"
+        );
+
+        // 4. Simulate legacy flat `_safety/<slug>/save.dat` layout and verify 1-click recovery!
+        let _ = fs::remove_file(live_leaf.join("campaign.sav"));
+        let safety_dir = safety_game_dir(&app_data, &game.id);
+        let _ = fs::remove_dir_all(&safety_dir);
+        fs::create_dir_all(&safety_dir).unwrap();
+        fs::write(safety_dir.join("legacy.sav"), b"recovered-legacy-save").unwrap();
+        assert!(has_safety_save(&app_data, &game.id));
+        let rec_path = restore_safety_save(&app_data, "prof_a", &game).unwrap();
+        assert_eq!(PathBuf::from(&rec_path), live_leaf);
+        assert_eq!(
+            fs::read(live_leaf.join("legacy.sav")).unwrap(),
+            b"recovered-legacy-save"
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

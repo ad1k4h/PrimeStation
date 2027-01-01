@@ -920,9 +920,43 @@ async fn install_driver_update_cmd(
     }
 }
 
+/// Synchronously flushes all critical PrimeStation JSON state (`settings`, `games`, `trophies`,
+/// `captured_media`, lifetime `stats`) AND backs up every discoverable game save into the active
+/// profile's local Data Pool (`<AppData>/profiles/<profile_id>/saves/<game_id>`).
+/// Called on `exit_app`, `system_power_cmd`, OS `WindowEvent::CloseRequested`, and Web Portal `/api/power`
+/// so no save data or progress can EVER be lost on shutdown or app close!
+pub(crate) fn persist_critical_state_and_saves_sync(state: &AppState) {
+    let base_dir = state.storage.base_dir.clone();
+    let active_profile_id = state
+        .settings
+        .lock()
+        .map(|s| {
+            let _ = state.storage.save_settings(&s);
+            s.active_profile_id.clone()
+        })
+        .unwrap_or_else(|_| "default".to_string());
+    let games_snapshot = state
+        .games
+        .lock()
+        .map(|g| {
+            let _ = state.storage.save_games(&g);
+            g.clone()
+        })
+        .unwrap_or_default();
+    if let Ok(tr) = state.trophies.lock() {
+        let _ = state.storage.save_trophies(&tr);
+    }
+    if let Ok(cm) = state.captured_media.lock() {
+        let _ = state.storage.save_captured_media(&cm);
+    }
+    state.telemetry.persist_lifetime_stats_now(&base_dir);
+    save_vault::backup_active_profile_local_sync(&base_dir, &games_snapshot, &active_profile_id);
+}
+
 #[tauri::command]
 fn exit_app(app: AppHandle, state: State<AppState>) {
-    logger::info("app", "exit_app invoked — shutting down PrimeStation cleanly");
+    logger::info("app", "exit_app invoked — backing up saves & shutting down PrimeStation cleanly");
+    persist_critical_state_and_saves_sync(&state);
     // Unplug any active virtual controller cleanly BEFORE process exit so Windows never keeps a ghost pad!
     state.dualsense.send(DualSenseCommand::SetGameTranslation {
         mode: "none".to_string(),
@@ -1683,6 +1717,31 @@ pub(crate) fn launch_game_inner(
                                             lock.push(curr.clone());
                                         }
                                         let _ = Storage::new(base_t.clone()).save_trophies(&lock);
+                                    }
+
+                                    // Auto-save Instant Replay clip on trophy unlock when BOTH
+                                    // `trophies.auto_replay_on_unlock` AND DVR (`capture.instant_replay_enabled`) are ON!
+                                    let should_auto_replay = app_t
+                                        .try_state::<AppState>()
+                                        .and_then(|s| s.settings.lock().ok().map(|cfg| {
+                                            cfg.trophies.auto_replay_on_unlock
+                                                && cfg.capture.instant_replay_enabled
+                                        }))
+                                        .unwrap_or(false);
+                                    if should_auto_replay {
+                                        let app_r = app_t.clone();
+                                        let gid_r = g_t.id.clone();
+                                        let gtitle_r = g_t.title.clone();
+                                        tauri::async_runtime::spawn(async move {
+                                            // Wait 2.0s so the trophy popup & celebration moment are inside the clip!
+                                            tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
+                                            let _ = perform_instant_replay_save(
+                                                app_r,
+                                                Some(gid_r),
+                                                Some(gtitle_r),
+                                            )
+                                            .await;
+                                        });
                                     }
                                 }
                                 prev = Some(curr);
@@ -2749,7 +2808,10 @@ fn open_os_settings_cmd(app: AppHandle, state: State<AppState>, pane: String) ->
 
 #[tauri::command]
 fn system_power_cmd(app: AppHandle, state: State<AppState>, action: String) -> Result<(), String> {
-    logger::info("power", &format!("system_power_cmd action={}", action));
+    logger::info("power", &format!("system_power_cmd action={} — flushing saves & state first", action));
+    // ALWAYS back up active profile saves & critical JSON files before shutdown/restart/sleep/hibernate!
+    persist_critical_state_and_saves_sync(&state);
+    state.capture.stop_replay_buffer();
     let _ = browser::close(&app);
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.set_cursor_visible(true);
@@ -2760,6 +2822,7 @@ fn system_power_cmd(app: AppHandle, state: State<AppState>, action: String) -> R
         logger::error("power", &format!("system_power_action({}) failed: {}", action, e));
     }
     if res.is_ok() && (action == "shutdown" || action == "restart") {
+        state.web_portal.stop();
         state.transmission.shutdown_daemon();
         std::thread::spawn(|| {
             std::thread::sleep(std::time::Duration::from_millis(300));
@@ -4040,8 +4103,56 @@ async fn get_game_trophies_cmd(
 }
 
 #[tauri::command]
-fn list_all_trophies_cmd(state: State<AppState>) -> Vec<GameTrophyProgress> {
-    state.trophies.lock().map(|t| t.clone()).unwrap_or_default()
+async fn list_all_trophies_cmd(state: State<'_, AppState>) -> Result<Vec<GameTrophyProgress>, String> {
+    let (enabled, profile_id) = state
+        .settings
+        .lock()
+        .map(|s| (s.trophies.enabled, s.active_profile_id.clone()))
+        .unwrap_or((true, "default".to_string()));
+    let games = state
+        .games
+        .lock()
+        .map(|g| g.iter().filter(|x| !x.hidden).cloned().collect::<Vec<_>>())
+        .unwrap_or_default();
+    let trophies_arc = Arc::clone(&state.trophies);
+    let base_dir = state.storage.base_dir.clone();
+
+    if !enabled {
+        return Ok(trophies_arc.lock().map(|t| t.clone()).unwrap_or_default());
+    }
+
+    let result = tokio::task::spawn_blocking(move || {
+        let mut fresh_scans: Vec<GameTrophyProgress> = Vec::new();
+        for g in &games {
+            if let Some(p) = trophies::scan_game_trophies(g, &profile_id) {
+                fresh_scans.push(p);
+            }
+        }
+        if let Ok(mut lock) = trophies_arc.lock() {
+            let mut changed = false;
+            for p in fresh_scans {
+                if let Some(slot) = lock.iter_mut().find(|x| x.game_id == p.game_id) {
+                    if slot.unlocked != p.unlocked || slot.total != p.total || slot.trophies.len() != p.trophies.len() {
+                        *slot = p;
+                        changed = true;
+                    }
+                } else {
+                    lock.push(p);
+                    changed = true;
+                }
+            }
+            if changed {
+                let _ = Storage::new(base_dir).save_trophies(&lock);
+            }
+            lock.clone()
+        } else {
+            Vec::new()
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    Ok(result)
 }
 
 #[tauri::command]
@@ -4282,6 +4393,58 @@ async fn get_game_save_status_cmd(
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn restore_profile_pool_save_cmd(
+    state: State<'_, AppState>,
+    game_id: String,
+) -> Result<String, String> {
+    let profile_id = state
+        .settings
+        .lock()
+        .map(|s| s.active_profile_id.clone())
+        .unwrap_or_else(|_| "default".to_string());
+    let game = state
+        .games
+        .lock()
+        .map_err(|e| e.to_string())?
+        .iter()
+        .find(|g| g.id == game_id)
+        .cloned()
+        .ok_or_else(|| "Game not found".to_string())?;
+    let base_dir = state.storage.base_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        save_vault::restore_profile_pool_save_explicit(&base_dir, &profile_id, &game)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn restore_safety_save_cmd(
+    state: State<'_, AppState>,
+    game_id: String,
+) -> Result<String, String> {
+    let profile_id = state
+        .settings
+        .lock()
+        .map(|s| s.active_profile_id.clone())
+        .unwrap_or_else(|_| "default".to_string());
+    let game = state
+        .games
+        .lock()
+        .map_err(|e| e.to_string())?
+        .iter()
+        .find(|g| g.id == game_id)
+        .cloned()
+        .ok_or_else(|| "Game not found".to_string())?;
+    let base_dir = state.storage.base_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        save_vault::restore_safety_save(&base_dir, &profile_id, &game)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -5099,6 +5262,7 @@ pub fn run() {
                     let _ = window.set_always_on_top(false);
                     let _ = window.hide();
                     if let Some(state) = window.try_state::<AppState>() {
+                        persist_critical_state_and_saves_sync(&state);
                         state.capture.stop_replay_buffer();
                         state.web_portal.stop();
                         if let Ok(s) = state.settings.lock() {
@@ -5109,7 +5273,6 @@ pub fn run() {
                             }
                         }
                         launcher::cleanup_on_app_exit(&state.launcher);
-                        state.telemetry.persist_lifetime_stats_now(&state.storage.base_dir);
                         state.dualsense.send(DualSenseCommand::SetGameTranslation {
                             mode: "none".to_string(),
                             rumble_passthrough: false,
@@ -5276,6 +5439,8 @@ pub fn run() {
             restore_primestation_vault_cmd,
             restore_game_saves_vault_cmd,
             get_game_save_status_cmd,
+            restore_profile_pool_save_cmd,
+            restore_safety_save_cmd,
             set_game_custom_save_dir_cmd,
             list_profile_saves_status_cmd,
             backup_active_profile_on_logout_cmd,

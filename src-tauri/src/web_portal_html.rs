@@ -332,11 +332,12 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
     transition:border-color .2s;
   }}
   .rt-panel:hover {{ border-color:rgba(56,189,248,.34); }}
-  .rt-phead {{ display:flex; align-items:flex-start; justify-content:space-between; gap:8px; flex-wrap:wrap; }}
-  .rt-ptitle {{ font-size:.82rem; font-weight:800; letter-spacing:.04em; color:#e2e8f0; display:flex; align-items:center; gap:6px; }}
-  .rt-stats-row {{ display:flex; gap:8px; flex-wrap:wrap; font-size:.71rem; font-weight:700; font-variant-numeric:tabular-nums; color:var(--muted); }}
-  .rt-legend {{ display:flex; gap:8px; flex-wrap:wrap; font-size:.73rem; font-weight:800; font-variant-numeric:tabular-nums; }}
-  .leg-chip {{ display:inline-flex; align-items:center; gap:5px; padding:3px 9px; border-radius:999px; background:rgba(255,255,255,.05); border:1px solid rgba(255,255,255,.08); }}
+  .rt-phead {{ display:flex; align-items:flex-start; justify-content:space-between; gap:8px; flex-wrap:nowrap; min-height:44px; overflow:hidden; }}
+  .rt-ptitle {{ font-size:.82rem; font-weight:800; letter-spacing:.04em; color:#e2e8f0; display:flex; align-items:center; gap:6px; white-space:nowrap; }}
+  .rt-stats-row {{ display:flex; gap:8px; flex-wrap:nowrap; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:.71rem; font-weight:700; font-variant-numeric:tabular-nums; color:var(--muted); min-height:17px; }}
+  .rt-legend {{ display:flex; gap:6px; flex-wrap:nowrap; overflow:hidden; font-size:.72rem; font-weight:800; font-variant-numeric:tabular-nums; flex-shrink:0; }}
+  .leg-chip {{ display:inline-flex; align-items:center; gap:4px; padding:3px 8px; border-radius:999px; background:rgba(255,255,255,.05); border:1px solid rgba(255,255,255,.08); white-space:nowrap; }}
+  .leg-chip strong {{ display:inline-block; min-width:34px; text-align:right; }}
   .rt-canvas {{ width:100%; height:176px; display:block; border-radius:12px; cursor:crosshair; touch-action:pan-y; }}
   .rt-grid.single .rt-canvas {{ height:290px; }}
   .rt-tip {{
@@ -393,9 +394,11 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
   .core-val {{ font-size:.68rem; font-weight:800; font-variant-numeric:tabular-nums; color:#e2e8f0; }}
   .core-ghz {{ font-size:.61rem; color:#7dd3fc; font-variant-numeric:tabular-nums; }}
 
-  /* 3-Col Hardware & 2-Col Control Grids */
-  .grid-3 {{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; margin-bottom:16px; }}
-  .grid-2 {{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; margin-bottom:16px; }}
+  /* 3-Col Hardware & 2-Col Control Grids (locked min-heights so nothing jumps!) */
+  .grid-3 {{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; margin-bottom:16px; align-items:stretch; }}
+  .grid-2 {{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; margin-bottom:16px; align-items:stretch; }}
+  .grid-3 > .glass {{ min-height:300px; }}
+  .grid-2 > .glass {{ min-height:268px; }}
   @media (max-width:1060px) {{ .grid-3 {{ grid-template-columns:repeat(2,minmax(0,1fr)); }} }}
   @media (max-width:760px) {{ .grid-3,.grid-2 {{ grid-template-columns:1fr; }} }}
 
@@ -953,27 +956,40 @@ function setConnOnline(ok) {{
   dot.style.boxShadow = ok ? "0 0 12px var(--emerald)" : "0 0 12px var(--amber)";
 }}
 
-// === ADVANCED 60FPS GLOW-CANVAS REAL-TIME TELEMETRY ENGINE ===
-const RT_CAP = 320;
+// === ULTRA-SMOOTH 60FPS CONTINUOUS-TIME GLOW-CANVAS TELEMETRY ENGINE ===
+// Uses monotonic `performance.now()` timestamps with a fixed 2.4s lookahead buffer +
+// Fritsch-Carlson Monotone Cubic Hermite interpolation (ZERO overshoot, ZERO ringing) +
+// exponentially damped Y-axis scaling so curves glide like glass with ZERO jumping!
+const RT_CAP = 360;
+const RT_LAG_MS = 2400;
 let rtWindow = 60;
 const rtBuf = [];
 let rtSeeded = false;
 let rtPaused = false;
-let rtLastPushMs = performance.now();
+let rtPausedPerfMs = 0;
 let rtHoverFrac = null;
 let rtHoverPanel = null;
+const rtSmoothMaxY = {{ temps: 100, usage: 100, clocks: 3000, fps: 120 }};
 let cachedSysInfo = null;
 let cachedAudioState = null;
 let cachedTopProcs = [];
 let diagTickCount = 0;
+let lastNowPlayingKey = "";
+let lastCoreCount = 0;
+let lastHwHtml = "";
+let lastExtraHtml = "";
 
 function seedRtHistory(history, vramTotMb) {{
   if (rtSeeded || !Array.isArray(history) || !history.length) return;
   rtSeeded = true;
+  const wallNow = Date.now();
+  const perfNow = performance.now();
   history.slice(-RT_CAP).forEach(p => {{
+    const ageMs = Math.max(0, wallNow - (p.timestampMs || wallNow));
     const vramPct = vramTotMb && p.gpuVramUsedMb != null ? Math.min(100, (p.gpuVramUsedMb / vramTotMb) * 100) : null;
     rtBuf.push({{
-      t: p.timestampMs || Date.now(),
+      t: perfNow - ageMs,
+      wallT: p.timestampMs || wallNow,
       cpuTemp: p.cpuTempC ?? null,
       gpuTemp: p.gpuTempC ?? null,
       gpuW: p.gpuPowerW ?? null,
@@ -991,15 +1007,21 @@ function seedRtHistory(history, vramTotMb) {{
       frameMs: null,
     }});
   }});
+  rtBuf.sort((a, b) => a.t - b.t);
 }}
 
 function pushRtSample(tel, fps) {{
   if (rtPaused) return;
+  const perfNow = performance.now();
+  const prevT = rtBuf.length ? rtBuf[rtBuf.length - 1].t : 0;
+  // Strictly monotonic timestamp (never duplicate or go backwards)
+  const sampleT = Math.max(perfNow, prevT + 50);
   const vramPct = tel.gpuVramTotalMb && tel.gpuVramUsedMb != null
     ? Math.min(100, (tel.gpuVramUsedMb / tel.gpuVramTotalMb) * 100)
     : null;
   rtBuf.push({{
-    t: Date.now(),
+    t: sampleT,
+    wallT: Date.now(),
     cpuTemp: tel.cpuTempC ?? null,
     gpuTemp: tel.gpuTempC ?? null,
     gpuW: tel.gpuPowerW ?? null,
@@ -1016,9 +1038,51 @@ function pushRtSample(tel, fps) {{
     low01: fps?.low01Fps ?? null,
     frameMs: fps?.frametimeMs ?? null,
   }});
-  if (rtBuf.length > RT_CAP) rtBuf.shift();
-  rtLastPushMs = performance.now();
+  while (rtBuf.length > RT_CAP) rtBuf.shift();
   updateRtLegends();
+}}
+
+// Monotone Cubic Hermite (Fritsch-Carlson) evaluator for non-uniform timestamps (ts[], ys[])!
+// Guaranteed C1 continuous and strictly bounded inside each segment's [min, max] range —
+// ZERO overshoot, ZERO wobble, ZERO right-edge snap!
+function buildMonotoneSpline(ts, ys) {{
+  const n = ts.length;
+  const m = new Array(n).fill(0);
+  if (n < 2) return (x) => (n ? ys[0] : 0);
+  const h = new Array(n - 1);
+  const d = new Array(n - 1);
+  for (let i = 0; i < n - 1; i++) {{
+    h[i] = Math.max(1, ts[i + 1] - ts[i]);
+    d[i] = (ys[i + 1] - ys[i]) / h[i];
+  }}
+  m[0] = d[0];
+  m[n - 1] = d[n - 2];
+  for (let i = 1; i < n - 1; i++) {{
+    if (d[i - 1] * d[i] <= 0) {{
+      m[i] = 0;
+    }} else {{
+      const w1 = 2 * h[i] + h[i - 1];
+      const w2 = h[i] + 2 * h[i - 1];
+      m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i]);
+    }}
+  }}
+  return (x) => {{
+    if (x <= ts[0]) return ys[0];
+    if (x >= ts[n - 1]) return ys[n - 1];
+    let lo = 0, hi = n - 2;
+    while (lo < hi) {{
+      const mid = (lo + hi + 1) >> 1;
+      if (ts[mid] <= x) lo = mid;
+      else hi = mid - 1;
+    }}
+    const dt = h[lo];
+    const s = (x - ts[lo]) / dt;
+    const s2 = s * s, s3 = s2 * s;
+    return (2 * s3 - 3 * s2 + 1) * ys[lo]
+      + (s3 - 2 * s2 + s) * dt * m[lo]
+      + (-2 * s3 + 3 * s2) * ys[lo + 1]
+      + (s3 - s2) * dt * m[lo + 1];
+  }};
 }}
 
 function calcSeriesStats(slice, key) {{
@@ -1088,21 +1152,38 @@ function drawGlowChart(canvasId, panelKey, series, opts) {{
   const padL = 44, padR = 46, padT = 12, padB = 22;
   const plotW = Math.max(30, w - padL - padR);
   const plotH = Math.max(30, h - padT - padB);
-  const slice = rtBuf.slice(-rtWindow);
+  const winMs = rtWindow * 1000;
+  const basePerf = rtPaused ? rtPausedPerfMs : performance.now();
+  const latestSampleT = rtBuf.length ? rtBuf[rtBuf.length - 1].t : basePerf;
+  const firstSampleT = rtBuf.length ? rtBuf[0].t : basePerf;
+  // Smooth continuous playhead trailing 2.4s behind real-time once 2.4s of data exists
+  const spanMs = Math.max(0, latestSampleT - firstSampleT);
+  const effectiveLag = spanMs >= RT_LAG_MS + 600 ? RT_LAG_MS : Math.min(RT_LAG_MS, spanMs * 0.45);
+  const playheadT = Math.min(latestSampleT, basePerf - effectiveLag);
+  const startT = playheadT - winMs;
+  // Keep 2 extra samples outside [startT, playheadT] on both ends so spline slopes stay exact!
+  const visible = rtBuf.filter(p => p.t >= startT - 4000 && p.t <= playheadT + 4000);
 
   let minY = opts.minY ?? 0;
-  let maxY = opts.maxY ?? 100;
+  let targetMaxY = opts.maxY ?? 100;
   if (opts.autoMax) {{
     let peak = opts.minTop ?? 60;
     for (const s of series) {{
       if (s.secondary) continue;
-      for (const p of slice) {{
+      for (const p of visible) {{
         const v = p[s.key];
         if (v != null && v > peak) peak = v;
       }}
     }}
-    maxY = Math.ceil((peak * 1.15) / (opts.step || 10)) * (opts.step || 10);
+    targetMaxY = Math.ceil((peak * 1.15) / (opts.step || 10)) * (opts.step || 10);
   }}
+  // Exponentially smooth Y-axis ceiling so gridlines & curves NEVER snap vertically!
+  if (rtSmoothMaxY[panelKey] == null || Math.abs(rtSmoothMaxY[panelKey] - targetMaxY) > targetMaxY * 2) {{
+    rtSmoothMaxY[panelKey] = targetMaxY;
+  }} else {{
+    rtSmoothMaxY[panelKey] += (targetMaxY - rtSmoothMaxY[panelKey]) * 0.08;
+  }}
+  const maxY = opts.autoMax ? rtSmoothMaxY[panelKey] : targetMaxY;
 
   // Subtle vertical time-grid & horizontal value-grid
   ctx.font = "600 10px Inter,system-ui,sans-serif";
@@ -1155,31 +1236,12 @@ function drawGlowChart(canvasId, panelKey, series, opts) {{
     ctx.restore();
   }}
 
-  const n = slice.length;
-  if (n < 2) {{
+  if (visible.length < 2) {{
     ctx.fillStyle = "rgba(148,163,184,0.6)";
     ctx.textAlign = "center";
     ctx.fillText(IS_HU ? "Élő telemetria adatfolyam pufferelése (2-3 minta)..." : "Buffering real-time telemetry (2-3 samples)...", padL + plotW / 2, padT + plotH / 2);
     return;
   }}
-
-  // 2-3 sample lookahead playhead buffer + smooth Catmull-Rom cubic spline interpolation!
-  // Keeping ~2.2 samples buffered ahead of the live right edge guarantees silky 60fps
-  // continuous gliding with ZERO right-edge snapping when a new 1s measurement arrives!
-  const elapsedFrac = rtPaused ? 0 : Math.min(1, Math.max(0, (performance.now() - rtLastPushMs) / 1000));
-  const bufferLag = n >= 4 ? 2.0 : n === 3 ? 1.0 : 0.0;
-  const playhead = Math.min(n - 1, Math.max(1, (n - 1) - bufferLag + elapsedFrac));
-  const stepX = plotW / Math.max(1, rtWindow - 1);
-
-  const catmullRom = (p0, p1, p2, p3, t) => {{
-    const t2 = t * t, t3 = t2 * t;
-    return 0.5 * (
-      (2 * p1) +
-      (-p0 + p2) * t +
-      (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
-      (-p0 + 3 * p1 - 3 * p2 + p3) * t3
-    );
-  }};
 
   ctx.save();
   ctx.beginPath();
@@ -1188,7 +1250,7 @@ function drawGlowChart(canvasId, panelKey, series, opts) {{
 
   let anyDrawn = false;
   const edgeBadges = [];
-  const pulseR = 5.5 + Math.sin(performance.now() * 0.006) * 2.2;
+  const pulseR = 5.2 + Math.sin(performance.now() * 0.005) * 1.8;
 
   for (const s of series) {{
     const sMin = s.minY ?? minY;
@@ -1199,28 +1261,29 @@ function drawGlowChart(canvasId, panelKey, series, opts) {{
       return padT + plotH * (1 - norm);
     }};
 
-    const rawVals = slice.map(p => (p[s.key] != null && isFinite(p[s.key])) ? p[s.key] : null);
-    const validCount = rawVals.filter(v => v != null).length;
-    if (validCount < 2) continue;
+    const ts = [];
+    const ys = [];
+    for (const p of visible) {{
+      const v = p[s.key];
+      if (v != null && isFinite(v)) {{
+        ts.push(p.t);
+        ys.push(v);
+      }}
+    }}
+    if (ts.length < 2) continue;
 
-    // Sample the Catmull-Rom spline smoothly at sub-sample steps up to `playhead`
-    const startIdx = Math.max(0, playhead - (rtWindow - 1));
-    const subSteps = Math.max(24, Math.min(180, Math.round((playhead - startIdx) * 4)));
+    const evalSpline = buildMonotoneSpline(ts, ys);
+    const tFrom = Math.max(startT, ts[0]);
+    const tTo = Math.min(playheadT, ts[ts.length - 1]);
+    if (tTo <= tFrom) continue;
+
+    const subSteps = Math.max(32, Math.min(200, Math.round(((tTo - tFrom) / winMs) * plotW * 0.6)));
     const pts = [];
     let lastVal = null;
     for (let k = 0; k <= subSteps; k++) {{
-      const pos = startIdx + ((playhead - startIdx) * k) / subSteps;
-      const i1 = Math.floor(pos);
-      const frac = pos - i1;
-      const v1 = rawVals[Math.min(n - 1, Math.max(0, i1))];
-      const v2 = rawVals[Math.min(n - 1, Math.max(0, i1 + 1))];
-      if (v1 == null && v2 == null) continue;
-      const a = v1 ?? v2;
-      const b = v2 ?? v1;
-      const v0 = rawVals[Math.max(0, i1 - 1)] ?? a;
-      const v3 = rawVals[Math.min(n - 1, i1 + 2)] ?? b;
-      const interp = Math.min(sMax, Math.max(sMin, catmullRom(v0, a, b, v3, frac)));
-      const x = padL + plotW - (playhead - pos) * stepX;
+      const tk = tFrom + ((tTo - tFrom) * k) / subSteps;
+      const interp = Math.min(sMax, Math.max(sMin, evalSpline(tk)));
+      const x = padL + plotW - ((playheadT - tk) / winMs) * plotW;
       pts.push({{ x, y: toY(interp), raw: interp }});
       lastVal = interp;
     }}
@@ -1305,12 +1368,16 @@ function drawGlowChart(canvasId, panelKey, series, opts) {{
     ctx.fillText(b.txt, padL + plotW + 24, yy + 0.5);
   }}
 
-  // Interactive hover crosshair + glass readout
+  // Interactive hover crosshair + glass readout (time-indexed!)
   const tipEl = document.getElementById("tip-" + panelKey);
-  if (rtHoverPanel === panelKey && rtHoverFrac != null && n >= 2) {{
+  if (rtHoverPanel === panelKey && rtHoverFrac != null && visible.length >= 2) {{
     const hx = padL + rtHoverFrac * plotW;
-    const idx = Math.max(0, Math.min(n - 1, Math.round(n - 1 - ((padL + plotW - hx) / stepX))));
-    const sample = slice[idx];
+    const targetT = startT + rtHoverFrac * winMs;
+    let sample = visible[0], bestDist = Infinity;
+    for (const p of visible) {{
+      const d = Math.abs(p.t - targetT);
+      if (d < bestDist) {{ bestDist = d; sample = p; }}
+    }}
     ctx.save();
     ctx.setLineDash([3, 3]);
     ctx.strokeStyle = "rgba(255,255,255,0.38)";
@@ -1321,12 +1388,12 @@ function drawGlowChart(canvasId, panelKey, series, opts) {{
     ctx.stroke();
     ctx.restore();
     if (tipEl && sample) {{
-      const ts = new Date(sample.t).toLocaleTimeString();
+      const tsLbl = new Date(sample.wallT || Date.now()).toLocaleTimeString();
       const parts = series
         .map(s => sample[s.key] != null ? `<div><span style="color:${{s.color}};">●</span> ${{s.label}}: <strong style="color:${{s.color}};">${{s.fmt ? s.fmt(sample[s.key]) : Math.round(sample[s.key]) + (s.unit || opts.unit || "")}}</strong></div>` : null)
         .filter(Boolean);
       if (parts.length) {{
-        tipEl.innerHTML = `<div class="muted" style="font-size:.66rem;margin-bottom:3px;">${{ts}}</div>` + parts.join("");
+        tipEl.innerHTML = `<div class="muted" style="font-size:.66rem;margin-bottom:3px;">${{tsLbl}}</div>` + parts.join("");
         tipEl.classList.add("show");
       }} else tipEl.classList.remove("show");
     }}
@@ -1401,6 +1468,7 @@ document.querySelectorAll("[data-rtmode]").forEach(btn => {{
 }});
 document.getElementById("rt-pause-btn")?.addEventListener("click", e => {{
   rtPaused = !rtPaused;
+  if (rtPaused) rtPausedPerfMs = performance.now();
   e.currentTarget.textContent = rtPaused ? "▶" : "⏸";
   const b = document.getElementById("rt-rate-badge");
   if (b) b.textContent = rtPaused ? (IS_HU ? "SZÜNET" : "PAUSED") : "60FPS • 1s LIVE";
@@ -1559,82 +1627,117 @@ async function loadDiagnostics(forceFull = false) {{
     document.getElementById("g-ram-pct").textContent = ramPct + "%";
     document.getElementById("g-ram-foot").textContent = `RAM ${{(tel.ramUsedGb || 0).toFixed(1)}}G • VRAM ${{vramUsedGb}}/${{vramTotGb}}G`;
 
-    // 2. Hero Now Playing Card
+    // 2. Hero Now Playing Card (build structure ONLY on game/state change, update numbers IN-PLACE -> ZERO flicker/jump!)
     const nowBox = document.getElementById("now-playing-box");
-    if (rg) {{
-      const gIdEnc = encodeURIComponent(rg.gameId);
-      const elapsedSec = rg.startedAt ? Math.max(0, Math.floor((Date.now() - new Date(rg.startedAt).getTime()) / 1000)) : 0;
-      const techTags = (rg.detectedTech || []).concat(rg.graphicsApi ? [rg.graphicsApi] : []).slice(0, 6);
-      nowBox.innerHTML = `<div class="hero-now">
-        ${{rg.hasHero ? `<img class="hero-bg" src="/api/games/${{gIdEnc}}/art?kind=hero" onerror="this.style.display='none'" />` : ""}}
-        <div class="hero-now-inner">
-          <div class="row" style="gap:15px;align-items:center;">
-            ${{rg.hasCover ? `<img class="hero-cover" src="/api/games/${{gIdEnc}}/art?kind=cover" onerror="this.style.display='none'" />` : ""}}
-            <div style="flex:1;min-width:190px;">
-              <div class="row" style="gap:7px;margin-bottom:5px;">
-                <span class="tag run">${{rg.phase === "launching" ? (IS_HU ? "INDÍTÁS..." : "LAUNCHING...") : (IS_HU ? "ÉPPEN FUT" : "NOW PLAYING")}}</span>
-                ${{rg.source ? `<span class="tag">${{esc(String(rg.source).toUpperCase())}}</span>` : ""}}
-                <span class="muted" style="font-size:.75rem;">⏱ ${{fmtUptime(elapsedSec)}}</span>
-                <button class="btn danger" style="margin-left:auto;padding:4px 11px;font-size:.73rem;" onclick='askStopGame(${{JSON.stringify(rg.title)}})'>⏹ ${{IS_HU ? "Leállítás" : "Stop"}}</button>
+    const nowKey = rg
+      ? `game:${{rg.gameId}}:${{rg.phase}}`
+      : `idle:${{sys.hostname || ""}}:${{tel.gpuDriver || ""}}`;
+    if (nowKey !== lastNowPlayingKey) {{
+      lastNowPlayingKey = nowKey;
+      if (rg) {{
+        const gIdEnc = encodeURIComponent(rg.gameId);
+        const techTags = (rg.detectedTech || []).concat(rg.graphicsApi ? [rg.graphicsApi] : []).slice(0, 6);
+        nowBox.innerHTML = `<div class="hero-now">
+          ${{rg.hasHero ? `<img class="hero-bg" src="/api/games/${{gIdEnc}}/art?kind=hero" onerror="this.style.display='none'" />` : ""}}
+          <div class="hero-now-inner">
+            <div class="row" style="gap:15px;align-items:center;">
+              ${{rg.hasCover ? `<img class="hero-cover" src="/api/games/${{gIdEnc}}/art?kind=cover" onerror="this.style.display='none'" />` : ""}}
+              <div style="flex:1;min-width:190px;">
+                <div class="row" style="gap:7px;margin-bottom:5px;">
+                  <span class="tag run">${{rg.phase === "launching" ? (IS_HU ? "INDÍTÁS..." : "LAUNCHING...") : (IS_HU ? "ÉPPEN FUT" : "NOW PLAYING")}}</span>
+                  ${{rg.source ? `<span class="tag">${{esc(String(rg.source).toUpperCase())}}</span>` : ""}}
+                  <span class="muted" id="np-elapsed" style="font-size:.75rem;font-variant-numeric:tabular-nums;">⏱ 0m</span>
+                  <button class="btn danger" style="margin-left:auto;padding:4px 11px;font-size:.73rem;" onclick='askStopGame(${{JSON.stringify(rg.title)}})'>⏹ ${{IS_HU ? "Leállítás" : "Stop"}}</button>
+                </div>
+                <div style="font-size:1.42rem;font-weight:900;line-height:1.15;">${{esc(rg.title)}}</div>
+                <div class="muted" style="margin-top:3px;font-size:.78rem;">${{esc(rg.developer || "")}} ${{rg.playtimeMinutes ? "• " + fmtHours(rg.playtimeMinutes) : ""}}</div>
+                ${{techTags.length ? `<div class="tag-row" style="margin-top:6px;">${{techTags.map(t => `<span class="tag">${{esc(t)}}</span>`).join("")}}</div>` : ""}}
               </div>
-              <div style="font-size:1.42rem;font-weight:900;line-height:1.15;">${{esc(rg.title)}}</div>
-              <div class="muted" style="margin-top:3px;font-size:.78rem;">${{esc(rg.developer || "")}} ${{rg.playtimeMinutes ? "• " + fmtHours(rg.playtimeMinutes) : ""}}</div>
-              ${{techTags.length ? `<div class="tag-row" style="margin-top:6px;">${{techTags.map(t => `<span class="tag">${{esc(t)}}</span>`).join("")}}</div>` : ""}}
+            </div>
+            <div class="fps-strip">
+              <div class="fps-box"><small>LIVE FPS</small><strong id="np-fps" style="color:#34d399;">—</strong></div>
+              <div class="fps-box"><small>AVG</small><strong id="np-avg" style="color:#38bdf8;">—</strong></div>
+              <div class="fps-box"><small>1% LOW</small><strong id="np-low1" style="color:#fbbf24;">—</strong></div>
+              <div class="fps-box"><small>0.1% LOW</small><strong id="np-low01" style="color:#fb7185;">—</strong></div>
+              <div class="fps-box"><small>FRAME</small><strong id="np-ft" style="color:#e879f9;">—</strong></div>
             </div>
           </div>
-          <div class="fps-strip">
-            <div class="fps-box"><small>LIVE FPS</small><strong style="color:#34d399;">${{fps.fps ?? "—"}}</strong></div>
-            <div class="fps-box"><small>AVG</small><strong style="color:#38bdf8;">${{fps.avgFps ?? "—"}}</strong></div>
-            <div class="fps-box"><small>1% LOW</small><strong style="color:#fbbf24;">${{fps.low1Fps ?? "—"}}</strong></div>
-            <div class="fps-box"><small>0.1% LOW</small><strong style="color:#fb7185;">${{fps.low01Fps ?? "—"}}</strong></div>
-            <div class="fps-box"><small>FRAME</small><strong style="color:#e879f9;">${{fps.frametimeMs ? fps.frametimeMs.toFixed(1) + "ms" : "—"}}</strong></div>
+        </div>`;
+      }} else {{
+        nowBox.innerHTML = `<div class="hero-now">
+          <div class="hero-now-inner">
+            <div>
+              <div class="row" style="gap:8px;margin-bottom:6px;">
+                <span class="pill seed">● ${{IS_HU ? "PRIMESTATION AKTÍV" : "PRIMESTATION ONLINE"}}</span>
+                ${{tel.gpuDriver ? `<span class="tag">Driver v${{esc(tel.gpuDriver)}}</span>` : ""}}
+              </div>
+              <div style="font-size:1.42rem;font-weight:900;letter-spacing:-.02em;">${{esc(sys.hostname || "PrimeStation PC")}}</div>
+              <div class="muted" style="margin-top:3px;">${{esc(sys.cpuBrand || "—")}} &nbsp;•&nbsp; ${{esc(tel.gpuName || "—")}}</div>
+            </div>
+            <div class="fps-strip">
+              <div class="fps-box"><small>${{IS_HU ? "JÁTÉKOK" : "GAMES"}}</small><strong id="np-games" style="color:#38bdf8;">0</strong></div>
+              <div class="fps-box"><small>${{IS_HU ? "MÉDIA" : "MEDIA"}}</small><strong id="np-media" style="color:#a78bfa;">0</strong></div>
+              <div class="fps-box"><small>${{IS_HU ? "TRÓFEÁK" : "TROPHIES"}}</small><strong id="np-trophies" style="color:#fbbf24;">0</strong></div>
+              <div class="fps-box"><small>${{IS_HU ? "ÜZEMIDŐ" : "UPTIME"}}</small><strong id="np-uptime">0m</strong></div>
+              <div class="fps-box"><small>${{IS_HU ? "JÁTÉKIDŐ" : "PLAYED"}}</small><strong id="np-played" style="color:#34d399;">0m</strong></div>
+            </div>
           </div>
-        </div>
-      </div>`;
+        </div>`;
+      }}
+    }}
+    if (rg) {{
+      const elapsedSec = rg.startedAt ? Math.max(0, Math.floor((Date.now() - new Date(rg.startedAt).getTime()) / 1000)) : 0;
+      const setTxt = (id, v) => {{ const e = document.getElementById(id); if (e) e.textContent = v; }};
+      setTxt("np-elapsed", "⏱ " + fmtUptime(elapsedSec));
+      setTxt("np-fps", fps.fps ?? "—");
+      setTxt("np-avg", fps.avgFps ?? "—");
+      setTxt("np-low1", fps.low1Fps ?? "—");
+      setTxt("np-low01", fps.low01Fps ?? "—");
+      setTxt("np-ft", fps.frametimeMs ? fps.frametimeMs.toFixed(1) + "ms" : "—");
     }} else {{
-      nowBox.innerHTML = `<div class="hero-now">
-        <div class="hero-now-inner">
-          <div>
-            <div class="row" style="gap:8px;margin-bottom:6px;">
-              <span class="pill seed">● ${{IS_HU ? "PRIMESTATION AKTÍV" : "PRIMESTATION ONLINE"}}</span>
-              ${{tel.gpuDriver ? `<span class="tag">Driver v${{esc(tel.gpuDriver)}}</span>` : ""}}
-            </div>
-            <div style="font-size:1.42rem;font-weight:900;letter-spacing:-.02em;">${{esc(sys.hostname || "PrimeStation PC")}}</div>
-            <div class="muted" style="margin-top:3px;">${{esc(sys.cpuBrand || "—")}} &nbsp;•&nbsp; ${{esc(tel.gpuName || "—")}}</div>
-          </div>
-          <div class="fps-strip">
-            <div class="fps-box"><small>${{IS_HU ? "JÁTÉKOK" : "GAMES"}}</small><strong style="color:#38bdf8;">${{counts.games || 0}}</strong></div>
-            <div class="fps-box"><small>${{IS_HU ? "MÉDIA" : "MEDIA"}}</small><strong style="color:#a78bfa;">${{counts.media || 0}}</strong></div>
-            <div class="fps-box"><small>${{IS_HU ? "TRÓFEÁK" : "TROPHIES"}}</small><strong style="color:#fbbf24;">${{counts.trophiesUnlocked || 0}}</strong></div>
-            <div class="fps-box"><small>${{IS_HU ? "ÜZEMIDŐ" : "UPTIME"}}</small><strong>${{fmtUptime(tel.uptimeSeconds)}}</strong></div>
-            <div class="fps-box"><small>${{IS_HU ? "JÁTÉKIDŐ" : "PLAYED"}}</small><strong style="color:#34d399;">${{fmtHours(tel.lifetimePlaytimeMinutes)}}</strong></div>
-          </div>
-        </div>
-      </div>`;
+      const setTxt = (id, v) => {{ const e = document.getElementById(id); if (e) e.textContent = v; }};
+      setTxt("np-games", counts.games || 0);
+      setTxt("np-media", counts.media || 0);
+      setTxt("np-trophies", counts.trophiesUnlocked || 0);
+      setTxt("np-uptime", fmtUptime(tel.uptimeSeconds));
+      setTxt("np-played", fmtHours(tel.lifetimePlaytimeMinutes));
     }}
 
-    // 3. Per-Core CPU Equalizer Matrix
+    // 3. Per-Core CPU Equalizer Matrix (build DOM ONCE, animate bars smoothly in-place!)
     const coreUsages = tel.cpuCoreUsages || [];
     const coreClocks = tel.cpuCoreClocksMhz || [];
     const coreWrap = document.getElementById("core-matrix-wrap");
     if (coreWrap && (coreUsages.length > 1 || coreClocks.length > 1)) {{
       coreWrap.classList.remove("hidden");
-      const cnt = Math.max(coreUsages.length, coreClocks.length);
+      const cnt = Math.min(Math.max(coreUsages.length, coreClocks.length), 24);
       document.getElementById("core-summary").textContent =
-        `${{cnt}} ${{IS_HU ? "szál" : "threads"}} • Boost ${{tel.cpuBoostClockMhz ? (tel.cpuBoostClockMhz/1000).toFixed(2) + " GHz" : "—"}} • Avg ${{tel.cpuClockMhz ? (tel.cpuClockMhz/1000).toFixed(2) + " GHz" : "—"}}`;
-      document.getElementById("core-grid").innerHTML = Array.from({{ length: Math.min(cnt, 24) }}, (_, i) => {{
+        `${{Math.max(coreUsages.length, coreClocks.length)}} ${{IS_HU ? "szál" : "threads"}} • Boost ${{tel.cpuBoostClockMhz ? (tel.cpuBoostClockMhz/1000).toFixed(2) + " GHz" : "—"}} • Avg ${{tel.cpuClockMhz ? (tel.cpuClockMhz/1000).toFixed(2) + " GHz" : "—"}}`;
+      const cGrid = document.getElementById("core-grid");
+      if (cnt !== lastCoreCount) {{
+        lastCoreCount = cnt;
+        cGrid.innerHTML = Array.from({{ length: cnt }}, (_, i) => `<div class="core-col">
+          <div class="core-val" id="cv-${{i}}">0%</div>
+          <div class="core-bar-bg"><div class="core-bar-fill" id="cb-${{i}}" style="height:4%;background:linear-gradient(90deg,#38bdf8,#34d399);"></div></div>
+          <div class="core-id">C${{i}}</div>
+          <div class="core-ghz" id="cg-${{i}}">—</div>
+        </div>`).join("");
+      }}
+      for (let i = 0; i < cnt; i++) {{
         const u = Math.round(coreUsages[i] ?? cpuPct);
         const mhz = coreClocks[i] ?? tel.cpuClockMhz ?? 0;
-        return `<div class="core-col">
-          <div class="core-val">${{u}}%</div>
-          <div class="core-bar-bg"><div class="core-bar-fill" style="height:${{Math.max(4, Math.min(100, u))}}%;background:${{meterColor(u)}};"></div></div>
-          <div class="core-id">C${{i}}</div>
-          ${{mhz ? `<div class="core-ghz">${{(mhz/1000).toFixed(1)}}G</div>` : ""}}
-        </div>`;
-      }}).join("");
+        const vEl = document.getElementById("cv-" + i);
+        const bEl = document.getElementById("cb-" + i);
+        const gEl = document.getElementById("cg-" + i);
+        if (vEl) vEl.textContent = u + "%";
+        if (bEl) {{
+          bEl.style.height = Math.max(4, Math.min(100, u)) + "%";
+          bEl.style.background = meterColor(u);
+        }}
+        if (gEl) gEl.textContent = mhz ? (mhz / 1000).toFixed(1) + "G" : "—";
+      }}
     }}
 
-    // 4. Hardware Details Row (Sensors & Fans | Top Processes | Drives, Controllers & Save Vault)
+    // 4. Hardware Details Row (fixed card min-height, update only when HTML actually changes!)
     const sensors = tel.sensors || [];
     const fans = tel.fans || [];
     const drives = sys.drives || [];
@@ -1653,7 +1756,7 @@ async function loadDiagnostics(forceFull = false) {{
       <span class="pill ${{tempPillCls(s.tempC)}}">${{Math.round(s.tempC)}}°C</span>
     </div>`).join("");
 
-    document.getElementById("hw-details-row").innerHTML = `
+    const nextHwHtml = `
       <div class="glass">
         <div class="sec-label"><h2>🌡 ${{IS_HU ? "Szenzorok & Ventilátorok" : "Sensors & Cooling"}}</h2><span class="pill">${{sensors.length + fans.length}}</span></div>
         <div class="sensor-chip-grid" style="margin-bottom:10px;">
@@ -1669,7 +1772,7 @@ async function loadDiagnostics(forceFull = false) {{
       <div class="glass">
         <div class="sec-label"><h2>🔥 ${{IS_HU ? "Top Folyamatok" : "Top Processes"}}</h2><span class="pill dl">LIVE</span></div>
         <div style="display:flex;flex-direction:column;gap:7px;">
-          ${{cachedTopProcs.length ? cachedTopProcs.map(p => `<div class="proc-row">
+          ${{cachedTopProcs.length ? cachedTopProcs.slice(0, 6).map(p => `<div class="proc-row">
             <span class="proc-name">${{esc(p.name)}}</span>
             <span class="pill ${{p.cpuPercent >= 25 ? "pause" : "dl"}}">CPU ${{p.cpuPercent.toFixed(1)}}%</span>
             <span class="muted" style="font-size:.73rem;font-variant-numeric:tabular-nums;">${{p.memoryMb >= 1024 ? (p.memoryMb/1024).toFixed(1) + " GB" : p.memoryMb + " MB"}}</span>
@@ -1705,15 +1808,19 @@ async function loadDiagnostics(forceFull = false) {{
         </div>
       </div>
     `;
+    if (nextHwHtml !== lastHwHtml) {{
+      lastHwHtml = nextHwHtml;
+      document.getElementById("hw-details-row").innerHTML = nextHwHtml;
+    }}
 
-    // 5. Remote Control Deck + Live Security & Activity Log
+    // 5. Remote Control Deck + Live Security & Activity Log (only re-render on actual change!)
     const activeEl = document.activeElement;
     const interacting = activeEl && (activeEl.id === "rc-vol" || activeEl.id === "rc-dev");
     const extraEl = document.getElementById("diag-extra");
     if (extraEl && !interacting) {{
       const devs = audio.devices || [];
       const vol = audio.volumePercent != null ? audio.volumePercent : 50;
-      extraEl.innerHTML = `
+      const nextExtraHtml = `
         <div class="glass" style="display:flex;flex-direction:column;gap:12px;">
           <div class="sec-label" style="margin-bottom:0;"><h2>🎛 ${{IS_HU ? "Távoli Vezérlőközpont" : "Remote Control Deck"}}</h2><span class="pill dl" id="rc-vol-lbl">${{audio.muted ? (IS_HU ? "Némítva" : "Muted") : vol + "%"}}</span></div>
           <div class="row" style="gap:8px;flex-wrap:nowrap;">
@@ -1737,7 +1844,7 @@ async function loadDiagnostics(forceFull = false) {{
 
         <div class="glass" style="display:flex;flex-direction:column;gap:10px;">
           <div class="sec-label" style="margin-bottom:0;"><h2>🛡 ${{IS_HU ? "Élő Távoli Napló" : "Live Remote Activity Log"}}</h2><span class="pill">${{activity.length}}</span></div>
-          <div style="display:flex;flex-direction:column;gap:7px;max-height:210px;overflow-y:auto;padding-right:4px;">
+          <div id="activity-scroll" style="display:flex;flex-direction:column;gap:7px;max-height:210px;overflow-y:auto;padding-right:4px;">
             ${{activity.length ? activity.slice(0, 12).map(a => `<div style="padding:8px 11px;border-radius:12px;background:rgba(3,7,18,.52);border:1px solid rgba(255,255,255,.06);border-left:3px solid ${{a.kind === "warning" ? "#fbbf24" : a.kind === "success" ? "#34d399" : "#38bdf8"}};">
               <div style="display:flex;justify-content:space-between;gap:8px;font-size:.79rem;font-weight:700;">
                 <span>${{esc(a.title)}}</span>
@@ -1748,6 +1855,13 @@ async function loadDiagnostics(forceFull = false) {{
           </div>
         </div>
       `;
+      if (nextExtraHtml !== lastExtraHtml) {{
+        const prevScroll = document.getElementById("activity-scroll")?.scrollTop || 0;
+        lastExtraHtml = nextExtraHtml;
+        extraEl.innerHTML = nextExtraHtml;
+        const sc = document.getElementById("activity-scroll");
+        if (sc) sc.scrollTop = prevScroll;
+      }}
     }}
   }} catch {{
     setConnOnline(false);
