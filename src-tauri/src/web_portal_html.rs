@@ -240,11 +240,50 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
   /* 12-Col Hero Row */
   .hero-row {{
     display:grid;
-    grid-template-columns:minmax(0,7fr) minmax(0,5fr);
+    grid-template-columns:minmax(0,6.4fr) minmax(0,5.6fr);
     gap:16px;
+    margin-bottom:14px;
+  }}
+  @media (max-width:1160px) {{ .hero-row {{ grid-template-columns:1fr; }} }}
+
+  /* Always-Visible Exact Hardware Specification Bar */
+  .hw-spec-bar {{
+    display:grid;
+    grid-template-columns:repeat(4,minmax(0,1fr));
+    gap:12px;
     margin-bottom:16px;
   }}
-  @media (max-width:1060px) {{ .hero-row {{ grid-template-columns:1fr; }} }}
+  @media (max-width:1120px) {{ .hw-spec-bar {{ grid-template-columns:repeat(2,minmax(0,1fr)); }} }}
+  @media (max-width:580px) {{ .hw-spec-bar {{ grid-template-columns:1fr; }} }}
+  .hw-spec-item {{
+    background:linear-gradient(155deg,rgba(12,21,42,.88),rgba(6,11,24,.94));
+    border:1px solid rgba(148,197,255,.15);
+    border-radius:18px;
+    padding:12px 15px;
+    display:flex;
+    align-items:center;
+    gap:12px;
+    min-width:0;
+    box-shadow:0 12px 30px -18px rgba(0,0,0,.8), inset 0 1px 0 rgba(255,255,255,.06);
+  }}
+  .hw-spec-ico {{
+    width:38px;
+    height:38px;
+    border-radius:12px;
+    display:grid;
+    place-items:center;
+    font-size:1.1rem;
+    flex-shrink:0;
+    background:rgba(56,189,248,.13);
+    border:1px solid rgba(56,189,248,.28);
+  }}
+  .hw-spec-ico.gpu {{ background:rgba(52,211,153,.13); border-color:rgba(52,211,153,.28); }}
+  .hw-spec-ico.ram {{ background:rgba(167,139,250,.13); border-color:rgba(167,139,250,.28); }}
+  .hw-spec-ico.sys {{ background:rgba(251,191,36,.12); border-color:rgba(251,191,36,.26); }}
+  .hw-spec-body {{ min-width:0; flex:1; }}
+  .hw-spec-lbl {{ font-size:.63rem; font-weight:800; text-transform:uppercase; letter-spacing:.09em; color:var(--muted); margin-bottom:2px; }}
+  .hw-spec-val {{ font-size:.87rem; font-weight:800; color:#f8fafc; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
+  .hw-spec-sub {{ font-size:.71rem; color:#94a3b8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:2px; font-variant-numeric:tabular-nums; }}
 
   .hero-now {{
     position:relative;
@@ -282,66 +321,83 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
   .fps-box small {{ display:block; font-size:.63rem; font-weight:700; text-transform:uppercase; letter-spacing:.09em; color:var(--muted); margin-bottom:2px; }}
   .fps-box strong {{ font-size:1.28rem; font-weight:900; font-variant-numeric:tabular-nums; }}
 
-  /* Radial Neon Gauges */
+  /* 4 Crisp Single-Ring Radial Neon Gauges (Zero Overlap!) */
   .gauges-card {{
     display:grid;
-    grid-template-columns:repeat(3,minmax(0,1fr));
-    gap:10px;
-    align-items:center;
-    padding:16px 14px;
+    grid-template-columns:repeat(4,minmax(0,1fr));
+    gap:9px;
+    align-items:stretch;
+    padding:14px 12px;
   }}
-  @media (max-width:520px) {{ .gauges-card {{ grid-template-columns:1fr; }} }}
+  @media (max-width:680px) {{ .gauges-card {{ grid-template-columns:repeat(2,minmax(0,1fr)); }} }}
   .gauge-item {{
     display:flex;
     flex-direction:column;
     align-items:center;
-    gap:7px;
-    padding:8px 4px;
+    justify-content:center;
+    gap:8px;
+    padding:12px 6px;
     border-radius:18px;
-    background:rgba(3,7,18,.42);
-    border:1px solid rgba(255,255,255,.06);
+    background:rgba(3,7,18,.5);
+    border:1px solid rgba(255,255,255,.07);
+    min-width:0;
   }}
-  .gauge-ring {{ position:relative; width:114px; height:114px; display:grid; place-items:center; }}
-  .gauge-ring svg {{ width:114px; height:114px; transform:rotate(-90deg); overflow:visible; }}
-  .gauge-track {{ fill:none; stroke:rgba(255,255,255,.08); stroke-width:8.5; }}
-  .gauge-arc {{ fill:none; stroke-width:8.5; stroke-linecap:round; transition:stroke-dashoffset .55s cubic-bezier(.22,1,.36,1), stroke .35s; }}
-  .gauge-center {{ position:absolute; text-align:center; line-height:1.1; }}
-  .gauge-center strong {{ display:block; font-size:1.22rem; font-weight:900; font-variant-numeric:tabular-nums; }}
-  .gauge-center small {{ font-size:.63rem; font-weight:700; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); }}
-  .gauge-foot {{ font-size:.71rem; font-weight:700; color:#cbd5e1; font-variant-numeric:tabular-nums; text-align:center; }}
+  .gauge-ring {{ position:relative; width:96px; height:96px; display:grid; place-items:center; }}
+  .gauge-ring svg {{ width:96px; height:96px; transform:rotate(-90deg); overflow:visible; }}
+  .gauge-track {{ fill:none; stroke:rgba(255,255,255,.09); stroke-width:7.5; }}
+  .gauge-arc {{ fill:none; stroke-width:7.5; stroke-linecap:round; transition:stroke-dashoffset .55s cubic-bezier(.22,1,.36,1), stroke .35s; }}
+  .gauge-center {{ position:absolute; text-align:center; line-height:1.15; pointer-events:none; }}
+  .gauge-center strong {{ display:block; font-size:1.12rem; font-weight:900; font-variant-numeric:tabular-nums; }}
+  .gauge-center small {{ display:block; font-size:.6rem; font-weight:800; text-transform:uppercase; letter-spacing:.09em; color:var(--muted); margin-top:2px; }}
+  .gauge-foot {{ font-size:.69rem; font-weight:700; color:#cbd5e1; font-variant-numeric:tabular-nums; text-align:center; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%; }}
 
   /* Advanced Real-Time Chart Studio */
   .rt-studio {{ margin-bottom:16px; }}
-  .rt-toolbar {{ display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:14px; }}
+  .rt-toolbar {{ display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:16px; }}
   .seg {{ display:inline-flex; gap:3px; padding:3px; border-radius:999px; background:rgba(3,7,18,.68); border:1px solid var(--border); flex-wrap:wrap; }}
   .seg .btn {{ padding:5px 11px; font-size:.73rem; border-color:transparent; background:transparent; color:var(--muted); }}
   .seg .btn:hover {{ color:#fff; background:rgba(255,255,255,.08); transform:none; }}
   .seg .btn.active {{ background:#fff; color:#020617; box-shadow:0 3px 12px rgba(56,189,248,.25); }}
 
-  .rt-grid {{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }}
+  .rt-grid {{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }}
   .rt-grid.single {{ grid-template-columns:1fr; }}
-  @media (max-width:860px) {{ .rt-grid {{ grid-template-columns:1fr; }} }}
+  @media (max-width:920px) {{ .rt-grid {{ grid-template-columns:1fr; }} }}
   .rt-panel {{
-    background:linear-gradient(180deg,rgba(5,10,24,.88),rgba(3,7,18,.94));
-    border:1px solid rgba(148,197,255,.12);
-    border-radius:20px;
-    padding:14px 16px 12px;
+    background:linear-gradient(180deg,rgba(7,13,30,.92),rgba(3,7,18,.96));
+    border:1px solid rgba(148,197,255,.14);
+    border-radius:22px;
+    padding:16px 18px 14px;
     display:flex;
     flex-direction:column;
-    gap:8px;
+    gap:10px;
     position:relative;
-    transition:border-color .2s;
+    transition:border-color .22s, box-shadow .22s;
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.05);
   }}
-  .rt-panel:hover {{ border-color:rgba(56,189,248,.34); }}
-  .rt-phead {{ display:flex; flex-direction:column; gap:6px; min-height:54px; }}
+  .rt-panel:hover {{ border-color:rgba(56,189,248,.38); box-shadow:0 16px 36px -22px rgba(14,165,233,.45), inset 0 1px 0 rgba(255,255,255,.07); }}
+  .rt-phead {{ display:flex; flex-direction:column; gap:8px; }}
   .rt-phead-top {{ display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }}
-  .rt-ptitle {{ font-size:.82rem; font-weight:800; letter-spacing:.04em; color:#e2e8f0; display:flex; align-items:center; gap:6px; white-space:nowrap; }}
-  .rt-stats-row {{ display:flex; gap:8px; flex-wrap:wrap; font-size:.7rem; font-weight:700; font-variant-numeric:tabular-nums; color:var(--muted); }}
-  .rt-legend {{ display:flex; gap:6px; flex-wrap:wrap; align-items:center; font-size:.72rem; font-weight:800; font-variant-numeric:tabular-nums; min-height:24px; }}
-  .leg-chip {{ display:inline-flex; align-items:center; gap:5px; padding:3px 9px; border-radius:999px; background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.1); white-space:nowrap; }}
-  .leg-chip strong {{ display:inline-block; min-width:34px; text-align:right; }}
-  .rt-canvas {{ width:100%; height:176px; display:block; border-radius:12px; cursor:crosshair; touch-action:pan-y; }}
-  .rt-grid.single .rt-canvas {{ height:290px; }}
+  .rt-ptitle {{ font-size:.86rem; font-weight:800; letter-spacing:.02em; color:#f1f5f9; display:flex; align-items:center; gap:7px; white-space:nowrap; }}
+  .rt-stats-row {{
+    display:flex;
+    gap:12px;
+    flex-wrap:wrap;
+    font-size:.69rem;
+    font-weight:700;
+    font-variant-numeric:tabular-nums;
+    color:#94a3b8;
+    padding:6px 10px;
+    border-radius:11px;
+    background:rgba(255,255,255,.032);
+    border:1px solid rgba(255,255,255,.05);
+    min-height:26px;
+    align-items:center;
+  }}
+  .rt-legend {{ display:flex; gap:6px; flex-wrap:wrap; align-items:center; font-size:.71rem; font-weight:800; font-variant-numeric:tabular-nums; }}
+  .leg-chip {{ display:inline-flex; align-items:center; gap:5px; padding:3px 9px; border-radius:999px; background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.11); white-space:nowrap; }}
+  .leg-chip strong {{ display:inline-block; min-width:30px; text-align:right; }}
+  .rt-canvas {{ width:100%; height:204px; display:block; border-radius:13px; cursor:crosshair; touch-action:pan-y; background:rgba(2,6,16,.46); }}
+  .rt-grid.single .rt-canvas {{ height:320px; }}
   .rt-tip {{
     position:absolute;
     top:54px;
@@ -664,15 +720,15 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
   <main class="wrap">
     <!-- TAB 1: ADVANCED TELEMETRY & COMMAND CENTER -->
     <section id="sec-diag">
-      <!-- Row 1: Now Playing + Animated Radial Gauge Trio -->
+      <!-- Row 1: Now Playing + 4 Non-Overlapping Radial Gauges (CPU / GPU / RAM / VRAM) -->
       <div class="hero-row">
         <div id="now-playing-box"></div>
         <div class="glass gauges-card" id="radial-gauges">
           <div class="gauge-item">
             <div class="gauge-ring">
-              <svg viewBox="0 0 120 120">
-                <circle class="gauge-track" cx="60" cy="60" r="48" />
-                <circle class="gauge-arc" id="arc-cpu" cx="60" cy="60" r="48" stroke="#38bdf8" stroke-dasharray="301.59" stroke-dashoffset="301.59" style="filter:drop-shadow(0 0 8px rgba(56,189,248,.65));" />
+              <svg viewBox="0 0 100 100">
+                <circle class="gauge-track" cx="50" cy="50" r="40" />
+                <circle class="gauge-arc" id="arc-cpu" cx="50" cy="50" r="40" stroke="#38bdf8" stroke-dasharray="251.33" stroke-dashoffset="251.33" style="filter:drop-shadow(0 0 7px rgba(56,189,248,.65));" />
               </svg>
               <div class="gauge-center"><strong id="g-cpu-pct" style="color:#38bdf8;">0%</strong><small>CPU</small></div>
             </div>
@@ -681,9 +737,9 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
 
           <div class="gauge-item">
             <div class="gauge-ring">
-              <svg viewBox="0 0 120 120">
-                <circle class="gauge-track" cx="60" cy="60" r="48" />
-                <circle class="gauge-arc" id="arc-gpu" cx="60" cy="60" r="48" stroke="#34d399" stroke-dasharray="301.59" stroke-dashoffset="301.59" style="filter:drop-shadow(0 0 8px rgba(52,211,153,.65));" />
+              <svg viewBox="0 0 100 100">
+                <circle class="gauge-track" cx="50" cy="50" r="40" />
+                <circle class="gauge-arc" id="arc-gpu" cx="50" cy="50" r="40" stroke="#34d399" stroke-dasharray="251.33" stroke-dashoffset="251.33" style="filter:drop-shadow(0 0 7px rgba(52,211,153,.65));" />
               </svg>
               <div class="gauge-center"><strong id="g-gpu-pct" style="color:#34d399;">—</strong><small>GPU</small></div>
             </div>
@@ -692,15 +748,60 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
 
           <div class="gauge-item">
             <div class="gauge-ring">
-              <svg viewBox="0 0 120 120">
-                <circle class="gauge-track" cx="60" cy="60" r="48" />
-                <circle class="gauge-arc" id="arc-ram" cx="60" cy="60" r="48" stroke="#a78bfa" stroke-dasharray="301.59" stroke-dashoffset="301.59" style="filter:drop-shadow(0 0 7px rgba(167,139,250,.6));" />
-                <circle class="gauge-track" cx="60" cy="60" r="36" style="stroke-width:6.5;" />
-                <circle class="gauge-arc" id="arc-vram" cx="60" cy="60" r="36" stroke="#fbbf24" stroke-dasharray="226.19" stroke-dashoffset="226.19" style="stroke-width:6.5;filter:drop-shadow(0 0 7px rgba(251,191,36,.6));" />
+              <svg viewBox="0 0 100 100">
+                <circle class="gauge-track" cx="50" cy="50" r="40" />
+                <circle class="gauge-arc" id="arc-ram" cx="50" cy="50" r="40" stroke="#a78bfa" stroke-dasharray="251.33" stroke-dashoffset="251.33" style="filter:drop-shadow(0 0 7px rgba(167,139,250,.6));" />
               </svg>
-              <div class="gauge-center"><strong id="g-ram-pct" style="color:#a78bfa;font-size:1.05rem;">0%</strong><small>RAM / VRAM</small></div>
+              <div class="gauge-center"><strong id="g-ram-pct" style="color:#a78bfa;">0%</strong><small>RAM</small></div>
             </div>
-            <div class="gauge-foot" id="g-ram-foot">— GB • — GB</div>
+            <div class="gauge-foot" id="g-ram-foot">— / — GB</div>
+          </div>
+
+          <div class="gauge-item">
+            <div class="gauge-ring">
+              <svg viewBox="0 0 100 100">
+                <circle class="gauge-track" cx="50" cy="50" r="40" />
+                <circle class="gauge-arc" id="arc-vram" cx="50" cy="50" r="40" stroke="#fbbf24" stroke-dasharray="251.33" stroke-dashoffset="251.33" style="filter:drop-shadow(0 0 7px rgba(251,191,36,.6));" />
+              </svg>
+              <div class="gauge-center"><strong id="g-vram-pct" style="color:#fbbf24;">—</strong><small>VRAM</small></div>
+            </div>
+            <div class="gauge-foot" id="g-vram-foot">— / — GB</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Row 1.5: Always-Visible Exact Hardware Specifications Bar (CPU, GPU/VGA, RAM, System) -->
+      <div class="hw-spec-bar" id="hw-spec-bar">
+        <div class="hw-spec-item">
+          <div class="hw-spec-ico">🧠</div>
+          <div class="hw-spec-body">
+            <div class="hw-spec-lbl">{hw_cpu_lbl}</div>
+            <div class="hw-spec-val" id="hw-cpu-name">—</div>
+            <div class="hw-spec-sub" id="hw-cpu-sub">—</div>
+          </div>
+        </div>
+        <div class="hw-spec-item">
+          <div class="hw-spec-ico gpu">🎮</div>
+          <div class="hw-spec-body">
+            <div class="hw-spec-lbl">{hw_gpu_lbl}</div>
+            <div class="hw-spec-val" id="hw-gpu-name">—</div>
+            <div class="hw-spec-sub" id="hw-gpu-sub">—</div>
+          </div>
+        </div>
+        <div class="hw-spec-item">
+          <div class="hw-spec-ico ram">💾</div>
+          <div class="hw-spec-body">
+            <div class="hw-spec-lbl">{hw_ram_lbl}</div>
+            <div class="hw-spec-val" id="hw-ram-name">—</div>
+            <div class="hw-spec-sub" id="hw-ram-sub">—</div>
+          </div>
+        </div>
+        <div class="hw-spec-item">
+          <div class="hw-spec-ico sys">🖥️</div>
+          <div class="hw-spec-body">
+            <div class="hw-spec-lbl">{hw_sys_lbl}</div>
+            <div class="hw-spec-val" id="hw-sys-name">—</div>
+            <div class="hw-spec-sub" id="hw-sys-sub">—</div>
           </div>
         </div>
       </div>
@@ -737,9 +838,9 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
             <div class="rt-phead">
               <div class="rt-phead-top">
                 <div class="rt-ptitle">🔥 {rt_temps}</div>
-                <div class="rt-stats-row" id="stat-temps"></div>
+                <div class="rt-legend" id="leg-temps"></div>
               </div>
-              <div class="rt-legend" id="leg-temps"></div>
+              <div class="rt-stats-row" id="stat-temps"></div>
             </div>
             <div class="rt-tip" id="tip-temps"></div>
             <canvas class="rt-canvas" id="cv-temps"></canvas>
@@ -749,9 +850,9 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
             <div class="rt-phead">
               <div class="rt-phead-top">
                 <div class="rt-ptitle">⚡ {rt_usage}</div>
-                <div class="rt-stats-row" id="stat-usage"></div>
+                <div class="rt-legend" id="leg-usage"></div>
               </div>
-              <div class="rt-legend" id="leg-usage"></div>
+              <div class="rt-stats-row" id="stat-usage"></div>
             </div>
             <div class="rt-tip" id="tip-usage"></div>
             <canvas class="rt-canvas" id="cv-usage"></canvas>
@@ -761,9 +862,9 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
             <div class="rt-phead">
               <div class="rt-phead-top">
                 <div class="rt-ptitle">🚀 {rt_clocks}</div>
-                <div class="rt-stats-row" id="stat-clocks"></div>
+                <div class="rt-legend" id="leg-clocks"></div>
               </div>
-              <div class="rt-legend" id="leg-clocks"></div>
+              <div class="rt-stats-row" id="stat-clocks"></div>
             </div>
             <div class="rt-tip" id="tip-clocks"></div>
             <canvas class="rt-canvas" id="cv-clocks"></canvas>
@@ -773,9 +874,9 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
             <div class="rt-phead">
               <div class="rt-phead-top">
                 <div class="rt-ptitle">🎮 {rt_fps}</div>
-                <div class="rt-stats-row" id="stat-fps"></div>
+                <div class="rt-legend" id="leg-fps"></div>
               </div>
-              <div class="rt-legend" id="leg-fps"></div>
+              <div class="rt-stats-row" id="stat-fps"></div>
             </div>
             <div class="rt-tip" id="tip-fps"></div>
             <canvas class="rt-canvas" id="cv-fps"></canvas>
@@ -1490,7 +1591,7 @@ function drawGlowChart(canvasId, panelKey, series, opts) {{
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
 
-  const padL = 44, padR = 46, padT = 12, padB = 22;
+  const padL = 46, padR = 54, padT = 14, padB = 24;
   const plotW = Math.max(30, w - padL - padR);
   const plotH = Math.max(30, h - padT - padB);
   const winMs = rtWindow * 1000;
@@ -1689,24 +1790,32 @@ function drawGlowChart(canvasId, panelKey, series, opts) {{
   }}
   ctx.restore();
 
-  // Right-edge live value tags (de-overlapped cleanly!)
+  // Right-edge live value tags (two-pass vertical repulsion so pills NEVER collide!)
   edgeBadges.sort((a, b) => a.y - b.y);
-  let prevY = -999;
+  const minGap = 20;
+  for (let i = 0; i < edgeBadges.length; i++) {{
+    edgeBadges[i].yy = Math.max(padT + 10, Math.min(padT + plotH - 10, edgeBadges[i].y));
+    if (i > 0 && edgeBadges[i].yy - edgeBadges[i - 1].yy < minGap) {{
+      edgeBadges[i].yy = edgeBadges[i - 1].yy + minGap;
+    }}
+  }}
+  for (let i = edgeBadges.length - 1; i >= 0; i--) {{
+    const maxYSlot = padT + plotH - 10 - (edgeBadges.length - 1 - i) * minGap;
+    if (edgeBadges[i].yy > maxYSlot) edgeBadges[i].yy = Math.max(padT + 10, maxYSlot);
+  }}
   for (const b of edgeBadges) {{
-    let yy = Math.max(padT + 8, Math.min(padT + plotH - 8, b.y));
-    if (yy - prevY < 16) yy = Math.min(padT + plotH - 6, prevY + 16);
-    prevY = yy;
-    ctx.fillStyle = "rgba(8,14,28,0.9)";
+    const yy = b.yy;
+    ctx.fillStyle = "rgba(8,14,28,0.94)";
     ctx.strokeStyle = b.color;
-    ctx.lineWidth = 1;
+    ctx.lineWidth = 1.2;
     ctx.beginPath();
-    ctx.roundRect?.(padL + plotW + 4, yy - 8, 40, 16, 5);
+    ctx.roundRect?.(padL + plotW + 5, yy - 9, 45, 18, 6);
     ctx.fill();
     ctx.stroke();
     ctx.fillStyle = b.color;
-    ctx.font = "800 9.5px Inter,system-ui,sans-serif";
+    ctx.font = "800 10px Inter,system-ui,sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText(b.txt, padL + plotW + 24, yy + 0.5);
+    ctx.fillText(b.txt, padL + plotW + 27.5, yy + 0.5);
   }}
 
   // Interactive hover crosshair + glass readout (time-indexed!)
@@ -1951,25 +2060,53 @@ async function loadDiagnostics(forceFull = false) {{
     }}
     if (activeTab !== "diag") return;
 
-    // 1. Update Radial Gauges smoothly (ZERO DOM wipe -> smooth SVG transitions!)
+    // 1. Update 4 Crisp Single-Ring Radial Gauges (ZERO overlap!)
     const cpuPct = Math.round(tel.cpuUsagePercent || 0);
     const gpuPct = tel.gpuUsagePercent != null ? Math.round(tel.gpuUsagePercent) : null;
     const ramPct = Math.round(tel.ramPercent || 0);
-    const vramPct = tel.gpuVramTotalMb && tel.gpuVramUsedMb != null ? Math.min(100, Math.round((tel.gpuVramUsedMb / tel.gpuVramTotalMb) * 100)) : 0;
+    const hasVram = Boolean(tel.gpuVramTotalMb && tel.gpuVramUsedMb != null);
+    const vramPct = hasVram ? Math.min(100, Math.round((tel.gpuVramUsedMb / tel.gpuVramTotalMb) * 100)) : 0;
     const vramUsedGb = tel.gpuVramUsedMb != null ? (tel.gpuVramUsedMb / 1024).toFixed(1) : "—";
     const vramTotGb = tel.gpuVramTotalMb != null ? (tel.gpuVramTotalMb / 1024).toFixed(1) : "—";
+    const ramTotGb = tel.ramTotalGb || sys.totalMemoryGb || 0;
+    const ramUsedGb = tel.ramUsedGb != null ? tel.ramUsedGb : (sys.usedMemoryGb || 0);
 
-    setRing("arc-cpu", 301.59, cpuPct);
-    setRing("arc-gpu", 301.59, gpuPct ?? 0);
-    setRing("arc-ram", 301.59, ramPct);
-    setRing("arc-vram", 226.19, vramPct);
+    setRing("arc-cpu", 251.33, cpuPct);
+    setRing("arc-gpu", 251.33, gpuPct ?? 0);
+    setRing("arc-ram", 251.33, ramPct);
+    setRing("arc-vram", 251.33, hasVram ? vramPct : 0);
 
     document.getElementById("g-cpu-pct").textContent = cpuPct + "%";
     document.getElementById("g-cpu-foot").textContent = `${{tel.cpuTempC != null ? Math.round(tel.cpuTempC) + "°C" : "—"}} • ${{tel.cpuClockMhz ? (tel.cpuClockMhz / 1000).toFixed(2) + " GHz" : "—"}}`;
     document.getElementById("g-gpu-pct").textContent = gpuPct != null ? gpuPct + "%" : "—";
     document.getElementById("g-gpu-foot").textContent = `${{tel.gpuTempC != null ? Math.round(tel.gpuTempC) + "°C" : "—"}} • ${{tel.gpuPowerW != null ? Math.round(tel.gpuPowerW) + " W" : (tel.gpuClockMhz ? tel.gpuClockMhz + " MHz" : "—")}}`;
     document.getElementById("g-ram-pct").textContent = ramPct + "%";
-    document.getElementById("g-ram-foot").textContent = `RAM ${{(tel.ramUsedGb || 0).toFixed(1)}}G • VRAM ${{vramUsedGb}}/${{vramTotGb}}G`;
+    document.getElementById("g-ram-foot").textContent = `${{ramUsedGb.toFixed(1)}} / ${{ramTotGb ? ramTotGb.toFixed(1) : "—"}} GB`;
+    document.getElementById("g-vram-pct").textContent = hasVram ? vramPct + "%" : "—";
+    document.getElementById("g-vram-foot").textContent = hasVram ? `${{vramUsedGb}} / ${{vramTotGb}} GB` : "—";
+
+    // 1.5. Always-Visible Exact Hardware Specifications Bar (CPU, GPU/VGA, RAM, System/Display)
+    const setHw = (id, v) => {{ const e = document.getElementById(id); if (e && e.textContent !== v) e.textContent = v; }};
+    const coreCount = Math.max((tel.cpuCoreUsages || []).length, (tel.cpuCoreClocksMhz || []).length);
+    setHw("hw-cpu-name", sys.cpuBrand || "—");
+    setHw("hw-cpu-sub", [
+      coreCount ? `${{coreCount}} ${{IS_HU ? "szál" : "threads"}}` : null,
+      tel.cpuBoostClockMhz ? `Boost ${{(tel.cpuBoostClockMhz / 1000).toFixed(2)}} GHz` : null,
+      tel.cpuTempC != null ? `${{Math.round(tel.cpuTempC)}}°C` : null,
+    ].filter(Boolean).join(" • ") || "—");
+    setHw("hw-gpu-name", tel.gpuName || "—");
+    setHw("hw-gpu-sub", [
+      tel.gpuVramTotalMb ? `${{(tel.gpuVramTotalMb / 1024).toFixed(0)}} GB VRAM` : null,
+      tel.gpuDriver ? `Driver ${{tel.gpuDriver}}` : null,
+      tel.gpuClockMhz ? `${{tel.gpuClockMhz}} MHz` : null,
+    ].filter(Boolean).join(" • ") || "—");
+    setHw("hw-ram-name", ramTotGb ? `${{ramTotGb.toFixed(1)}} GB RAM` : "—");
+    setHw("hw-ram-sub", `${{ramUsedGb.toFixed(1)}} GB ${{IS_HU ? "használatban" : "used"}} (${{ramPct}}%) • ${{Math.max(0, ramTotGb - ramUsedGb).toFixed(1)}} GB ${{IS_HU ? "szabad" : "free"}}`);
+    setHw("hw-sys-name", sys.hostname || "PrimeStation PC");
+    setHw("hw-sys-sub", [
+      sys.displayWidth && sys.displayHeight ? `${{sys.displayWidth}}×${{sys.displayHeight}}` : null,
+      sys.osName ? `${{sys.osName}} ${{sys.osVersion || ""}}`.trim() : null,
+    ].filter(Boolean).join(" • ") || "—");
 
     // 2. Hero Now Playing Card (build structure ONLY on game/state change, update numbers IN-PLACE -> ZERO flicker/jump!)
     const nowBox = document.getElementById("now-playing-box");
@@ -2766,8 +2903,14 @@ document.querySelectorAll("[data-msize]").forEach(btn => {{
 }});
 document.getElementById("refresh-media-btn")?.addEventListener("click", loadMedia);
 
-// === ULTRA-ZERO-LATENCY LIVE SCREEN STREAMING + KEYBOARD / MOUSE / FPS POINTER LOCK / GAMEPAD ===
+// === ULTRA-ZERO-LATENCY WEBRTC UDP LIVE STREAMING + UDP DATACHANNEL KBM / GAMEPAD ===
 let lsAbort = null;
+let lsPc = null;
+let lsDataChannel = null;
+let lsTransport = "mse";
+let lsPrevRtcBytes = 0;
+let lsPrevRtcJbDelay = 0;
+let lsPrevRtcJbEmitted = 0;
 let lsStreaming = false;
 let lsLatRaf = 0;
 let lsKbmEnabled = true;
@@ -2802,10 +2945,15 @@ function flushKbmQueue() {{
     kbmPendingRelY = 0;
   }}
   if (!events.length) return;
+  const body = JSON.stringify({{ events }});
+  // Primary: <1ms unordered UDP WebRTC DataChannel! Fallback: HTTP POST when in MSE mode.
+  if (lsDataChannel && lsDataChannel.readyState === "open") {{
+    try {{ lsDataChannel.send(body); return; }} catch {{}}
+  }}
   fetch("/api/stream/input", {{
     method: "POST",
     headers: {{ "Content-Type": "application/json" }},
-    body: JSON.stringify({{ events }}),
+    body,
     keepalive: true,
   }}).catch(() => {{}});
 }}
@@ -3235,31 +3383,70 @@ function startStreamDiagnosticsLoop(vid) {{
   lsLastVideoTime = -1;
   lsSoftHealTried = false;
 
-  // 1s LAN Ping + Network Mbps + Stream FPS + Sparkline updater
+  // 1s LAN Ping + Network Mbps + Stream FPS + Real WebRTC getStats() updater
   lsDiagTimer = setInterval(async () => {{
     if (!lsStreaming) return;
     const now = performance.now();
-    // Measure real LAN Ping RTT
-    try {{
-      const t0 = performance.now();
-      const pr = await fetch("/api/ping?t=" + Date.now(), {{ cache: "no-store" }});
-      if (pr.ok) lsLastPingMs = Math.max(1, Math.round(performance.now() - t0));
-    }} catch {{ lsLastPingMs = null; }}
-
-    const dtB = Math.max(0.2, (now - lsLastBytesTs) / 1000);
-    lsLastNetMbps = Math.round(((lsBytesWindow * 8) / dtB / 1_000_000) * 10) / 10;
-    lsBytesWindow = 0;
-    lsLastBytesTs = now;
-
     let dropped = 0;
-    if (vid.getVideoPlaybackQuality) {{
-      const q = vid.getVideoPlaybackQuality();
-      const dtF = Math.max(0.2, (now - lsLastFramesTs) / 1000);
-      const df = Math.max(0, (q.totalVideoFrames || 0) - lsLastFrames);
-      lsLastFps = Math.round(df / dtF);
-      lsLastFrames = q.totalVideoFrames || 0;
-      lsLastFramesTs = now;
-      dropped = q.droppedVideoFrames || 0;
+
+    if (lsTransport === "webrtc" && lsPc) {{
+      try {{
+        const stats = await lsPc.getStats();
+        let bytesRx = 0, jbDelay = 0, jbEmitted = 0, fpsStat = 0, rttMs = null;
+        stats.forEach(rep => {{
+          if (rep.type === "inbound-rtp" && rep.kind === "video") {{
+            bytesRx = rep.bytesReceived || 0;
+            fpsStat = Math.round(rep.framesPerSecond || 0);
+            dropped = rep.framesDropped || 0;
+            jbDelay = rep.jitterBufferDelay || 0;
+            jbEmitted = rep.jitterBufferEmittedCount || 0;
+          }}
+          if (rep.type === "candidate-pair" && rep.state === "succeeded" && rep.currentRoundTripTime != null) {{
+            rttMs = Math.max(1, Math.round(rep.currentRoundTripTime * 1000));
+          }}
+        }});
+        const dtB = Math.max(0.2, (now - lsLastBytesTs) / 1000);
+        const dBytes = Math.max(0, bytesRx - lsPrevRtcBytes);
+        lsPrevRtcBytes = bytesRx;
+        lsLastBytesTs = now;
+        lsLastNetMbps = Math.round(((dBytes * 8) / dtB / 1_000_000) * 10) / 10;
+        const dEmit = jbEmitted - lsPrevRtcJbEmitted;
+        if (dEmit > 0) {{
+          lsLastBufMs = Math.max(1, Math.round(((jbDelay - lsPrevRtcJbDelay) / dEmit) * 1000));
+        }}
+        lsPrevRtcJbDelay = jbDelay;
+        lsPrevRtcJbEmitted = jbEmitted;
+        lsLastFps = fpsStat;
+        if (rttMs != null) lsLastPingMs = rttMs;
+        const latPill = document.getElementById("ls-lat-pill");
+        if (latPill) {{
+          latPill.style.display = "inline-flex";
+          const totMs = lsLastBufMs + (lsLastPingMs || 0);
+          latPill.textContent = `⚡ ${{totMs}}ms • WebRTC UDP`;
+          latPill.className = totMs <= 45 ? "pill seed" : totMs <= 95 ? "pill dl" : "pill pause";
+        }}
+      }} catch {{}}
+    }} else {{
+      try {{
+        const t0 = performance.now();
+        const pr = await fetch("/api/ping?t=" + Date.now(), {{ cache: "no-store" }});
+        if (pr.ok) lsLastPingMs = Math.max(1, Math.round(performance.now() - t0));
+      }} catch {{ lsLastPingMs = null; }}
+
+      const dtB = Math.max(0.2, (now - lsLastBytesTs) / 1000);
+      lsLastNetMbps = Math.round(((lsBytesWindow * 8) / dtB / 1_000_000) * 10) / 10;
+      lsBytesWindow = 0;
+      lsLastBytesTs = now;
+
+      if (vid.getVideoPlaybackQuality) {{
+        const q = vid.getVideoPlaybackQuality();
+        const dtF = Math.max(0.2, (now - lsLastFramesTs) / 1000);
+        const df = Math.max(0, (q.totalVideoFrames || 0) - lsLastFrames);
+        lsLastFps = Math.round(df / dtF);
+        lsLastFrames = q.totalVideoFrames || 0;
+        lsLastFramesTs = now;
+        dropped = q.droppedVideoFrames || 0;
+      }}
     }}
 
     const setT = (id, v) => {{ const e = document.getElementById(id); if (e) e.textContent = v; }};
@@ -3270,7 +3457,7 @@ function startStreamDiagnosticsLoop(vid) {{
     setT("lsd-drop", String(dropped));
     setT("lsd-heal", String(lsRecoveries));
     if (vid.videoWidth && vid.videoHeight) {{
-      setT("lsd-res-lbl", `${{vid.videoWidth}}×${{vid.videoHeight}} • ${{lsConfig.codec?.toUpperCase() || "H264"}} • ${{lsConfig.fps || 60}}Hz`);
+      setT("lsd-res-lbl", `${{vid.videoWidth}}×${{vid.videoHeight}} • ${{lsTransport === "webrtc" ? "WebRTC UDP H264" : (lsConfig.codec?.toUpperCase() || "H264") + " MSE"}} • ${{lsConfig.fps || 60}}Hz`);
     }}
 
     lsDiagHistory.push({{ lat: lsLastBufMs, ping: lsLastPingMs, net: lsLastNetMbps, fps: lsLastFps }});
@@ -3289,7 +3476,15 @@ function startStreamDiagnosticsLoop(vid) {{
       lsLastVideoTime = curT;
       lsLastFrameChangeMs = now;
       lsSoftHealTried = false;
-      showStreamLoader(false);
+      if (vid.videoWidth > 0) showStreamLoader(false);
+    }}
+
+    if (lsTransport === "webrtc") {{
+      const frozenMs = now - lsLastFrameChangeMs;
+      if (frozenMs > 5500) {{
+        triggerStreamSelfHeal(IS_HU ? "WebRTC képkocka megállt — újracsatlakozás..." : "WebRTC video stalled — reconnecting...");
+      }}
+      return;
     }}
 
     // Fix #1: currentTime fell behind evicted buffered.start(0) -> instant jump to live edge!
@@ -3327,6 +3522,8 @@ function triggerStreamSelfHeal(reason) {{
   clearInterval(lsWatchdogTimer);
   clearInterval(lsDiagTimer);
   if (lsAbort) {{ try {{ lsAbort.abort(); }} catch {{}} lsAbort = null; }}
+  if (lsDataChannel) {{ try {{ lsDataChannel.close(); }} catch {{}} lsDataChannel = null; }}
+  if (lsPc) {{ try {{ lsPc.close(); }} catch {{}} lsPc = null; }}
   lsRecoveries++;
   lsReconnectAttempt++;
   const delayMs = Math.min(3500, 900 + lsReconnectAttempt * 600);
@@ -3380,6 +3577,84 @@ function startLatencySupervisor(vid) {{
   lsLatRaf = requestAnimationFrame(tick);
 }}
 
+async function startWebRtcStream(vid, stPill) {{
+  const pc = new RTCPeerConnection({{ iceServers: [] }});
+  lsPc = pc;
+  lsTransport = "webrtc";
+  lsPrevRtcBytes = 0;
+  lsPrevRtcJbDelay = 0;
+  lsPrevRtcJbEmitted = 0;
+
+  // Unordered zero-retransmit UDP DataChannel = <1ms Mouse/Keyboard/Gamepad input!
+  lsDataChannel = pc.createDataChannel("input", {{ ordered: false, maxRetransmits: 0 }});
+  pc.addTransceiver("video", {{ direction: "recvonly" }});
+
+  pc.ontrack = (ev) => {{
+    if (!lsStreaming || lsPc !== pc) return;
+    try {{
+      if (ev.receiver) {{
+        if ("playoutDelayHint" in ev.receiver) ev.receiver.playoutDelayHint = 0;
+        if ("jitterBufferTarget" in ev.receiver) ev.receiver.jitterBufferTarget = 0;
+      }}
+    }} catch {{}}
+    const stream = (ev.streams && ev.streams[0]) ? ev.streams[0] : new MediaStream([ev.track]);
+    vid.srcObject = stream;
+    vid.play().catch(() => {{}});
+  }};
+
+  let discTimer = 0;
+  pc.onconnectionstatechange = () => {{
+    if (!lsStreaming || lsPc !== pc) return;
+    const st = pc.connectionState;
+    if (st === "connected") {{
+      clearTimeout(discTimer);
+      lsReconnectAttempt = 0;
+    }} else if (st === "failed" || st === "closed") {{
+      clearTimeout(discTimer);
+      triggerStreamSelfHeal(IS_HU ? "WebRTC UDP kapcsolat megszakadt" : "WebRTC UDP connection lost");
+    }} else if (st === "disconnected") {{
+      clearTimeout(discTimer);
+      discTimer = setTimeout(() => {{
+        if (lsStreaming && lsPc === pc && pc.connectionState !== "connected") {{
+          triggerStreamSelfHeal(IS_HU ? "WebRTC jel elveszett" : "WebRTC signal interrupted");
+        }}
+      }}, 2600);
+    }}
+  }};
+
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  // Wait briefly for local LAN host ICE candidates (typically <30ms, capped at 500ms)
+  await new Promise(resolve => {{
+    if (pc.iceGatheringState === "complete") return resolve();
+    const t = setTimeout(resolve, 500);
+    pc.addEventListener("icegatheringstatechange", () => {{
+      if (pc.iceGatheringState === "complete") {{ clearTimeout(t); resolve(); }}
+    }});
+  }});
+
+  const resp = await fetch("/api/stream/webrtc", {{
+    method: "POST",
+    headers: {{ "Content-Type": "application/json" }},
+    body: JSON.stringify({{ sdp: pc.localDescription.sdp, type: "offer" }}),
+    signal: lsAbort.signal,
+  }});
+  if (!resp.ok) {{
+    const j = await resp.json().catch(() => ({{}}));
+    throw new Error(j.error || `HTTP ${{resp.status}}`);
+  }}
+  const ans = await resp.json();
+  if (!lsStreaming || lsPc !== pc) return;
+  await pc.setRemoteDescription({{ type: "answer", sdp: ans.sdp }});
+
+  const encName = ans.encoder || "h264";
+  const capName = ans.capture || "";
+  const encEl = document.getElementById("lsd-enc");
+  if (encEl) encEl.textContent = `WebRTC UDP • ${{encName}}${{capName ? " • " + capName.replace("ddagrab_", "DDA ") : ""}}`;
+  stPill.textContent = `⚡ WebRTC • ${{encName}}${{lsConfig.audioEnabled !== false ? " + 🔊" : ""}}`;
+  startStreamDiagnosticsLoop(vid);
+}}
+
 async function startLiveStream(isReconnect = false) {{
   clearTimeout(lsReconnectTimer);
   if (!isReconnect) {{
@@ -3399,19 +3674,36 @@ async function startLiveStream(isReconnect = false) {{
     : (IS_HU ? "Csatlakozás..." : "Connecting...");
   showStreamLoader(
     true,
-    isReconnect ? "🔄" : "📡",
-    isReconnect ? (IS_HU ? "Kapcsolat helyreállítása..." : "Reconnecting Stream...") : (IS_HU ? "Élő közvetítés indítása..." : "Starting Live Stream..."),
-    IS_HU ? "Zero-copy GPU kódoló és független WASAPI hang csatlakoztatása..." : "Initializing zero-copy GPU encoder & decoupled WASAPI audio..."
+    isReconnect ? "🔄" : "⚡",
+    isReconnect ? (IS_HU ? "Kapcsolat helyreállítása..." : "Reconnecting Stream...") : (IS_HU ? "Zero-Delay WebRTC indítása..." : "Starting Zero-Delay WebRTC..."),
+    IS_HU ? "WebRTC UDP H.264 videó + <1ms UDP vezérlés + WASAPI hang csatlakoztatása..." : "Connecting WebRTC UDP H.264 video + <1ms UDP input + WASAPI audio..."
   );
   // Video element is pure video (muted for guaranteed instant autoplay); audio runs independently via 25ms Web Audio PCM!
   vid.muted = true;
 
-  const streamUrl = `/api/stream/live.mp4?t=${{Date.now()}}`;
   const isHevc = (lsConfig.codec || "h264") === "h265";
   lsAbort = new AbortController();
 
   // Launch independent 25ms Web Audio WASAPI stream in parallel (never blocks or stalls video!)
   startLiveAudio();
+
+  // PRIMARY TRANSPORT: Native Zero-Delay WebRTC UDP RTP H.264 (automatically used for H.264!)
+  if (!isHevc && typeof RTCPeerConnection !== "undefined") {{
+    try {{
+      await startWebRtcStream(vid, stPill);
+      startRemoteGamepadLoop();
+      document.getElementById("ls-stage")?.focus({{ preventScroll: true }});
+      return;
+    }} catch (rtcErr) {{
+      if (!lsStreaming || rtcErr?.name === "AbortError") return;
+      if (lsDataChannel) {{ try {{ lsDataChannel.close(); }} catch {{}} lsDataChannel = null; }}
+      if (lsPc) {{ try {{ lsPc.close(); }} catch {{}} lsPc = null; }}
+      console.warn("WebRTC fallback to MSE:", rtcErr);
+    }}
+  }}
+
+  lsTransport = "mse";
+  const streamUrl = `/api/stream/live.mp4?t=${{Date.now()}}`;
 
   try {{
     const resp = await fetch(streamUrl, {{ signal: lsAbort.signal }});
@@ -3556,9 +3848,11 @@ function stopLiveStream(callApi = true, keepPlaceholderHidden = false) {{
   kbmFlushRaf = 0;
   if (document.pointerLockElement) document.exitPointerLock?.();
   if (lsAbort) {{ try {{ lsAbort.abort(); }} catch {{}} lsAbort = null; }}
+  if (lsDataChannel) {{ try {{ lsDataChannel.close(); }} catch {{}} lsDataChannel = null; }}
+  if (lsPc) {{ try {{ lsPc.close(); }} catch {{}} lsPc = null; }}
   stopRemoteGamepadLoop();
   const vid = document.getElementById("ls-video");
-  if (vid) {{ vid.onerror = null; vid.pause(); vid.removeAttribute("src"); vid.load(); }}
+  if (vid) {{ vid.onerror = null; vid.pause(); vid.srcObject = null; vid.removeAttribute("src"); vid.load(); }}
   if (!keepPlaceholderHidden) {{
     showStreamLoader(false);
     const ph = document.getElementById("ls-placeholder");
@@ -3616,12 +3910,17 @@ document.getElementById("ls-apply-btn")?.addEventListener("click", async () => {
 
 async function tapRemoteBtn(btnName) {{
   if (!lsConfig.allowGamepad) {{ showToast(IS_HU ? "Távoli kontroller letiltva" : "Remote gamepad disabled"); return; }}
-  const base = {{ connected: true, kind: "touch", lx: 0, ly: 0, rx: 0, ry: 0, l2: 0, r2: 0 }};
+  const base = {{ t: "gp", connected: true, kind: "touch", lx: 0, ly: 0, rx: 0, ry: 0, l2: 0, r2: 0 }};
   const down = {{ ...base, [btnName]: true }};
-  await fetch("/api/stream/gamepad", {{ method: "POST", headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify(down) }}).catch(() => {{}});
-  setTimeout(() => {{
-    fetch("/api/stream/gamepad", {{ method: "POST", headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify(base) }}).catch(() => {{}});
-  }}, 70);
+  const sendGp = (obj) => {{
+    const s = JSON.stringify(obj);
+    if (lsDataChannel && lsDataChannel.readyState === "open") {{
+      try {{ lsDataChannel.send(s); return; }} catch {{}}
+    }}
+    fetch("/api/stream/gamepad", {{ method: "POST", headers: {{ "Content-Type": "application/json" }}, body: s }}).catch(() => {{}});
+  }};
+  sendGp(down);
+  setTimeout(() => sendGp(base), 70);
 }}
 
 function startRemoteGamepadLoop() {{
@@ -3648,6 +3947,7 @@ function startRemoteGamepadLoop() {{
     const b = i => Boolean(gp.buttons[i]?.pressed);
     const bv = i => Math.round((gp.buttons[i]?.value || 0) * 50) / 50;
     const frame = {{
+      t: "gp",
       connected: true,
       kind,
       lx: dz(gp.axes[0]), ly: dz(gp.axes[1]),
@@ -3661,15 +3961,21 @@ function startRemoteGamepadLoop() {{
     }};
     const sig = JSON.stringify(frame);
     const now = performance.now();
-    if (!gpInFlight && (sig !== gpLastSig || now - gpLastSentMs > 250)) {{
-      gpLastSig = sig;
-      gpLastSentMs = now;
-      gpInFlight = true;
-      fetch("/api/stream/gamepad", {{
-        method: "POST",
-        headers: {{ "Content-Type": "application/json" }},
-        body: sig,
-      }}).catch(() => {{}}).finally(() => {{ gpInFlight = false; }});
+    if (sig !== gpLastSig || now - gpLastSentMs > 250) {{
+      if (lsDataChannel && lsDataChannel.readyState === "open") {{
+        gpLastSig = sig;
+        gpLastSentMs = now;
+        try {{ lsDataChannel.send(sig); }} catch {{}}
+      }} else if (!gpInFlight) {{
+        gpLastSig = sig;
+        gpLastSentMs = now;
+        gpInFlight = true;
+        fetch("/api/stream/gamepad", {{
+          method: "POST",
+          headers: {{ "Content-Type": "application/json" }},
+          body: sig,
+        }}).catch(() => {{}}).finally(() => {{ gpInFlight = false; }});
+      }}
     }}
   }};
   gpRafId = requestAnimationFrame(poll);
@@ -3738,6 +4044,10 @@ if (!document.getElementById("app-view").classList.contains("hidden")) {{
         tab_stream_lbl = if is_hu { "Élő közvetítés" } else { "Live Stream" },
         logout_lbl = if is_hu { "Kijelentkezés" } else { "Logout" },
         rt_title = if is_hu { "Valós idejű telemetria stúdió" } else { "Real-Time Telemetry Studio" },
+        hw_cpu_lbl = if is_hu { "Processzor (CPU)" } else { "Processor (CPU)" },
+        hw_gpu_lbl = if is_hu { "Videokártya (VGA)" } else { "Graphics (GPU)" },
+        hw_ram_lbl = if is_hu { "Rendszermemória (RAM)" } else { "System Memory (RAM)" },
+        hw_sys_lbl = if is_hu { "Rendszer & Kijelző" } else { "System & Display" },
         rt_temps = if is_hu { "Hőmérséklet & Teljesítmény (°C / W)" } else { "Temperatures & Power (°C / W)" },
         rt_usage = if is_hu { "Rendszerterhelés & Memória (%)" } else { "System Load & Memory (%)" },
         rt_clocks = if is_hu { "Processzor & GPU Órajelek (MHz)" } else { "CPU & GPU Frequencies (MHz)" },

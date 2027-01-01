@@ -270,6 +270,34 @@ fn ensure_windows_firewall_port(port: u16) {
             ])
             .creation_flags(0x0800_0000)
             .status();
+        // Also allow inbound UDP for zero-delay LAN WebRTC RTP video & DataChannel input!
+        if let Ok(exe) = std::env::current_exe() {
+            let exe_s = exe.to_string_lossy().to_string();
+            let _ = std::process::Command::new("netsh")
+                .args([
+                    "advfirewall",
+                    "firewall",
+                    "delete",
+                    "rule",
+                    "name=PrimeStation WebRTC UDP",
+                ])
+                .creation_flags(0x0800_0000)
+                .status();
+            let _ = std::process::Command::new("netsh")
+                .args([
+                    "advfirewall",
+                    "firewall",
+                    "add",
+                    "rule",
+                    "name=PrimeStation WebRTC UDP",
+                    "dir=in",
+                    "action=allow",
+                    "protocol=UDP",
+                    &format!("program={}", exe_s),
+                ])
+                .creation_flags(0x0800_0000)
+                .status();
+        }
     });
 }
 
@@ -1860,6 +1888,95 @@ async fn handle_connection(
         let _ = stream.write_all(b"0\r\n\r\n").await;
         let _ = stream.flush().await;
         return Ok(());
+    }
+
+    // Native Zero-Delay WebRTC UDP RTP H.264 + Unordered UDP DataChannel Signaling Endpoint!
+    if req.path == "/api/stream/webrtc" && req.method == "POST" {
+        if !portal_cfg.allow_live_stream {
+            return write_json(
+                &mut stream,
+                "403 Forbidden",
+                serde_json::json!({ "error": "Live Stream disabled in PrimeStation Settings" }),
+            )
+            .await;
+        }
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(&req.body) else {
+            return write_json(
+                &mut stream,
+                "400 Bad Request",
+                serde_json::json!({ "error": "Bad WebRTC JSON offer" }),
+            )
+            .await;
+        };
+        let Some(offer_sdp) = v["sdp"].as_str() else {
+            return write_json(
+                &mut stream,
+                "400 Bad Request",
+                serde_json::json!({ "error": "Missing SDP offer" }),
+            )
+            .await;
+        };
+        let gpu_vendor = state.telemetry.snapshot().gpu_vendor;
+        match state
+            .live_stream
+            .create_webrtc_session(
+                app.clone(),
+                portal_cfg.clone(),
+                gpu_vendor,
+                offer_sdp.to_string(),
+            )
+            .await
+        {
+            Ok((answer_sdp, encoder, capture)) => {
+                let sub = format!(
+                    "WebRTC UDP • {} ({}) • {} {}fps • {}",
+                    encoder,
+                    capture,
+                    portal_cfg.stream_resolution,
+                    portal_cfg.stream_fps,
+                    client_ip
+                );
+                state.web_portal.push_activity(
+                    &client_ip,
+                    "success",
+                    if lang == "hu" {
+                        "Élő közvetítés (WebRTC UDP)"
+                    } else {
+                        "Live Stream Active (WebRTC UDP)"
+                    },
+                    &sub,
+                );
+                crate::notify_web_portal_event(
+                    &app,
+                    "Élő közvetítés aktív (WebRTC)",
+                    "Live Stream Active (WebRTC)",
+                    &sub,
+                    &sub,
+                    "info",
+                    "LIVE STREAM",
+                );
+                return write_json(
+                    &mut stream,
+                    "200 OK",
+                    serde_json::json!({
+                        "type": "answer",
+                        "sdp": answer_sdp,
+                        "encoder": encoder,
+                        "capture": capture,
+                        "transport": "webrtc",
+                    }),
+                )
+                .await;
+            }
+            Err(e) => {
+                return write_json(
+                    &mut stream,
+                    "503 Service Unavailable",
+                    serde_json::json!({ "error": e }),
+                )
+                .await;
+            }
+        }
     }
 
     if req.path == "/api/stream/live.mp4" && req.method == "GET" {
