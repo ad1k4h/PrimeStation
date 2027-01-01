@@ -1619,6 +1619,7 @@ async fn handle_connection(
                 "streaming": state.live_stream.is_streaming(),
                 "encoder": portal_cfg.stream_encoder,
                 "preset": portal_cfg.stream_preset,
+                "tune": portal_cfg.stream_tune,
                 "rateControl": portal_cfg.stream_rate_control,
                 "mode": portal_cfg.stream_mode,
                 "codec": portal_cfg.stream_codec,
@@ -1661,8 +1662,24 @@ async fn handle_connection(
                 }
             }
             if let Some(p) = v["preset"].as_str() {
-                if matches!(p, "fast" | "balanced" | "quality") {
+                if matches!(
+                    p,
+                    "p1" | "p2" | "p3" | "p4" | "p5" | "p6"
+                        | "ultrafast" | "superfast" | "veryfast" | "faster" | "fast" | "medium"
+                        | "speed" | "balanced" | "quality"
+                ) {
                     s.web_portal.stream_preset = p.to_string();
+                }
+            }
+            if let Some(t) = v["tune"].as_str() {
+                if matches!(
+                    t,
+                    "ll" | "ull" | "hq"
+                        | "zerolatency" | "fastdecode" | "film" | "animation" | "none"
+                        | "ultralowlatency" | "lowlatency" | "transcoding"
+                        | "low_power" | "normal"
+                ) {
+                    s.web_portal.stream_tune = t.to_string();
                 }
             }
             if let Some(rc) = v["rateControl"].as_str() {
@@ -1729,6 +1746,7 @@ async fn handle_connection(
                 "ok": true,
                 "encoder": updated.stream_encoder,
                 "preset": updated.stream_preset,
+                "tune": updated.stream_tune,
                 "rateControl": updated.stream_rate_control,
                 "mode": updated.stream_mode,
                 "codec": updated.stream_codec,

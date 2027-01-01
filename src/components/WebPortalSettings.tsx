@@ -499,7 +499,7 @@ export const WebPortalSettings: React.FC = () => {
                 : "⚡ On-Demand Streaming: 0% CPU/GPU load until a viewer explicitly requests the stream in Web Companion. Zero-copy DXGI ddagrab + native WASAPI system audio."}
             </p>
 
-            {/* Hardware / CPU Encoder Selector (identical to DVR!) */}
+            {/* Hardware / CPU Encoder Selector (with dynamic per-encoder presets & tunes!) */}
             <div className="space-y-1.5">
               <p className="text-[11px] font-bold text-white/70">
                 {isHu ? "Kódoló motor (GPU / CPU)" : "Video Encoder Engine (GPU / CPU)"}
@@ -507,18 +507,25 @@ export const WebPortalSettings: React.FC = () => {
               <div className="flex gap-1.5 flex-wrap">
                 {(
                   [
-                    { id: "auto", label: "Auto (GPU)" },
-                    { id: "nvenc", label: "NVENC (NVIDIA)" },
-                    { id: "amf", label: "AMF (AMD)" },
-                    { id: "qsv", label: "QSV (Intel)" },
-                    { id: "cpu", label: "CPU (x264/x265)" },
+                    { id: "auto", label: "Auto (GPU)", defPreset: "p2", defTune: "ll" },
+                    { id: "nvenc", label: "NVENC (NVIDIA)", defPreset: "p2", defTune: "ll" },
+                    { id: "amf", label: "AMF (AMD)", defPreset: "speed", defTune: "ultralowlatency" },
+                    { id: "qsv", label: "QSV (Intel)", defPreset: "veryfast", defTune: "low_power" },
+                    { id: "cpu", label: "CPU (x264 / x265)", defPreset: "ultrafast", defTune: "zerolatency" },
                   ] as const
                 ).map((enc) => (
                   <button
                     key={enc.id}
                     onClick={() => {
                       ps5Audio.playSelect();
-                      void updateSettings({ webPortal: { ...portal, streamEncoder: enc.id } });
+                      void updateSettings({
+                        webPortal: {
+                          ...portal,
+                          streamEncoder: enc.id,
+                          streamPreset: enc.defPreset,
+                          streamTune: enc.defTune,
+                        },
+                      });
                     }}
                     className={`px-3 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
                       (portal.streamEncoder || "auto") === enc.id
@@ -653,39 +660,142 @@ export const WebPortalSettings: React.FC = () => {
                 </div>
               </div>
 
-              {/* Encoder Preset */}
-              <div className="space-y-1.5">
-                <p className="text-[11px] font-bold text-white/70">
-                  {isHu ? "Kódolói profil (Preset)" : "Encoder Preset"}
-                </p>
-                <div className="flex gap-1.5">
-                  {(
-                    [
-                      { id: "fast", hu: "Gyors (p2)", en: "Fast (p2)" },
-                      { id: "balanced", hu: "Kiegyens. (p4)", en: "Balanced (p4)" },
-                      { id: "quality", hu: "Minőség (p6)", en: "Quality (p6)" },
-                    ] as const
-                  ).map((p) => (
-                    <button
-                      key={p.id}
-                      onClick={() => {
-                        ps5Audio.playSelect();
-                        void updateSettings({ webPortal: { ...portal, streamPreset: p.id } });
-                      }}
-                      className={`flex-1 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
-                        (portal.streamPreset || "fast") === p.id
-                          ? "bg-white text-slate-950"
-                          : "bg-white/10 text-white/80 hover:bg-white/20"
-                      }`}
-                    >
-                      {isHu ? p.hu : p.en}
-                    </button>
-                  ))}
-                </div>
-              </div>
+              {/* Dynamic Encoder-Specific Preset */}
+              {(() => {
+                const enc = portal.streamEncoder || "auto";
+                const presets =
+                  enc === "cpu"
+                    ? [
+                        { id: "ultrafast", label: "ultrafast" },
+                        { id: "superfast", label: "superfast" },
+                        { id: "veryfast", label: "veryfast" },
+                        { id: "faster", label: "faster" },
+                        { id: "fast", label: "fast" },
+                        { id: "medium", label: "medium" },
+                      ]
+                    : enc === "amf"
+                      ? [
+                          { id: "speed", label: isHu ? "Speed (Gyors)" : "Speed" },
+                          { id: "balanced", label: isHu ? "Balanced" : "Balanced" },
+                          { id: "quality", label: isHu ? "Quality" : "Quality" },
+                        ]
+                      : enc === "qsv"
+                        ? [
+                            { id: "veryfast", label: "veryfast" },
+                            { id: "faster", label: "faster" },
+                            { id: "fast", label: "fast" },
+                            { id: "medium", label: "medium" },
+                          ]
+                        : [
+                            { id: "p1", label: "p1" },
+                            { id: "p2", label: "p2 ★" },
+                            { id: "p3", label: "p3" },
+                            { id: "p4", label: "p4" },
+                            { id: "p5", label: "p5" },
+                            { id: "p6", label: "p6" },
+                          ];
+                const curP = portal.streamPreset || presets[0].id;
+                return (
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] font-bold text-white/70">
+                      {enc === "cpu"
+                        ? isHu
+                          ? "CPU Preset (x264 / x265)"
+                          : "CPU Preset (x264 / x265)"
+                        : enc === "amf"
+                          ? "AMF Preset"
+                          : enc === "qsv"
+                            ? "QSV Preset"
+                            : "NVENC Preset"}
+                    </p>
+                    <div className="flex gap-1.5 flex-wrap">
+                      {presets.map((p) => (
+                        <button
+                          key={p.id}
+                          onClick={() => {
+                            ps5Audio.playSelect();
+                            void updateSettings({ webPortal: { ...portal, streamPreset: p.id } });
+                          }}
+                          className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                            curP === p.id
+                              ? "bg-white text-slate-950"
+                              : "bg-white/10 text-white/80 hover:bg-white/20"
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Dynamic Encoder-Specific Tune */}
+              {(() => {
+                const enc = portal.streamEncoder || "auto";
+                const tunes =
+                  enc === "cpu"
+                    ? [
+                        { id: "zerolatency", label: "zerolatency ★" },
+                        { id: "fastdecode", label: "fastdecode" },
+                        { id: "film", label: "film" },
+                        { id: "animation", label: "animation" },
+                        { id: "none", label: isHu ? "Nincs" : "None" },
+                      ]
+                    : enc === "amf"
+                      ? [
+                          { id: "ultralowlatency", label: "ultralowlatency ★" },
+                          { id: "lowlatency", label: "lowlatency" },
+                          { id: "transcoding", label: "transcoding" },
+                        ]
+                      : enc === "qsv"
+                        ? [
+                            { id: "low_power", label: "Low Power ★" },
+                            { id: "normal", label: "Normal" },
+                          ]
+                        : [
+                            { id: "ll", label: "LL (Low Latency ★)" },
+                            { id: "ull", label: "ULL (Ultra Low)" },
+                            { id: "hq", label: "HQ (Quality)" },
+                          ];
+                const curT = portal.streamTune || tunes[0].id;
+                return (
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] font-bold text-white/70">
+                      {enc === "cpu"
+                        ? isHu
+                          ? "CPU Tune / Optimalizálás"
+                          : "CPU Tune / Optimization"
+                        : enc === "amf"
+                          ? "AMF Usage"
+                          : enc === "qsv"
+                            ? "QSV Mode"
+                            : "NVENC Tune"}
+                    </p>
+                    <div className="flex gap-1.5 flex-wrap">
+                      {tunes.map((t) => (
+                        <button
+                          key={t.id}
+                          onClick={() => {
+                            ps5Audio.playSelect();
+                            void updateSettings({ webPortal: { ...portal, streamTune: t.id } });
+                          }}
+                          className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                            curT === t.id
+                              ? "bg-white text-slate-950"
+                              : "bg-white/10 text-white/80 hover:bg-white/20"
+                          }`}
+                        >
+                          {t.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Rate Control */}
-              <div className="space-y-1.5">
+              <div className="space-y-1.5 md:col-span-2">
                 <p className="text-[11px] font-bold text-white/70">
                   {isHu ? "Bitráta vezérlés" : "Rate Control"}
                 </p>
@@ -694,7 +804,10 @@ export const WebPortalSettings: React.FC = () => {
                     [
                       { id: "cbr", label: isHu ? "CBR (Ajánlott)" : "CBR (Rec.)" },
                       { id: "vbr", label: "VBR" },
-                      { id: "cqp", label: "CQP" },
+                      {
+                        id: "cqp",
+                        label: (portal.streamEncoder || "auto") === "cpu" ? "CRF" : "CQP",
+                      },
                     ] as const
                   ).map((rc) => (
                     <button

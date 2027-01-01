@@ -331,6 +331,7 @@ pub fn summon_in_game_overlay(app: &AppHandle) {
         .try_state::<AppState>()
         .and_then(|st| {
             st.launcher.set_overlay_active(true);
+            st.diagnostic_hud.set_ui_overlay_active(true);
             st.launcher.set_user_minimized(false);
             st.launcher.set_external_handoff(false);
             st.settings
@@ -371,6 +372,7 @@ pub fn summon_in_game_trophy_modal(app: &AppHandle, game_id: &str) {
         .try_state::<AppState>()
         .and_then(|st| {
             st.launcher.set_overlay_active(true);
+            st.diagnostic_hud.set_ui_overlay_active(true);
             st.launcher.set_user_minimized(false);
             st.launcher.set_external_handoff(false);
             st.settings
@@ -481,6 +483,7 @@ pub fn restore_main_window_from_taskbar(app: &AppHandle) {
             // Set overlay_active atomically BEFORE lifting PrimeStation so the game watchdog
             // cannot race and re-force the game on top during the PS/Guide long-press transition!
             st.launcher.set_overlay_active(true);
+            st.diagnostic_hud.set_ui_overlay_active(true);
             launcher::bring_primestation_over_game_overlay(app, &st.launcher);
             hide_and_park_cursor_if_controller_mode(app);
             return;
@@ -535,6 +538,7 @@ fn minimize_app(app: AppHandle, state: State<AppState>) -> Result<(), String> {
 
 #[tauri::command]
 fn return_to_running_game(app: AppHandle, state: State<AppState>) -> Result<(), String> {
+    state.diagnostic_hud.set_ui_overlay_active(false);
     // Bring the running game window smoothly back ON TOP without dumping PrimeStation to the taskbar,
     // and immediately hide & corner-park the Windows cursor when not in Mouse Mode!
     launcher::focus_running_game_window(&app, &state.launcher);
@@ -1999,6 +2003,7 @@ fn set_in_game_overlay_active(app: AppHandle, state: State<AppState>, active: bo
     let game_running = state.launcher.get_running().is_some();
     if !game_running {
         state.launcher.set_overlay_active(false);
+        state.diagnostic_hud.set_ui_overlay_active(false);
         system::set_process_low_priority(false);
         state.dualsense.send(DualSenseCommand::SetGameLocked(false));
         state.dualsense.send(DualSenseCommand::SetInGameLowPower(false));
@@ -2010,6 +2015,7 @@ fn set_in_game_overlay_active(app: AppHandle, state: State<AppState>, active: bo
         return;
     }
     state.launcher.set_overlay_active(active);
+    state.diagnostic_hud.set_ui_overlay_active(active);
     let perf = state
         .settings
         .lock()

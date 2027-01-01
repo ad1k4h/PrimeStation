@@ -820,6 +820,7 @@ impl LiveSessionHwAccumulator {
 pub struct DiagnosticHudManager {
     settings: Arc<Mutex<DiagnosticOverlaySettings>>,
     game_running: Arc<AtomicBool>,
+    ui_overlay_active: Arc<AtomicBool>,
     active_game_pid: Arc<std::sync::atomic::AtomicU32>,
     fps_tracker: Arc<FpsTracker>,
     session_hw: Arc<Mutex<LiveSessionHwAccumulator>>,
@@ -829,6 +830,7 @@ impl DiagnosticHudManager {
     pub fn start(telemetry: Arc<TelemetryMonitor>) -> Self {
         let settings = Arc::new(Mutex::new(DiagnosticOverlaySettings::default()));
         let game_running = Arc::new(AtomicBool::new(false));
+        let ui_overlay_active = Arc::new(AtomicBool::new(false));
         let active_game_pid = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let fps_tracker = Arc::new(FpsTracker::new());
         let session_hw = Arc::new(Mutex::new(LiveSessionHwAccumulator::default()));
@@ -876,12 +878,13 @@ impl DiagnosticHudManager {
         {
             let cfg_bg = Arc::clone(&settings);
             let game_bg = Arc::clone(&game_running);
+            let ui_bg = Arc::clone(&ui_overlay_active);
             let fps_bg = Arc::clone(&fps_tracker);
             let tel_bg = Arc::clone(&telemetry);
             std::thread::Builder::new()
                 .name("primestation-diag-hud".into())
                 .spawn(move || {
-                    win32_diag_hud::run_diag_hud_thread(cfg_bg, game_bg, tel_bg, fps_bg);
+                    win32_diag_hud::run_diag_hud_thread(cfg_bg, game_bg, ui_bg, tel_bg, fps_bg);
                 })
                 .ok();
         }
@@ -893,10 +896,15 @@ impl DiagnosticHudManager {
         Self {
             settings,
             game_running,
+            ui_overlay_active,
             active_game_pid,
             fps_tracker,
             session_hw,
         }
+    }
+
+    pub fn set_ui_overlay_active(&self, active: bool) {
+        self.ui_overlay_active.store(active, Ordering::SeqCst);
     }
 
     pub fn apply_settings(
@@ -1130,6 +1138,8 @@ mod win32_diag_hud {
             dwFlags: u32,
         ) -> BOOL;
         fn GetSystemMetrics(nIndex: i32) -> i32;
+        fn GetForegroundWindow() -> HWND;
+        fn GetWindowThreadProcessId(hWnd: HWND, lpdwProcessId: *mut u32) -> u32;
     }
 
     #[link(name = "gdi32")]
@@ -1494,9 +1504,11 @@ mod win32_diag_hud {
     pub fn run_diag_hud_thread(
         settings: Arc<Mutex<DiagnosticOverlaySettings>>,
         game_running: Arc<AtomicBool>,
+        ui_overlay_active: Arc<AtomicBool>,
         telemetry: Arc<TelemetryMonitor>,
         fps_tracker: Arc<FpsTracker>,
     ) {
+        let my_pid = std::process::id();
         unsafe {
             let hinst = GetModuleHandleW(std::ptr::null());
             let cls = wide_z("PrimeStationDiagHudOverlay");
@@ -1557,8 +1569,16 @@ mod win32_diag_hud {
                     .map(|g| g.clone())
                     .unwrap_or_default();
                 let is_game = game_running.load(Ordering::Relaxed);
-                // Strictly display Diagnostic Overlay ONLY while a game is actively running (never over PrimeStation's menu UI!)
-                let should_show = cfg.enabled && is_game;
+                let in_ui = ui_overlay_active.load(Ordering::Relaxed);
+                let fg = GetForegroundWindow();
+                let mut fg_pid: u32 = 0;
+                if fg != 0 {
+                    GetWindowThreadProcessId(fg, &mut fg_pid);
+                }
+                let primestation_focused = fg_pid == my_pid;
+                // Strictly display Diagnostic FPS Overlay ONLY while a game is running AND we are actually
+                // inside the game (immediately hidden on PrimeStation Dashboard, Settings, or Overlay!).
+                let should_show = cfg.enabled && is_game && !in_ui && !primestation_focused;
 
                 if !should_show {
                     if was_visible {

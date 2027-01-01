@@ -1144,8 +1144,10 @@ pub struct WebPortalSettings {
     pub allow_live_stream: bool,
     /// "auto" | "nvenc" | "amf" | "qsv" | "cpu"
     pub stream_encoder: String,
-    /// "fast" | "balanced" | "quality"
+    /// Encoder-specific preset: NVENC `p1..p6`, CPU `ultrafast|superfast|veryfast|faster|fast|medium`, AMF `speed|balanced|quality`, QSV `veryfast|faster|fast|medium`
     pub stream_preset: String,
+    /// Encoder-specific tune: CPU `zerolatency|fastdecode|film|animation|none`, NVENC `ll|ull|hq`, AMF `ultralowlatency|lowlatency|transcoding`
+    pub stream_tune: String,
     /// "cbr" | "vbr" | "cqp"
     pub stream_rate_control: String,
     /// "transcode" | "source"
@@ -1177,7 +1179,8 @@ impl Default for WebPortalSettings {
             allow_media: true,
             allow_live_stream: false,
             stream_encoder: "auto".to_string(),
-            stream_preset: "fast".to_string(),
+            stream_preset: "p2".to_string(),
+            stream_tune: "ll".to_string(),
             stream_rate_control: "cbr".to_string(),
             stream_mode: "transcode".to_string(),
             stream_codec: "h264".to_string(),

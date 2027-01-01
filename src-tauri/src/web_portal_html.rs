@@ -984,12 +984,12 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
             </select>
           </div>
           <div>
-            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">{ls_preset_lbl}</div>
-            <select id="ls-preset">
-              <option value="fast">{ls_preset_fast}</option>
-              <option value="balanced">{ls_preset_bal}</option>
-              <option value="quality">{ls_preset_qual}</option>
-            </select>
+            <div class="muted" id="ls-preset-lbl" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">{ls_preset_lbl}</div>
+            <select id="ls-preset"></select>
+          </div>
+          <div>
+            <div class="muted" id="ls-tune-lbl" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">Tune / Optimalizálás</div>
+            <select id="ls-tune"></select>
           </div>
           <div>
             <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">{ls_rc_lbl}</div>
@@ -2938,6 +2938,83 @@ window.addEventListener("beforeunload", () => {{
   }}
 }});
 
+const ENCODER_PRESETS = {{
+  cpu: [
+    ["ultrafast", "ultrafast (★ Low Latency)"],
+    ["superfast", "superfast"],
+    ["veryfast", "veryfast"],
+    ["faster", "faster"],
+    ["fast", "fast"],
+    ["medium", "medium"],
+  ],
+  nvenc: [
+    ["p1", "p1 (Fastest)"],
+    ["p2", "p2 (★ Recommended)"],
+    ["p3", "p3"],
+    ["p4", "p4 (Balanced)"],
+    ["p5", "p5"],
+    ["p6", "p6 (Quality)"],
+  ],
+  amf: [
+    ["speed", "Speed (★ Fast)"],
+    ["balanced", "Balanced"],
+    ["quality", "Quality"],
+  ],
+  qsv: [
+    ["veryfast", "veryfast (★ Fast)"],
+    ["faster", "faster"],
+    ["fast", "fast"],
+    ["medium", "medium"],
+  ],
+}};
+const ENCODER_TUNES = {{
+  cpu: [
+    ["zerolatency", "zerolatency (★ Low Latency)"],
+    ["fastdecode", "fastdecode"],
+    ["film", "film"],
+    ["animation", "animation"],
+    ["none", "None"],
+  ],
+  nvenc: [
+    ["ll", "LL (★ Low Latency)"],
+    ["ull", "ULL (Ultra Low Latency)"],
+    ["hq", "HQ (High Quality)"],
+  ],
+  amf: [
+    ["ultralowlatency", "ultralowlatency (★)"],
+    ["lowlatency", "lowlatency"],
+    ["transcoding", "transcoding"],
+  ],
+  qsv: [
+    ["low_power", "Low Power (★)"],
+    ["normal", "Normal"],
+  ],
+}};
+
+function syncEncoderDynamicDropdowns(enc, selectedPreset, selectedTune) {{
+  const key = (enc === "cpu" || enc === "amf" || enc === "qsv") ? enc : "nvenc";
+  const pSel = document.getElementById("ls-preset");
+  const tSel = document.getElementById("ls-tune");
+  const pLbl = document.getElementById("ls-preset-lbl");
+  const tLbl = document.getElementById("ls-tune-lbl");
+  if (pLbl) pLbl.textContent = key === "cpu" ? "CPU Preset (x264 / x265)" : key.toUpperCase() + " Preset";
+  if (tLbl) tLbl.textContent = key === "cpu" ? "CPU Tune" : key === "amf" ? "AMF Usage" : key === "qsv" ? "QSV Mode" : "NVENC Tune";
+  if (pSel) {{
+    const opts = ENCODER_PRESETS[key];
+    pSel.innerHTML = opts.map(([v, l]) => `<option value="${{v}}">${{l}}</option>`).join("");
+    pSel.value = opts.some(([v]) => v === selectedPreset) ? selectedPreset : opts[key === "nvenc" ? 1 : 0][0];
+  }}
+  if (tSel) {{
+    const opts = ENCODER_TUNES[key];
+    tSel.innerHTML = opts.map(([v, l]) => `<option value="${{v}}">${{l}}</option>`).join("");
+    tSel.value = opts.some(([v]) => v === selectedTune) ? selectedTune : opts[0][0];
+  }}
+}}
+document.getElementById("ls-encoder")?.addEventListener("change", e => {{
+  syncEncoderDynamicDropdowns(e.target.value, null, null);
+}});
+syncEncoderDynamicDropdowns("auto", "p2", "ll");
+
 async function loadStreamConfig() {{
   if (!ALLOW_S) return;
   try {{
@@ -2945,8 +3022,9 @@ async function loadStreamConfig() {{
     if (!r.ok) return;
     const c = await r.json();
     lsConfig = c;
-    document.getElementById("ls-encoder").value = c.encoder || "auto";
-    document.getElementById("ls-preset").value = c.preset || "fast";
+    const enc = c.encoder || "auto";
+    document.getElementById("ls-encoder").value = enc;
+    syncEncoderDynamicDropdowns(enc, c.preset, c.tune);
     document.getElementById("ls-rc").value = c.rateControl || "cbr";
     document.getElementById("ls-mode").value = c.mode || "transcode";
     document.getElementById("ls-codec").value = c.codec || "h264";
@@ -3239,7 +3317,10 @@ async function startLiveStream(isReconnect = false) {{
 
   try {{
     const resp = await fetch(streamUrl, {{ signal: lsAbort.signal }});
-    if (!resp.ok || !resp.body) throw new Error(`HTTP ${{resp.status}}`);
+    if (!resp.ok || !resp.body) {{
+      const detail = await resp.text().catch(() => "");
+      throw new Error(`HTTP ${{resp.status}}${{detail ? ": " + detail.slice(0, 140) : ""}}`);
+    }}
     const hasAudio = resp.headers.get("x-stream-audio") === "1";
     const encName = resp.headers.get("x-stream-encoder") || (lsConfig.codec || "h264");
     const capName = resp.headers.get("x-stream-capture") || "";
@@ -3413,6 +3494,7 @@ document.getElementById("ls-apply-btn")?.addEventListener("click", async () => {
   const payload = {{
     encoder: document.getElementById("ls-encoder").value,
     preset: document.getElementById("ls-preset").value,
+    tune: document.getElementById("ls-tune").value,
     rateControl: document.getElementById("ls-rc").value,
     mode: document.getElementById("ls-mode").value,
     codec: document.getElementById("ls-codec").value,
@@ -3595,9 +3677,6 @@ if (!document.getElementById("app-view").classList.contains("hidden")) {{
         ls_heal_lbl = if is_hu { "Öngyógyítás" } else { "Recoveries" },
         ls_enc_lbl = if is_hu { "Kódoló (GPU / CPU)" } else { "Encoder (GPU / CPU)" },
         ls_preset_lbl = if is_hu { "Kódolói profil" } else { "Encoder Preset" },
-        ls_preset_fast = if is_hu { "Gyors (p2 / ultrafast)" } else { "Fast (p2 / ultrafast)" },
-        ls_preset_bal = if is_hu { "Kiegyensúlyozott (p4)" } else { "Balanced (p4)" },
-        ls_preset_qual = if is_hu { "Minőség (p6)" } else { "Quality (p6)" },
         ls_rc_lbl = if is_hu { "Bitráta vezérlés" } else { "Rate Control" },
         ls_rec_lbl = if is_hu { "Ajánlott" } else { "Recommended" },
         ls_audio_br_lbl = if is_hu { "Hang bitráta" } else { "Audio Bitrate" },

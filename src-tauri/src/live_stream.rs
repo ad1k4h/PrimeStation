@@ -283,56 +283,79 @@ impl LiveStreamManager {
         };
 
         // Probe Windows WASAPI loopback audio format before launching FFmpeg (0% overhead if disabled)
-        let audio_sample_rate: Option<u32> = if cfg.stream_audio_enabled {
+        let probed_audio_sr: Option<u32> = if cfg.stream_audio_enabled {
             wasapi_loopback::probe_loopback_sample_rate()
         } else {
             None
         };
 
-        let mut last_err = String::from("No compatible video capture/encoder pipeline found");
+        // Pass 1: try with WASAPI audio (if enabled & available); Pass 2: automatic video-only fallback!
+        let audio_passes: Vec<Option<u32>> = if probed_audio_sr.is_some() {
+            vec![probed_audio_sr, None]
+        } else {
+            vec![None]
+        };
 
-        for encoder in &encoders {
-            let is_hw = encoder.ends_with("_nvenc")
-                || encoder.ends_with("_amf")
-                || encoder.ends_with("_qsv");
+        let mut last_err = String::from("No compatible video capture/encoder pipeline found");
+        let err_log_path = std::env::temp_dir().join("primestation_live_stream_ffmpeg.log");
+
+        for audio_sample_rate in audio_passes {
+            // Build candidate (encoder, cap_mode) pairs — plus a guaranteed final `libx264` + `gdigrab` safety net!
+            let mut pairs: Vec<(String, &'static str)> = Vec::new();
+            for encoder in &encoders {
+                let is_hw = encoder.ends_with("_nvenc")
+                    || encoder.ends_with("_amf")
+                    || encoder.ends_with("_qsv");
+
+                #[cfg(target_os = "windows")]
+                let cap_modes: Vec<&'static str> = if is_hw {
+                    if needs_scale {
+                        // 100% zero-copy VRAM capture + D3D11 GPU scaler -> NVENC/AMF/QSV first!
+                        vec!["ddagrab_gpu_scale", "ddagrab_sw", "gdigrab"]
+                    } else {
+                        // 100% zero-copy native VRAM capture -> NVENC/AMF/QSV first!
+                        vec!["ddagrab_gpu", "ddagrab_sw", "gdigrab"]
+                    }
+                } else {
+                    // Explicit CPU encoder: ddagrab software download captures full desktop+UI+games fast, gdigrab fallback!
+                    vec!["ddagrab_sw", "gdigrab"]
+                };
+                #[cfg(not(target_os = "windows"))]
+                let cap_modes: Vec<&'static str> = {
+                    let _ = (is_hw, needs_scale);
+                    vec!["native"]
+                };
+
+                for cm in cap_modes {
+                    pairs.push((encoder.clone(), cm));
+                }
+            }
 
             #[cfg(target_os = "windows")]
-            let cap_modes: Vec<&str> = if is_hw {
-                if needs_scale {
-                    // 100% zero-copy VRAM capture + D3D11 GPU scaler -> NVENC/AMF/QSV first!
-                    vec!["ddagrab_gpu_scale", "ddagrab_sw", "gdigrab"]
-                } else {
-                    // 100% zero-copy native VRAM capture -> NVENC/AMF/QSV first!
-                    vec!["ddagrab_gpu", "ddagrab_sw", "gdigrab"]
-                }
-            } else {
-                // Explicit CPU encoder: ddagrab software download is MUCH faster than gdigrab!
-                vec!["ddagrab_sw", "gdigrab"]
-            };
-            #[cfg(not(target_os = "windows"))]
-            let cap_modes: Vec<&str> = {
-                let _ = (is_hw, needs_scale);
-                vec!["native"]
-            };
+            if !pairs.iter().any(|(e, c)| e == "libx264" && *c == "gdigrab") {
+                pairs.push(("libx264".to_string(), "gdigrab"));
+            }
 
-            for cap_mode in cap_modes {
+            for (encoder, cap_mode) in pairs {
                 if self.current_generation() != gen {
                     return Err("Stream cancelled".to_string());
                 }
                 match spawn_ffmpeg_live_candidate(
                     &ffmpeg,
                     cap_mode,
-                    encoder,
+                    &encoder,
                     cfg,
                     target_dims,
                     audio_sample_rate,
+                    &err_log_path,
                 ) {
                     Ok(mut child) => {
                         let audio_stop = Arc::new(AtomicBool::new(false));
                         let has_audio = audio_sample_rate.is_some();
 
-                        // If WASAPI audio is enabled, start pumping steady PCM frames into FFmpeg stdin immediately!
-                        if let (Some(sr), Some(stdin_pipe)) = (audio_sample_rate, child.stdin.take()) {
+                        if let (Some(sr), Some(stdin_pipe)) =
+                            (audio_sample_rate, child.stdin.take())
+                        {
                             wasapi_loopback::spawn_loopback_feeder(
                                 stdin_pipe,
                                 sr,
@@ -340,8 +363,8 @@ impl LiveStreamManager {
                             );
                         }
 
-                        // Quick 350ms liveness check so incompatible D3D11/encoder combos fall back instantaneously!
-                        std::thread::sleep(Duration::from_millis(350));
+                        // 450ms liveness check so incompatible D3D11/encoder combos fall back cleanly!
+                        std::thread::sleep(Duration::from_millis(450));
                         match child.try_wait() {
                             Ok(None) => {
                                 let pid = child.id();
@@ -361,11 +384,11 @@ impl LiveStreamManager {
                                 crate::logger::info(
                                     "live_stream",
                                     &format!(
-                                        "Live stream active: capture={} encoder={} codec={} preset={} rc={} res={} {}fps {:.0}Mbps audio={} (pid={})",
+                                        "Live stream active: capture={} encoder={} preset={} tune={} rc={} res={} {}fps {:.0}Mbps audio={} (pid={})",
                                         cap_mode,
                                         encoder,
-                                        cfg.stream_codec,
                                         cfg.stream_preset,
+                                        cfg.stream_tune,
                                         cfg.stream_rate_control,
                                         cfg.stream_resolution,
                                         cfg.stream_fps,
@@ -377,7 +400,7 @@ impl LiveStreamManager {
                                 return Ok(LiveStreamSession {
                                     child,
                                     generation: gen,
-                                    encoder: encoder.clone(),
+                                    encoder,
                                     capture_mode: cap_mode.to_string(),
                                     has_audio,
                                     audio_stop,
@@ -385,9 +408,20 @@ impl LiveStreamManager {
                             }
                             Ok(Some(status)) => {
                                 audio_stop.store(true, Ordering::SeqCst);
+                                let err_tail = std::fs::read_to_string(&err_log_path)
+                                    .ok()
+                                    .map(|s| {
+                                        s.lines()
+                                            .rev()
+                                            .find(|l| !l.trim().is_empty())
+                                            .unwrap_or("")
+                                            .trim()
+                                            .to_string()
+                                    })
+                                    .unwrap_or_default();
                                 last_err = format!(
-                                    "{} + {} exited early ({})",
-                                    cap_mode, encoder, status
+                                    "{} + {} (audio={}) exited ({}): {}",
+                                    cap_mode, encoder, has_audio, status, err_tail
                                 );
                                 crate::logger::warn("live_stream", &last_err);
                             }
@@ -635,6 +669,7 @@ fn spawn_ffmpeg_live_candidate(
     cfg: &WebPortalSettings,
     target_dims: Option<(u32, u32)>,
     audio_sample_rate: Option<u32>,
+    err_log_path: &Path,
 ) -> Result<Child, String> {
     let fps = cfg.stream_fps.clamp(24, 120);
     let gop = fps.clamp(30, 120);
@@ -644,6 +679,7 @@ fn spawn_ffmpeg_live_candidate(
     let fps_str = fps.to_string();
     let gop_str = gop.to_string();
     let preset_mode = cfg.stream_preset.as_str();
+    let tune_mode = cfg.stream_tune.as_str();
     let rc_mode = cfg.stream_rate_control.as_str();
     let audio_kbps = cfg.stream_audio_bitrate_kbps.clamp(96, 320);
 
@@ -681,7 +717,7 @@ fn spawn_ffmpeg_live_candidate(
         ]);
     }
 
-    // Video capture source (OBS-grade zero-copy DXGI ddagrab on Windows!)
+    // Video capture source — captures the ENTIRE Windows monitor (PrimeStation UI + Desktop + Games + Cursor!)
     #[cfg(target_os = "windows")]
     {
         let sw_scale = match target_dims {
@@ -805,39 +841,43 @@ fn spawn_ffmpeg_live_candidate(
         cmd.arg("-an");
     }
 
-    // Video encoder profile (identical OBS-grade ASIC tuning as PrimeStation DVR!)
-    // Explicit output `-r <fps>` enforces constant CFR timestamps so Chrome MSE NEVER stalls!
-    cmd.args([
-        "-c:v", encoder, "-r", &fps_str, "-g", &gop_str, "-keyint_min", &gop_str, "-bf", "0",
-    ]);
+    // Video encoder profile — exact, battle-tested per-encoder presets & tunes!
+    cmd.args(["-c:v", encoder, "-g", &gop_str, "-keyint_min", &gop_str, "-bf", "0"]);
 
     if is_nvenc {
         let nv_preset = match preset_mode {
-            "quality" => "p6",
-            "balanced" => "p4",
+            "p1" => "p1",
+            "p2" | "fast" => "p2",
+            "p3" => "p3",
+            "p4" | "balanced" => "p4",
+            "p5" => "p5",
+            "p6" | "quality" => "p6",
             _ => "p2",
+        };
+        let nv_tune = match tune_mode {
+            "ull" => "ull",
+            "hq" => "hq",
+            _ => "ll",
         };
         cmd.args([
             "-preset",
             nv_preset,
             "-tune",
-            "ull",
+            nv_tune,
             "-zerolatency",
             "1",
-            "-delay",
-            "0",
-            "-rc-lookahead",
-            "0",
             "-spatial-aq",
             "0",
             "-temporal-aq",
+            "0",
+            "-rc-lookahead",
             "0",
             "-no-scenecut",
             "1",
         ]);
         match rc_mode {
             "cqp" => {
-                let qp = if preset_mode == "quality" { "20" } else { "24" };
+                let qp = if nv_preset == "p6" || nv_preset == "p5" { "20" } else { "23" };
                 cmd.args(["-rc", "constqp", "-qp", qp]);
             }
             "vbr" => {
@@ -870,8 +910,14 @@ fn spawn_ffmpeg_live_candidate(
         }
     } else if is_amf {
         let amf_q = match preset_mode {
-            "quality" => "balanced",
+            "quality" => "quality",
+            "balanced" => "balanced",
             _ => "speed",
+        };
+        let amf_usage = match tune_mode {
+            "lowlatency" => "lowlatency",
+            "transcoding" => "transcoding",
+            _ => "ultralowlatency",
         };
         let amf_rc = match rc_mode {
             "cqp" => "cqp",
@@ -880,7 +926,7 @@ fn spawn_ffmpeg_live_candidate(
         };
         cmd.args([
             "-usage",
-            "ultralowlatency",
+            amf_usage,
             "-quality",
             amf_q,
             "-rc",
@@ -897,16 +943,16 @@ fn spawn_ffmpeg_live_candidate(
         }
     } else if is_qsv {
         let qsv_p = match preset_mode {
-            "quality" => "faster",
+            "medium" | "quality" => "medium",
+            "fast" => "fast",
+            "faster" | "balanced" => "faster",
             _ => "veryfast",
         };
+        cmd.args(["-preset", qsv_p, "-async_depth", "1"]);
+        if tune_mode != "normal" {
+            cmd.args(["-low_power", "1"]);
+        }
         cmd.args([
-            "-preset",
-            qsv_p,
-            "-low_power",
-            "1",
-            "-async_depth",
-            "1",
             "-b:v",
             &format!("{}k", bitrate_kbps),
             "-maxrate",
@@ -918,34 +964,48 @@ fn spawn_ffmpeg_live_candidate(
             cmd.args(["-tag:v", "hvc1"]);
         }
     } else {
+        // CPU encoder (libx264 / libx265) with REAL x264/x265 presets & tunes!
         let cpu_p = match preset_mode {
-            "quality" => "veryfast",
-            "balanced" => "superfast",
+            "superfast" => "superfast",
+            "veryfast" | "balanced" => "veryfast",
+            "faster" => "faster",
+            "fast" => "fast",
+            "medium" | "quality" => "medium",
             _ => "ultrafast",
         };
         cmd.args(["-preset", cpu_p, "-threads", "4", "-sc_threshold", "0"]);
         if is_hevc {
-            cmd.args([
-                "-tune",
-                "zerolatency",
-                "-x265-params",
-                "lookahead-slices=0:rc-lookahead=0:bframes=0",
-                "-tag:v",
-                "hvc1",
-            ]);
+            match tune_mode {
+                "fastdecode" => { cmd.args(["-tune", "fastdecode"]); }
+                "none" => {}
+                _ => { cmd.args(["-tune", "zerolatency"]); }
+            }
+            cmd.args(["-tag:v", "hvc1"]);
         } else {
-            cmd.args([
-                "-tune",
-                "zerolatency",
-                "-profile:v",
-                "baseline",
-                "-x264-params",
-                "sliced-threads=1:rc-lookahead=0:sync-lookahead=0",
-            ]);
+            match tune_mode {
+                "fastdecode" => { cmd.args(["-tune", "fastdecode"]); }
+                "film" => { cmd.args(["-tune", "film"]); }
+                "animation" => { cmd.args(["-tune", "animation"]); }
+                "none" => {}
+                _ => {
+                    cmd.args([
+                        "-tune",
+                        "zerolatency",
+                        "-x264-params",
+                        "sliced-threads=1:rc-lookahead=0:sync-lookahead=0",
+                    ]);
+                }
+            }
+            cmd.args(["-profile:v", "baseline"]);
         }
         match rc_mode {
             "cqp" => {
-                cmd.args(["-crf", if preset_mode == "quality" { "21" } else { "25" }]);
+                let crf = match cpu_p {
+                    "medium" | "fast" => "21",
+                    "faster" | "veryfast" => "23",
+                    _ => "25",
+                };
+                cmd.args(["-crf", crf]);
             }
             _ => {
                 cmd.args([
@@ -960,7 +1020,7 @@ fn spawn_ffmpeg_live_candidate(
         }
     }
 
-    // 33ms micro-fragments + bounded interleave delta so A/V muxer NEVER deadlocks on static frames!
+    // 40ms micro-fragments + bounded interleave delta so A/V muxer NEVER deadlocks!
     cmd.args([
         "-max_interleave_delta",
         "500000",
@@ -973,24 +1033,28 @@ fn spawn_ffmpeg_live_candidate(
         "-f",
         "mp4",
         "-frag_duration",
-        "33333",
+        "40000",
         "-movflags",
-        "empty_moov+default_base_moof+omit_tfhd_offset",
+        "empty_moov+default_base_moof",
         "pipe:1",
     ]);
 
+    let err_file = std::fs::File::create(err_log_path).ok();
     cmd.stdin(if audio_sample_rate.is_some() {
         Stdio::piped()
     } else {
         Stdio::null()
     })
-    .stdout(Stdio::piped())
-    .stderr(Stdio::null());
+    .stdout(Stdio::piped());
+    if let Some(f) = err_file {
+        cmd.stderr(Stdio::from(f));
+    } else {
+        cmd.stderr(Stdio::null());
+    }
 
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS: never preempts game render/audio threads!
         cmd.creation_flags(0x0800_0000 | 0x0000_4000);
     }
 

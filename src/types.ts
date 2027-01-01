@@ -419,7 +419,8 @@ export interface WebPortalSettings {
   allowMedia: boolean;
   allowLiveStream?: boolean;
   streamEncoder?: "auto" | "nvenc" | "amf" | "qsv" | "cpu" | string;
-  streamPreset?: "fast" | "balanced" | "quality" | string;
+  streamPreset?: string;
+  streamTune?: string;
   streamRateControl?: "cbr" | "vbr" | "cqp" | string;
   streamMode?: "transcode" | "source" | string;
   streamCodec?: "h264" | "h265" | string;
