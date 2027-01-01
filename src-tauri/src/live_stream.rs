@@ -1,17 +1,12 @@
-//! Ultra-Low-Latency LAN Live Screen Streaming (H.264 / H.265 fMP4 via GPU NVENC/AMF/QSV/CPU)
-//! + Remote Gamepad Input Bridge (Browser XInput / DualSense Gamepad API -> PrimeStation UI & ViGEmBus)!
-//!
-//! - Uses zero extra dependencies: spawns FFmpeg (`ddagrab`/`gdigrab` + hardware encoder) outputting
-//!   real-time fragmented MP4 (`frag_keyframe+empty_moov+default_base_moof`) straight over HTTP to
-//!   the browser's MSE `<video>` player with ~250ms LAN latency.
-//! - Supports BOTH `transcode` (720p / 1080p / 1440p @ 30/60/120fps, configurable Mbps) and `source`
-//!   (native desktop resolution/FPS) modes, with H.264 (`avc1`) or H.265/HEVC (`hvc1`).
-//! - Automatically terminates FFmpeg with zero leftover CPU/GPU load when the viewer disconnects.
-//! - Remote Gamepad packets control BOTH PrimeStation menus (via `dualsense-button` events) AND
-//!   Windows PC games (via kernel-level ViGEmBus virtual Xbox 360 / DUALSHOCK 4 controller)!
+//! Ultra-Low / Near-Zero Latency LAN Live Screen Streaming (H.264 / H.265 fMP4 via NVENC/AMF/QSV/CPU)
+//! + Full Remote Control Bridge:
+//!   - Mouse (1:1 absolute cursor + FPS Pointer Lock relative deltas + all buttons + wheel)
+//!   - Keyboard (full Win32 hardware scan-code SendInput — works in desktop, PrimeStation UI & DirectInput games!)
+//!   - Gamepad (Browser XInput / DualSense Gamepad API -> PrimeStation UI & Windows ViGEmBus!)
 
 use crate::models::{DualSenseButtonEvent, WebPortalSettings};
 use serde::Deserialize;
+use std::collections::HashSet;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(target_os = "windows")]
@@ -49,10 +44,42 @@ pub struct RemoteGamepadFrame {
     pub home: bool,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum RemoteInputEvent {
+    /// Absolute normalized desktop cursor position `[0.0 ..= 1.0]`
+    Move { x: f32, y: f32 },
+    /// Relative mouse delta (used for FPS Pointer Lock mode)
+    Rel { dx: i32, dy: i32 },
+    /// Mouse button down/up: 0=left, 1=middle, 2=right, 3=x1, 4=x2
+    Mousedown { button: u8 },
+    Mouseup { button: u8 },
+    /// Mouse wheel scroll (pixels/notches)
+    Wheel { dx: i32, dy: i32 },
+    /// Keyboard event by DOM `KeyboardEvent.code` (e.g. "KeyW", "Space", "Escape", "ArrowUp")
+    Keydown { code: String },
+    Keyup { code: String },
+    /// Safety release of all held keys & mouse buttons (sent on blur/disconnect)
+    ReleaseAll,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum RemoteInputPayload {
+    Batch { events: Vec<RemoteInputEvent> },
+    Single(RemoteInputEvent),
+}
+
 #[derive(Default)]
 struct MenuEdgeState {
     prev: RemoteGamepadFrame,
     last_stick_nav: Option<Instant>,
+}
+
+#[derive(Default)]
+struct HeldInputState {
+    keys: HashSet<String>,
+    buttons: HashSet<u8>,
 }
 
 #[cfg(target_os = "windows")]
@@ -73,6 +100,7 @@ pub struct LiveStreamManager {
     active_gen: AtomicU64,
     active_pid: Mutex<Option<u32>>,
     menu_edge: Mutex<MenuEdgeState>,
+    held_input: Mutex<HeldInputState>,
     last_gamepad_ms: AtomicU64,
     last_gamepad_kind: Mutex<String>,
     #[cfg(target_os = "windows")]
@@ -85,6 +113,7 @@ impl LiveStreamManager {
             active_gen: AtomicU64::new(0),
             active_pid: Mutex::new(None),
             menu_edge: Mutex::new(MenuEdgeState::default()),
+            held_input: Mutex::new(HeldInputState::default()),
             last_gamepad_ms: AtomicU64::new(0),
             last_gamepad_kind: Mutex::new(String::new()),
             #[cfg(target_os = "windows")]
@@ -114,7 +143,7 @@ impl LiveStreamManager {
         mgr
     }
 
-    /// Stops any active FFmpeg stream immediately and releases any remote virtual controller.
+    /// Stops any active FFmpeg stream immediately and releases any remote virtual controller / held keys.
     pub fn stop_stream(&self) {
         self.active_gen.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut pid_lock) = self.active_pid.lock() {
@@ -122,6 +151,7 @@ impl LiveStreamManager {
                 kill_pid(pid);
             }
         }
+        self.release_all_inputs();
         #[cfg(target_os = "windows")]
         if let Ok(mut v) = self.vigem.lock() {
             *v = None;
@@ -154,22 +184,24 @@ impl LiveStreamManager {
         (active, kind)
     }
 
-    /// Spawns a fresh low-latency FFmpeg fragmented-MP4 live capture process matching `cfg`.
-    /// Kills any previous stream cleanly first (only 1 encoder runs at a time to protect FPS!).
+    /// Spawns a near-zero-latency FFmpeg per-frame fragmented-MP4 (`frag_every_frame` + `flush_packets 1`)
+    /// live capture process matching `cfg`. Kills any previous stream first to protect game FPS.
     pub fn spawn_live_fmp4(
         &self,
         cfg: &WebPortalSettings,
         gpu_vendor_hint: Option<&str>,
     ) -> Result<(Child, u64), String> {
-        let ffmpeg = crate::capture::find_ffmpeg_binary()
-            .ok_or_else(|| "FFmpeg not installed — install FFmpeg in Settings → Capture".to_string())?;
+        let ffmpeg = crate::capture::find_ffmpeg_binary().ok_or_else(|| {
+            "FFmpeg not installed — install FFmpeg in Settings → Capture".to_string()
+        })?;
 
-        // Kill previous stream cleanly before starting a new one
         self.stop_stream();
         let gen = self.active_gen.fetch_add(1, Ordering::SeqCst) + 1;
 
         let fps = cfg.stream_fps.clamp(24, 120);
+        let gop = (fps / 2).clamp(15, 60);
         let bitrate_kbps = ((cfg.stream_bitrate_mbps.clamp(2.0, 50.0)) * 1000.0) as u32;
+        let buf_kbps = (bitrate_kbps / 4).max(500);
         let is_hevc = cfg.stream_codec.eq_ignore_ascii_case("h265")
             || cfg.stream_codec.eq_ignore_ascii_case("hevc");
         let is_source = cfg.stream_mode.eq_ignore_ascii_case("source")
@@ -189,7 +221,19 @@ impl LiveStreamManager {
         let encoder = pick_stream_encoder(is_hevc, &vendor);
 
         let mut cmd = Command::new(&ffmpeg);
-        cmd.args(["-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay"]);
+        cmd.args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-probesize",
+            "32",
+            "-analyzeduration",
+            "0",
+            "-fflags",
+            "+nobuffer+flush_packets",
+            "-flags",
+            "low_delay",
+        ]);
 
         #[cfg(target_os = "windows")]
         {
@@ -219,7 +263,14 @@ impl LiveStreamManager {
         }
         #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
         {
-            cmd.args(["-f", "x11grab", "-framerate", &fps.to_string(), "-i", ":0.0"]);
+            cmd.args([
+                "-f",
+                "x11grab",
+                "-framerate",
+                &fps.to_string(),
+                "-i",
+                ":0.0",
+            ]);
         }
 
         if let Some(vf) = scale_filter {
@@ -238,6 +289,14 @@ impl LiveStreamManager {
                     "ull",
                     "-zerolatency",
                     "1",
+                    "-delay",
+                    "0",
+                    "-rc-lookahead",
+                    "0",
+                    "-spatial-aq",
+                    "0",
+                    "-temporal-aq",
+                    "0",
                     "-rc",
                     "cbr",
                     "-b:v",
@@ -245,7 +304,7 @@ impl LiveStreamManager {
                     "-maxrate",
                     &format!("{}k", bitrate_kbps),
                     "-bufsize",
-                    &format!("{}k", bitrate_kbps / 2),
+                    &format!("{}k", buf_kbps),
                 ]);
                 if encoder == "hevc_nvenc" {
                     cmd.args(["-tag:v", "hvc1"]);
@@ -262,7 +321,7 @@ impl LiveStreamManager {
                     "-maxrate",
                     &format!("{}k", bitrate_kbps),
                     "-bufsize",
-                    &format!("{}k", bitrate_kbps / 2),
+                    &format!("{}k", buf_kbps),
                 ]);
                 if encoder == "hevc_amf" {
                     cmd.args(["-tag:v", "hvc1"]);
@@ -273,6 +332,8 @@ impl LiveStreamManager {
                     "-preset",
                     "veryfast",
                     "-low_delay_brc",
+                    "1",
+                    "-async_depth",
                     "1",
                     "-b:v",
                     &format!("{}k", bitrate_kbps),
@@ -287,6 +348,8 @@ impl LiveStreamManager {
                     "ultrafast",
                     "-tune",
                     "zerolatency",
+                    "-x265-params",
+                    "lookahead-slices=0:rc-lookahead=0:bframes=0",
                     "-tag:v",
                     "hvc1",
                     "-b:v",
@@ -294,7 +357,6 @@ impl LiveStreamManager {
                 ]);
             }
             _ => {
-                // libx264 universal low-latency fallback
                 cmd.args([
                     "-preset",
                     "ultrafast",
@@ -302,28 +364,34 @@ impl LiveStreamManager {
                     "zerolatency",
                     "-profile:v",
                     "baseline",
+                    "-x264-params",
+                    "sliced-threads=1:rc-lookahead=0:sync-lookahead=0",
                     "-b:v",
                     &format!("{}k", bitrate_kbps),
                     "-maxrate",
                     &format!("{}k", bitrate_kbps),
                     "-bufsize",
-                    &format!("{}k", bitrate_kbps / 2),
+                    &format!("{}k", buf_kbps),
                 ]);
             }
         }
 
+        // CRITICAL FOR ZERO LATENCY: `frag_every_frame` + `-flush_packets 1` flushes EVERY SINGLE
+        // frame as its own micro-moof immediately to TCP instead of buffering an entire GOP!
         cmd.args([
             "-g",
-            &fps.to_string(),
+            &gop.to_string(),
             "-keyint_min",
-            &fps.to_string(),
+            &gop.to_string(),
             "-bf",
             "0",
             "-an",
+            "-flush_packets",
+            "1",
             "-f",
             "mp4",
             "-movflags",
-            "frag_keyframe+empty_moov+default_base_moof",
+            "frag_every_frame+empty_moov+default_base_moof+omit_tfhd_offset",
             "pipe:1",
         ]);
 
@@ -347,7 +415,7 @@ impl LiveStreamManager {
         crate::logger::info(
             "live_stream",
             &format!(
-                "Started live stream: mode={} codec={} encoder={} res={} {}fps {}Mbps (pid={})",
+                "Started ULL live stream: mode={} codec={} encoder={} res={} {}fps {}Mbps (pid={})",
                 cfg.stream_mode,
                 cfg.stream_codec,
                 encoder,
@@ -365,6 +433,72 @@ impl LiveStreamManager {
             if *lock == Some(pid) {
                 *lock = None;
             }
+        }
+    }
+
+    /// Processes a batch of remote Mouse & Keyboard input events from the Web Companion!
+    pub fn apply_remote_inputs(&self, payload: RemoteInputPayload) {
+        match payload {
+            RemoteInputPayload::Batch { events } => {
+                for ev in events {
+                    self.apply_remote_input(ev);
+                }
+            }
+            RemoteInputPayload::Single(ev) => self.apply_remote_input(ev),
+        }
+    }
+
+    pub fn apply_remote_input(&self, ev: RemoteInputEvent) {
+        match ev {
+            RemoteInputEvent::Move { x, y } => {
+                win_input::mouse_move_norm(x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+            }
+            RemoteInputEvent::Rel { dx, dy } => {
+                win_input::mouse_move_rel(dx.clamp(-1500, 1500), dy.clamp(-1500, 1500));
+            }
+            RemoteInputEvent::Mousedown { button } => {
+                if let Ok(mut h) = self.held_input.lock() {
+                    h.buttons.insert(button);
+                }
+                win_input::mouse_button(button, true);
+            }
+            RemoteInputEvent::Mouseup { button } => {
+                if let Ok(mut h) = self.held_input.lock() {
+                    h.buttons.remove(&button);
+                }
+                win_input::mouse_button(button, false);
+            }
+            RemoteInputEvent::Wheel { dx, dy } => {
+                win_input::mouse_wheel(dx, dy);
+            }
+            RemoteInputEvent::Keydown { code } => {
+                if let Ok(mut h) = self.held_input.lock() {
+                    h.keys.insert(code.clone());
+                }
+                win_input::key_event(&code, true);
+            }
+            RemoteInputEvent::Keyup { code } => {
+                if let Ok(mut h) = self.held_input.lock() {
+                    h.keys.remove(&code);
+                }
+                win_input::key_event(&code, false);
+            }
+            RemoteInputEvent::ReleaseAll => {
+                self.release_all_inputs();
+            }
+        }
+    }
+
+    pub fn release_all_inputs(&self) {
+        let (keys, buttons): (Vec<String>, Vec<u8>) = match self.held_input.lock() {
+            Ok(mut h) => (h.keys.drain().collect(), h.buttons.drain().collect()),
+            Err(_) => return,
+        };
+        for k in keys {
+            win_input::key_event(&k, false);
+        }
+        for b in buttons {
+            win_input::mouse_button(b, false);
         }
     }
 
@@ -394,13 +528,11 @@ impl LiveStreamManager {
             }
         }
 
-        // 1. Feed Windows ViGEmBus virtual controller when playing a game (or anytime remote input arrives in-game!)
         #[cfg(target_os = "windows")]
         if in_game_locked {
             self.update_remote_vigem(frame);
         }
 
-        // 2. Always allow Home/PS button to toggle In-Game Overlay; in menus, translate edges to UI events!
         if let Ok(mut edge) = self.menu_edge.lock() {
             let p = &edge.prev;
             let emit_btn = |name: &str| {
@@ -429,7 +561,6 @@ impl LiveStreamManager {
                 if frame.left && !p.left { emit_btn("left"); }
                 if frame.right && !p.right { emit_btn("right"); }
 
-                // Analog left-stick menu navigation with 180ms repeat cadence
                 let can_nav = edge
                     .last_stick_nav
                     .map(|t| t.elapsed() >= Duration::from_millis(180))
@@ -463,11 +594,17 @@ impl LiveStreamManager {
         }
         if lock.is_none() {
             if let Ok(client) = vigem_client::Client::connect() {
-                let mut target = vigem_client::Xbox360Wired::new(client, vigem_client::TargetId::XBOX360_WIRED);
+                let mut target = vigem_client::Xbox360Wired::new(
+                    client,
+                    vigem_client::TargetId::XBOX360_WIRED,
+                );
                 if target.plugin().is_ok() {
                     let _ = target.wait_ready();
                     let _ = target.update(&vigem_client::XGamepad::default());
-                    crate::logger::info("live_stream", "Plugged in remote Web Companion virtual Xbox 360 controller");
+                    crate::logger::info(
+                        "live_stream",
+                        "Plugged in remote Web Companion virtual Xbox 360 controller",
+                    );
                     *lock = Some(RemoteVigemHolder {
                         target,
                         last_packet: Instant::now(),
@@ -540,4 +677,285 @@ fn kill_pid(pid: u32) {
     {
         let _ = Command::new("kill").args(["-9", &pid.to_string()]).output();
     }
+}
+
+// =========================================================================
+// WINDOWS WIN32 HARDWARE-SCANCODE KEYBOARD + MOUSE SENDINPUT ENGINE
+// =========================================================================
+#[cfg(target_os = "windows")]
+mod win_input {
+    const INPUT_MOUSE: u32 = 0;
+    const INPUT_KEYBOARD: u32 = 1;
+
+    const MOUSEEVENTF_MOVE: u32 = 0x0001;
+    const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
+    const MOUSEEVENTF_LEFTUP: u32 = 0x0004;
+    const MOUSEEVENTF_RIGHTDOWN: u32 = 0x0008;
+    const MOUSEEVENTF_RIGHTUP: u32 = 0x0010;
+    const MOUSEEVENTF_MIDDLEDOWN: u32 = 0x0020;
+    const MOUSEEVENTF_MIDDLEUP: u32 = 0x0040;
+    const MOUSEEVENTF_XDOWN: u32 = 0x0080;
+    const MOUSEEVENTF_XUP: u32 = 0x0100;
+    const MOUSEEVENTF_WHEEL: u32 = 0x0800;
+    const MOUSEEVENTF_HWHEEL: u32 = 0x1000;
+    const MOUSEEVENTF_VIRTUALDESK: u32 = 0x4000;
+    const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
+
+    const KEYEVENTF_EXTENDEDKEY: u32 = 0x0001;
+    const KEYEVENTF_KEYUP: u32 = 0x0002;
+    const KEYEVENTF_SCANCODE: u32 = 0x0008;
+
+    const SM_CXSCREEN: i32 = 0;
+    const SM_CYSCREEN: i32 = 1;
+    const SM_XVIRTUALSCREEN: i32 = 76;
+    const SM_YVIRTUALSCREEN: i32 = 77;
+    const SM_CXVIRTUALSCREEN: i32 = 78;
+    const SM_CYVIRTUALSCREEN: i32 = 79;
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct MOUSEINPUT {
+        dx: i32,
+        dy: i32,
+        mouse_data: u32,
+        dw_flags: u32,
+        time: u32,
+        dw_extra_info: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct KEYBDINPUT {
+        w_vk: u16,
+        w_scan: u16,
+        dw_flags: u32,
+        time: u32,
+        dw_extra_info: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct HARDWAREINPUT {
+        u_msg: u32,
+        w_param_l: u16,
+        w_param_h: u16,
+    }
+
+    #[repr(C)]
+    union INPUT_UNION {
+        mi: MOUSEINPUT,
+        ki: KEYBDINPUT,
+        hi: HARDWAREINPUT,
+    }
+
+    #[repr(C)]
+    struct INPUT {
+        r#type: u32,
+        u: INPUT_UNION,
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    const _: () = assert!(std::mem::size_of::<INPUT>() == 40);
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetSystemMetrics(nIndex: i32) -> i32;
+        fn MapVirtualKeyW(uCode: u32, uMapType: u32) -> u32;
+        fn SendInput(cInputs: u32, pInputs: *const INPUT, cbSize: i32) -> u32;
+    }
+
+    fn send_mi(dx: i32, dy: i32, mouse_data: u32, dw_flags: u32) {
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            u: INPUT_UNION {
+                mi: MOUSEINPUT {
+                    dx,
+                    dy,
+                    mouse_data,
+                    dw_flags,
+                    time: 0,
+                    dw_extra_info: 0,
+                },
+            },
+        };
+        unsafe {
+            let _ = SendInput(1, &input, std::mem::size_of::<INPUT>() as i32);
+        }
+    }
+
+    pub fn mouse_move_norm(nx: f32, ny: f32) {
+        unsafe {
+            let sw = GetSystemMetrics(SM_CXSCREEN).max(1);
+            let sh = GetSystemMetrics(SM_CYSCREEN).max(1);
+            let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(sw);
+            let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(sh);
+            let px = (nx * (sw - 1) as f32).round() as i32;
+            let py = (ny * (sh - 1) as f32).round() as i32;
+            let (ax, ay) = crate::dualsense::virtual_desk_pixel_to_abs(px, py, vx, vy, vw, vh);
+            send_mi(ax, ay, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK);
+        }
+    }
+
+    pub fn mouse_move_rel(dx: i32, dy: i32) {
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        send_mi(dx, dy, 0, MOUSEEVENTF_MOVE);
+    }
+
+    pub fn mouse_button(btn: u8, down: bool) {
+        let (flags, data) = match (btn, down) {
+            (0, true) => (MOUSEEVENTF_LEFTDOWN, 0),
+            (0, false) => (MOUSEEVENTF_LEFTUP, 0),
+            (1, true) => (MOUSEEVENTF_MIDDLEDOWN, 0),
+            (1, false) => (MOUSEEVENTF_MIDDLEUP, 0),
+            (2, true) => (MOUSEEVENTF_RIGHTDOWN, 0),
+            (2, false) => (MOUSEEVENTF_RIGHTUP, 0),
+            (3, true) => (MOUSEEVENTF_XDOWN, 1),
+            (3, false) => (MOUSEEVENTF_XUP, 1),
+            (4, true) => (MOUSEEVENTF_XDOWN, 2),
+            (4, false) => (MOUSEEVENTF_XUP, 2),
+            _ => return,
+        };
+        send_mi(0, 0, data, flags);
+    }
+
+    pub fn mouse_wheel(dx: i32, dy: i32) {
+        if dy != 0 {
+            // Browser deltaY > 0 scrolls DOWN; Win32 positive WHEEL_DELTA scrolls UP
+            let delta = (-dy).clamp(-600, 600);
+            send_mi(0, 0, delta as u32, MOUSEEVENTF_WHEEL);
+        }
+        if dx != 0 {
+            let delta = dx.clamp(-600, 600);
+            send_mi(0, 0, delta as u32, MOUSEEVENTF_HWHEEL);
+        }
+    }
+
+    /// Maps browser `KeyboardEvent.code` -> `(Win32 VK, is_extended)`
+    fn dom_code_to_vk(code: &str) -> Option<(u16, bool)> {
+        let b = code.as_bytes();
+        if b.len() == 4 && code.starts_with("Key") {
+            let c = b[3];
+            if c.is_ascii_uppercase() {
+                return Some((c as u16, false));
+            }
+        }
+        if b.len() == 6 && code.starts_with("Digit") {
+            let c = b[5];
+            if c.is_ascii_digit() {
+                return Some((c as u16, false));
+            }
+        }
+        match code {
+            "Backspace" => Some((0x08, false)),
+            "Tab" => Some((0x09, false)),
+            "Enter" => Some((0x0D, false)),
+            "NumpadEnter" => Some((0x0D, true)),
+            "ShiftLeft" => Some((0xA0, false)),
+            "ShiftRight" => Some((0xA1, true)),
+            "ControlLeft" => Some((0xA2, false)),
+            "ControlRight" => Some((0xA3, true)),
+            "AltLeft" => Some((0xA4, false)),
+            "AltRight" => Some((0xA5, true)),
+            "Pause" => Some((0x13, false)),
+            "CapsLock" => Some((0x14, false)),
+            "Escape" => Some((0x1B, false)),
+            "Space" => Some((0x20, false)),
+            "PageUp" => Some((0x21, true)),
+            "PageDown" => Some((0x22, true)),
+            "End" => Some((0x23, true)),
+            "Home" => Some((0x24, true)),
+            "ArrowLeft" => Some((0x25, true)),
+            "ArrowUp" => Some((0x26, true)),
+            "ArrowRight" => Some((0x27, true)),
+            "ArrowDown" => Some((0x28, true)),
+            "PrintScreen" => Some((0x2C, true)),
+            "Insert" => Some((0x2D, true)),
+            "Delete" => Some((0x2E, true)),
+            "MetaLeft" => Some((0x5B, true)),
+            "MetaRight" => Some((0x5C, true)),
+            "ContextMenu" => Some((0x5D, true)),
+            "Numpad0" => Some((0x60, false)),
+            "Numpad1" => Some((0x61, false)),
+            "Numpad2" => Some((0x62, false)),
+            "Numpad3" => Some((0x63, false)),
+            "Numpad4" => Some((0x64, false)),
+            "Numpad5" => Some((0x65, false)),
+            "Numpad6" => Some((0x66, false)),
+            "Numpad7" => Some((0x67, false)),
+            "Numpad8" => Some((0x68, false)),
+            "Numpad9" => Some((0x69, false)),
+            "NumpadMultiply" => Some((0x6A, false)),
+            "NumpadAdd" => Some((0x6B, false)),
+            "NumpadSubtract" => Some((0x6D, false)),
+            "NumpadDecimal" => Some((0x6E, false)),
+            "NumpadDivide" => Some((0x6F, true)),
+            "F1" => Some((0x70, false)),
+            "F2" => Some((0x71, false)),
+            "F3" => Some((0x72, false)),
+            "F4" => Some((0x73, false)),
+            "F5" => Some((0x74, false)),
+            "F6" => Some((0x75, false)),
+            "F7" => Some((0x76, false)),
+            "F8" => Some((0x77, false)),
+            "F9" => Some((0x78, false)),
+            "F10" => Some((0x79, false)),
+            "F11" => Some((0x7A, false)),
+            "F12" => Some((0x7B, false)),
+            "NumLock" => Some((0x90, true)),
+            "ScrollLock" => Some((0x91, false)),
+            "Semicolon" => Some((0xBA, false)),
+            "Equal" => Some((0xBB, false)),
+            "Comma" => Some((0xBC, false)),
+            "Minus" => Some((0xBD, false)),
+            "Period" => Some((0xBE, false)),
+            "Slash" => Some((0xBF, false)),
+            "Backquote" => Some((0xC0, false)),
+            "BracketLeft" => Some((0xDB, false)),
+            "Backslash" => Some((0xDC, false)),
+            "BracketRight" => Some((0xDD, false)),
+            "Quote" => Some((0xDE, false)),
+            "IntlBackslash" => Some((0xE2, false)),
+            _ => None,
+        }
+    }
+
+    pub fn key_event(code: &str, down: bool) {
+        let Some((vk, extended)) = dom_code_to_vk(code) else { return };
+        let scan = unsafe { MapVirtualKeyW(vk as u32, 0) as u16 };
+        let mut flags = if scan != 0 { KEYEVENTF_SCANCODE } else { 0 };
+        if extended {
+            flags |= KEYEVENTF_EXTENDEDKEY;
+        }
+        if !down {
+            flags |= KEYEVENTF_KEYUP;
+        }
+        let input = INPUT {
+            r#type: INPUT_KEYBOARD,
+            u: INPUT_UNION {
+                ki: KEYBDINPUT {
+                    w_vk: if scan != 0 { 0 } else { vk },
+                    w_scan: scan,
+                    dw_flags: flags,
+                    time: 0,
+                    dw_extra_info: 0,
+                },
+            },
+        };
+        unsafe {
+            let _ = SendInput(1, &input, std::mem::size_of::<INPUT>() as i32);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+mod win_input {
+    pub fn mouse_move_norm(_nx: f32, _ny: f32) {}
+    pub fn mouse_move_rel(_dx: i32, _dy: i32) {}
+    pub fn mouse_button(_btn: u8, _down: bool) {}
+    pub fn mouse_wheel(_dx: i32, _dy: i32) {}
+    pub fn key_event(_code: &str, _down: bool) {}
 }

@@ -812,22 +812,25 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
             <span class="dot" id="ls-dot"></span>
             <strong style="font-size:1rem;">📡 {tab_stream_lbl}</strong>
             <span class="pill dl" id="ls-status-pill">{ls_ready_lbl}</span>
+            <span class="pill" id="ls-lat-pill" style="display:none;">⚡ --ms</span>
             <span class="pill" id="ls-gp-pill">🎮 {ls_gp_wait_lbl}</span>
           </div>
           <div class="row" style="gap:8px;">
             <button class="btn sky" id="ls-start-btn">▶ {ls_start_lbl}</button>
             <button class="btn danger hidden" id="ls-stop-btn">⏹ {ls_stop_lbl}</button>
+            <button class="btn active" id="ls-kbm-btn" title="Keyboard &amp; Mouse">🖱+⌨️ ON</button>
+            <button class="btn" id="ls-lock-btn" title="Pointer Lock for 3D FPS games">🎯 FPS</button>
             <button class="btn" id="ls-fs-btn">⛶ Fullscreen</button>
           </div>
         </div>
 
-        <div class="stream-stage" id="ls-stage">
+        <div class="stream-stage" id="ls-stage" tabindex="0" style="outline:none;cursor:crosshair;">
           <div class="stream-overlay-badge">
             <span class="pill seed" id="ls-live-tag" style="display:none;">● LIVE</span>
             <span class="pill" id="ls-codec-tag" style="display:none;"></span>
           </div>
-          <video id="ls-video" autoplay playsinline muted></video>
-          <div id="ls-placeholder" class="muted" style="position:absolute;text-align:center;padding:20px;">
+          <video id="ls-video" autoplay playsinline muted style="user-select:none;-webkit-user-drag:none;"></video>
+          <div id="ls-placeholder" class="muted" style="position:absolute;text-align:center;padding:20px;pointer-events:none;">
             <div style="font-size:2.4rem;margin-bottom:8px;">📡</div>
             <div style="font-weight:800;color:#e2e8f0;margin-bottom:4px;">{ls_ph_title}</div>
             <div style="font-size:.82rem;">{ls_ph_desc}</div>
@@ -2592,14 +2595,168 @@ document.querySelectorAll("[data-msize]").forEach(btn => {{
 }});
 document.getElementById("refresh-media-btn")?.addEventListener("click", loadMedia);
 
-// === LIVE SCREEN STREAMING (MSE Low-Latency H.264/H.265) + REMOTE GAMEPAD API (Xbox/DualSense) ===
+// === ULTRA-ZERO-LATENCY LIVE SCREEN STREAMING + KEYBOARD / MOUSE / FPS POINTER LOCK / GAMEPAD ===
 let lsAbort = null;
 let lsStreaming = false;
+let lsLatRaf = 0;
+let lsKbmEnabled = true;
 let lsConfig = {{ mode: "transcode", codec: "h264", resolution: "1080p", fps: 60, bitrateMbps: 12, allowGamepad: true }};
 let gpRafId = 0;
 let gpLastSig = "";
 let gpLastSentMs = 0;
 let gpInFlight = false;
+let kbmQueue = [];
+let kbmFlushRaf = 0;
+let kbmPendingMove = null;
+let kbmPendingRelX = 0;
+let kbmPendingRelY = 0;
+
+function flushKbmQueue() {{
+  kbmFlushRaf = 0;
+  if (!lsStreaming || !lsKbmEnabled || !lsConfig.allowGamepad) {{
+    kbmQueue.length = 0;
+    kbmPendingMove = null;
+    kbmPendingRelX = 0;
+    kbmPendingRelY = 0;
+    return;
+  }}
+  const events = kbmQueue.splice(0, 32);
+  if (kbmPendingMove) {{
+    events.push(kbmPendingMove);
+    kbmPendingMove = null;
+  }}
+  if (kbmPendingRelX !== 0 || kbmPendingRelY !== 0) {{
+    events.push({{ kind: "rel", dx: Math.round(kbmPendingRelX), dy: Math.round(kbmPendingRelY) }});
+    kbmPendingRelX = 0;
+    kbmPendingRelY = 0;
+  }}
+  if (!events.length) return;
+  fetch("/api/stream/input", {{
+    method: "POST",
+    headers: {{ "Content-Type": "application/json" }},
+    body: JSON.stringify({{ events }}),
+    keepalive: true,
+  }}).catch(() => {{}});
+}}
+
+function sendKbmImmediate(ev) {{
+  if (!lsStreaming || !lsKbmEnabled || !lsConfig.allowGamepad) return;
+  kbmQueue.push(ev);
+  flushKbmQueue();
+}}
+
+function queueKbmMove(ev) {{
+  if (!lsStreaming || !lsKbmEnabled || !lsConfig.allowGamepad) return;
+  if (ev.kind === "move") kbmPendingMove = ev;
+  else if (ev.kind === "rel") {{ kbmPendingRelX += ev.dx; kbmPendingRelY += ev.dy; }}
+  if (!kbmFlushRaf) kbmFlushRaf = requestAnimationFrame(flushKbmQueue);
+}}
+
+function getVideoNormCoords(e) {{
+  const vid = document.getElementById("ls-video");
+  if (!vid) return null;
+  const r = vid.getBoundingClientRect();
+  const vw = vid.videoWidth || r.width || 16;
+  const vh = vid.videoHeight || r.height || 9;
+  const vidAspect = vw / vh;
+  const boxAspect = r.width / Math.max(1, r.height);
+  let drawW = r.width, drawH = r.height, offX = 0, offY = 0;
+  if (boxAspect > vidAspect) {{
+    drawW = r.height * vidAspect;
+    offX = (r.width - drawW) / 2;
+  }} else {{
+    drawH = r.width / vidAspect;
+    offY = (r.height - drawH) / 2;
+  }}
+  const nx = Math.min(1, Math.max(0, (e.clientX - r.left - offX) / Math.max(1, drawW)));
+  const ny = Math.min(1, Math.max(0, (e.clientY - r.top - offY) / Math.max(1, drawH)));
+  return {{ x: Math.round(nx * 10000) / 10000, y: Math.round(ny * 10000) / 10000 }};
+}}
+
+function bindStreamKbmEvents() {{
+  const stage = document.getElementById("ls-stage");
+  const vid = document.getElementById("ls-video");
+  if (!stage || !vid || stage.dataset.kbmBound) return;
+  stage.dataset.kbmBound = "1";
+
+  stage.addEventListener("contextmenu", e => {{ if (lsStreaming && lsKbmEnabled) e.preventDefault(); }});
+  stage.addEventListener("mousemove", e => {{
+    if (!lsStreaming || !lsKbmEnabled || !lsConfig.allowGamepad) return;
+    if (document.pointerLockElement === stage || document.pointerLockElement === vid) {{
+      if (e.movementX || e.movementY) queueKbmMove({{ kind: "rel", dx: e.movementX, dy: e.movementY }});
+    }} else {{
+      const p = getVideoNormCoords(e);
+      if (p) queueKbmMove({{ kind: "move", x: p.x, y: p.y }});
+    }}
+  }});
+  stage.addEventListener("mousedown", e => {{
+    if (!lsStreaming || !lsKbmEnabled || !lsConfig.allowGamepad) return;
+    stage.focus({{ preventScroll: true }});
+    e.preventDefault();
+    if (document.pointerLockElement !== stage && document.pointerLockElement !== vid) {{
+      const p = getVideoNormCoords(e);
+      if (p) kbmQueue.push({{ kind: "move", x: p.x, y: p.y }});
+    }}
+    sendKbmImmediate({{ kind: "mousedown", button: e.button }});
+  }});
+  window.addEventListener("mouseup", e => {{
+    if (!lsStreaming || !lsKbmEnabled || !lsConfig.allowGamepad) return;
+    if (document.activeElement === stage || document.pointerLockElement === stage || e.target === vid) {{
+      sendKbmImmediate({{ kind: "mouseup", button: e.button }});
+    }}
+  }});
+  stage.addEventListener("wheel", e => {{
+    if (!lsStreaming || !lsKbmEnabled || !lsConfig.allowGamepad) return;
+    e.preventDefault();
+    const dy = Math.round(Math.sign(e.deltaY) * Math.min(360, Math.max(120, Math.abs(e.deltaY))));
+    const dx = e.deltaX ? Math.round(Math.sign(e.deltaX) * 120) : 0;
+    sendKbmImmediate({{ kind: "wheel", dx, dy }});
+  }}, {{ passive: false }});
+
+  window.addEventListener("keydown", e => {{
+    if (!lsStreaming || !lsKbmEnabled || !lsConfig.allowGamepad || activeTab !== "stream") return;
+    const tag = (document.activeElement?.tagName || "").toUpperCase();
+    if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+    // Allow Esc to unlock Pointer Lock cleanly while still forwarding in non-locked mode
+    if (e.code === "Escape" && document.pointerLockElement) return;
+    e.preventDefault();
+    sendKbmImmediate({{ kind: "keydown", code: e.code }});
+  }});
+  window.addEventListener("keyup", e => {{
+    if (!lsStreaming || !lsKbmEnabled || !lsConfig.allowGamepad || activeTab !== "stream") return;
+    const tag = (document.activeElement?.tagName || "").toUpperCase();
+    if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+    e.preventDefault();
+    sendKbmImmediate({{ kind: "keyup", code: e.code }});
+  }});
+  window.addEventListener("blur", () => {{
+    if (lsStreaming) sendKbmImmediate({{ kind: "releaseAll" }});
+  }});
+  document.addEventListener("pointerlockchange", () => {{
+    const locked = Boolean(document.pointerLockElement);
+    const btn = document.getElementById("ls-lock-btn");
+    if (btn) {{
+      btn.classList.toggle("active", locked);
+      btn.textContent = locked ? "🎯 FPS LOCKED (ESC)" : "🎯 FPS";
+    }}
+  }});
+}}
+bindStreamKbmEvents();
+
+document.getElementById("ls-kbm-btn")?.addEventListener("click", e => {{
+  lsKbmEnabled = !lsKbmEnabled;
+  e.currentTarget.classList.toggle("active", lsKbmEnabled);
+  e.currentTarget.textContent = lsKbmEnabled ? "🖱+⌨️ ON" : "🖱+⌨️ OFF";
+  if (!lsKbmEnabled && lsStreaming) {{
+    fetch("/api/stream/input", {{ method: "POST", headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify({{ kind: "releaseAll" }}) }}).catch(() => {{}});
+  }}
+}});
+document.getElementById("ls-lock-btn")?.addEventListener("click", () => {{
+  const stage = document.getElementById("ls-stage");
+  if (!lsStreaming) {{ showToast(IS_HU ? "Előbb indítsd el az élő képet!" : "Start the live stream first!"); return; }}
+  if (document.pointerLockElement) document.exitPointerLock?.();
+  else stage?.requestPointerLock?.();
+}});
 
 async function loadStreamConfig() {{
   if (!ALLOW_S) return;
@@ -2620,6 +2777,37 @@ async function loadStreamConfig() {{
       document.getElementById("ls-status-pill").textContent = IS_HU ? "FFmpeg szükséges (Beállítások → Rögzítés)" : "FFmpeg required (Settings → Capture)";
     }}
   }} catch {{}}
+}}
+
+function startLatencySupervisor(vid) {{
+  cancelAnimationFrame(lsLatRaf);
+  const latPill = document.getElementById("ls-lat-pill");
+  if (latPill) latPill.style.display = "inline-flex";
+  const tick = () => {{
+    if (!lsStreaming) return;
+    lsLatRaf = requestAnimationFrame(tick);
+    try {{
+      if (vid.buffered.length) {{
+        const end = vid.buffered.end(vid.buffered.length - 1);
+        const lag = end - vid.currentTime;
+        // Aggressive near-zero latency live-edge chasing!
+        if (lag > 0.14) {{
+          vid.currentTime = Math.max(0, end - 0.012);
+          vid.playbackRate = 1.0;
+        }} else if (lag > 0.045) {{
+          vid.playbackRate = 1.12;
+        }} else if (vid.playbackRate !== 1.0) {{
+          vid.playbackRate = 1.0;
+        }}
+        if (latPill) {{
+          const ms = Math.max(0, Math.round(lag * 1000));
+          latPill.textContent = `⚡ ${{ms}}ms`;
+          latPill.className = ms <= 60 ? "pill seed" : ms <= 130 ? "pill dl" : "pill pause";
+        }}
+      }}
+    }} catch {{}}
+  }};
+  lsLatRaf = requestAnimationFrame(tick);
 }}
 
 async function startLiveStream() {{
@@ -2662,12 +2850,11 @@ async function startLiveStream() {{
           }}
         }};
         sb.addEventListener("updateend", () => {{
-          // Chase live edge continuously so LAN latency stays ultra-low (~250ms)!
           try {{
             if (vid.buffered.length) {{
               const end = vid.buffered.end(vid.buffered.length - 1);
-              if (end - vid.currentTime > 0.45) vid.currentTime = Math.max(0, end - 0.12);
-              if (end > 25 && !sb.updating) sb.remove(0, end - 12);
+              if (end - vid.currentTime > 0.12) vid.currentTime = Math.max(0, end - 0.01);
+              if (end > 8 && !sb.updating) sb.remove(0, end - 3);
             }}
           }} catch {{}}
           pump();
@@ -2675,15 +2862,17 @@ async function startLiveStream() {{
 
         const resp = await fetch(streamUrl, {{ signal: lsAbort.signal }});
         if (!resp.ok || !resp.body) throw new Error(`HTTP ${{resp.status}}`);
-        stPill.textContent = IS_HU ? "● ÉLŐ KÖZVETÍTÉS" : "● STREAMING LIVE";
+        stPill.textContent = IS_HU ? "● ÉLŐ (ULL)" : "● LIVE (ULL)";
         vid.play().catch(() => {{}});
+        startLatencySupervisor(vid);
         const reader = resp.body.getReader();
         while (lsStreaming) {{
           const {{ value, done }} = await reader.read();
           if (done) break;
           if (value && value.byteLength) {{
             queue.push(value);
-            if (queue.length > 24) queue.splice(0, queue.length - 12);
+            // Keep queue razor-thin so stale buffered frames NEVER add latency!
+            if (queue.length > 6) queue.splice(0, queue.length - 3);
             pump();
           }}
         }}
@@ -2695,16 +2884,21 @@ async function startLiveStream() {{
       }}
     }}, {{ once: true }});
   }} else {{
-    // Fallback direct fragmented MP4 playback (Safari / iOS HEVC native support)
     vid.src = streamUrl;
     vid.play().catch(() => {{}});
-    stPill.textContent = IS_HU ? "● ÉLŐ KÖZVETÍTÉS" : "● STREAMING LIVE";
+    startLatencySupervisor(vid);
+    stPill.textContent = IS_HU ? "● ÉLŐ (ULL)" : "● LIVE (ULL)";
   }}
   startRemoteGamepadLoop();
+  document.getElementById("ls-stage")?.focus({{ preventScroll: true }});
 }}
 
 function stopLiveStream(callApi = true) {{
   lsStreaming = false;
+  cancelAnimationFrame(lsLatRaf);
+  cancelAnimationFrame(kbmFlushRaf);
+  kbmFlushRaf = 0;
+  if (document.pointerLockElement) document.exitPointerLock?.();
   if (lsAbort) {{ try {{ lsAbort.abort(); }} catch {{}} lsAbort = null; }}
   stopRemoteGamepadLoop();
   const vid = document.getElementById("ls-video");
@@ -2713,6 +2907,8 @@ function stopLiveStream(callApi = true) {{
   if (ph) ph.style.display = "block";
   const liveTag = document.getElementById("ls-live-tag");
   if (liveTag) liveTag.style.display = "none";
+  const latPill = document.getElementById("ls-lat-pill");
+  if (latPill) latPill.style.display = "none";
   document.getElementById("ls-start-btn")?.classList.remove("hidden");
   document.getElementById("ls-stop-btn")?.classList.add("hidden");
   const stPill = document.getElementById("ls-status-pill");
@@ -2892,8 +3088,8 @@ if (!document.getElementById("app-view").classList.contains("hidden")) {{
         ls_start_lbl = if is_hu { "Élő kép indítása" } else { "Start Live Stream" },
         ls_stop_lbl = if is_hu { "Leállítás" } else { "Stop" },
         ls_ph_title = if is_hu { "PrimeStation Élő Közvetítés & Távoli Játék" } else { "PrimeStation Live Stream & Remote Play" },
-        ls_ph_desc = if is_hu { "Kattints az Élő kép indítása gombra. Ha Xbox vagy DualSense kontroller van rádugva erre az eszközre, azonnal vezérelheted vele a PC-t!" } else { "Click Start Live Stream. Connect any Xbox or DualSense controller to this device to control your PC and play live!" },
-        ls_gp_hint = if is_hu { "Támogatott: Xbox / XInput, DualSense, DUALSHOCK 4 (HTML5 Gamepad API)" } else { "Supported: Xbox / XInput, DualSense, DUALSHOCK 4 (HTML5 Gamepad API)" },
+        ls_ph_desc = if is_hu { "Kattints az Élő kép indítása gombra. Irányíthatod a PC-t billentyűzettel, egérrel (FPS Pointer Lock móddal is), vagy Xbox / DualSense kontrollerrel!" } else { "Click Start Live Stream. Control your PC directly with keyboard, mouse (including FPS Pointer Lock), or any Xbox / DualSense controller!" },
+        ls_gp_hint = if is_hu { "Aktív: Billentyűzet + Egér (kattints a képre, FPS = Pointer Lock) + Xbox / DualSense kontroller" } else { "Active: Keyboard + Mouse (click stream, FPS = Pointer Lock) + Xbox / DualSense controller" },
         ls_cfg_title = if is_hu { "Stream beállítások (valós időben módosítható)" } else { "Live Stream Settings (Modifiable on the Fly)" },
         ls_cfg_sub = if is_hu { "Alkalmazáskor a PrimeStation menti és újracsatlakoztatja a közvetítést." } else { "Saves to PrimeStation settings and reconnects the live encoder seamlessly." },
         ls_mode_lbl = if is_hu { "Mód" } else { "Mode" },
@@ -2901,7 +3097,7 @@ if (!document.getElementById("app-view").classList.contains("hidden")) {{
         ls_mode_src = if is_hu { "Forrás (Natív)" } else { "Source (Native)" },
         ls_codec_lbl = if is_hu { "Kodek" } else { "Codec" },
         ls_res_lbl = if is_hu { "Felbontás" } else { "Resolution" },
-        ls_gp_en_lbl = if is_hu { "Kontroller irányítás" } else { "Gamepad Input" },
+        ls_gp_en_lbl = if is_hu { "Távoli bevitel (Egér/Bill./Pad)" } else { "Remote Input (KBM & Gamepad)" },
         ls_apply_lbl = if is_hu { "Alkalmazás" } else { "Apply" },
         lib_search_ph = if is_hu { "Játék vagy fejlesztő keresése..." } else { "Search game or developer..." },
         sort_recent = if is_hu { "Legutóbb játszott" } else { "Recently Played" },

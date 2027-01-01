@@ -477,8 +477,8 @@ export const WebPortalSettings: React.FC = () => {
               </p>
               <p className="text-xs text-white/55 mt-0.5">
                 {isHu
-                  ? "Alacsony késleltetésű H.264 / H.265 hardveres élő kép a böngészőbe (Transzkód vagy Forrás), távoli Xbox / DualSense kontroller irányítással."
-                  : "Low-latency hardware-encoded H.264 / H.265 live stream directly to your browser (Transcode or Source) with remote Xbox / DualSense controller input."}
+                  ? "Ultra-alacsony késleltetésű H.264 / H.265 hardveres élő kép a böngészőbe (Transzkód vagy Forrás), teljes billentyűzet, egér (FPS Pointer Lock) és Xbox / DualSense kontroller irányítással."
+                  : "Ultra-low latency hardware-encoded H.264 / H.265 live stream directly to your browser (Transcode or Source) with full keyboard, mouse (FPS Pointer Lock), and Xbox / DualSense controller input."}
               </p>
             </div>
           </div>
@@ -658,13 +658,13 @@ export const WebPortalSettings: React.FC = () => {
                 <div className="min-w-0">
                   <p className="text-xs font-bold text-white">
                     {isHu
-                      ? "Távoli XInput / DualSense kontroller irányítás engedélyezése"
-                      : "Allow Remote XInput / DualSense Controller Input"}
+                      ? "Távoli vezérlés engedélyezése (Billentyűzet + Egér + Xbox / DualSense)"
+                      : "Allow Remote Input (Keyboard + Mouse + Xbox / DualSense)"}
                   </p>
                   <p className="text-[11px] text-white/55 mt-0.5">
                     {isHu
-                      ? "A távoli böngészőhöz csatlakoztatott Xbox vagy DualSense kontrollerrel vezérelhető a PrimeStation és a futó játék (ViGEmBus)."
-                      : "Control PrimeStation menus and live PC games directly from an Xbox or DualSense gamepad connected to the remote browser."}
+                      ? "A távoli böngészőből egérrel, billentyűzettel (FPS Pointer Lock is) és Xbox/DualSense kontrollerrel is irányítható a PrimeStation és a futó játékok."
+                      : "Control PrimeStation menus and live PC games directly from your remote browser using keyboard, mouse (with FPS Pointer Lock), or Xbox / DualSense gamepads."}
                   </p>
                 </div>
               </div>

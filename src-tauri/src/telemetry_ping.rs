@@ -1,16 +1,17 @@
-//! Lightweight, zero-Cloudflare anonymous startup & live activity heartbeat client.
+//! Lightweight, zero-backend anonymous startup & live activity heartbeat client.
 //!
 //! - Uses a persistent random `installId` (UUID v4) so every PC is counted once (deduplicated).
-//! - Automatically retries if the server is temporarily unreachable (never errors or slows down UI).
-//! - Sends a 60-second heartbeat while PrimeStation is running (including `inGame: bool`) so the
-//!   `/stats` dashboard shows who is actively using PrimeStation right now in real time.
+//! - Sends a compact `GET https://primestation.ad1k4h.com/ping?...` request so plain Nginx
+//!   `access_log` records every launch & 60s heartbeat into `/stats/events.log` (returning 204)
+//!   with ZERO server daemon, ZERO PHP, ZERO Node, and ZERO Cloudflare.
+//! - Automatically retries if temporarily unreachable and never blocks or slows down the UI.
 
 use crate::AppState;
 use reqwest::Client;
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
 
-const ANALYTICS_ENDPOINT: &str = "https://primestation.ad1k4h.com/api/ping";
+const ANALYTICS_ENDPOINT: &str = "https://primestation.ad1k4h.com/ping";
 
 fn detect_os_label() -> String {
     let name = sysinfo::System::name().unwrap_or_else(|| std::env::consts::OS.to_string());
@@ -22,7 +23,16 @@ fn detect_os_label() -> String {
     }
 }
 
-fn collect_payload(app: &AppHandle, event: &str) -> Option<serde_json::Value> {
+fn trim_len(s: &str, max: usize) -> String {
+    let t = s.trim();
+    if t.chars().count() <= max {
+        t.to_string()
+    } else {
+        t.chars().take(max).collect()
+    }
+}
+
+fn collect_query_params(app: &AppHandle, event: &str) -> Option<Vec<(&'static str, String)>> {
     let state = app.try_state::<AppState>()?;
     let (enabled, install_id, lang, ui_scale, vault_on, portal_on, dvr_on, trophies_on, oled_on) =
         state.settings.lock().ok().map(|s| {
@@ -90,7 +100,8 @@ fn collect_payload(app: &AppHandle, event: &str) -> Option<serde_json::Value> {
         });
     let gpu_vram_gb = tel
         .gpu_vram_total_mb
-        .map(|mb| ((mb as f64 / 1024.0) * 10.0).round() / 10.0);
+        .map(|mb| format!("{:.1}", (mb as f64) / 1024.0))
+        .unwrap_or_default();
     let ram_gb = sys_info.total_memory_gb.round() as u32;
     let cpu_cores = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -103,42 +114,50 @@ fn collect_payload(app: &AppHandle, event: &str) -> Option<serde_json::Value> {
         String::new()
     };
 
-    Some(serde_json::json!({
-        "installId": install_id,
-        "event": event,
-        "inGame": in_game,
-        "version": env!("CARGO_PKG_VERSION"),
-        "language": lang,
-        "os": detect_os_label(),
-        "cpu": sys_info.cpu_brand,
-        "cpuCores": cpu_cores,
-        "gpu": gpu_name,
-        "gpuVendor": gpu_vendor,
-        "gpuVramGb": gpu_vram_gb,
-        "ramGb": ram_gb,
-        "resolution": final_res,
-        "refreshHz": refresh_hz,
-        "controllerType": if ctrl.connected { ctrl.controller_type } else { "none".to_string() },
-        "gamesCount": games_count,
-        "features": {
-            "saveVault": vault_on,
-            "webPortal": portal_on,
-            "dvr": dvr_on,
-            "trophies": trophies_on,
-            "oled": oled_on,
-            "uiScale": ui_scale,
-        }
-    }))
+    let mut feats: Vec<&str> = Vec::new();
+    if vault_on { feats.push("v"); }
+    if portal_on { feats.push("w"); }
+    if dvr_on { feats.push("d"); }
+    if trophies_on { feats.push("t"); }
+    if oled_on { feats.push("o"); }
+
+    Some(vec![
+        ("id", trim_len(&install_id, 64)),
+        ("evt", event.to_string()),
+        ("ig", if in_game { "1".to_string() } else { "0".to_string() }),
+        ("v", env!("CARGO_PKG_VERSION").to_string()),
+        ("l", trim_len(&lang, 8)),
+        ("os", trim_len(&detect_os_label(), 48)),
+        ("cpu", trim_len(&sys_info.cpu_brand, 72)),
+        ("cc", cpu_cores.to_string()),
+        ("gpu", trim_len(&gpu_name, 72)),
+        ("gv", trim_len(&gpu_vendor, 16)),
+        ("vr", gpu_vram_gb),
+        ("ram", ram_gb.to_string()),
+        ("res", trim_len(&final_res, 24)),
+        ("hz", refresh_hz.to_string()),
+        (
+            "ct",
+            if ctrl.connected {
+                trim_len(&ctrl.controller_type, 24)
+            } else {
+                "none".to_string()
+            },
+        ),
+        ("gc", games_count.to_string()),
+        ("f", feats.join(",")),
+        ("sc", trim_len(&ui_scale, 16)),
+    ])
 }
 
-async fn send_ping(client: &Client, payload: serde_json::Value) -> bool {
+async fn send_ping(client: &Client, params: Vec<(&'static str, String)>) -> bool {
     match client
-        .post(ANALYTICS_ENDPOINT)
+        .get(ANALYTICS_ENDPOINT)
+        .query(&params)
         .header(
             "User-Agent",
             format!("PrimeStation/{}", env!("CARGO_PKG_VERSION")),
         )
-        .json(&payload)
         .send()
         .await
     {
@@ -161,17 +180,17 @@ pub fn start_activity_ping_worker(app: AppHandle) {
         let mut retry_delay_secs: u64 = 30;
 
         loop {
-            let ev = if launch_acked { "heartbeat" } else { "launch" };
-            let payload_opt = tauri::async_runtime::spawn_blocking({
+            let ev = if launch_acked { "hb" } else { "launch" };
+            let params_opt = tauri::async_runtime::spawn_blocking({
                 let a = app.clone();
-                move || collect_payload(&a, ev)
+                move || collect_query_params(&a, ev)
             })
             .await
             .ok()
             .flatten();
 
-            if let Some(payload) = payload_opt {
-                if send_ping(&client, payload).await {
+            if let Some(params) = params_opt {
+                if send_ping(&client, params).await {
                     launch_acked = true;
                     retry_delay_secs = 60;
                 } else if !launch_acked {

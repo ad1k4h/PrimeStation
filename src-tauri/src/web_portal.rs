@@ -595,6 +595,8 @@ async fn handle_connection(
     mut stream: TcpStream,
     peer: SocketAddr,
 ) -> std::io::Result<()> {
+    // Eliminate TCP Nagle 40-200ms buffering delay for instant live stream & remote input!
+    let _ = stream.set_nodelay(true);
     let client_ip = peer.ip().to_string();
     let Some(req) = read_http_request(&mut stream).await else {
         return Ok(());
@@ -1704,6 +1706,22 @@ async fn handle_connection(
         return write_json(&mut stream, "200 OK", serde_json::json!({ "ok": true })).await;
     }
 
+    if req.path == "/api/stream/input" && req.method == "POST" {
+        if !portal_cfg.allow_live_stream || !portal_cfg.stream_allow_gamepad {
+            return write_json(
+                &mut stream,
+                "403 Forbidden",
+                serde_json::json!({ "error": "Remote input disabled" }),
+            )
+            .await;
+        }
+        let Ok(payload) = serde_json::from_slice::<crate::live_stream::RemoteInputPayload>(&req.body) else {
+            return write_json(&mut stream, "400 Bad Request", serde_json::json!({ "error": "Bad input payload" })).await;
+        };
+        state.live_stream.apply_remote_inputs(payload);
+        return write_json(&mut stream, "200 OK", serde_json::json!({ "ok": true })).await;
+    }
+
     if req.path == "/api/stream/gamepad" && req.method == "POST" {
         if !portal_cfg.allow_live_stream || !portal_cfg.stream_allow_gamepad {
             return write_json(
@@ -1783,11 +1801,11 @@ async fn handle_connection(
             return Ok(());
         }
 
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(24);
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(8);
         let live_arc = Arc::clone(&state.live_stream);
         std::thread::spawn(move || {
             use std::io::Read;
-            let mut buf = vec![0u8; 32_768];
+            let mut buf = vec![0u8; 8_192];
             loop {
                 if live_arc.current_generation() != gen {
                     break;
@@ -1811,6 +1829,7 @@ async fn handle_connection(
             if stream.write_all(prefix.as_bytes()).await.is_err()
                 || stream.write_all(&chunk).await.is_err()
                 || stream.write_all(b"\r\n").await.is_err()
+                || stream.flush().await.is_err()
             {
                 break;
             }
