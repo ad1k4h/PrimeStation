@@ -24,6 +24,7 @@ import { FeatureSetupModal } from "./components/FeatureSetupModal";
 import { MediaGalleryScreen } from "./components/MediaGalleryScreen";
 import { OledBurnInOverlay } from "./components/OledBurnInOverlay";
 import { ProfileSwitcherModal } from "./components/ProfileSwitcherModal";
+import { ProfileSyncOverlay } from "./components/ProfileSyncOverlay";
 import { ToastContainer } from "./components/ToastContainer";
 import { TrophyListModal } from "./components/TrophyListModal";
 import { TorrentDestModal } from "./components/TorrentDestModal";
@@ -489,6 +490,10 @@ export function App() {
 
     void safeListen<import("./types").VaultTransferProgress>("vault-transfer-progress", (ev) => {
       usePrimeStore.getState().setVaultTransfer(ev?.active ? ev : null);
+    }).then((u) => unlisteners.push(u));
+
+    void safeListen<import("./types").ProfileSyncProgressEvent>("profile-sync-progress", (ev) => {
+      usePrimeStore.getState().setProfileSyncState(ev?.active ? ev : null);
     }).then((u) => unlisteners.push(u));
 
     void safeListen<{ backend?: string; reason?: string }>("vault-connection-lost", () => {
@@ -1197,6 +1202,7 @@ export function App() {
           <VirtualKeyboard />
         </>
       )}
+      <ProfileSyncOverlay />
       <ToastContainer />
       <OledBurnInOverlay />
 

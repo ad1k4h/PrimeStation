@@ -351,6 +351,8 @@ interface PrimeStore {
   featureSetupOpen: boolean;
   profileSwitcherOpen: boolean;
   profilePickedThisSession: boolean;
+  profileSyncState: import("../types").ProfileSyncProgressEvent | null;
+  profileVaultConflicts: import("../types").GameVaultSyncStatus[];
   capturedMedia: import("../types").CapturedMediaItem[];
   capturedMediaLoading: boolean;
   vaultMediaOnline: boolean | null;
@@ -407,8 +409,12 @@ interface PrimeStore {
   setOnboardingOpen: (open: boolean) => void;
   setFeatureSetupOpen: (open: boolean) => void;
   setProfileSwitcherOpen: (open: boolean) => void;
+  setProfileSyncState: (ev: import("../types").ProfileSyncProgressEvent | null) => void;
+  setProfileVaultConflicts: (conflicts: import("../types").GameVaultSyncStatus[]) => void;
   markProfilePickedThisSession: () => void;
   switchUserProfile: (profileId: string) => Promise<void>;
+  logoutToProfilePicker: () => Promise<void>;
+  exitAppWithBackup: (powerAction?: "standby" | "hibernate" | "restart" | "shutdown") => Promise<void>;
   saveUserProfile: (profile: import("../types").UserProfile) => Promise<void>;
   deleteUserProfile: (profileId: string) => Promise<void>;
   loadCapturedMedia: (gameId?: string | null) => Promise<void>;
@@ -572,6 +578,8 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   featureSetupOpen: false,
   profileSwitcherOpen: false,
   profilePickedThisSession: false,
+  profileSyncState: null,
+  profileVaultConflicts: [],
   capturedMedia: [],
   capturedMediaLoading: false,
   vaultMediaOnline: null,
@@ -936,6 +944,8 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   setGameOptionsGameId: (id) => set({ gameOptionsGameId: id }),
   setFeatureSetupOpen: (open) => set({ featureSetupOpen: open }),
   setProfileSwitcherOpen: (open) => set({ profileSwitcherOpen: open }),
+  setProfileSyncState: (ev) => set({ profileSyncState: ev }),
+  setProfileVaultConflicts: (conflicts) => set({ profileVaultConflicts: conflicts }),
   markProfilePickedThisSession: () => set({ profilePickedThisSession: true }),
 
   switchUserProfile: async (profileId) => {
@@ -943,6 +953,68 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     const profiles = s.profiles ?? [];
     const target = profiles.find((p) => p.id === profileId);
     if (!target) return;
+    const isHu = s.language === "hu";
+    const switchingAway = s.activeProfileId !== target.id;
+    const currentProf = profiles.find((p) => p.id === s.activeProfileId);
+
+    set({ profileSwitcherOpen: false });
+
+    if (isTauriRuntime()) {
+      set({
+        profileSyncState: {
+          active: true,
+          phase: switchingAway ? "logout" : "restore",
+          profileName: currentProf?.name || s.userName,
+          targetProfileName: target.name,
+          currentGame: null,
+          done: 0,
+          total: 1,
+        },
+      });
+      try {
+        const res = await api.switchProfileWithSync(target.id);
+        await get().updateSettings({
+          activeProfileId: target.id,
+          userName: target.name,
+          avatarColor: target.avatarColor,
+          appearance: {
+            ...s.appearance,
+            wallpaperPreset: target.wallpaperPreset as AppSettings["appearance"]["wallpaperPreset"],
+            accentColor: target.accentColor,
+          },
+          dualsense: {
+            ...s.dualsense,
+            lightbarColor: target.controllerLightbarColor,
+            p2LightbarColor: target.controllerP2Color,
+            speakerVolume: target.controllerSpeakerVolume,
+          },
+        });
+        set({
+          profilePickedThisSession: true,
+          profileSyncState: null,
+          profileVaultConflicts: res.vaultConflicts ?? [],
+        });
+        void get().loadCapturedMedia();
+        if (switchingAway || res.restoredCount > 0) {
+          get().pushToast({
+            title: isHu ? `Üdv, ${target.name}!` : `Welcome, ${target.name}!`,
+            subtitle: isHu
+              ? `${res.backedUpCount} mentés elmentve • ${res.restoredCount} betöltve${res.vaultConflicts?.length ? ` • ${res.vaultConflicts.length} Vault eltérés!` : ""}`
+              : `${res.backedUpCount} saved • ${res.restoredCount} restored${res.vaultConflicts?.length ? ` • ${res.vaultConflicts.length} Vault conflict(s)!` : ""}`,
+            kind: res.vaultConflicts?.length ? "warning" : "success",
+          });
+        }
+        return;
+      } catch (e) {
+        set({ profileSyncState: null });
+        get().pushToast({
+          title: isHu ? "Profil szinkronizálási hiba" : "Profile Sync Error",
+          subtitle: String(e),
+          kind: "warning",
+        });
+      }
+    }
+
     await get().updateSettings({
       activeProfileId: target.id,
       userName: target.name,
@@ -960,6 +1032,63 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
       },
     });
     set({ profilePickedThisSession: true, profileSwitcherOpen: false });
+  },
+
+  logoutToProfilePicker: async () => {
+    const s = get().settings;
+    const currentProf = (s.profiles ?? []).find((p) => p.id === s.activeProfileId);
+    set({ controlCenterOpen: false });
+    if (isTauriRuntime()) {
+      set({
+        profileSyncState: {
+          active: true,
+          phase: "logout",
+          profileName: currentProf?.name || s.userName,
+          targetProfileName: null,
+          currentGame: null,
+          done: 0,
+          total: 1,
+        },
+      });
+      try {
+        await api.backupActiveProfileOnLogout();
+      } catch {
+        // Never block logout on sync failure
+      }
+      await new Promise((r) => window.setTimeout(r, 420));
+      set({ profileSyncState: null });
+    }
+    set({ profileSwitcherOpen: true });
+  },
+
+  exitAppWithBackup: async (powerAction) => {
+    const s = get().settings;
+    const currentProf = (s.profiles ?? []).find((p) => p.id === s.activeProfileId);
+    set({ controlCenterOpen: false });
+    if (!isTauriRuntime()) return;
+    set({
+      profileSyncState: {
+        active: true,
+        phase: "logout",
+        profileName: currentProf?.name || s.userName,
+        targetProfileName: null,
+        currentGame: null,
+        done: 0,
+        total: 1,
+      },
+    });
+    try {
+      await api.backupActiveProfileOnLogout();
+    } catch {
+      // Never block shutdown/exit on sync failure
+    }
+    await new Promise((r) => window.setTimeout(r, 380));
+    if (powerAction) {
+      await api.systemPower(powerAction).catch(() => {});
+      set({ profileSyncState: null });
+    } else {
+      await api.exitApp();
+    }
   },
 
   saveUserProfile: async (profile) => {

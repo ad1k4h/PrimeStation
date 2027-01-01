@@ -721,6 +721,7 @@ mod tests {
             exe_uncertain: false,
             exe_confirmed: false,
             hltb: None,
+            custom_save_dir: None,
         };
         let mk_bench = |avg: f32, l1: f32, l01: f32, secs: u64| crate::fps_tracker::SessionBenchmarkResult {
             avg_fps: avg,

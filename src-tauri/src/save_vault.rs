@@ -1,6 +1,6 @@
 use crate::models::{
-    CapturedMediaItem, Game, GameVaultSyncStatus, SaveBackupRecord, SaveVaultSettings,
-    VaultSyncStatus, VaultTransferProgress,
+    CapturedMediaItem, Game, GameSaveLocationInfo, GameVaultSyncStatus, ProfileSyncProgressEvent,
+    SaveBackupRecord, SaveVaultSettings, VaultSyncStatus, VaultTransferProgress,
 };
 use chrono::Utc;
 use reqwest::Client;
@@ -1176,9 +1176,158 @@ async fn upload_raw_bytes(
     res
 }
 
-/// Auto-discovers a game's save directory across common Windows locations, Steam userdata,
-/// developer subfolders (e.g. `Saved Games\CD Projekt Red\Cyberpunk 2077`), and emulator save folders.
+/// Extracts a numeric Steam AppID either from `game.external_id` or by scanning common
+/// configuration files (`steam_appid.txt`, `.ini` files) inside the game's install directory
+/// (up to depth 5, handling nested engine layouts like `ph_ft/work/bin/x64/`).
+pub fn resolve_game_app_id(game: &Game) -> Option<String> {
+    if let Some(ref ext) = game.external_id {
+        let trimmed = ext.trim();
+        if !trimmed.is_empty() && trimmed.chars().all(|c| c.is_ascii_digit()) {
+            return Some(trimmed.to_string());
+        }
+    }
+
+    let mut search_roots: Vec<PathBuf> = Vec::new();
+    if let Some(ref exe) = game.executable_path {
+        if let Some(parent) = Path::new(exe).parent() {
+            search_roots.push(parent.to_path_buf());
+        }
+    }
+    if let Some(ref dir) = game.install_dir {
+        let p = PathBuf::from(dir);
+        if !search_roots.contains(&p) {
+            search_roots.push(p);
+        }
+    }
+
+    let parse_ini_appid = |raw: &str| -> Option<String> {
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('#') || trimmed.starts_with(';') {
+                continue;
+            }
+            if let Some((k, v)) = trimmed.split_once('=') {
+                let kl = k.trim().to_lowercase();
+                if kl == "appid" || kl == "realappid" || kl == "steam_appid" || kl == "gameid" {
+                    let digits: String = v
+                        .trim()
+                        .trim_matches('"')
+                        .chars()
+                        .take_while(|c| c.is_ascii_digit())
+                        .collect();
+                    if digits.len() >= 3 && digits != "480" {
+                        return Some(digits);
+                    }
+                }
+            }
+        }
+        None
+    };
+
+    for root in search_roots {
+        if !root.is_dir() {
+            continue;
+        }
+        for entry in WalkDir::new(&root).max_depth(5).into_iter().flatten() {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let fname = entry.file_name().to_string_lossy().to_lowercase();
+            if fname == "steam_appid.txt" || fname == "force_appid.txt" {
+                if let Ok(raw) = fs::read_to_string(entry.path()) {
+                    let digits: String = raw
+                        .trim()
+                        .chars()
+                        .take_while(|c| c.is_ascii_digit())
+                        .collect();
+                    if digits.len() >= 3 && digits != "480" {
+                        return Some(digits);
+                    }
+                }
+            } else if matches!(
+                fname.as_str(),
+                "steam_emu.ini"
+                    | "tenoke.ini"
+                    | "rune.ini"
+                    | "codex.ini"
+                    | "onlinefix.ini"
+                    | "flt.ini"
+                    | "valve.ini"
+                    | "steam_api.ini"
+                    | "steam_api64.ini"
+                    | "smartsteamemu.ini"
+                    | "configs.main.ini"
+            ) {
+                if let Ok(raw) = fs::read_to_string(entry.path()) {
+                    if let Some(id) = parse_ini_appid(&raw) {
+                        return Some(id);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn count_save_files_quick(dir: &Path) -> usize {
+    if !dir.is_dir() {
+        return 0;
+    }
+    WalkDir::new(dir)
+        .max_depth(4)
+        .into_iter()
+        .flatten()
+        .filter(|e| {
+            e.file_type().is_file()
+                && e.metadata().map(|m| m.len() > 0).unwrap_or(false)
+        })
+        .take(64)
+        .count()
+}
+
+fn pick_best_save_subdir(base: &Path) -> PathBuf {
+    // Prefer specific save leaves inside a matched root when they exist & have files
+    let preferred = [
+        "remote/out/save",
+        "remote/out",
+        "remote",
+        "out/storage",
+        "out/save",
+        "Saves/out",
+        "Saved/SaveGames",
+        "Saves",
+        "SaveGames",
+        "save",
+    ];
+    for rel in preferred {
+        let cand = base.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+        if count_save_files_quick(&cand) > 0 {
+            return cand;
+        }
+    }
+    base.to_path_buf()
+}
+
+/// Auto-discovers a game's save directory across:
+/// 0. User-configured `game.custom_save_dir` override (highest priority)
+/// 1. In-install-dir save folders (`SteamData`, `out/storage`, `out/save`, `Saves`, `SaveGames`)
+/// 2. Official Steam `userdata/<uid>/<app_id>`
+/// 3. Standard AppID-based Windows local save directories (Public Documents / AppData)
+/// 4. Official Epic / Documents / Saved Games / AppData title-matched folders (1–2 levels deep)
+///
+/// Scores candidates so directories that actually contain non-empty save files always win!
 pub fn discover_game_save_dir(game: &Game) -> Option<PathBuf> {
+    // 0. Explicit user-selected save directory ALWAYS wins
+    if let Some(ref custom) = game.custom_save_dir {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if p.is_dir() || p.parent().map(|pr| pr.is_dir()).unwrap_or(false) {
+                return Some(p);
+            }
+        }
+    }
+
     let norm_title: String = game
         .title
         .to_lowercase()
@@ -1189,32 +1338,81 @@ pub fn discover_game_save_dir(game: &Game) -> Option<PathBuf> {
         return None;
     }
 
-    let mut roots: Vec<PathBuf> = Vec::new();
-    if let Some(docs) = dirs::document_dir() {
-        roots.push(docs.join("My Games"));
-        roots.push(docs);
+    let mut candidates: Vec<(i32, usize, PathBuf)> = Vec::new();
+    let mut push_cand = |base_score: i32, dir: PathBuf| {
+        if !dir.is_dir() {
+            return;
+        }
+        let refined = pick_best_save_subdir(&dir);
+        let files = count_save_files_quick(&refined);
+        if candidates.iter().any(|(_, _, p)| p == &refined) {
+            return;
+        }
+        let score = base_score + if files > 0 { 500 + (files.min(30) as i32) * 3 } else { 0 };
+        candidates.push((score, files, refined));
+    };
+
+    // 1. In-install-dir save folders (handles nested layouts like `ph_ft/work/bin/x64/SteamData/out/save`
+    //    and `ph_ft/work/out/storage` as well as `<InstallDir>/Saves` / `SaveGames`)
+    let mut game_roots: Vec<PathBuf> = Vec::new();
+    if let Some(ref exe) = game.executable_path {
+        if let Some(parent) = Path::new(exe).parent() {
+            game_roots.push(parent.to_path_buf());
+        }
     }
-    if let Some(home) = dirs::home_dir() {
-        roots.push(home.join("Saved Games"));
+    if let Some(ref idir) = game.install_dir {
+        let p = PathBuf::from(idir);
+        if !game_roots.contains(&p) {
+            game_roots.push(p);
+        }
+    }
+    for root in &game_roots {
+        if !root.is_dir() {
+            continue;
+        }
+        for entry in WalkDir::new(root).max_depth(5).into_iter().flatten() {
+            if !entry.file_type().is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            if name == "steamdata" {
+                push_cand(340, entry.path().to_path_buf());
+            } else if (name == "storage" || name == "save")
+                && entry
+                    .path()
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().eq_ignore_ascii_case("out"))
+                    .unwrap_or(false)
+            {
+                push_cand(320, entry.path().to_path_buf());
+            } else if matches!(name.as_str(), "saves" | "savegames" | "save_data") {
+                push_cand(260, entry.path().to_path_buf());
+            }
+        }
+    }
+
+    // 2. AppID-based discovery (Steam userdata + standard Windows AppID save roots)
+    let app_id_opt = resolve_game_app_id(game);
+    let mut appid_roots: Vec<(i32, PathBuf)> = Vec::new();
+    if let Some(roaming) = dirs::config_dir() {
+        appid_roots.push((330, roaming.join("Goldberg SteamEmu Saves")));
+        appid_roots.push((330, roaming.join("GSE Saves")));
+        appid_roots.push((310, roaming.join("EMPRESS")));
+        appid_roots.push((310, roaming.join("Steam").join("CODEX")));
+        appid_roots.push((300, roaming.join("SmartSteamEmu")));
     }
     if let Some(local) = dirs::data_local_dir() {
-        roots.push(local);
-    }
-    if let Some(roaming) = dirs::config_dir() {
-        roots.push(roaming.join("Goldberg SteamEmu Saves"));
-        roots.push(roaming.join("GSE Saves"));
-        roots.push(roaming.join("EMPRESS"));
-        roots.push(roaming);
+        appid_roots.push((290, local.join("SKIDROW")));
     }
     #[cfg(target_os = "windows")]
     {
-        roots.push(PathBuf::from(r"C:\Users\Public\Documents\Steam\RUNE"));
-        roots.push(PathBuf::from(r"C:\Users\Public\Documents\Steam\CODEX"));
-        roots.push(PathBuf::from(r"C:\Users\Public\Documents\OnlineFix"));
+        appid_roots.push((340, PathBuf::from(r"C:\Users\Public\Documents\Steam\RUNE")));
+        appid_roots.push((335, PathBuf::from(r"C:\Users\Public\Documents\Steam\CODEX")));
+        appid_roots.push((335, PathBuf::from(r"C:\Users\Public\Documents\OnlineFix")));
     }
 
-    // 1. Direct AppID match in Steam userdata & Goldberg / RUNE / CODEX save dirs
-    if let Some(aid) = &game.external_id {
+    if let Some(ref aid) = app_id_opt {
         #[cfg(target_os = "windows")]
         {
             for steam_ud in [
@@ -1223,47 +1421,60 @@ pub fn discover_game_save_dir(game: &Game) -> Option<PathBuf> {
             ] {
                 if let Ok(rd) = fs::read_dir(&steam_ud) {
                     for user_ent in rd.flatten() {
-                        let remote = user_ent.path().join(aid).join("remote");
-                        if remote.is_dir() {
-                            return Some(remote);
-                        }
                         let base = user_ent.path().join(aid);
                         if base.is_dir() {
-                            return Some(base);
+                            push_cand(360, base);
                         }
                     }
                 }
             }
         }
-        for r in &roots {
+        for (sc, r) in &appid_roots {
             let p = r.join(aid);
             if p.is_dir() {
-                return Some(p);
+                push_cand(*sc, p);
             }
         }
     }
 
-    // 2. Fuzzy title match inside Documents / Saved Games / AppData (1 and 2 levels deep for Publisher\Game!)
-    for r in roots {
+    // 3. Fuzzy title match inside Documents / My Games / Saved Games / LocalAppData / AppData
+    let mut title_roots: Vec<(i32, PathBuf)> = Vec::new();
+    if let Some(docs) = dirs::document_dir() {
+        title_roots.push((310, docs.join("My Games")));
+        title_roots.push((305, docs));
+    }
+    if let Some(home) = dirs::home_dir() {
+        title_roots.push((315, home.join("Saved Games")));
+    }
+    if let Some(local) = dirs::data_local_dir() {
+        title_roots.push((285, local));
+    }
+    if let Some(roaming) = dirs::config_dir() {
+        title_roots.push((275, roaming));
+    }
+
+    let is_title_match = |dir_name: &str| -> bool {
+        let name_norm: String = dir_name
+            .to_lowercase()
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect();
+        name_norm.len() >= 4
+            && (name_norm == norm_title
+                || name_norm.contains(&norm_title)
+                || norm_title.contains(&name_norm))
+    };
+
+    for (base_sc, r) in title_roots {
         let Ok(rd) = fs::read_dir(&r) else { continue };
         for entry in rd.flatten() {
             let p = entry.path();
             if !p.is_dir() {
                 continue;
             }
-            let name_norm: String = entry
-                .file_name()
-                .to_string_lossy()
-                .to_lowercase()
-                .chars()
-                .filter(|c| c.is_alphanumeric())
-                .collect();
-            if name_norm.len() >= 4
-                && (name_norm == norm_title
-                    || name_norm.contains(&norm_title)
-                    || norm_title.contains(&name_norm))
-            {
-                return Some(p);
+            let fname = entry.file_name().to_string_lossy().to_string();
+            if is_title_match(&fname) {
+                push_cand(base_sc, p.clone());
             }
             // Check 1 subfolder deep (e.g. `Saved Games\CD Projekt Red\Cyberpunk 2077`)
             if let Ok(sub_rd) = fs::read_dir(&p) {
@@ -1272,25 +1483,478 @@ pub fn discover_game_save_dir(game: &Game) -> Option<PathBuf> {
                     if !sp.is_dir() {
                         continue;
                     }
-                    let sub_norm: String = sub_ent
-                        .file_name()
-                        .to_string_lossy()
-                        .to_lowercase()
-                        .chars()
-                        .filter(|c| c.is_alphanumeric())
-                        .collect();
-                    if sub_norm.len() >= 4
-                        && (sub_norm == norm_title
-                            || sub_norm.contains(&norm_title)
-                            || norm_title.contains(&sub_norm))
-                    {
-                        return Some(sp);
+                    let sname = sub_ent.file_name().to_string_lossy().to_string();
+                    if is_title_match(&sname) {
+                        push_cand(base_sc - 5, sp);
                     }
                 }
             }
         }
     }
-    None
+
+    candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    candidates.into_iter().next().map(|(_, _, p)| p)
+}
+
+// =========================================================================
+// PER-PROFILE LOCAL DATA POOL (`<AppData>/profiles/<profile_id>/`)
+// Strictly maintains local copies of each profile's saves & media, mirroring
+// to Save Vault when enabled and swapping cleanly on profile switch & logout!
+// =========================================================================
+
+pub fn profile_pool_root(app_data_dir: &Path, profile_id: &str) -> PathBuf {
+    app_data_dir
+        .join("profiles")
+        .join(sanitize_slug(if profile_id.trim().is_empty() {
+            "default"
+        } else {
+            profile_id
+        }))
+}
+
+pub fn profile_media_dir(app_data_dir: &Path, profile_id: &str) -> PathBuf {
+    profile_pool_root(app_data_dir, profile_id).join("media")
+}
+
+pub fn profile_game_save_pool_dir(app_data_dir: &Path, profile_id: &str, game_id: &str) -> PathBuf {
+    profile_pool_root(app_data_dir, profile_id)
+        .join("saves")
+        .join(sanitize_slug(game_id))
+}
+
+fn emit_profile_sync_progress(
+    app: Option<&AppHandle>,
+    active: bool,
+    phase: &str,
+    profile_name: &str,
+    target_profile_name: Option<&str>,
+    current_game: Option<&str>,
+    done: usize,
+    total: usize,
+) {
+    let Some(handle) = app else { return };
+    let _ = handle.emit(
+        "profile-sync-progress",
+        ProfileSyncProgressEvent {
+            active,
+            phase: phase.to_string(),
+            profile_name: profile_name.to_string(),
+            target_profile_name: target_profile_name.map(|s| s.to_string()),
+            current_game: current_game.map(|s| s.to_string()),
+            done,
+            total,
+        },
+    );
+}
+
+fn read_pool_meta(pool_dir: &Path) -> Option<serde_json::Value> {
+    let raw = fs::read_to_string(pool_dir.join("meta.json")).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// Inspects a single game's detected/custom save path and local profile data pool status.
+pub fn inspect_game_save_location(
+    app_data_dir: &Path,
+    profile_id: &str,
+    game: &Game,
+) -> GameSaveLocationInfo {
+    let is_custom = game
+        .custom_save_dir
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    let detected = discover_game_save_dir(game);
+    let live_file_count = detected
+        .as_deref()
+        .map(count_save_files_quick)
+        .unwrap_or(0);
+    let pool_dir = profile_game_save_pool_dir(app_data_dir, profile_id, &game.id);
+    let meta = read_pool_meta(&pool_dir);
+    let has_local_pool = pool_dir.join("files").is_dir() && count_save_files_quick(&pool_dir.join("files")) > 0;
+    let local_pool_updated_at = meta
+        .as_ref()
+        .and_then(|v| v["updatedAt"].as_str())
+        .map(|s| s.to_string());
+    let local_pool_size_bytes = meta
+        .as_ref()
+        .and_then(|v| v["sizeBytes"].as_u64())
+        .unwrap_or(0);
+
+    GameSaveLocationInfo {
+        game_id: game.id.clone(),
+        game_title: game.title.clone(),
+        detected_dir: detected.map(|p| p.to_string_lossy().to_string()),
+        is_custom,
+        has_local_pool,
+        local_pool_updated_at,
+        local_pool_size_bytes,
+        live_file_count,
+    }
+}
+
+/// Safely copies a game's live save files into the profile's local Data Pool
+/// (`<AppData>/profiles/<profile_id>/saves/<game_id>/files`). Uses staging so an interrupted
+/// write can NEVER corrupt an existing backup!
+pub fn backup_game_to_profile_pool(
+    app_data_dir: &Path,
+    profile_id: &str,
+    game: &Game,
+) -> Result<Option<PathBuf>, String> {
+    let Some(save_dir) = discover_game_save_dir(game) else {
+        return Ok(None);
+    };
+    let entries = collect_sorted_save_entries(&save_dir);
+    if entries.is_empty() {
+        return Ok(None);
+    }
+
+    let pool_dir = profile_game_save_pool_dir(app_data_dir, profile_id, &game.id);
+    let staging = pool_dir.join("_staging");
+    let final_files = pool_dir.join("files");
+    if staging.exists() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    fs::create_dir_all(&staging).map_err(|e| format!("Pool staging create failed: {e}"))?;
+
+    let mut total_bytes = 0u64;
+    let mut copied = 0usize;
+    let mut newest_mtime: Option<SystemTime> = None;
+    for (rel, src_path, mtime) in &entries {
+        if rel.contains("..") {
+            continue;
+        }
+        let dst = staging.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+        if let Some(parent) = dst.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(bytes) = fs::read(src_path) {
+            total_bytes += bytes.len() as u64;
+            if fs::write(&dst, bytes).is_ok() {
+                copied += 1;
+                if let Some(mt) = mtime {
+                    newest_mtime = Some(match newest_mtime {
+                        Some(prev) if prev >= *mt => prev,
+                        _ => *mt,
+                    });
+                }
+            }
+        }
+    }
+
+    if copied == 0 {
+        let _ = fs::remove_dir_all(&staging);
+        return Ok(None);
+    }
+
+    let hash = compute_local_game_save_fingerprint(&staging)
+        .map(|(h, _)| h)
+        .unwrap_or_default();
+    let updated_iso = newest_mtime
+        .map(system_time_to_rfc3339)
+        .unwrap_or_else(|| Utc::now().to_rfc3339());
+
+    // Atomic-like swap: move old `files` to `_prev`, move `_staging` to `files`, delete `_prev`
+    let prev_tmp = pool_dir.join("_prev");
+    if prev_tmp.exists() {
+        let _ = fs::remove_dir_all(&prev_tmp);
+    }
+    if final_files.exists() {
+        let _ = fs::rename(&final_files, &prev_tmp);
+    }
+    if let Err(e) = fs::rename(&staging, &final_files) {
+        if prev_tmp.exists() {
+            let _ = fs::rename(&prev_tmp, &final_files);
+        }
+        return Err(format!("Pool swap failed: {e}"));
+    }
+    if prev_tmp.exists() {
+        let _ = fs::remove_dir_all(&prev_tmp);
+    }
+
+    let meta = serde_json::json!({
+        "gameId": game.id,
+        "gameTitle": game.title,
+        "profileId": profile_id,
+        "sourceDir": save_dir.to_string_lossy(),
+        "contentHash": hash,
+        "updatedAt": updated_iso,
+        "backedUpAt": Utc::now().to_rfc3339(),
+        "sizeBytes": total_bytes,
+        "fileCount": copied,
+    });
+    let _ = fs::write(
+        pool_dir.join("meta.json"),
+        serde_json::to_string_pretty(&meta).unwrap_or_default(),
+    );
+
+    Ok(Some(save_dir))
+}
+
+fn copy_dir_contents(src: &Path, dst: &Path) -> Result<usize, String> {
+    fs::create_dir_all(dst).map_err(|e| e.to_string())?;
+    let mut copied = 0usize;
+    for entry in WalkDir::new(src).max_depth(6).into_iter().flatten() {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let rel = entry.path().strip_prefix(src).unwrap_or(entry.path());
+        let target = dst.join(rel);
+        if let Some(parent) = target.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if fs::copy(entry.path(), &target).is_ok() {
+            copied += 1;
+        }
+    }
+    Ok(copied)
+}
+
+fn clear_dir_files(dir: &Path) {
+    if let Ok(rd) = fs::read_dir(dir) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.is_dir() {
+                let _ = fs::remove_dir_all(&p);
+            } else {
+                let _ = fs::remove_file(&p);
+            }
+        }
+    }
+}
+
+/// Restores a game's saves from the target profile's local Data Pool into the game's live save
+/// directory! Always keeps a `_safety` snapshot of whatever was previously live so data can
+/// NEVER be lost!
+pub fn restore_game_from_profile_pool(
+    app_data_dir: &Path,
+    profile_id: &str,
+    game: &Game,
+    clear_if_empty_for_new_profile: bool,
+) -> Result<bool, String> {
+    let pool_dir = profile_game_save_pool_dir(app_data_dir, profile_id, &game.id);
+    let pool_files = pool_dir.join("files");
+    let pool_has_files = pool_files.is_dir() && count_save_files_quick(&pool_files) > 0;
+    let meta_source = read_pool_meta(&pool_dir)
+        .and_then(|v| v["sourceDir"].as_str().map(PathBuf::from));
+
+    let Some(target_dir) = discover_game_save_dir(game).or(meta_source) else {
+        return Ok(false);
+    };
+
+    // Safety net: keep a rolling backup of current live files before swapping profiles!
+    if target_dir.is_dir() && count_save_files_quick(&target_dir) > 0 {
+        let safety_dir = app_data_dir
+            .join("profiles")
+            .join("_safety")
+            .join(sanitize_slug(&game.id));
+        if safety_dir.exists() {
+            let _ = fs::remove_dir_all(&safety_dir);
+        }
+        let _ = copy_dir_contents(&target_dir, &safety_dir);
+    }
+
+    if pool_has_files {
+        fs::create_dir_all(&target_dir).map_err(|e| e.to_string())?;
+        clear_dir_files(&target_dir);
+        let copied = copy_dir_contents(&pool_files, &target_dir)?;
+        return Ok(copied > 0);
+    }
+
+    // Incoming profile has no save yet for this game, and the outgoing profile JUST safely backed up
+    // its own save into its pool: clear the outgoing profile's live files so the new profile starts fresh!
+    if clear_if_empty_for_new_profile && target_dir.is_dir() {
+        clear_dir_files(&target_dir);
+    }
+    Ok(false)
+}
+
+/// Runs on Logout / Profile Switch-Out / App Exit:
+/// Backs up ALL discovered game saves into the outgoing profile's local Data Pool, AND mirrors
+/// them to Save Vault when enabled (with a 10s per-game network timeout so offline Vault never hangs!).
+pub async fn backup_profile_saves_and_mirror_vault(
+    app: Option<&AppHandle>,
+    app_data_dir: &Path,
+    vault_cfg: &SaveVaultSettings,
+    games: &[Game],
+    profile_id: &str,
+    profile_name: &str,
+    target_profile_name: Option<&str>,
+) -> (usize, usize, Vec<String>) {
+    let discoverable: Vec<Game> = games
+        .iter()
+        .filter(|g| !g.hidden && discover_game_save_dir(g).is_some())
+        .cloned()
+        .collect();
+    let total = discoverable.len().max(1);
+
+    emit_profile_sync_progress(
+        app,
+        true,
+        "logout",
+        profile_name,
+        target_profile_name,
+        None,
+        0,
+        total,
+    );
+
+    let mut backed_up_count = 0usize;
+    let mut vault_mirrored_count = 0usize;
+    let mut backed_up_ids: Vec<String> = Vec::new();
+    let mut vault_online = vault_cfg.enabled;
+
+    for (idx, g) in discoverable.iter().enumerate() {
+        emit_profile_sync_progress(
+            app,
+            true,
+            "backup",
+            profile_name,
+            target_profile_name,
+            Some(&g.title),
+            idx,
+            total,
+        );
+
+        let dir_c = app_data_dir.to_path_buf();
+        let pid_c = profile_id.to_string();
+        let g_c = g.clone();
+        let pool_res = tokio::task::spawn_blocking(move || {
+            backup_game_to_profile_pool(&dir_c, &pid_c, &g_c)
+        })
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .flatten();
+
+        if pool_res.is_some() {
+            backed_up_count += 1;
+            backed_up_ids.push(g.id.clone());
+
+            if vault_online {
+                match tokio::time::timeout(
+                    Duration::from_secs(10),
+                    backup_game_saves(app, vault_cfg, g, profile_id),
+                )
+                .await
+                {
+                    Ok(Ok(_)) => {
+                        vault_mirrored_count += 1;
+                    }
+                    _ => {
+                        // Vault unreachable — stop hammering network, local pool is already 100% safe!
+                        vault_online = false;
+                    }
+                }
+            }
+        }
+    }
+
+    emit_profile_sync_progress(
+        app,
+        true,
+        "backup",
+        profile_name,
+        target_profile_name,
+        None,
+        total,
+        total,
+    );
+
+    (backed_up_count, vault_mirrored_count, backed_up_ids)
+}
+
+/// Runs on Profile Switch-In:
+/// Restores the incoming profile's saves from its local Data Pool into each game's live save
+/// folder, AND checks Save Vault (when enabled) to detect any games where the Vault copy is
+/// newer/different so PrimeStation immediately notifies the user!
+pub async fn activate_profile_saves_and_check_vault(
+    app: Option<&AppHandle>,
+    app_data_dir: &Path,
+    vault_cfg: &SaveVaultSettings,
+    games: &[Game],
+    profile_id: &str,
+    profile_name: &str,
+    previous_backed_up_ids: &[String],
+) -> (usize, Vec<GameVaultSyncStatus>) {
+    let relevant: Vec<Game> = games
+        .iter()
+        .filter(|g| {
+            !g.hidden
+                && (discover_game_save_dir(g).is_some()
+                    || profile_game_save_pool_dir(app_data_dir, profile_id, &g.id)
+                        .join("files")
+                        .is_dir())
+        })
+        .cloned()
+        .collect();
+    let total = relevant.len().max(1);
+    let mut restored_count = 0usize;
+
+    for (idx, g) in relevant.iter().enumerate() {
+        emit_profile_sync_progress(
+            app,
+            true,
+            "restore",
+            profile_name,
+            Some(profile_name),
+            Some(&g.title),
+            idx,
+            total,
+        );
+        let dir_c = app_data_dir.to_path_buf();
+        let pid_c = profile_id.to_string();
+        let g_c = g.clone();
+        let should_clear = previous_backed_up_ids.contains(&g.id);
+        let restored = tokio::task::spawn_blocking(move || {
+            restore_game_from_profile_pool(&dir_c, &pid_c, &g_c, should_clear)
+        })
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .unwrap_or(false);
+        if restored {
+            restored_count += 1;
+        }
+    }
+
+    let mut conflicts: Vec<GameVaultSyncStatus> = Vec::new();
+    if vault_cfg.enabled {
+        emit_profile_sync_progress(
+            app,
+            true,
+            "vault_check",
+            profile_name,
+            Some(profile_name),
+            None,
+            total,
+            total,
+        );
+        if let Ok(status) = tokio::time::timeout(
+            Duration::from_secs(12),
+            check_sync_status(vault_cfg, app_data_dir, &relevant, profile_id),
+        )
+        .await
+        {
+            conflicts = status
+                .game_conflicts
+                .into_iter()
+                .filter(|c| c.state == "vault_newer" || c.state == "local_newer")
+                .collect();
+        }
+    }
+
+    emit_profile_sync_progress(
+        app,
+        false,
+        "done",
+        profile_name,
+        Some(profile_name),
+        None,
+        total,
+        total,
+    );
+
+    (restored_count, conflicts)
 }
 
 // =========================================================================

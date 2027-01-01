@@ -9,6 +9,7 @@ import {
   Edit3,
   FolderOpen,
   Gamepad2,
+  HardDrive,
   Image,
   Play,
   RefreshCw,
@@ -24,7 +25,7 @@ import { getTranslations } from "../i18n";
 import { useConsoleInput } from "../input/controllerEngine";
 import { api, isTauriRuntime } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
-import type { GameControllerSupport } from "../types";
+import type { GameControllerSupport, GameSaveLocationInfo } from "../types";
 
 const CONTROLLER_SUPPORT_ORDER: GameControllerSupport[] = ["both", "xbox", "playstation"];
 
@@ -55,6 +56,31 @@ export const GameOptionsModal: React.FC = () => {
 
   const t = getTranslations(settings.language);
   const game = useMemo(() => games.find((g) => g.id === gameId) ?? null, [games, gameId]);
+  const [saveInfo, setSaveInfo] = useState<GameSaveLocationInfo | null>(null);
+  const [saveLoading, setSaveLoading] = useState(false);
+
+  useEffect(() => {
+    if (!game || !isTauriRuntime()) {
+      setSaveInfo(null);
+      return;
+    }
+    let alive = true;
+    setSaveLoading(true);
+    void api
+      .getGameSaveStatus(game.id)
+      .then((info) => {
+        if (alive) setSaveInfo(info);
+      })
+      .catch(() => {
+        if (alive) setSaveInfo(null);
+      })
+      .finally(() => {
+        if (alive) setSaveLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [game?.id, game?.customSaveDir]); // eslint-disable-line react-hooks/exhaustive-deps
   const [selectedIdx, setSelectedIdx] = useState(0);
   const optionRowRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [uninstallConfirmOpen, setUninstallConfirmOpen] = useState(false);
@@ -191,6 +217,77 @@ export const GameOptionsModal: React.FC = () => {
         danger: false,
         action: () => cycleControllerSupport(1),
       },
+      {
+        id: "save-folder",
+        label:
+          settings.language === "hu"
+            ? "Játékmentés mappa (Profil adattár)"
+            : "Game Save Folder (Profile Data Pool)",
+        icon: HardDrive,
+        danger: false,
+        action: () => {
+          openFileBrowser({
+            title:
+              settings.language === "hu"
+                ? `${game.title} — Mentési mappa kiválasztása`
+                : `${game.title} — Select Save Folder`,
+            mode: "folder",
+            initialPath: saveInfo?.detectedDir || game.installDir || undefined,
+            onSelect: (folderPath) => {
+              if (!isTauriRuntime()) return;
+              void api
+                .setGameCustomSaveDir(game.id, folderPath)
+                .then(async () => {
+                  const fresh = await api.getGameSaveStatus(game.id);
+                  setSaveInfo(fresh);
+                  pushToast({
+                    title:
+                      settings.language === "hu"
+                        ? "Mentési mappa beállítva"
+                        : "Save Folder Saved",
+                    subtitle: `${game.title} → ${folderPath}`,
+                    kind: "success",
+                  });
+                })
+                .catch((e) => {
+                  pushToast({
+                    title: settings.language === "hu" ? "Mentési mappa hiba" : "Save Folder Error",
+                    subtitle: String(e),
+                    kind: "warning",
+                  });
+                });
+            },
+          });
+        },
+      },
+      ...(game.customSaveDir
+        ? [
+            {
+              id: "reset-save-folder",
+              label:
+                settings.language === "hu"
+                  ? "Mentési mappa visszaállítása automatikusra"
+                  : "Reset Save Folder to Auto-Detect",
+              icon: RefreshCw,
+              danger: false,
+              action: () => {
+                if (!isTauriRuntime()) return;
+                void api.setGameCustomSaveDir(game.id, null).then(async () => {
+                  const fresh = await api.getGameSaveStatus(game.id);
+                  setSaveInfo(fresh);
+                  pushToast({
+                    title:
+                      settings.language === "hu"
+                        ? "Automatikus mentés-felismerés visszaállítva"
+                        : "Auto-Detect Save Folder Restored",
+                    subtitle: fresh.detectedDir || game.title,
+                    kind: "info",
+                  });
+                });
+              },
+            },
+          ]
+        : []),
       {
         id: "fav",
         label: `${t.gameOptions.toggleFavorite} (${game.favorite ? t.common.on : t.common.off})`,
@@ -606,6 +703,83 @@ export const GameOptionsModal: React.FC = () => {
                           }`}
                         >
                           {t.gameOptions.controllerSupportDisabledHint}
+                        </p>
+                      )}
+                    </button>
+                  );
+                }
+
+                if (item.id === "save-folder") {
+                  const isHu = settings.language === "hu";
+                  const found = Boolean(saveInfo?.detectedDir);
+                  return (
+                    <button
+                      key={item.id}
+                      ref={(el) => {
+                        optionRowRefs.current[idx] = el;
+                      }}
+                      onMouseEnter={() => setSelectedIdx(idx)}
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        item.action();
+                      }}
+                      className={`w-full px-4 py-3.5 rounded-2xl text-left transition cursor-pointer space-y-1.5 ${
+                        focused
+                          ? "bg-white text-slate-950 ps5-focus-ring"
+                          : "bg-white/8 text-white/90 hover:bg-white/14 border border-white/10"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <Icon className="w-4 h-4 shrink-0" />
+                          <span className="text-sm font-semibold truncate">{item.label}</span>
+                        </div>
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                            saveLoading
+                              ? focused
+                                ? "bg-slate-200 text-slate-700"
+                                : "bg-white/10 text-white/70"
+                              : found
+                                ? focused
+                                  ? "bg-emerald-600 text-white"
+                                  : "bg-emerald-500/20 text-emerald-300 border border-emerald-400/35"
+                                : focused
+                                  ? "bg-amber-600 text-white"
+                                  : "bg-amber-500/20 text-amber-300 border border-amber-400/35"
+                          }`}
+                        >
+                          {saveLoading
+                            ? "..."
+                            : found
+                              ? isHu
+                                ? `✓ Megtalálva${saveInfo?.isCustom ? " (Egyéni)" : ""}`
+                                : `✓ Found${saveInfo?.isCustom ? " (Custom)" : ""}`
+                              : isHu
+                                ? "⚠ Nem található"
+                                : "⚠ Not Found"}
+                        </span>
+                      </div>
+                      <p
+                        className={`text-[11px] font-mono truncate ${
+                          focused ? "text-slate-700" : "text-white/55"
+                        }`}
+                      >
+                        {found
+                          ? saveInfo?.detectedDir
+                          : isHu
+                            ? "Kattints ide a játék mentési mappájának kézi kiválasztásához"
+                            : "Click to manually select this game's save folder"}
+                      </p>
+                      {found && saveInfo && (
+                        <p
+                          className={`text-[10px] ${
+                            focused ? "text-slate-600" : "text-white/45"
+                          }`}
+                        >
+                          {isHu
+                            ? `${saveInfo.liveFileCount} fájl • ${saveInfo.hasLocalPool ? "Profil adattárba mentve" : "Még nincs profil-mentés"} • Kattints a módosításhoz`
+                            : `${saveInfo.liveFileCount} file(s) • ${saveInfo.hasLocalPool ? "Backed up to profile pool" : "Not yet backed up"} • Click to change`}
                         </p>
                       )}
                     </button>

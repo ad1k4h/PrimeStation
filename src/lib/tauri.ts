@@ -355,6 +355,18 @@ export const api = {
     invoke<AppSettings>("restore_primestation_vault_cmd"),
   restoreGameSavesVault: (gameId: string) =>
     invoke<string>("restore_game_saves_vault_cmd", { gameId }),
+  getGameSaveStatus: (gameId: string) =>
+    invoke<import("../types").GameSaveLocationInfo>("get_game_save_status_cmd", { gameId }),
+  setGameCustomSaveDir: (gameId: string, saveDir: string | null) =>
+    invoke<Game>("set_game_custom_save_dir_cmd", { gameId, saveDir }),
+  listProfileSavesStatus: () =>
+    invoke<import("../types").GameSaveLocationInfo[]>("list_profile_saves_status_cmd"),
+  backupActiveProfileOnLogout: () =>
+    invoke<import("../types").ProfileSwitchSyncResult>("backup_active_profile_on_logout_cmd"),
+  switchProfileWithSync: (targetProfileId: string) =>
+    invoke<import("../types").ProfileSwitchSyncResult>("switch_profile_with_sync_cmd", {
+      targetProfileId,
+    }),
   listVaultRecords: () =>
     invoke<import("../types").SaveBackupRecord[]>("list_vault_records_cmd"),
 

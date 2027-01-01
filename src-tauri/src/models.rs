@@ -197,6 +197,9 @@ pub struct Game {
     /// Cached HowLongToBeat completion time estimates (Main / Main+Extra / Completionist).
     #[serde(default)]
     pub hltb: Option<HowLongToBeatInfo>,
+    /// User-selected custom save folder override for per-profile Save Data Pool & Save Vault sync.
+    #[serde(default)]
+    pub custom_save_dir: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -786,6 +789,42 @@ pub struct GameVaultSyncStatus {
     pub local_updated_at: Option<String>,
     pub vault_updated_at: Option<String>,
     pub save_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameSaveLocationInfo {
+    pub game_id: String,
+    pub game_title: String,
+    pub detected_dir: Option<String>,
+    pub is_custom: bool,
+    pub has_local_pool: bool,
+    pub local_pool_updated_at: Option<String>,
+    pub local_pool_size_bytes: u64,
+    pub live_file_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileSyncProgressEvent {
+    pub active: bool,
+    /// "logout" | "backup" | "restore" | "vault_check" | "done"
+    pub phase: String,
+    pub profile_name: String,
+    pub target_profile_name: Option<String>,
+    pub current_game: Option<String>,
+    pub done: usize,
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileSwitchSyncResult {
+    pub active_profile_id: String,
+    pub backed_up_count: usize,
+    pub restored_count: usize,
+    pub vault_mirrored_count: usize,
+    pub vault_conflicts: Vec<GameVaultSyncStatus>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

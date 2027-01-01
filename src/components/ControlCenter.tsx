@@ -1352,9 +1352,10 @@ export const ControlCenter: React.FC = () => {
                         <button
                           data-default-focus="true"
                           onClick={() => {
-                            if (isTauriRuntime()) void api.systemPower(powerConfirm);
+                            const act = powerConfirm;
                             setPowerConfirm(null);
                             setOpen(false);
+                            if (act) void usePrimeStore.getState().exitAppWithBackup(act);
                           }}
                           className="flex-1 py-3 rounded-2xl bg-rose-500 hover:bg-rose-400 text-white font-semibold cursor-pointer"
                         >
@@ -1370,11 +1371,29 @@ export const ControlCenter: React.FC = () => {
                     </div>
                   ) : (
                     <>
-                      {/* Primary PrimeStation App Exit, Windows Desktop (True Console Boot) & Minimize Controls */}
+                      {/* Primary PrimeStation Logout (Switch Profile), App Exit & Minimize Controls */}
+                      <button
+                        onClick={() => {
+                          ps5Audio.playSelect();
+                          void usePrimeStore.getState().logoutToProfilePicker();
+                        }}
+                        className="w-full px-4 py-3.5 rounded-2xl bg-sky-500/20 text-sky-100 border border-sky-400/40 hover:bg-sky-400 hover:text-slate-950 transition flex items-center justify-between gap-3 text-sm font-semibold cursor-pointer"
+                      >
+                        <span className="flex items-center gap-3">
+                          <LogOut className="w-4 h-4 shrink-0" />
+                          <span>
+                            {settings.language === "hu"
+                              ? "Kijelentkezés / Profilváltás (Mentések mentése)"
+                              : "Sign Out / Switch Profile (Backup Saves)"}
+                          </span>
+                        </span>
+                        <span className="text-xs opacity-75">{settings.userName}</span>
+                      </button>
+
                       <div className="grid grid-cols-2 gap-2.5">
                         <button
                           onClick={() => {
-                            if (isTauriRuntime()) void api.exitApp();
+                            if (isTauriRuntime()) void usePrimeStore.getState().exitAppWithBackup();
                             else setOpen(false);
                           }}
                           className="px-4 py-3.5 rounded-2xl bg-rose-500/22 text-rose-100 border border-rose-400/40 hover:bg-rose-500 hover:text-white transition flex items-center gap-3 text-sm font-semibold cursor-pointer"

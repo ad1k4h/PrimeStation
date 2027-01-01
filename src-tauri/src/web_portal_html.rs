@@ -1159,13 +1159,27 @@ function drawGlowChart(canvasId, panelKey, series, opts) {{
   if (n < 2) {{
     ctx.fillStyle = "rgba(148,163,184,0.6)";
     ctx.textAlign = "center";
-    ctx.fillText(IS_HU ? "Élő telemetria adatfolyam inicializálása..." : "Streaming real-time telemetry...", padL + plotW / 2, padT + plotH / 2);
+    ctx.fillText(IS_HU ? "Élő telemetria adatfolyam pufferelése (2-3 minta)..." : "Buffering real-time telemetry (2-3 samples)...", padL + plotW / 2, padT + plotH / 2);
     return;
   }}
 
+  // 2-3 sample lookahead playhead buffer + smooth Catmull-Rom cubic spline interpolation!
+  // Keeping ~2.2 samples buffered ahead of the live right edge guarantees silky 60fps
+  // continuous gliding with ZERO right-edge snapping when a new 1s measurement arrives!
   const elapsedFrac = rtPaused ? 0 : Math.min(1, Math.max(0, (performance.now() - rtLastPushMs) / 1000));
+  const bufferLag = n >= 4 ? 2.0 : n === 3 ? 1.0 : 0.0;
+  const playhead = Math.min(n - 1, Math.max(1, (n - 1) - bufferLag + elapsedFrac));
   const stepX = plotW / Math.max(1, rtWindow - 1);
-  const smoothShift = n >= rtWindow ? elapsedFrac * stepX : 0;
+
+  const catmullRom = (p0, p1, p2, p3, t) => {{
+    const t2 = t * t, t3 = t2 * t;
+    return 0.5 * (
+      (2 * p1) +
+      (-p0 + p2) * t +
+      (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+      (-p0 + 3 * p1 - 3 * p2 + p3) * t3
+    );
+  }};
 
   ctx.save();
   ctx.beginPath();
@@ -1177,17 +1191,38 @@ function drawGlowChart(canvasId, panelKey, series, opts) {{
   const pulseR = 5.5 + Math.sin(performance.now() * 0.006) * 2.2;
 
   for (const s of series) {{
-    const pts = [];
-    for (let i = 0; i < n; i++) {{
-      const raw = slice[i][s.key];
-      if (raw == null || !isFinite(raw)) continue;
-      const x = padL + plotW - (n - 1 - i) * stepX - smoothShift;
-      const sMin = s.minY ?? minY;
-      const sMax = s.maxY ?? maxY;
-      const clamped = Math.min(sMax, Math.max(sMin, raw));
+    const sMin = s.minY ?? minY;
+    const sMax = s.maxY ?? maxY;
+    const toY = (v) => {{
+      const clamped = Math.min(sMax, Math.max(sMin, v));
       const norm = (clamped - sMin) / (sMax - sMin || 1);
-      const y = padT + plotH * (1 - norm);
-      pts.push({{ x, y, raw }});
+      return padT + plotH * (1 - norm);
+    }};
+
+    const rawVals = slice.map(p => (p[s.key] != null && isFinite(p[s.key])) ? p[s.key] : null);
+    const validCount = rawVals.filter(v => v != null).length;
+    if (validCount < 2) continue;
+
+    // Sample the Catmull-Rom spline smoothly at sub-sample steps up to `playhead`
+    const startIdx = Math.max(0, playhead - (rtWindow - 1));
+    const subSteps = Math.max(24, Math.min(180, Math.round((playhead - startIdx) * 4)));
+    const pts = [];
+    let lastVal = null;
+    for (let k = 0; k <= subSteps; k++) {{
+      const pos = startIdx + ((playhead - startIdx) * k) / subSteps;
+      const i1 = Math.floor(pos);
+      const frac = pos - i1;
+      const v1 = rawVals[Math.min(n - 1, Math.max(0, i1))];
+      const v2 = rawVals[Math.min(n - 1, Math.max(0, i1 + 1))];
+      if (v1 == null && v2 == null) continue;
+      const a = v1 ?? v2;
+      const b = v2 ?? v1;
+      const v0 = rawVals[Math.max(0, i1 - 1)] ?? a;
+      const v3 = rawVals[Math.min(n - 1, i1 + 2)] ?? b;
+      const interp = Math.min(sMax, Math.max(sMin, catmullRom(v0, a, b, v3, frac)));
+      const x = padL + plotW - (playhead - pos) * stepX;
+      pts.push({{ x, y: toY(interp), raw: interp }});
+      lastVal = interp;
     }}
     if (pts.length < 2) continue;
     anyDrawn = true;
@@ -1195,13 +1230,9 @@ function drawGlowChart(canvasId, panelKey, series, opts) {{
     const trace = () => {{
       ctx.beginPath();
       ctx.moveTo(pts[0].x, pts[0].y);
-      for (let i = 1; i < pts.length - 1; i++) {{
-        const xc = (pts[i].x + pts[i + 1].x) * 0.5;
-        const yc = (pts[i].y + pts[i + 1].y) * 0.5;
-        ctx.quadraticCurveTo(pts[i].x, pts[i].y, xc, yc);
+      for (let i = 1; i < pts.length; i++) {{
+        ctx.lineTo(pts[i].x, pts[i].y);
       }}
-      const lp = pts[pts.length - 1];
-      ctx.lineTo(lp.x, lp.y);
     }};
 
     if (s.fill) {{
@@ -1242,8 +1273,8 @@ function drawGlowChart(canvasId, panelKey, series, opts) {{
     ctx.lineWidth = 1.8;
     ctx.stroke();
 
-    if (!s.secondary) {{
-      edgeBadges.push({{ y: tip.y, color: s.color, txt: s.edgeFmt ? s.edgeFmt(tip.raw) : Math.round(tip.raw) + (s.unit || opts.unit || "") }});
+    if (!s.secondary && lastVal != null) {{
+      edgeBadges.push({{ y: tip.y, color: s.color, txt: s.edgeFmt ? s.edgeFmt(lastVal) : Math.round(lastVal) + (s.unit || opts.unit || "") }});
     }}
   }}
 

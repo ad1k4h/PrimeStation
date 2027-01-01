@@ -44,12 +44,12 @@ use crate::launcher::LauncherState;
 use crate::models::{
     AppSettings, BluetoothState, BrowserBookmark, CapturedMediaItem, ControllerStatus,
     DisplayModeSnapshot, DisplaySettingsInfo, DriverUpdateItem, ExcludedGame, FsEntry, Game,
-    GameTrophyProgress, GameUninstallInfo, GameUninstallResult, HardwareProfileHistory,
-    HardwareTelemetry, HowLongToBeatInfo, IsoMountInfo, MetadataCandidate, NetworkStatus,
-    NewsArticle, NewsPortalInfo, OnlineWallpaper, ProcessUsageItem, RunningGameInfo,
-    SaveBackupRecord, SaveVaultSettings, ScanSummary, SystemAudioState, SystemInfo,
-    TelemetryHistoryPoint, TransmissionState, TrophyUnlockEvent, UpdateInfo, VaultSyncStatus,
-    VirtualControllerDriverStatus, WifiNetwork,
+    GameSaveLocationInfo, GameTrophyProgress, GameUninstallInfo, GameUninstallResult,
+    HardwareProfileHistory, HardwareTelemetry, HowLongToBeatInfo, IsoMountInfo, MetadataCandidate,
+    NetworkStatus, NewsArticle, NewsPortalInfo, OnlineWallpaper, ProcessUsageItem,
+    ProfileSwitchSyncResult, RunningGameInfo, SaveBackupRecord, SaveVaultSettings, ScanSummary,
+    SystemAudioState, SystemInfo, TelemetryHistoryPoint, TransmissionState, TrophyUnlockEvent,
+    UpdateInfo, VaultSyncStatus, VirtualControllerDriverStatus, WifiNetwork,
 };
 use crate::storage::Storage;
 use crate::system::TelemetryMonitor;
@@ -1757,6 +1757,20 @@ pub(crate) fn launch_game_inner(
                     rpc.set_menu_presence(game_cnt, &prof_name);
                 });
 
+                // ALWAYS mirror the exited game's saves into the active profile's local Data Pool!
+                {
+                    let g_pool = game_for_exit.clone();
+                    let base_pool = st.storage.base_dir.clone();
+                    let pid_pool = prof_id.clone();
+                    std::thread::spawn(move || {
+                        let _ = save_vault::backup_game_to_profile_pool(
+                            &base_pool,
+                            &pid_pool,
+                            &g_pool,
+                        );
+                    });
+                }
+
                 if vault_cfg.enabled && vault_cfg.auto_backup_on_game_exit {
                     let g_exit = game_for_exit.clone();
                     let vault_records_arc = Arc::clone(&st.vault_records);
@@ -3251,9 +3265,9 @@ pub(crate) async fn perform_screenshot_capture(
         );
     }
 
-    // STAGE 2 (~80ms): Fast buffered PNG/JPG encode + instant thumbnail + persist!
-    let default_media_dir = state.storage.media_dir.clone();
+    // STAGE 2 (~80ms): Fast buffered PNG/JPG encode + instant thumbnail + persist in profile Data Pool!
     let base_dir = state.storage.base_dir.clone();
+    let default_media_dir = save_vault::profile_media_dir(&base_dir, &profile_id);
     let item = tauri::async_runtime::spawn_blocking(move || {
         capture::encode_and_save_screenshot(
             raw_frame,
@@ -3390,8 +3404,8 @@ pub(crate) async fn perform_instant_replay_save(
         );
     }
 
-    let default_media_dir = state.storage.media_dir.clone();
     let base_dir = state.storage.base_dir.clone();
+    let default_media_dir = save_vault::profile_media_dir(&base_dir, &profile_id);
     let cap_arc = Arc::clone(&state.capture);
     let vendor_hint = state.telemetry.snapshot().gpu_vendor;
     let save_res = tauri::async_runtime::spawn_blocking(move || {
@@ -4233,7 +4247,234 @@ async fn restore_game_saves_vault_cmd(
             .cloned()
             .ok_or_else(|| "Game not found".to_string())?
     };
-    save_vault::restore_game_saves(Some(&app), &vault_cfg, &game, &profile_id).await
+    let restored_path =
+        save_vault::restore_game_saves(Some(&app), &vault_cfg, &game, &profile_id).await?;
+    // Mirror restored Vault saves straight back into the active profile's local Data Pool!
+    let base_dir = state.storage.base_dir.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        save_vault::backup_game_to_profile_pool(&base_dir, &profile_id, &game)
+    })
+    .await;
+    Ok(restored_path)
+}
+
+#[tauri::command]
+async fn get_game_save_status_cmd(
+    state: State<'_, AppState>,
+    game_id: String,
+) -> Result<GameSaveLocationInfo, String> {
+    let profile_id = state
+        .settings
+        .lock()
+        .map(|s| s.active_profile_id.clone())
+        .unwrap_or_else(|_| "default".to_string());
+    let game = state
+        .games
+        .lock()
+        .map_err(|e| e.to_string())?
+        .iter()
+        .find(|g| g.id == game_id)
+        .cloned()
+        .ok_or_else(|| "Game not found".to_string())?;
+    let base_dir = state.storage.base_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        save_vault::inspect_game_save_location(&base_dir, &profile_id, &game)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn set_game_custom_save_dir_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game_id: String,
+    save_dir: Option<String>,
+) -> Result<Game, String> {
+    let cleaned = save_dir
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let updated_game = {
+        let mut lock = state.games.lock().map_err(|e| e.to_string())?;
+        let slot = lock
+            .iter_mut()
+            .find(|g| g.id == game_id)
+            .ok_or_else(|| "Game not found".to_string())?;
+        slot.custom_save_dir = cleaned;
+        let cloned = slot.clone();
+        state.storage.save_games(&lock)?;
+        let _ = app.emit("games-updated", lock.clone());
+        cloned
+    };
+
+    // Immediately snapshot the newly configured save folder into the active profile's local Data Pool!
+    let profile_id = state
+        .settings
+        .lock()
+        .map(|s| s.active_profile_id.clone())
+        .unwrap_or_else(|_| "default".to_string());
+    let base_dir = state.storage.base_dir.clone();
+    let g_clone = updated_game.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        save_vault::backup_game_to_profile_pool(&base_dir, &profile_id, &g_clone)
+    })
+    .await;
+
+    Ok(updated_game)
+}
+
+#[tauri::command]
+async fn list_profile_saves_status_cmd(
+    state: State<'_, AppState>,
+) -> Result<Vec<GameSaveLocationInfo>, String> {
+    let profile_id = state
+        .settings
+        .lock()
+        .map(|s| s.active_profile_id.clone())
+        .unwrap_or_else(|_| "default".to_string());
+    let games = state
+        .games
+        .lock()
+        .map(|g| g.iter().filter(|x| !x.hidden).cloned().collect::<Vec<_>>())
+        .unwrap_or_default();
+    let base_dir = state.storage.base_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        games
+            .iter()
+            .map(|g| save_vault::inspect_game_save_location(&base_dir, &profile_id, g))
+            .collect()
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn backup_active_profile_on_logout_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ProfileSwitchSyncResult, String> {
+    let (vault_cfg, profile_id, profile_name) = state
+        .settings
+        .lock()
+        .map(|s| {
+            let pname = s
+                .profiles
+                .iter()
+                .find(|p| p.id == s.active_profile_id)
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| s.user_name.clone());
+            (s.save_vault.clone(), s.active_profile_id.clone(), pname)
+        })
+        .unwrap_or_default();
+    let games = state
+        .games
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let base_dir = state.storage.base_dir.clone();
+
+    let (backed_up_count, vault_mirrored_count, _) =
+        save_vault::backup_profile_saves_and_mirror_vault(
+            Some(&app),
+            &base_dir,
+            &vault_cfg,
+            &games,
+            &profile_id,
+            &profile_name,
+            None,
+        )
+        .await;
+
+    let _ = app.emit(
+        "profile-sync-progress",
+        models::ProfileSyncProgressEvent {
+            active: false,
+            phase: "done".to_string(),
+            profile_name,
+            target_profile_name: None,
+            current_game: None,
+            done: backed_up_count,
+            total: backed_up_count.max(1),
+        },
+    );
+
+    Ok(ProfileSwitchSyncResult {
+        active_profile_id: profile_id,
+        backed_up_count,
+        restored_count: 0,
+        vault_mirrored_count,
+        vault_conflicts: Vec::new(),
+    })
+}
+
+#[tauri::command]
+async fn switch_profile_with_sync_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    target_profile_id: String,
+) -> Result<ProfileSwitchSyncResult, String> {
+    let (vault_cfg, prev_id, prev_name, target_name) = state
+        .settings
+        .lock()
+        .map(|s| {
+            let pn = s
+                .profiles
+                .iter()
+                .find(|p| p.id == s.active_profile_id)
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| s.user_name.clone());
+            let tn = s
+                .profiles
+                .iter()
+                .find(|p| p.id == target_profile_id)
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| target_profile_id.clone());
+            (s.save_vault.clone(), s.active_profile_id.clone(), pn, tn)
+        })
+        .unwrap_or_default();
+
+    let games = state
+        .games
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let base_dir = state.storage.base_dir.clone();
+
+    // 1. If switching AWAY from another profile, back up outgoing profile's saves -> local pool + Vault!
+    let (backed_up_count, vault_mirrored_count, backed_up_ids) = if prev_id != target_profile_id {
+        save_vault::backup_profile_saves_and_mirror_vault(
+            Some(&app),
+            &base_dir,
+            &vault_cfg,
+            &games,
+            &prev_id,
+            &prev_name,
+            Some(&target_name),
+        )
+        .await
+    } else {
+        (0, 0, Vec::new())
+    };
+
+    // 2. Restore incoming profile's saves from its local Data Pool -> live game folders & check Vault conflicts!
+    let (restored_count, vault_conflicts) = save_vault::activate_profile_saves_and_check_vault(
+        Some(&app),
+        &base_dir,
+        &vault_cfg,
+        &games,
+        &target_profile_id,
+        &target_name,
+        &backed_up_ids,
+    )
+    .await;
+
+    Ok(ProfileSwitchSyncResult {
+        active_profile_id: target_profile_id,
+        backed_up_count,
+        restored_count,
+        vault_mirrored_count,
+        vault_conflicts,
+    })
 }
 
 #[tauri::command]
@@ -5034,6 +5275,11 @@ pub fn run() {
             check_vault_sync_status_cmd,
             restore_primestation_vault_cmd,
             restore_game_saves_vault_cmd,
+            get_game_save_status_cmd,
+            set_game_custom_save_dir_cmd,
+            list_profile_saves_status_cmd,
+            backup_active_profile_on_logout_cmd,
+            switch_profile_with_sync_cmd,
             list_vault_records_cmd,
             get_true_console_boot_cmd,
             set_true_console_boot_cmd,

@@ -161,6 +161,36 @@ export interface Game {
   exeUncertain?: boolean;
   exeConfirmed?: boolean;
   hltb?: HowLongToBeatInfo | null;
+  customSaveDir?: string | null;
+}
+
+export interface GameSaveLocationInfo {
+  gameId: string;
+  gameTitle: string;
+  detectedDir: string | null;
+  isCustom: boolean;
+  hasLocalPool: boolean;
+  localPoolUpdatedAt: string | null;
+  localPoolSizeBytes: number;
+  liveFileCount: number;
+}
+
+export interface ProfileSyncProgressEvent {
+  active: boolean;
+  phase: "logout" | "backup" | "restore" | "vault_check" | "done" | string;
+  profileName: string;
+  targetProfileName?: string | null;
+  currentGame?: string | null;
+  done: number;
+  total: number;
+}
+
+export interface ProfileSwitchSyncResult {
+  activeProfileId: string;
+  backedUpCount: number;
+  restoredCount: number;
+  vaultMirroredCount: number;
+  vaultConflicts: GameVaultSyncStatus[];
 }
 
 export interface HowLongToBeatInfo {

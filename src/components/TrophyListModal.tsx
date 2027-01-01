@@ -68,56 +68,99 @@ export const TrophyListModal: React.FC = () => {
 
   const isHu = settings.language === "hu";
   const [allLists, setAllLists] = useState<GameTrophyProgress[]>([]);
-  const [selectedGameId, setSelectedGameId] = useState<string | null>(null);
+  const [selectedGameId, setSelectedGameId] = useState<string>("__all__");
   const [filter, setFilter] = useState<"all" | "unlocked" | "locked">("all");
   const modalRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!trophyModalOpen) return;
     setFilter("all");
-    const targetId = trophyModalGameId || lastUnlockedTrophy?.gameId || runningGame?.gameId || null;
-    setSelectedGameId(targetId);
+    // Dashboard / Media / Control Center (when no specific game requested) ALWAYS opens ALL trophies!
+    const initialId =
+      trophyModalGameId && trophyModalGameId !== "__all__" ? trophyModalGameId : "__all__";
+    setSelectedGameId(initialId);
 
     if (isTauriRuntime()) {
       void api
         .listAllTrophies()
         .then((list) => {
           setAllLists(list);
-          if (!targetId && list.length > 0) {
-            setSelectedGameId(list[0].gameId);
-          }
         })
         .catch(() => {});
-      if (targetId) {
-        void loadGameTrophies(targetId);
+      if (initialId !== "__all__") {
+        void loadGameTrophies(initialId);
+      } else {
+        // Refresh trophies for currently installed games in background so all games are up to date
+        for (const g of games.slice(0, 12)) {
+          void loadGameTrophies(g.id);
+        }
       }
     }
     const id = window.setTimeout(() => focusFirstIn(modalRef.current, false), 90);
     return () => window.clearTimeout(id);
-  }, [trophyModalOpen, trophyModalGameId, lastUnlockedTrophy, runningGame, loadGameTrophies]);
+  }, [trophyModalOpen, trophyModalGameId, loadGameTrophies]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const mergedGamesList = useMemo<GameTrophyProgress[]>(() => {
     const map = new Map<string, GameTrophyProgress>();
     for (const item of allLists) map.set(item.gameId, item);
-    for (const item of Object.values(trophiesByGame)) map.set(item.gameId, item);
-    return Array.from(map.values()).sort((a, b) => b.unlocked - a.unlocked);
+    for (const item of Object.values(trophiesByGame)) {
+      const prev = map.get(item.gameId);
+      if (!prev || item.total >= prev.total || item.unlocked >= prev.unlocked) {
+        map.set(item.gameId, item);
+      }
+    }
+    return Array.from(map.values()).sort(
+      (a, b) =>
+        b.unlocked - a.unlocked ||
+        b.total - a.total ||
+        (b.updatedAt || "").localeCompare(a.updatedAt || ""),
+    );
   }, [allLists, trophiesByGame]);
 
+  const isAllMode = selectedGameId === "__all__";
+
   const activeProgress: GameTrophyProgress | null = useMemo(() => {
-    if (selectedGameId) {
-      return (
-        trophiesByGame[selectedGameId] ||
-        mergedGamesList.find((x) => x.gameId === selectedGameId) ||
-        null
+    if (isAllMode) {
+      if (mergedGamesList.length === 0) return null;
+      const combinedTrophies = mergedGamesList.flatMap((g) =>
+        g.trophies.map((tr) => ({
+          ...tr,
+          id: `${g.gameId}::${tr.id}`,
+          source: g.gameTitle,
+        })),
       );
+      combinedTrophies.sort((a, b) => {
+        if (a.unlocked !== b.unlocked) return a.unlocked ? -1 : 1;
+        return (b.unlockedAt || "").localeCompare(a.unlockedAt || "");
+      });
+      return {
+        gameId: "__all__",
+        gameTitle: isHu ? "Összes trófea" : "All Trophies",
+        profileId: settings.activeProfileId || "default",
+        total: mergedGamesList.reduce((acc, g) => acc + g.total, 0),
+        unlocked: mergedGamesList.reduce((acc, g) => acc + g.unlocked, 0),
+        bronze: mergedGamesList.reduce((acc, g) => acc + g.bronze, 0),
+        silver: mergedGamesList.reduce((acc, g) => acc + g.silver, 0),
+        gold: mergedGamesList.reduce((acc, g) => acc + g.gold, 0),
+        platinum: mergedGamesList.reduce((acc, g) => acc + g.platinum, 0),
+        source: isHu
+          ? `${mergedGamesList.length} játék`
+          : `${mergedGamesList.length} games`,
+        trophies: combinedTrophies,
+        updatedAt: "",
+      };
     }
-    return mergedGamesList[0] ?? null;
-  }, [selectedGameId, trophiesByGame, mergedGamesList]);
+    return (
+      trophiesByGame[selectedGameId] ||
+      mergedGamesList.find((x) => x.gameId === selectedGameId) ||
+      null
+    );
+  }, [isAllMode, selectedGameId, trophiesByGame, mergedGamesList, isHu, settings.activeProfileId]);
 
   const latestTrophyForGame = useMemo(() => {
     if (
       lastUnlockedTrophy &&
-      (!activeProgress || lastUnlockedTrophy.gameId === activeProgress.gameId)
+      (isAllMode || !activeProgress || lastUnlockedTrophy.gameId === activeProgress.gameId)
     ) {
       return {
         gameTitle: lastUnlockedTrophy.gameTitle,
@@ -133,12 +176,12 @@ export const TrophyListModal: React.FC = () => {
       (b.unlockedAt || "").localeCompare(a.unlockedAt || ""),
     );
     return {
-      gameTitle: activeProgress.gameTitle,
+      gameTitle: isAllMode ? sorted[0].source || activeProgress.gameTitle : activeProgress.gameTitle,
       trophy: sorted[0],
       unlocked: activeProgress.unlocked,
       total: activeProgress.total,
     };
-  }, [lastUnlockedTrophy, activeProgress]);
+  }, [lastUnlockedTrophy, activeProgress, isAllMode]);
 
   const filteredTrophies = useMemo(() => {
     if (!activeProgress) return [];
@@ -149,10 +192,13 @@ export const TrophyListModal: React.FC = () => {
     });
   }, [activeProgress, filter]);
 
-  const activeGameTitle =
-    activeProgress?.gameTitle ||
-    games.find((g) => g.id === selectedGameId)?.title ||
-    (isHu ? "Trófeák" : "Trophies");
+  const activeGameTitle = isAllMode
+    ? isHu
+      ? "Összes trófea"
+      : "All Trophies"
+    : activeProgress?.gameTitle ||
+      games.find((g) => g.id === selectedGameId)?.title ||
+      (isHu ? "Trófeák" : "Trophies");
 
   useConsoleInput(
     95,
@@ -243,9 +289,24 @@ export const TrophyListModal: React.FC = () => {
               </div>
             </div>
 
-            {/* Game Switcher Chips (when multiple games have trophies) */}
-            {mergedGamesList.length > 1 && (
+            {/* Game Switcher Chips: All Games + Every Ever-Seen Game with Trophies */}
+            {mergedGamesList.length > 0 && (
               <div className="px-7 py-2.5 border-b border-white/8 flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0">
+                <button
+                  onClick={() => {
+                    ps5Audio.playTab();
+                    setSelectedGameId("__all__");
+                  }}
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-semibold shrink-0 transition cursor-pointer ${
+                    isAllMode
+                      ? "bg-amber-300 text-slate-950 font-bold"
+                      : "bg-white/8 text-white/75 hover:bg-white/16"
+                  }`}
+                >
+                  🏆 {isHu ? "Összes játék" : "All Games"} (
+                  {mergedGamesList.reduce((acc, g) => acc + g.unlocked, 0)}/
+                  {mergedGamesList.reduce((acc, g) => acc + g.total, 0)})
+                </button>
                 {mergedGamesList.map((g) => (
                   <button
                     key={g.gameId}
@@ -254,7 +315,7 @@ export const TrophyListModal: React.FC = () => {
                       setSelectedGameId(g.gameId);
                     }}
                     className={`px-3.5 py-1.5 rounded-full text-xs font-semibold shrink-0 transition cursor-pointer ${
-                      activeProgress?.gameId === g.gameId
+                      !isAllMode && selectedGameId === g.gameId
                         ? "bg-amber-300 text-slate-950 font-bold"
                         : "bg-white/8 text-white/75 hover:bg-white/16"
                     }`}
@@ -358,9 +419,13 @@ export const TrophyListModal: React.FC = () => {
                 <div className="rounded-3xl bg-white/[0.04] border border-white/10 p-10 text-center space-y-2">
                   <Trophy className="w-10 h-10 text-amber-300/45 mx-auto" />
                   <p className="text-sm font-semibold text-white">
-                    {isHu
-                      ? "Ehhez a játékhoz még nincs beolvasott trófea adat."
-                      : "No local trophy data found for this game yet."}
+                    {isAllMode
+                      ? isHu
+                        ? "Még nincs beolvasott trófea egyetlen játékhoz sem."
+                        : "No local trophy data recorded for any game yet."
+                      : isHu
+                        ? "Ehhez a játékhoz még nincs beolvasott trófea adat."
+                        : "No local trophy data found for this game yet."}
                   </p>
                   <p className="text-xs text-white/55 max-w-md mx-auto">
                     {isHu
@@ -403,7 +468,12 @@ export const TrophyListModal: React.FC = () => {
                               {item.description}
                             </p>
                           )}
-                          <div className="flex items-center gap-2 mt-1.5 text-[10px] text-white/45">
+                          <div className="flex items-center gap-2 mt-1.5 text-[10px] text-white/45 flex-wrap">
+                            {isAllMode && item.source && (
+                              <span className="px-2 py-0.5 rounded-full bg-white/10 text-amber-200/90 font-semibold truncate max-w-[180px]">
+                                {item.source}
+                              </span>
+                            )}
                             <span className="uppercase font-bold">{tm.label}</span>
                             {item.unlockedAt && (
                               <span>• {new Date(item.unlockedAt).toLocaleDateString()}</span>

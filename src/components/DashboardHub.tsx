@@ -1116,6 +1116,27 @@ export const DashboardHub: React.FC<{
                       </div>
                     );
                   })}
+                  {/* Fixed-height invisible slots so paging NEVER resizes the card or jumps the UI */}
+                  {totalStoragePages > 1 &&
+                    Array.from({
+                      length: Math.max(0, drivesPerPage - pagedDrives.length),
+                    }).map((_, idx) => (
+                      <div
+                        key={`storage-pad-${idx}`}
+                        aria-hidden="true"
+                        className="rounded-xl border border-transparent px-3 py-1.5 space-y-1 invisible pointer-events-none select-none"
+                      >
+                        <div className="flex items-center justify-between text-[11px] gap-2">
+                          <span>-</span>
+                          <span>0 GB</span>
+                        </div>
+                        <div className="h-1.5 rounded-full" />
+                        <div className="flex items-center justify-between text-[10px]">
+                          <span>-</span>
+                          <span>0 / 0 GB</span>
+                        </div>
+                      </div>
+                    ))}
                 </motion.div>
               </AnimatePresence>
             </div>
@@ -1503,10 +1524,7 @@ export const DashboardHub: React.FC<{
               <button
                 onClick={() => {
                   ps5Audio.playSelect();
-                  openTrophyModal(
-                    lastUnlockedTrophy?.gameId ?? trophySummary.list[0]?.gameId ?? null,
-                    false,
-                  );
+                  openTrophyModal("__all__", false);
                 }}
                 className="px-3.5 py-1.5 rounded-full bg-amber-400/20 hover:bg-amber-400 text-amber-100 hover:text-slate-950 border border-amber-300/40 text-[11px] font-bold transition cursor-pointer shrink-0"
               >
