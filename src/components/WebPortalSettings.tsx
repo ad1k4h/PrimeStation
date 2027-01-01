@@ -584,7 +584,7 @@ export const WebPortalSettings: React.FC = () => {
                 <div className="flex gap-2">
                   {(
                     [
-                      { id: "h264", label: "H.264 (Univerzális)" },
+                      { id: "h264", label: isHu ? "H.264 (Univerzális)" : "H.264 (Universal)" },
                       { id: "h265", label: "H.265 / HEVC" },
                     ] as const
                   ).map((c) => (
@@ -794,8 +794,8 @@ export const WebPortalSettings: React.FC = () => {
                 );
               })()}
 
-              {/* Rate Control */}
-              <div className="space-y-1.5 md:col-span-2">
+              {/* Rate Control + Keyframe Interval + CPU Threads */}
+              <div className="space-y-1.5">
                 <p className="text-[11px] font-bold text-white/70">
                   {isHu ? "Bitráta vezérlés" : "Rate Control"}
                 </p>
@@ -827,6 +827,65 @@ export const WebPortalSettings: React.FC = () => {
                   ))}
                 </div>
               </div>
+
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-bold text-white/70">
+                  {isHu ? "Kulcskocka időköz (Keyframe)" : "Keyframe Interval (GOP)"}
+                </p>
+                <div className="flex gap-2">
+                  {[
+                    { v: 1, l: isHu ? "1 mp ★ (Gyors helyreállás)" : "1s ★ (Fast Recovery)" },
+                    { v: 2, l: isHu ? "2 mp (Élesebb kép)" : "2s (Sharper Quality)" },
+                  ].map((kf) => (
+                    <button
+                      key={kf.v}
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        void updateSettings({ webPortal: { ...portal, streamKeyframeSec: kf.v } });
+                      }}
+                      className={`flex-1 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                        (portal.streamKeyframeSec ?? 1) === kf.v
+                          ? "bg-white text-slate-950"
+                          : "bg-white/10 text-white/80 hover:bg-white/20"
+                      }`}
+                    >
+                      {kf.l}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {(portal.streamEncoder || "auto") === "cpu" && (
+                <div className="space-y-1.5 md:col-span-2">
+                  <p className="text-[11px] font-bold text-white/70">
+                    {isHu ? "CPU kódolói szálak száma" : "CPU Encoder Threads"}
+                  </p>
+                  <div className="flex gap-1.5 flex-wrap">
+                    {[
+                      { v: 0, l: "Auto" },
+                      { v: 2, l: "2" },
+                      { v: 4, l: "4 ★" },
+                      { v: 6, l: "6" },
+                      { v: 8, l: "8" },
+                    ].map((th) => (
+                      <button
+                        key={th.v}
+                        onClick={() => {
+                          ps5Audio.playSelect();
+                          void updateSettings({ webPortal: { ...portal, streamCpuThreads: th.v } });
+                        }}
+                        className={`px-3.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                          (portal.streamCpuThreads ?? 4) === th.v
+                            ? "bg-white text-slate-950"
+                            : "bg-white/10 text-white/80 hover:bg-white/20"
+                        }`}
+                      >
+                        {th.l}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Bitrate Slider (2 - 80 Mbps) */}

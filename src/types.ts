@@ -422,6 +422,8 @@ export interface WebPortalSettings {
   streamPreset?: string;
   streamTune?: string;
   streamRateControl?: "cbr" | "vbr" | "cqp" | string;
+  streamKeyframeSec?: number;
+  streamCpuThreads?: number;
   streamMode?: "transcode" | "source" | string;
   streamCodec?: "h264" | "h265" | string;
   streamResolution?: "720p" | "1080p" | "1440p" | "2160p" | "source" | string;

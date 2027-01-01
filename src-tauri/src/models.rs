@@ -1150,6 +1150,10 @@ pub struct WebPortalSettings {
     pub stream_tune: String,
     /// "cbr" | "vbr" | "cqp"
     pub stream_rate_control: String,
+    /// Keyframe interval in seconds (1 or 2; default 1 for instant MSE recovery)
+    pub stream_keyframe_sec: u32,
+    /// CPU encoder thread count (0 = auto, 2..=12; default 4 to avoid starving games)
+    pub stream_cpu_threads: u32,
     /// "transcode" | "source"
     pub stream_mode: String,
     /// "h264" | "h265"
@@ -1182,6 +1186,8 @@ impl Default for WebPortalSettings {
             stream_preset: "p2".to_string(),
             stream_tune: "ll".to_string(),
             stream_rate_control: "cbr".to_string(),
+            stream_keyframe_sec: 1,
+            stream_cpu_threads: 4,
             stream_mode: "transcode".to_string(),
             stream_codec: "h264".to_string(),
             stream_resolution: "1080p".to_string(),

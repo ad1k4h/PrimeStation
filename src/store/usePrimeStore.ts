@@ -249,6 +249,8 @@ const DEFAULT_SETTINGS: AppSettings = {
     streamPreset: "p2",
     streamTune: "ll",
     streamRateControl: "cbr",
+    streamKeyframeSec: 1,
+    streamCpuThreads: 4,
     streamMode: "transcode",
     streamCodec: "h264",
     streamResolution: "1080p",

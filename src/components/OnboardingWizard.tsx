@@ -29,6 +29,7 @@ import dualshock4Img from "../assets/controllers/dualshock4.webp";
 import xboxImg from "../assets/controllers/xbox.webp";
 import { ps5Audio } from "../audio/ps5Audio";
 import {
+  controllerBus,
   formatHoldSeconds,
   formatMouseModeCombo,
   useConsoleInput,
@@ -267,6 +268,17 @@ export const OnboardingWizard: React.FC = () => {
     }
   }, [isOpen]);
 
+  // Continuous Right-Stick (ry) smooth scrolling for the EULA legal box on Step 0!
+  useEffect(() => {
+    if (!isOpen || step !== 0) return;
+    return controllerBus.subscribeSticks((st) => {
+      const box = eulaScrollRef.current;
+      if (box && Math.abs(st.ry) > 0.28 && Math.abs(st.ry) > Math.abs(st.rx) * 1.1) {
+        box.scrollTop += st.ry * 20;
+      }
+    });
+  }, [isOpen, step]);
+
   // Auto-select connected controller model in Step 3 showcase
   useEffect(() => {
     if (!controller.connected) return;
@@ -426,11 +438,13 @@ export const OnboardingWizard: React.FC = () => {
             const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 8;
             const atTop = box.scrollTop <= 4;
             if (action === "down" && !atBottom) {
-              box.scrollBy({ top: 110, behavior: "smooth" });
+              ps5Audio.playMove();
+              box.scrollBy({ top: 120, behavior: "smooth" });
               return true;
             }
-            if (action === "up" && !atTop && !getCurrentSpatialFocus(root)) {
-              box.scrollBy({ top: -110, behavior: "smooth" });
+            if (action === "up" && !atTop) {
+              ps5Audio.playMove();
+              box.scrollBy({ top: -120, behavior: "smooth" });
               return true;
             }
           }

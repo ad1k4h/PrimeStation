@@ -898,7 +898,7 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
         <!-- Live Stream Mini-Diagnostics Strip + Real-Time Sparkline Chart (strictly BELOW video!) -->
         <div class="stream-diag-strip" id="ls-diag-strip">
           <div class="stream-kpi-row">
-            <div class="stream-kpi"><small>BUFFER LATENCY</small><strong id="lsd-lat" style="color:#34d399;">—</strong></div>
+            <div class="stream-kpi"><small>{ls_lat_lbl}</small><strong id="lsd-lat" style="color:#34d399;">—</strong></div>
             <div class="stream-kpi"><small>LAN PING</small><strong id="lsd-ping" style="color:#38bdf8;">—</strong></div>
             <div class="stream-kpi"><small>{ls_net_lbl}</small><strong id="lsd-net" style="color:#a78bfa;">—</strong></div>
             <div class="stream-kpi"><small>STREAM FPS</small><strong id="lsd-fps" style="color:#fbbf24;">—</strong></div>
@@ -909,7 +909,7 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
           <canvas id="ls-diag-cv"></canvas>
           <div class="row" style="justify-content:space-between;font-size:.69rem;color:var(--muted);">
             <div class="row" style="gap:12px;">
-              <span><span style="color:#34d399;">●</span> Latency (ms)</span>
+              <span><span style="color:#34d399;">●</span> {ls_lat_lbl} (ms)</span>
               <span><span style="color:#38bdf8;">●</span> Ping (ms)</span>
               <span><span style="color:#a78bfa;">●</span> {ls_net_lbl} (Mbit/s)</span>
               <span><span style="color:#fbbf24;">●</span> Stream FPS</span>
@@ -988,7 +988,7 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
             <select id="ls-preset"></select>
           </div>
           <div>
-            <div class="muted" id="ls-tune-lbl" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">Tune / Optimalizálás</div>
+            <div class="muted" id="ls-tune-lbl" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">{ls_tune_lbl}</div>
             <select id="ls-tune"></select>
           </div>
           <div>
@@ -1000,7 +1000,24 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
             </select>
           </div>
           <div>
-            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">Bitráta: <strong id="ls-br-lbl" style="color:#38bdf8;">15 Mbit/s</strong></div>
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">{ls_kf_lbl}</div>
+            <select id="ls-kf">
+              <option value="1">1s ★</option>
+              <option value="2">2s</option>
+            </select>
+          </div>
+          <div id="ls-threads-wrap" class="hidden">
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">{ls_threads_lbl}</div>
+            <select id="ls-threads">
+              <option value="0">Auto</option>
+              <option value="2">2</option>
+              <option value="4" selected>4 ★</option>
+              <option value="6">6</option>
+              <option value="8">8</option>
+            </select>
+          </div>
+          <div>
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">{ls_br_title}: <strong id="ls-br-lbl" style="color:#38bdf8;">15 Mbit/s</strong></div>
             <input id="ls-bitrate" type="range" min="2" max="80" step="1" value="15" style="width:100%;accent-color:#38bdf8;" oninput="document.getElementById('ls-br-lbl').textContent=this.value+' Mbit/s'" />
           </div>
           <div>
@@ -2940,7 +2957,7 @@ window.addEventListener("beforeunload", () => {{
 
 const ENCODER_PRESETS = {{
   cpu: [
-    ["ultrafast", "ultrafast (★ Low Latency)"],
+    ["ultrafast", IS_HU ? "ultrafast (★ Alacsony késleltetés)" : "ultrafast (★ Low Latency)"],
     ["superfast", "superfast"],
     ["veryfast", "veryfast"],
     ["faster", "faster"],
@@ -2948,20 +2965,20 @@ const ENCODER_PRESETS = {{
     ["medium", "medium"],
   ],
   nvenc: [
-    ["p1", "p1 (Fastest)"],
-    ["p2", "p2 (★ Recommended)"],
+    ["p1", IS_HU ? "p1 (Leggyorsabb)" : "p1 (Fastest)"],
+    ["p2", IS_HU ? "p2 (★ Ajánlott)" : "p2 (★ Recommended)"],
     ["p3", "p3"],
-    ["p4", "p4 (Balanced)"],
+    ["p4", IS_HU ? "p4 (Kiegyensúlyozott)" : "p4 (Balanced)"],
     ["p5", "p5"],
-    ["p6", "p6 (Quality)"],
+    ["p6", IS_HU ? "p6 (Minőség)" : "p6 (Quality)"],
   ],
   amf: [
-    ["speed", "Speed (★ Fast)"],
-    ["balanced", "Balanced"],
-    ["quality", "Quality"],
+    ["speed", IS_HU ? "Speed (★ Gyors)" : "Speed (★ Fast)"],
+    ["balanced", IS_HU ? "Balanced (Kiegyensúlyozott)" : "Balanced"],
+    ["quality", IS_HU ? "Quality (Minőség)" : "Quality"],
   ],
   qsv: [
-    ["veryfast", "veryfast (★ Fast)"],
+    ["veryfast", IS_HU ? "veryfast (★ Gyors)" : "veryfast (★ Fast)"],
     ["faster", "faster"],
     ["fast", "fast"],
     ["medium", "medium"],
@@ -2969,16 +2986,16 @@ const ENCODER_PRESETS = {{
 }};
 const ENCODER_TUNES = {{
   cpu: [
-    ["zerolatency", "zerolatency (★ Low Latency)"],
+    ["zerolatency", IS_HU ? "zerolatency (★ Alacsony késleltetés)" : "zerolatency (★ Low Latency)"],
     ["fastdecode", "fastdecode"],
     ["film", "film"],
     ["animation", "animation"],
-    ["none", "None"],
+    ["none", IS_HU ? "Nincs" : "None"],
   ],
   nvenc: [
-    ["ll", "LL (★ Low Latency)"],
+    ["ll", IS_HU ? "LL (★ Alacsony késleltetés)" : "LL (★ Low Latency)"],
     ["ull", "ULL (Ultra Low Latency)"],
-    ["hq", "HQ (High Quality)"],
+    ["hq", IS_HU ? "HQ (Magas minőség)" : "HQ (High Quality)"],
   ],
   amf: [
     ["ultralowlatency", "ultralowlatency (★)"],
@@ -2997,8 +3014,10 @@ function syncEncoderDynamicDropdowns(enc, selectedPreset, selectedTune) {{
   const tSel = document.getElementById("ls-tune");
   const pLbl = document.getElementById("ls-preset-lbl");
   const tLbl = document.getElementById("ls-tune-lbl");
+  const thWrap = document.getElementById("ls-threads-wrap");
+  if (thWrap) thWrap.classList.toggle("hidden", key !== "cpu");
   if (pLbl) pLbl.textContent = key === "cpu" ? "CPU Preset (x264 / x265)" : key.toUpperCase() + " Preset";
-  if (tLbl) tLbl.textContent = key === "cpu" ? "CPU Tune" : key === "amf" ? "AMF Usage" : key === "qsv" ? "QSV Mode" : "NVENC Tune";
+  if (tLbl) tLbl.textContent = key === "cpu" ? (IS_HU ? "CPU Tune / Optimalizálás" : "CPU Tune") : key === "amf" ? "AMF Usage" : key === "qsv" ? "QSV Mode" : "NVENC Tune";
   if (pSel) {{
     const opts = ENCODER_PRESETS[key];
     pSel.innerHTML = opts.map(([v, l]) => `<option value="${{v}}">${{l}}</option>`).join("");
@@ -3026,6 +3045,10 @@ async function loadStreamConfig() {{
     document.getElementById("ls-encoder").value = enc;
     syncEncoderDynamicDropdowns(enc, c.preset, c.tune);
     document.getElementById("ls-rc").value = c.rateControl || "cbr";
+    const kfEl = document.getElementById("ls-kf");
+    if (kfEl) kfEl.value = String(c.keyframeSec || 1);
+    const thEl = document.getElementById("ls-threads");
+    if (thEl) thEl.value = String(c.cpuThreads ?? 4);
     document.getElementById("ls-mode").value = c.mode || "transcode";
     document.getElementById("ls-codec").value = c.codec || "h264";
     document.getElementById("ls-res").value = c.resolution || "1080p";
@@ -3329,11 +3352,11 @@ async function startLiveStream(isReconnect = false) {{
 
     const mimeCandidates = isHevc
       ? (hasAudio
-          ? ['video/mp4; codecs="hvc1.1.6.L120.90, mp4a.40.2"', 'video/mp4; codecs="hev1.1.6.L120.90, mp4a.40.2"']
-          : ['video/mp4; codecs="hvc1.1.6.L120.90"', 'video/mp4; codecs="hev1.1.6.L120.90"'])
+          ? ['video/mp4; codecs="hvc1.1.6.L150.90, mp4a.40.2"', 'video/mp4; codecs="hvc1.1.6.L120.90, mp4a.40.2"', 'video/mp4; codecs="hev1.1.6.L120.90, mp4a.40.2"']
+          : ['video/mp4; codecs="hvc1.1.6.L150.90"', 'video/mp4; codecs="hvc1.1.6.L120.90"', 'video/mp4; codecs="hev1.1.6.L120.90"'])
       : (hasAudio
-          ? ['video/mp4; codecs="avc1.42E01E, mp4a.40.2"', 'video/mp4; codecs="avc1.4D4028, mp4a.40.2"', 'video/mp4; codecs="avc1.640028, mp4a.40.2"']
-          : ['video/mp4; codecs="avc1.42E01E"', 'video/mp4; codecs="avc1.4D4028"', 'video/mp4; codecs="avc1.640028"']);
+          ? ['video/mp4; codecs="avc1.4D4032, mp4a.40.2"', 'video/mp4; codecs="avc1.640032, mp4a.40.2"', 'video/mp4; codecs="avc1.4D4028, mp4a.40.2"', 'video/mp4; codecs="avc1.42E028, mp4a.40.2"']
+          : ['video/mp4; codecs="avc1.4D4032"', 'video/mp4; codecs="avc1.640032"', 'video/mp4; codecs="avc1.4D4028"', 'video/mp4; codecs="avc1.42E028"']);
     const mseMime = window.MediaSource ? mimeCandidates.find(m => MediaSource.isTypeSupported(m)) : null;
 
     if (!mseMime) {{
@@ -3496,6 +3519,8 @@ document.getElementById("ls-apply-btn")?.addEventListener("click", async () => {
     preset: document.getElementById("ls-preset").value,
     tune: document.getElementById("ls-tune").value,
     rateControl: document.getElementById("ls-rc").value,
+    keyframeSec: Number(document.getElementById("ls-kf")?.value || 1),
+    cpuThreads: Number(document.getElementById("ls-threads")?.value ?? 4),
     mode: document.getElementById("ls-mode").value,
     codec: document.getElementById("ls-codec").value,
     resolution: document.getElementById("ls-res").value,
@@ -3589,14 +3614,27 @@ window.addEventListener("gamepadconnected", () => {{
 }});
 
 if (!document.getElementById("app-view").classList.contains("hidden")) {{
-  loadDiagnostics(true).finally(() => setTimeout(hideBootPreloader, 120));
-  setTimeout(hideBootPreloader, 2200);
+  // Wait for ALL initial data (diagnostics + stream config + library + torrents/media) AND first chart paint
+  // BEFORE fading out the preloader so the page appears 100% complete with zero late layout jumps!
+  const bootTasks = [
+    loadDiagnostics(true),
+    loadLibrary(),
+    ALLOW_S ? loadStreamConfig() : Promise.resolve(),
+    ALLOW_T ? loadTorrents() : Promise.resolve(),
+    ALLOW_M ? loadMedia() : Promise.resolve(),
+  ];
   requestAnimationFrame(rtAnimLoop);
+  Promise.race([
+    Promise.allSettled(bootTasks),
+    new Promise(res => setTimeout(res, 6500)),
+  ]).then(() => {{
+    requestAnimationFrame(() => requestAnimationFrame(hideBootPreloader));
+  }});
   setInterval(() => {{ if (activeTab === "diag") loadDiagnostics(false); }}, 1000);
   setInterval(() => {{ if (activeTab === "torrents" && ALLOW_T) loadTorrents(); }}, 4000);
   setInterval(() => {{ if (activeTab !== "diag") loadDiagnostics(false); }}, 4000);
 }} else {{
-  setTimeout(hideBootPreloader, 280);
+  requestAnimationFrame(() => setTimeout(hideBootPreloader, 180));
 }}
 </script>
 </body>
@@ -3671,13 +3709,18 @@ if (!document.getElementById("app-view").classList.contains("hidden")) {{
         conn_retry_lbl = if is_hu { "Újracsatlakozás most" } else { "Reconnect Now" },
         ls_conn_title = if is_hu { "Élő közvetítés indítása..." } else { "Starting Live Stream..." },
         ls_conn_sub = if is_hu { "GPU hardveres kódoló és WASAPI hang csatlakoztatása..." } else { "Initializing GPU hardware encoder & WASAPI audio..." },
+        ls_lat_lbl = if is_hu { "Késleltetés" } else { "Buffer Latency" },
         ls_net_lbl = if is_hu { "Hálózat" } else { "Network" },
         ls_drop_lbl = if is_hu { "Eldobott" } else { "Dropped" },
         ls_enc_short_lbl = if is_hu { "Kódoló" } else { "Encoder" },
         ls_heal_lbl = if is_hu { "Öngyógyítás" } else { "Recoveries" },
         ls_enc_lbl = if is_hu { "Kódoló (GPU / CPU)" } else { "Encoder (GPU / CPU)" },
         ls_preset_lbl = if is_hu { "Kódolói profil" } else { "Encoder Preset" },
+        ls_tune_lbl = if is_hu { "Tune / Optimalizálás" } else { "Encoder Tune" },
         ls_rc_lbl = if is_hu { "Bitráta vezérlés" } else { "Rate Control" },
+        ls_kf_lbl = if is_hu { "Kulcskocka (GOP)" } else { "Keyframe (GOP)" },
+        ls_threads_lbl = if is_hu { "CPU szálak" } else { "CPU Threads" },
+        ls_br_title = if is_hu { "Bitráta" } else { "Bitrate" },
         ls_rec_lbl = if is_hu { "Ajánlott" } else { "Recommended" },
         ls_audio_br_lbl = if is_hu { "Hang bitráta" } else { "Audio Bitrate" },
         ls_audio_en_lbl = if is_hu { "Rendszerhang (WASAPI)" } else { "System Audio (WASAPI)" },

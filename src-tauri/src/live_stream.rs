@@ -310,14 +310,13 @@ impl LiveStreamManager {
                 #[cfg(target_os = "windows")]
                 let cap_modes: Vec<&'static str> = if is_hw {
                     if needs_scale {
-                        // 100% zero-copy VRAM capture + D3D11 GPU scaler -> NVENC/AMF/QSV first!
+                        // 100% zero-copy VRAM capture + D3D11 GPU scaler -> NV12 directly into NVENC/AMF/QSV!
                         vec!["ddagrab_gpu_scale", "ddagrab_sw", "gdigrab"]
                     } else {
-                        // 100% zero-copy native VRAM capture -> NVENC/AMF/QSV first!
-                        vec!["ddagrab_gpu", "ddagrab_sw", "gdigrab"]
+                        // Native res: convert BGRA->NV12 in VRAM via D3D11 VideoProcessor first so Main-profile NVENC never rejects BGRA!
+                        vec!["ddagrab_gpu_nv12", "ddagrab_gpu", "ddagrab_sw", "gdigrab"]
                     }
                 } else {
-                    // Explicit CPU encoder: ddagrab software download captures full desktop+UI+games fast, gdigrab fallback!
                     vec!["ddagrab_sw", "gdigrab"]
                 };
                 #[cfg(not(target_os = "windows"))]
@@ -672,7 +671,9 @@ fn spawn_ffmpeg_live_candidate(
     err_log_path: &Path,
 ) -> Result<Child, String> {
     let fps = cfg.stream_fps.clamp(24, 120);
-    let gop = fps.clamp(30, 120);
+    let kf_sec = cfg.stream_keyframe_sec.clamp(1, 2);
+    let gop = (fps * kf_sec).clamp(24, 240);
+    let cpu_threads = cfg.stream_cpu_threads.min(16);
     let bitrate_kbps = (cfg.stream_bitrate_mbps.clamp(2.0, 80.0) * 1000.0).round() as u32;
     let maxrate_kbps = (bitrate_kbps as f32 * 1.2) as u32;
     let bufsize_kbps = bitrate_kbps.max(2000);
@@ -734,6 +735,17 @@ fn spawn_ffmpeg_live_candidate(
                 &format!(
                     "ddagrab=framerate={}:draw_mouse=1:output_fmt=bgra,scale_d3d11=width={}:height={}:output_fmt=nv12[vout]",
                     fps_str, tw, th
+                ),
+                "-map",
+                "[vout]",
+            ]);
+        } else if cap_mode == "ddagrab_gpu_nv12" {
+            let (mw, mh) = crate::capture::detect_primary_monitor_dims();
+            cmd.args([
+                "-filter_complex",
+                &format!(
+                    "ddagrab=framerate={}:draw_mouse=1:output_fmt=bgra,scale_d3d11=width={}:height={}:output_fmt=nv12[vout]",
+                    fps_str, mw, mh
                 ),
                 "-map",
                 "[vout]",
@@ -907,6 +919,8 @@ fn spawn_ffmpeg_live_candidate(
         }
         if is_hevc {
             cmd.args(["-tag:v", "hvc1"]);
+        } else {
+            cmd.args(["-profile:v", "main"]);
         }
     } else if is_amf {
         let amf_q = match preset_mode {
@@ -940,6 +954,8 @@ fn spawn_ffmpeg_live_candidate(
         ]);
         if is_hevc {
             cmd.args(["-tag:v", "hvc1"]);
+        } else {
+            cmd.args(["-profile:v", "main"]);
         }
     } else if is_qsv {
         let qsv_p = match preset_mode {
@@ -962,9 +978,11 @@ fn spawn_ffmpeg_live_candidate(
         ]);
         if is_hevc {
             cmd.args(["-tag:v", "hvc1"]);
+        } else {
+            cmd.args(["-profile:v", "main"]);
         }
     } else {
-        // CPU encoder (libx264 / libx265) with REAL x264/x265 presets & tunes!
+        // CPU encoder (libx264 / libx265) with REAL x264/x265 presets, tunes & configurable threads!
         let cpu_p = match preset_mode {
             "superfast" => "superfast",
             "veryfast" | "balanced" => "veryfast",
@@ -973,7 +991,10 @@ fn spawn_ffmpeg_live_candidate(
             "medium" | "quality" => "medium",
             _ => "ultrafast",
         };
-        cmd.args(["-preset", cpu_p, "-threads", "4", "-sc_threshold", "0"]);
+        cmd.args(["-preset", cpu_p, "-sc_threshold", "0"]);
+        if cpu_threads > 0 {
+            cmd.args(["-threads", &cpu_threads.to_string()]);
+        }
         if is_hevc {
             match tune_mode {
                 "fastdecode" => { cmd.args(["-tune", "fastdecode"]); }
@@ -996,7 +1017,7 @@ fn spawn_ffmpeg_live_candidate(
                     ]);
                 }
             }
-            cmd.args(["-profile:v", "baseline"]);
+            cmd.args(["-profile:v", "main"]);
         }
         match rc_mode {
             "cqp" => {

@@ -1621,6 +1621,8 @@ async fn handle_connection(
                 "preset": portal_cfg.stream_preset,
                 "tune": portal_cfg.stream_tune,
                 "rateControl": portal_cfg.stream_rate_control,
+                "keyframeSec": portal_cfg.stream_keyframe_sec,
+                "cpuThreads": portal_cfg.stream_cpu_threads,
                 "mode": portal_cfg.stream_mode,
                 "codec": portal_cfg.stream_codec,
                 "resolution": portal_cfg.stream_resolution,
@@ -1687,6 +1689,12 @@ async fn handle_connection(
                     s.web_portal.stream_rate_control = rc.to_string();
                 }
             }
+            if let Some(kf) = v["keyframeSec"].as_u64() {
+                s.web_portal.stream_keyframe_sec = (kf as u32).clamp(1, 2);
+            }
+            if let Some(ct) = v["cpuThreads"].as_u64() {
+                s.web_portal.stream_cpu_threads = (ct as u32).min(16);
+            }
             if let Some(m) = v["mode"].as_str() {
                 if matches!(m, "transcode" | "source") {
                     s.web_portal.stream_mode = m.to_string();
@@ -1748,6 +1756,8 @@ async fn handle_connection(
                 "preset": updated.stream_preset,
                 "tune": updated.stream_tune,
                 "rateControl": updated.stream_rate_control,
+                "keyframeSec": updated.stream_keyframe_sec,
+                "cpuThreads": updated.stream_cpu_threads,
                 "mode": updated.stream_mode,
                 "codec": updated.stream_codec,
                 "resolution": updated.stream_resolution,

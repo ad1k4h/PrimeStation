@@ -627,6 +627,8 @@ export const SettingsScreen: React.FC = () => {
       if (Math.abs(st.ry) > 0.36 && Math.abs(st.ry) > Math.abs(st.rx) * 1.15) {
         if (logZoomOpen && logZoomScrollRef.current) {
           logZoomScrollRef.current.scrollTop += st.ry * 22;
+        } else if (eulaModalOpen && eulaScrollRef.current) {
+          eulaScrollRef.current.scrollTop += st.ry * 20;
         } else if (changelogModalOpen && changelogScrollRef.current) {
           changelogScrollRef.current.scrollTop += st.ry * 20;
         } else if (detailRef.current) {
@@ -634,7 +636,7 @@ export const SettingsScreen: React.FC = () => {
         }
       }
     });
-  }, [activeScreen, controlCenterOpen, donateModalOpen, telemetryHistoryOpen, addGameModalOpen, virtualKeyboard, fileBrowser, logZoomOpen, changelogModalOpen]);
+  }, [activeScreen, controlCenterOpen, donateModalOpen, telemetryHistoryOpen, addGameModalOpen, virtualKeyboard, fileBrowser, logZoomOpen, changelogModalOpen, eulaModalOpen]);
 
   const handleScanWifi = useCallback(async () => {
     if (!isTauriRuntime()) return;
