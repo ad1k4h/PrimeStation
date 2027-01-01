@@ -14,6 +14,8 @@ import {
   Palette,
   RefreshCw,
   Rocket,
+  Scale,
+  ShieldCheck,
   SkipForward,
   Sliders,
   Sparkles,
@@ -39,11 +41,12 @@ import {
   moveSpatialFocus as spatialMove,
   resetSpatialMemory,
 } from "../input/spatialNav";
+import { EULA_CONTENT } from "../data/eula";
 import { api, isTauriRuntime } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import { PSButtonGlyph, PrimeLogo } from "./PS5Icons";
 
-const TOTAL_STEPS = 6;
+const TOTAL_STEPS = 7;
 const DISCORD_URL = "https://discord.gg/g3F4bQ6pRJ";
 
 const AVATAR_COLORS = [
@@ -232,11 +235,16 @@ export const OnboardingWizard: React.FC = () => {
   const pushToast = usePrimeStore((s) => s.pushToast);
 
   const isAutoFirstRun =
-    initialized && bootComplete && !settings.onboardingCompleted && !runningGame;
+    initialized &&
+    bootComplete &&
+    (!settings.eulaAccepted || !settings.onboardingCompleted) &&
+    !runningGame;
   const isOpen = onboardingOpen || isAutoFirstRun;
+  const eulaRequired = !settings.eulaAccepted;
 
   const isHu = settings.language === "hu";
   const [step, setStep] = useState(0);
+  const eulaScrollRef = useRef<HTMLDivElement | null>(null);
   const [showcaseId, setShowcaseId] = useState<ControllerShowcaseId>("dualsense");
   const [testedKeys, setTestedKeys] = useState<Record<LiveTestKey, boolean>>({
     dpad: false,
@@ -298,6 +306,18 @@ export const OnboardingWizard: React.FC = () => {
 
   const finishWizard = useCallback(
     async (skipped: boolean) => {
+      if (!settings.eulaAccepted) {
+        ps5Audio.playError();
+        pushToast({
+          title: isHu ? "EULA elfogadása szükséges" : "EULA Acceptance Required",
+          subtitle: isHu
+            ? "A folytatáshoz előbb fogadd el a licencszerződést."
+            : "Please accept the License Agreement before continuing.",
+          kind: "warning",
+        });
+        setStep(0);
+        return;
+      }
       ps5Audio.playSelect();
       setOnboardingOpen(false);
       await updateSettings({ onboardingCompleted: true });
@@ -315,17 +335,42 @@ export const OnboardingWizard: React.FC = () => {
         kind: "success",
       });
     },
-    [isHu, pushToast, setOnboardingOpen, updateSettings],
+    [isHu, pushToast, setOnboardingOpen, settings.eulaAccepted, updateSettings],
   );
 
+  const acceptEulaAndProceed = useCallback(async () => {
+    ps5Audio.playSelect();
+    await updateSettings({ eulaAccepted: true });
+    if (settings.onboardingCompleted && !onboardingOpen) {
+      setOnboardingOpen(false);
+      return;
+    }
+    setStep(1);
+  }, [onboardingOpen, setOnboardingOpen, settings.onboardingCompleted, updateSettings]);
+
+  const declineEulaAndExit = useCallback(async () => {
+    ps5Audio.playBack();
+    if (settings.eulaAccepted) {
+      setOnboardingOpen(false);
+      return;
+    }
+    if (isTauriRuntime()) {
+      await api.exitApp();
+    }
+  }, [setOnboardingOpen, settings.eulaAccepted]);
+
   const goNext = useCallback(() => {
+    if (step === 0 && !settings.eulaAccepted) {
+      void acceptEulaAndProceed();
+      return;
+    }
     ps5Audio.playSelect();
     if (step >= TOTAL_STEPS - 1) {
       void finishWizard(false);
     } else {
       setStep((s) => Math.min(TOTAL_STEPS - 1, s + 1));
     }
-  }, [step, finishWizard]);
+  }, [step, settings.eulaAccepted, acceptEulaAndProceed, finishWizard]);
 
   const goPrev = useCallback(() => {
     if (step <= 0) return;
@@ -375,7 +420,20 @@ export const OnboardingWizard: React.FC = () => {
       (action) => {
         const root = containerRef.current;
         if (action === "left" || action === "right" || action === "up" || action === "down") {
-          if (step === 2) markTested("dpad");
+          if (step === 3) markTested("dpad");
+          if (step === 0 && (action === "up" || action === "down") && eulaScrollRef.current) {
+            const box = eulaScrollRef.current;
+            const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 8;
+            const atTop = box.scrollTop <= 4;
+            if (action === "down" && !atBottom) {
+              box.scrollBy({ top: 110, behavior: "smooth" });
+              return true;
+            }
+            if (action === "up" && !atTop && !getCurrentSpatialFocus(root)) {
+              box.scrollBy({ top: -110, behavior: "smooth" });
+              return true;
+            }
+          }
           if (root) {
             const moved = spatialMove(root, action);
             if (!moved && !getCurrentSpatialFocus(root)) {
@@ -385,7 +443,7 @@ export const OnboardingWizard: React.FC = () => {
           return true;
         }
         if (action === "cross") {
-          if (step === 2) markTested("cross");
+          if (step === 3) markTested("cross");
           if (root) {
             if (!getCurrentSpatialFocus(root)) {
               focusFirstIn(root, false);
@@ -398,7 +456,7 @@ export const OnboardingWizard: React.FC = () => {
           return true;
         }
         if (action === "square") {
-          if (step === 2) {
+          if (step === 3) {
             markTested("square");
             handleSpeakerVolume(settings.dualsense.speakerVolume ?? 50);
           } else {
@@ -407,7 +465,7 @@ export const OnboardingWizard: React.FC = () => {
           return true;
         }
         if (action === "triangle") {
-          if (step === 2) {
+          if (step === 3) {
             markTested("triangle");
             handleTestRumble();
           } else {
@@ -416,30 +474,40 @@ export const OnboardingWizard: React.FC = () => {
           return true;
         }
         if (action === "l1") {
-          if (step === 2) markTested("bumpers");
+          if (step === 3) markTested("bumpers");
+          if (step === 0 && eulaScrollRef.current) {
+            eulaScrollRef.current.scrollBy({ top: -200, behavior: "smooth" });
+            return true;
+          }
           goPrev();
           return true;
         }
         if (action === "r1") {
-          if (step === 2) markTested("bumpers");
+          if (step === 3) markTested("bumpers");
+          if (step === 0 && eulaScrollRef.current) {
+            eulaScrollRef.current.scrollBy({ top: 200, behavior: "smooth" });
+            return true;
+          }
           goNext();
           return true;
         }
         if (action === "circle") {
-          if (step === 2 && !testedKeys.circle) {
+          if (step === 3 && !testedKeys.circle) {
             markTested("circle");
             ps5Audio.playMove();
             return true;
           }
           if (step > 0) {
             goPrev();
-          } else {
+          } else if (!eulaRequired) {
             void finishWizard(true);
           }
           return true;
         }
         if (action === "options") {
-          void finishWizard(true);
+          if (!eulaRequired) {
+            void finishWizard(true);
+          }
           return true;
         }
         return true;
@@ -475,6 +543,7 @@ export const OnboardingWizard: React.FC = () => {
 
   const stepMeta = useMemo(
     () => [
+      { icon: Scale, en: "EULA", hu: "Licenc" },
       { icon: Globe, en: "Welcome", hu: "Üdvözöljük" },
       { icon: User, en: "Profile & TV", hu: "Profil és TV" },
       { icon: Gamepad2, en: "Controllers", hu: "Kontrollerek" },
@@ -484,6 +553,7 @@ export const OnboardingWizard: React.FC = () => {
     ],
     [],
   );
+  const eulaDoc = EULA_CONTENT[isHu ? "hu" : "en"];
 
   const speakerVol = settings.dualsense.speakerVolume ?? 50;
   const testedCount = Object.values(testedKeys).filter(Boolean).length;
@@ -559,21 +629,87 @@ export const OnboardingWizard: React.FC = () => {
                 })}
               </div>
 
-              <button
-                data-wizard-focus="1"
-                onClick={() => void finishWizard(true)}
-                className="shrink-0 h-9 px-4 rounded-full bg-white/[0.08] hover:bg-white/20 focus:bg-white focus:text-slate-950 focus:ring-2 focus:ring-sky-300 border border-white/15 text-xs font-semibold text-white/85 flex items-center gap-1.5 cursor-pointer transition outline-none"
-              >
-                <SkipForward className="w-3.5 h-3.5" />
-                <span>{isHu ? "Kihagyás" : "Skip"}</span>
-              </button>
+              {!eulaRequired && (
+                <button
+                  data-wizard-focus="1"
+                  onClick={() => void finishWizard(true)}
+                  className="shrink-0 h-9 px-4 rounded-full bg-white/[0.08] hover:bg-white/20 focus:bg-white focus:text-slate-950 focus:ring-2 focus:ring-sky-300 border border-white/15 text-xs font-semibold text-white/85 flex items-center gap-1.5 cursor-pointer transition outline-none"
+                >
+                  <SkipForward className="w-3.5 h-3.5" />
+                  <span>{isHu ? "Kihagyás" : "Skip"}</span>
+                </button>
+              )}
             </div>
 
             {/* Interactive Step Content */}
             <div className="flex-1 overflow-y-auto px-6 sm:px-8 py-6">
               <AnimatePresence mode="wait">
-                {/* STEP 0: Welcome & Language */}
+                {/* STEP 0: Mandatory EULA & Open-Source Legal Disclaimer */}
                 {step === 0 && (
+                  <motion.div
+                    key="wiz-eula"
+                    initial={{ opacity: 0, x: 24 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    exit={{ opacity: 0, x: -24 }}
+                    transition={{ duration: 0.22 }}
+                    className="space-y-4"
+                  >
+                    <div className="flex items-start justify-between gap-4 flex-wrap">
+                      <div className="space-y-1.5 max-w-2xl">
+                        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/15 border border-amber-400/35 text-amber-200 text-xs font-semibold">
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          <span>{eulaDoc.licenseBadge}</span>
+                        </div>
+                        <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+                          {eulaDoc.title}
+                        </h2>
+                        <p className="text-xs sm:text-sm text-white/65 leading-relaxed">
+                          {eulaDoc.subtitle}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 bg-white/[0.06] p-1 rounded-full border border-white/12">
+                        {(["hu", "en"] as const).map((code) => (
+                          <button
+                            key={code}
+                            data-wizard-focus="1"
+                            onClick={() => {
+                              ps5Audio.playSelect();
+                              void updateSettings({ language: code });
+                            }}
+                            className={`px-3.5 py-1.5 rounded-full text-xs font-bold cursor-pointer transition outline-none ${
+                              settings.language === code
+                                ? "bg-white text-slate-950"
+                                : "text-white/75 hover:text-white"
+                            }`}
+                          >
+                            {code === "hu" ? "🇭🇺 Magyar" : "🇬🇧 English"}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div
+                      ref={eulaScrollRef}
+                      className="max-h-[42vh] overflow-y-auto rounded-2xl bg-black/45 border border-white/12 p-5 space-y-4 text-xs sm:text-sm text-white/80 leading-relaxed shadow-inner"
+                    >
+                      {eulaDoc.sections.map((sec) => (
+                        <div key={sec.title} className="space-y-1">
+                          <h3 className="text-sm font-bold text-sky-300">{sec.title}</h3>
+                          <p className="text-white/75">{sec.body}</p>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3 flex-wrap text-[11px] text-white/50">
+                      <span>{eulaDoc.version}</span>
+                      <span>{eulaDoc.scrollHint}</span>
+                    </div>
+                  </motion.div>
+                )}
+
+                {/* STEP 1: Welcome & Language */}
+                {step === 1 && (
                   <motion.div
                     key="wiz-0"
                     initial={{ opacity: 0, x: 24 }}
@@ -585,7 +721,7 @@ export const OnboardingWizard: React.FC = () => {
                     <div className="text-center max-w-2xl mx-auto space-y-3 pt-2">
                       <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-sky-500/15 border border-sky-400/35 text-sky-200 text-xs font-semibold">
                         <Sparkles className="w-3.5 h-3.5" />
-                        <span>PrimeStation v1.1.0 • Living-Room Console OS</span>
+                        <span>PrimeStation v1.2.0 • Living-Room Console OS</span>
                       </div>
                       <h2 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white">
                         {isHu
@@ -689,8 +825,8 @@ export const OnboardingWizard: React.FC = () => {
                   </motion.div>
                 )}
 
-                {/* STEP 1: Profile, UI Scale & Display */}
-                {step === 1 && (
+                {/* STEP 2: Profile, UI Scale & Display */}
+                {step === 2 && (
                   <motion.div
                     key="wiz-1"
                     initial={{ opacity: 0, x: 24 }}
@@ -908,8 +1044,8 @@ export const OnboardingWizard: React.FC = () => {
                   </motion.div>
                 )}
 
-                {/* STEP 2: Interactive Controller Studio & Live Button Test */}
-                {step === 2 && (
+                {/* STEP 3: Interactive Controller Studio & Live Button Test */}
+                {step === 3 && (
                   <motion.div
                     key="wiz-2"
                     initial={{ opacity: 0, x: 24 }}
@@ -1117,8 +1253,8 @@ export const OnboardingWizard: React.FC = () => {
                   </motion.div>
                 )}
 
-                {/* STEP 3: Living-Room Shortcuts & Overlay Mastery */}
-                {step === 3 && (
+                {/* STEP 4: Living-Room Shortcuts & Overlay Mastery */}
+                {step === 4 && (
                   <motion.div
                     key="wiz-3"
                     initial={{ opacity: 0, x: 24 }}
@@ -1287,8 +1423,8 @@ export const OnboardingWizard: React.FC = () => {
                   </motion.div>
                 )}
 
-                {/* STEP 4: Theme & Ribbon Spring Picker */}
-                {step === 4 && (
+                {/* STEP 5: Theme & Ribbon Spring Picker */}
+                {step === 5 && (
                   <motion.div
                     key="wiz-4"
                     initial={{ opacity: 0, x: 24 }}
@@ -1384,8 +1520,8 @@ export const OnboardingWizard: React.FC = () => {
                   </motion.div>
                 )}
 
-                {/* STEP 5: Scan Games & Enter PrimeStation */}
-                {step === 5 && (
+                {/* STEP 6: Scan Games & Enter PrimeStation */}
+                {step === 6 && (
                   <motion.div
                     key="wiz-5"
                     initial={{ opacity: 0, x: 24 }}
@@ -1511,6 +1647,16 @@ export const OnboardingWizard: React.FC = () => {
               </div>
 
               <div className="flex items-center gap-2.5 ml-auto">
+                {step === 0 && eulaRequired && (
+                  <button
+                    data-wizard-focus="1"
+                    onClick={() => void declineEulaAndExit()}
+                    className="h-10 px-4 rounded-full bg-rose-500/15 hover:bg-rose-500/30 border border-rose-400/35 text-rose-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition outline-none"
+                  >
+                    <span>{eulaDoc.declineLabel}</span>
+                  </button>
+                )}
+
                 {step > 0 && (
                   <button
                     data-wizard-focus="1"
@@ -1522,14 +1668,23 @@ export const OnboardingWizard: React.FC = () => {
                   </button>
                 )}
 
-                {step < TOTAL_STEPS - 1 ? (
+                {step === 0 ? (
+                  <button
+                    data-wizard-focus="1"
+                    onClick={() => void acceptEulaAndProceed()}
+                    className="h-10 px-6 rounded-full bg-gradient-to-r from-emerald-400 to-sky-400 hover:from-emerald-300 hover:to-sky-300 text-slate-950 text-xs font-extrabold flex items-center gap-1.5 shadow-lg cursor-pointer transition outline-none"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>{eulaDoc.acceptLabel}</span>
+                  </button>
+                ) : step < TOTAL_STEPS - 1 ? (
                   <button
                     data-wizard-focus="1"
                     onClick={goNext}
                     className="h-10 px-6 rounded-full bg-white text-slate-950 hover:bg-sky-100 focus:ring-2 focus:ring-sky-300 text-xs font-extrabold flex items-center gap-1.5 shadow-lg cursor-pointer transition outline-none"
                   >
                     <span>
-                      {step === 0
+                      {step === 1
                         ? isHu
                           ? "Kezdjük el"
                           : "Let's Begin"

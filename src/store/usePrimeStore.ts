@@ -278,6 +278,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   showProfilePickerOnBoot: true,
   demoMode: false,
   usageAnalyticsEnabled: true,
+  eulaAccepted: false,
 };
 
 const DEFAULT_CONTROLLER: ControllerStatus = {

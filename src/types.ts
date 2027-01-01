@@ -738,6 +738,7 @@ export interface AppSettings {
   demoMode: boolean;
   installId?: string;
   usageAnalyticsEnabled?: boolean;
+  eulaAccepted?: boolean;
 }
 
 export interface ConnectedControllerInfo {

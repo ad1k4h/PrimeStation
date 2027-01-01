@@ -488,10 +488,35 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
   @media (min-width:1850px) {{ .grid:not(.size-xl):not(.size-m) {{ grid-template-columns:repeat(3,minmax(0,1fr)); }} }}
   @media (max-width:920px) {{ .grid,.grid.size-m {{ grid-template-columns:1fr; gap:16px; }} }}
 
+  /* Boot Preloader & Connection Interrupted Overlays */
+  .boot-preloader {{ position:fixed; inset:0; z-index:200; background:radial-gradient(circle at 50% 40%,rgba(14,165,233,.18),rgba(4,7,18,.98) 68%); backdrop-filter:blur(26px); display:flex; flex-direction:column; align-items:center; justify-content:center; gap:18px; transition:opacity .45s cubic-bezier(.22,1,.36,1),visibility .45s; }}
+  .boot-preloader.done {{ opacity:0; visibility:hidden; pointer-events:none; }}
+  .ps-orb-ring {{ position:relative; width:82px; height:82px; display:grid; place-items:center; }}
+  .ps-orb-ring::before {{ content:""; position:absolute; inset:0; border-radius:999px; border:2.5px solid rgba(56,189,248,.16); border-top-color:#38bdf8; border-right-color:#34d399; animation:psSpin .95s cubic-bezier(.55,.2,.45,.85) infinite; }}
+  .ps-orb-ring::after {{ content:""; position:absolute; inset:8px; border-radius:999px; border:1.5px solid rgba(167,139,250,.18); border-bottom-color:#a78bfa; animation:psSpin 1.6s linear infinite reverse; }}
+  @keyframes psSpin {{ to {{ transform:rotate(360deg); }} }}
+  .boot-bar {{ width:210px; height:4px; border-radius:999px; background:rgba(255,255,255,.1); overflow:hidden; position:relative; }}
+  .boot-bar::after {{ content:""; position:absolute; inset:0; width:45%; border-radius:999px; background:linear-gradient(90deg,#38bdf8,#34d399,#a78bfa); animation:bootSlide 1.2s ease-in-out infinite; }}
+  @keyframes bootSlide {{ 0% {{ transform:translateX(-110%); }} 100% {{ transform:translateX(240%); }} }}
+
+  .conn-overlay {{ position:fixed; inset:0; z-index:180; background:rgba(3,7,18,.86); backdrop-filter:blur(22px); display:none; align-items:center; justify-content:center; padding:20px; }}
+  .conn-overlay.show {{ display:flex; }}
+  .conn-card {{ width:min(440px,94vw); text-align:center; background:var(--card); border:1px solid rgba(251,191,36,.35); border-radius:26px; padding:28px 24px; box-shadow:0 30px 80px rgba(0,0,0,.85); display:flex; flex-direction:column; align-items:center; gap:14px; }}
+  .radar-pulse {{ position:relative; width:64px; height:64px; border-radius:999px; background:rgba(251,191,36,.15); border:1.5px solid rgba(251,191,36,.55); display:grid; place-items:center; font-size:1.55rem; }}
+  .radar-pulse::after {{ content:""; position:absolute; inset:-10px; border-radius:999px; border:2px solid rgba(251,191,36,.45); animation:radarWave 1.6s ease-out infinite; }}
+  @keyframes radarWave {{ 0% {{ transform:scale(.85); opacity:.9; }} 100% {{ transform:scale(1.45); opacity:0; }} }}
+
   /* Live Screen Stream & Remote Gamepad Stage */
   .stream-stage {{ position:relative; width:100%; aspect-ratio:16/9; max-height:76vh; background:#02050c; border:1px solid rgba(56,189,248,.32); border-radius:22px; overflow:hidden; display:flex; align-items:center; justify-content:center; box-shadow:0 28px 70px rgba(0,0,0,.82); }}
   .stream-stage video {{ width:100%; height:100%; object-fit:contain; background:#000; display:block; }}
-  .stream-overlay-badge {{ position:absolute; top:14px; left:14px; z-index:4; display:flex; gap:8px; flex-wrap:wrap; align-items:center; }}
+  .stream-stage-loader {{ position:absolute; inset:0; z-index:5; background:rgba(2,6,16,.84); backdrop-filter:blur(14px); display:none; flex-direction:column; align-items:center; justify-content:center; gap:12px; text-align:center; padding:20px; }}
+  .stream-stage-loader.show {{ display:flex; }}
+  .stream-diag-strip {{ margin-top:12px; padding:12px 14px; border-radius:18px; background:rgba(3,7,18,.68); border:1px solid rgba(148,197,255,.13); display:flex; flex-direction:column; gap:10px; }}
+  .stream-kpi-row {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(125px,1fr)); gap:8px; }}
+  .stream-kpi {{ padding:8px 11px; border-radius:12px; background:rgba(15,23,42,.58); border:1px solid rgba(148,197,255,.1); }}
+  .stream-kpi small {{ display:block; font-size:.63rem; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); }}
+  .stream-kpi strong {{ font-size:.98rem; font-weight:900; font-variant-numeric:tabular-nums; }}
+  canvas#ls-diag-cv {{ width:100%; height:112px; display:block; border-radius:10px; background:rgba(2,6,16,.55); }}
   .stream-ctrl-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; align-items:end; }}
   .gp-touch-bar {{ display:flex; gap:8px; flex-wrap:wrap; align-items:center; justify-content:space-between; padding-top:10px; border-top:1px solid rgba(148,197,255,.12); }}
   .m-card {{ background:rgba(6,11,24,.82); border:1px solid var(--border); border-radius:20px; overflow:hidden; display:flex; flex-direction:column; transition:transform .22s cubic-bezier(.22,1,.36,1),border-color .22s,box-shadow .22s; }}
@@ -559,6 +584,31 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
 </head>
 <body>
 <div class="toast" id="web-toast"></div>
+
+<!-- SLEEK BOOT PRELOADER -->
+<div class="boot-preloader" id="boot-preloader">
+  <div class="ps-orb-ring">
+    <svg viewBox="0 0 80 80" width="32" height="32" fill="none"><path d="M40 6L70 23V57L40 74L10 57V23L40 6Z" stroke="rgba(125,211,252,.7)" stroke-width="3.5"/><path d="M24 62V19H43.5C52.8 19 58.5 24.4 58.5 32.8C58.5 41.2 52.8 46.6 43.5 46.6H24" stroke="#fff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/><path d="M41 48L60 62" stroke="#38bdf8" stroke-width="7.5" stroke-linecap="round"/></svg>
+  </div>
+  <div style="text-align:center;">
+    <div style="font-size:1.15rem;font-weight:900;letter-spacing:-.01em;">PrimeStation <span style="color:#38bdf8;">Companion</span></div>
+    <div class="muted" id="boot-sub" style="margin-top:4px;">{boot_loading_lbl}</div>
+  </div>
+  <div class="boot-bar"></div>
+</div>
+
+<!-- GLOBAL CONNECTION INTERRUPTED / RECONNECTING OVERLAY -->
+<div class="conn-overlay" id="conn-lost-overlay">
+  <div class="conn-card">
+    <div class="radar-pulse">📡</div>
+    <div style="font-size:1.18rem;font-weight:900;">{conn_lost_title}</div>
+    <div class="muted" id="conn-lost-desc" style="line-height:1.5;">{conn_lost_desc}</div>
+    <div class="boot-bar" style="width:180px;"></div>
+    <div class="row" style="justify-content:center;margin-top:4px;">
+      <button class="btn sky" id="conn-retry-btn">↻ {conn_retry_lbl}</button>
+    </div>
+  </div>
+</div>
 
 <!-- LOGIN VIEW -->
 <div class="wrap {login_cls}" id="login-view">
@@ -833,6 +883,38 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
             <div style="font-size:2.4rem;margin-bottom:8px;">📡</div>
             <div style="font-weight:800;color:#e2e8f0;margin-bottom:4px;">{ls_ph_title}</div>
             <div style="font-size:.82rem;">{ls_ph_desc}</div>
+          </div>
+          <!-- Connecting / Self-Healing Reconnecting Overlay (100% hidden while video plays!) -->
+          <div class="stream-stage-loader" id="ls-stage-loader">
+            <div class="ps-orb-ring" style="width:64px;height:64px;">
+              <span style="font-size:1.35rem;" id="ls-loader-icon">📡</span>
+            </div>
+            <div style="font-size:1.05rem;font-weight:900;color:#fff;" id="ls-loader-title">{ls_conn_title}</div>
+            <div class="muted" id="ls-loader-sub" style="max-width:420px;">{ls_conn_sub}</div>
+            <div class="boot-bar" style="width:170px;"></div>
+          </div>
+        </div>
+
+        <!-- Live Stream Mini-Diagnostics Strip + Real-Time Sparkline Chart (strictly BELOW video!) -->
+        <div class="stream-diag-strip" id="ls-diag-strip">
+          <div class="stream-kpi-row">
+            <div class="stream-kpi"><small>BUFFER LATENCY</small><strong id="lsd-lat" style="color:#34d399;">—</strong></div>
+            <div class="stream-kpi"><small>LAN PING</small><strong id="lsd-ping" style="color:#38bdf8;">—</strong></div>
+            <div class="stream-kpi"><small>{ls_net_lbl}</small><strong id="lsd-net" style="color:#a78bfa;">—</strong></div>
+            <div class="stream-kpi"><small>STREAM FPS</small><strong id="lsd-fps" style="color:#fbbf24;">—</strong></div>
+            <div class="stream-kpi"><small>{ls_drop_lbl}</small><strong id="lsd-drop" style="color:#fb7185;">0</strong></div>
+            <div class="stream-kpi"><small>{ls_enc_short_lbl}</small><strong id="lsd-enc" style="color:#e2e8f0;font-size:.84rem;">—</strong></div>
+            <div class="stream-kpi"><small>{ls_heal_lbl}</small><strong id="lsd-heal" style="color:#22d3ee;">0</strong></div>
+          </div>
+          <canvas id="ls-diag-cv"></canvas>
+          <div class="row" style="justify-content:space-between;font-size:.69rem;color:var(--muted);">
+            <div class="row" style="gap:12px;">
+              <span><span style="color:#34d399;">●</span> Latency (ms)</span>
+              <span><span style="color:#38bdf8;">●</span> Ping (ms)</span>
+              <span><span style="color:#a78bfa;">●</span> {ls_net_lbl} (Mbit/s)</span>
+              <span><span style="color:#fbbf24;">●</span> Stream FPS</span>
+            </div>
+            <span id="lsd-res-lbl">—</span>
           </div>
         </div>
 
@@ -1155,12 +1237,43 @@ document.getElementById("tab-stream")?.addEventListener("click", () => switchTab
 document.getElementById("tab-torrents")?.addEventListener("click", () => switchTab("torrents"));
 document.getElementById("tab-media")?.addEventListener("click", () => switchTab("media"));
 
+let connFailStreak = 0;
+let bootHidden = false;
+function hideBootPreloader() {{
+  if (bootHidden) return;
+  bootHidden = true;
+  const el = document.getElementById("boot-preloader");
+  if (el) el.classList.add("done");
+}}
 function setConnOnline(ok) {{
   const dot = document.getElementById("conn-dot");
-  if (!dot) return;
-  dot.style.background = ok ? "var(--emerald)" : "var(--amber)";
-  dot.style.boxShadow = ok ? "0 0 12px var(--emerald)" : "0 0 12px var(--amber)";
+  if (dot) {{
+    dot.style.background = ok ? "var(--emerald)" : "var(--amber)";
+    dot.style.boxShadow = ok ? "0 0 12px var(--emerald)" : "0 0 12px var(--amber)";
+  }}
+  const ov = document.getElementById("conn-lost-overlay");
+  if (ok) {{
+    hideBootPreloader();
+    const wasLost = connFailStreak >= 2;
+    connFailStreak = 0;
+    if (ov) ov.classList.remove("show");
+    if (wasLost) showToast(IS_HU ? "Kapcsolat helyreállt!" : "Connection restored!");
+  }} else {{
+    connFailStreak++;
+    if (connFailStreak >= 2 && ov) {{
+      ov.classList.add("show");
+      const desc = document.getElementById("conn-lost-desc");
+      if (desc) {{
+        desc.textContent = IS_HU
+          ? `A kapcsolat megszakadt a PrimeStation PC-vel. Automatikus újracsatlakozás folyamatban (#${{connFailStreak}})...`
+          : `Connection to your PrimeStation PC was interrupted. Reconnecting automatically (#${{connFailStreak}})...`;
+      }}
+    }}
+  }}
 }}
+document.getElementById("conn-retry-btn")?.addEventListener("click", () => {{
+  loadDiagnostics(true);
+}});
 
 // === ZERO-JUMP OSCILLOSCOPE STRIP-CHART TELEMETRY ENGINE (60FPS) ===
 // Why an already-drawn line can NEVER bend, jump, or shimmer here:
@@ -2851,6 +2964,213 @@ async function loadStreamConfig() {{
   }} catch {{}}
 }}
 
+let lsReconnectTimer = 0;
+let lsWatchdogTimer = 0;
+let lsDiagTimer = 0;
+let lsRecoveries = 0;
+let lsReconnectAttempt = 0;
+let lsBytesWindow = 0;
+let lsLastBytesTs = 0;
+let lsLastFrames = 0;
+let lsLastFramesTs = 0;
+let lsLastFrameChangeMs = 0;
+let lsLastVideoTime = -1;
+let lsSoftHealTried = false;
+let lsLastPingMs = null;
+let lsLastBufMs = 0;
+let lsLastNetMbps = 0;
+let lsLastFps = 0;
+let lsDiagHistory = [];
+
+function showStreamLoader(show, icon, title, sub) {{
+  const el = document.getElementById("ls-stage-loader");
+  if (!el) return;
+  if (show) {{
+    if (icon) document.getElementById("ls-loader-icon").textContent = icon;
+    if (title) document.getElementById("ls-loader-title").textContent = title;
+    if (sub) document.getElementById("ls-loader-sub").textContent = sub;
+    el.classList.add("show");
+  }} else {{
+    el.classList.remove("show");
+  }}
+}}
+
+function drawStreamDiagChart() {{
+  const cv = document.getElementById("ls-diag-cv");
+  if (!cv || activeTab !== "stream") return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = cv.clientWidth || 720, h = cv.clientHeight || 112;
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {{
+    cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  }}
+  const ctx = cv.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  const padL = 8, padR = 8, padT = 10, padB = 10;
+  const pw = w - padL - padR, ph = h - padT - padB;
+  ctx.strokeStyle = "rgba(148,197,255,0.08)";
+  ctx.lineWidth = 1;
+  for (let i = 0; i <= 3; i++) {{
+    const y = padT + (ph * i) / 3;
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+  }}
+
+  if (lsDiagHistory.length < 2) {{
+    ctx.fillStyle = "rgba(148,163,184,0.5)";
+    ctx.font = "600 11px Inter,sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(IS_HU ? "Stream diagnosztika elindul a közvetítéssel" : "Stream diagnostics starts when live", w / 2, h / 2 + 4);
+    return;
+  }}
+
+  const n = lsDiagHistory.length;
+  const maxLat = Math.max(120, ...lsDiagHistory.map(p => Math.max(p.lat || 0, p.ping || 0)));
+  const maxNet = Math.max(20, ...lsDiagHistory.map(p => p.net || 0));
+  const maxFps = Math.max(60, lsConfig.fps || 60, ...lsDiagHistory.map(p => p.fps || 0));
+
+  const plot = (key, maxV, color, width = 2) => {{
+    ctx.beginPath();
+    let started = false;
+    for (let i = 0; i < n; i++) {{
+      const v = lsDiagHistory[i][key];
+      if (v == null) continue;
+      const x = padL + (i / Math.max(1, n - 1)) * pw;
+      const y = padT + ph * (1 - Math.min(1, Math.max(0, v / maxV)));
+      if (!started) {{ ctx.moveTo(x, y); started = true; }} else ctx.lineTo(x, y);
+    }}
+    if (!started) return;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.lineJoin = "round";
+    ctx.stroke();
+  }};
+  plot("net", maxNet, "#a78bfa", 1.7);
+  plot("fps", maxFps, "#fbbf24", 1.9);
+  plot("ping", maxLat, "#38bdf8", 1.8);
+  plot("lat", maxLat, "#34d399", 2.2);
+}}
+
+function startStreamDiagnosticsLoop(vid) {{
+  clearInterval(lsDiagTimer);
+  clearInterval(lsWatchdogTimer);
+  lsLastBytesTs = performance.now();
+  lsLastFramesTs = performance.now();
+  lsLastFrameChangeMs = performance.now();
+  lsLastFrames = 0;
+  lsLastVideoTime = -1;
+  lsSoftHealTried = false;
+
+  // 1s LAN Ping + Network Mbps + Stream FPS + Sparkline updater
+  lsDiagTimer = setInterval(async () => {{
+    if (!lsStreaming) return;
+    const now = performance.now();
+    // Measure real LAN Ping RTT
+    try {{
+      const t0 = performance.now();
+      const pr = await fetch("/api/ping?t=" + Date.now(), {{ cache: "no-store" }});
+      if (pr.ok) lsLastPingMs = Math.max(1, Math.round(performance.now() - t0));
+    }} catch {{ lsLastPingMs = null; }}
+
+    const dtB = Math.max(0.2, (now - lsLastBytesTs) / 1000);
+    lsLastNetMbps = Math.round(((lsBytesWindow * 8) / dtB / 1_000_000) * 10) / 10;
+    lsBytesWindow = 0;
+    lsLastBytesTs = now;
+
+    let dropped = 0;
+    if (vid.getVideoPlaybackQuality) {{
+      const q = vid.getVideoPlaybackQuality();
+      const dtF = Math.max(0.2, (now - lsLastFramesTs) / 1000);
+      const df = Math.max(0, (q.totalVideoFrames || 0) - lsLastFrames);
+      lsLastFps = Math.round(df / dtF);
+      lsLastFrames = q.totalVideoFrames || 0;
+      lsLastFramesTs = now;
+      dropped = q.droppedVideoFrames || 0;
+    }}
+
+    const setT = (id, v) => {{ const e = document.getElementById(id); if (e) e.textContent = v; }};
+    setT("lsd-lat", lsLastBufMs + " ms");
+    setT("lsd-ping", lsLastPingMs != null ? lsLastPingMs + " ms" : "—");
+    setT("lsd-net", lsLastNetMbps.toFixed(1) + " Mbit/s");
+    setT("lsd-fps", lsLastFps + " FPS");
+    setT("lsd-drop", String(dropped));
+    setT("lsd-heal", String(lsRecoveries));
+    if (vid.videoWidth && vid.videoHeight) {{
+      setT("lsd-res-lbl", `${{vid.videoWidth}}×${{vid.videoHeight}} • ${{lsConfig.codec?.toUpperCase() || "H264"}} • ${{lsConfig.fps || 60}}Hz`);
+    }}
+
+    lsDiagHistory.push({{ lat: lsLastBufMs, ping: lsLastPingMs, net: lsLastNetMbps, fps: lsLastFps }});
+    if (lsDiagHistory.length > 60) lsDiagHistory.shift();
+    drawStreamDiagChart();
+  }}, 1000);
+
+  // 500ms SELF-HEALING FREEZE WATCHDOG!
+  lsWatchdogTimer = setInterval(() => {{
+    if (!lsStreaming) return;
+    const now = performance.now();
+    const curT = vid.currentTime || 0;
+    const qFrames = vid.getVideoPlaybackQuality ? (vid.getVideoPlaybackQuality().totalVideoFrames || 0) : 0;
+
+    if (curT !== lsLastVideoTime || qFrames > lsLastFrames) {{
+      lsLastVideoTime = curT;
+      lsLastFrameChangeMs = now;
+      lsSoftHealTried = false;
+      showStreamLoader(false);
+    }}
+
+    // Fix #1: currentTime fell behind evicted buffered.start(0) -> instant jump to live edge!
+    try {{
+      if (vid.buffered.length) {{
+        const bStart = vid.buffered.start(0);
+        const bEnd = vid.buffered.end(vid.buffered.length - 1);
+        if (curT < bStart - 0.02) {{
+          vid.currentTime = Math.max(bStart, bEnd - 0.05);
+          vid.play().catch(() => {{}});
+          return;
+        }}
+      }}
+    }} catch {{}}
+
+    const frozenMs = now - lsLastFrameChangeMs;
+    if (frozenMs > 2200 && !lsSoftHealTried && vid.buffered.length) {{
+      // Soft self-heal: jump to live edge & nudge playback!
+      lsSoftHealTried = true;
+      try {{
+        const bEnd = vid.buffered.end(vid.buffered.length - 1);
+        vid.currentTime = Math.max(0, bEnd - 0.04);
+        vid.play().catch(() => {{}});
+      }} catch {{}}
+    }} else if (frozenMs > 4600) {{
+      // Hard self-heal: stream genuinely froze -> trigger automatic reconnect!
+      triggerStreamSelfHeal(IS_HU ? "Képkocka megállt — automatikus újracsatlakozás..." : "Stream froze — auto-reconnecting...");
+    }}
+  }}, 500);
+}}
+
+function triggerStreamSelfHeal(reason) {{
+  if (!lsStreaming) return;
+  clearTimeout(lsReconnectTimer);
+  clearInterval(lsWatchdogTimer);
+  clearInterval(lsDiagTimer);
+  if (lsAbort) {{ try {{ lsAbort.abort(); }} catch {{}} lsAbort = null; }}
+  lsRecoveries++;
+  lsReconnectAttempt++;
+  const delayMs = Math.min(3500, 900 + lsReconnectAttempt * 600);
+  const stPill = document.getElementById("ls-status-pill");
+  if (stPill) stPill.textContent = IS_HU ? `↻ Öngyógyítás (#${{lsReconnectAttempt}})...` : `↻ Healing (#${{lsReconnectAttempt}})...`;
+  const hEl = document.getElementById("lsd-heal");
+  if (hEl) hEl.textContent = String(lsRecoveries);
+  showStreamLoader(
+    true,
+    "🔄",
+    IS_HU ? "Kapcsolat megszakadt" : "Connection Interrupted",
+    `${{reason}} (${{IS_HU ? "próbálkozás" : "attempt"}} #${{lsReconnectAttempt}})`
+  );
+  lsReconnectTimer = setTimeout(() => {{
+    if (lsStreaming) startLiveStream(true);
+  }}, delayMs);
+}}
+
 function startLatencySupervisor(vid) {{
   cancelAnimationFrame(lsLatRaf);
   const latPill = document.getElementById("ls-lat-pill");
@@ -2860,11 +3180,15 @@ function startLatencySupervisor(vid) {{
     lsLatRaf = requestAnimationFrame(tick);
     try {{
       if (vid.buffered.length) {{
+        const start = vid.buffered.start(0);
         const end = vid.buffered.end(vid.buffered.length - 1);
-        const lag = end - vid.currentTime;
-        // Smooth, zero-stutter live-edge pacing (NEVER flush decoder on small drift!)
+        if (vid.currentTime < start) {{
+          vid.currentTime = Math.max(start, end - 0.05);
+        }}
+        const lag = Math.max(0, end - vid.currentTime);
+        lsLastBufMs = Math.round(lag * 1000);
         if (lag > 0.75) {{
-          vid.currentTime = Math.max(0, end - 0.05);
+          vid.currentTime = Math.max(start, end - 0.05);
           vid.playbackRate = 1.0;
         }} else if (lag > 0.18) {{
           vid.playbackRate = 1.06;
@@ -2874,9 +3198,8 @@ function startLatencySupervisor(vid) {{
           vid.playbackRate = 1.0;
         }}
         if (latPill) {{
-          const ms = Math.max(0, Math.round(lag * 1000));
-          latPill.textContent = `⚡ ${{ms}}ms`;
-          latPill.className = ms <= 90 ? "pill seed" : ms <= 200 ? "pill dl" : "pill pause";
+          latPill.textContent = `⚡ ${{lsLastBufMs}}ms`;
+          latPill.className = lsLastBufMs <= 90 ? "pill seed" : lsLastBufMs <= 200 ? "pill dl" : "pill pause";
         }}
       }}
     }} catch {{}}
@@ -2884,8 +3207,13 @@ function startLatencySupervisor(vid) {{
   lsLatRaf = requestAnimationFrame(tick);
 }}
 
-async function startLiveStream() {{
-  stopLiveStream(false);
+async function startLiveStream(isReconnect = false) {{
+  clearTimeout(lsReconnectTimer);
+  if (!isReconnect) {{
+    lsReconnectAttempt = 0;
+    lsDiagHistory = [];
+  }}
+  stopLiveStream(false, true);
   lsStreaming = true;
   const vid = document.getElementById("ls-video");
   const ph = document.getElementById("ls-placeholder");
@@ -2893,7 +3221,15 @@ async function startLiveStream() {{
   document.getElementById("ls-start-btn")?.classList.add("hidden");
   document.getElementById("ls-stop-btn")?.classList.remove("hidden");
   if (ph) ph.style.display = "none";
-  stPill.textContent = IS_HU ? "Csatlakozás..." : "Connecting...";
+  stPill.textContent = isReconnect
+    ? (IS_HU ? `↻ Újracsatlakozás (#${{lsReconnectAttempt}})...` : `↻ Reconnecting (#${{lsReconnectAttempt}})...`)
+    : (IS_HU ? "Csatlakozás..." : "Connecting...");
+  showStreamLoader(
+    true,
+    isReconnect ? "🔄" : "📡",
+    isReconnect ? (IS_HU ? "Kapcsolat helyreállítása..." : "Reconnecting Stream...") : (IS_HU ? "Élő közvetítés indítása..." : "Starting Live Stream..."),
+    IS_HU ? "GPU hardveres kódoló és WASAPI hang csatlakoztatása..." : "Initializing hardware GPU encoder & WASAPI audio..."
+  );
   vid.muted = lsAudioMuted;
   vid.volume = Number(document.getElementById("ls-vol")?.value ?? 1);
 
@@ -2902,11 +3238,14 @@ async function startLiveStream() {{
   lsAbort = new AbortController();
 
   try {{
-    // Fetch first to read exact X-Stream-Audio & X-Stream-Encoder headers before creating MSE SourceBuffer!
     const resp = await fetch(streamUrl, {{ signal: lsAbort.signal }});
     if (!resp.ok || !resp.body) throw new Error(`HTTP ${{resp.status}}`);
     const hasAudio = resp.headers.get("x-stream-audio") === "1";
     const encName = resp.headers.get("x-stream-encoder") || (lsConfig.codec || "h264");
+    const capName = resp.headers.get("x-stream-capture") || "";
+    const encEl = document.getElementById("lsd-enc");
+    if (encEl) encEl.textContent = `${{encName}}${{capName ? " • " + capName.replace("ddagrab_", "DDA ") : ""}}`;
+
     const mimeCandidates = isHevc
       ? (hasAudio
           ? ['video/mp4; codecs="hvc1.1.6.L120.90, mp4a.40.2"', 'video/mp4; codecs="hev1.1.6.L120.90, mp4a.40.2"']
@@ -2917,11 +3256,11 @@ async function startLiveStream() {{
     const mseMime = window.MediaSource ? mimeCandidates.find(m => MediaSource.isTypeSupported(m)) : null;
 
     if (!mseMime) {{
-      // Fallback native fMP4 playback (e.g. Safari HEVC)
       try {{ lsAbort.abort(); }} catch {{}}
       vid.src = streamUrl;
       vid.play().catch(() => {{ vid.muted = true; vid.play().catch(() => {{}}); }});
       startLatencySupervisor(vid);
+      startStreamDiagnosticsLoop(vid);
       stPill.textContent = `● ${{encName}}${{hasAudio ? " + 🔊" : ""}}`;
       startRemoteGamepadLoop();
       return;
@@ -2929,6 +3268,9 @@ async function startLiveStream() {{
 
     const ms = new MediaSource();
     vid.src = URL.createObjectURL(ms);
+    vid.onerror = () => {{
+      if (lsStreaming) triggerStreamSelfHeal(IS_HU ? "Videó dekóder hiba" : "Video decoder error");
+    }};
     ms.addEventListener("sourceopen", async () => {{
       try {{
         const sb = ms.addSourceBuffer(mseMime);
@@ -2938,19 +3280,17 @@ async function startLiveStream() {{
 
         const pump = () => {{
           if (appending || sb.updating || !queue.length || ms.readyState !== "open") return;
-          // Trim old buffer safely ONLY when plenty behind currentTime
           try {{
             if (vid.buffered.length) {{
               const start = vid.buffered.start(0);
               const end = vid.buffered.end(vid.buffered.length - 1);
-              if (end - start > 8 && vid.currentTime - start > 4) {{
+              if (end - start > 7 && vid.currentTime - start > 3.5) {{
                 appending = true;
-                sb.remove(start, Math.max(start, vid.currentTime - 2.5));
+                sb.remove(start, Math.max(start, vid.currentTime - 2.2));
                 return;
               }}
             }}
           }} catch {{}}
-          // Coalesce queued chunks into a single appendBuffer call (ZERO dropped bytes, ZERO MP4 corruption!)
           let chunk;
           if (queue.length === 1) {{
             chunk = queue.shift();
@@ -2968,8 +3308,20 @@ async function startLiveStream() {{
           try {{
             appending = true;
             sb.appendBuffer(chunk);
-          }} catch {{
+          }} catch (err) {{
             appending = false;
+            if (err?.name === "QuotaExceededError" && vid.buffered.length) {{
+              try {{
+                queue.unshift(chunk);
+                appending = true;
+                sb.remove(vid.buffered.start(0), Math.max(vid.buffered.start(0), vid.currentTime - 0.5));
+              }} catch {{
+                appending = false;
+                triggerStreamSelfHeal(IS_HU ? "Puffer megtelt" : "Buffer quota full");
+              }}
+            }} else {{
+              triggerStreamSelfHeal(IS_HU ? "Stream dekóder újraindítás" : "Stream decoder reset");
+            }}
           }}
         }};
 
@@ -2977,7 +3329,6 @@ async function startLiveStream() {{
           appending = false;
           if (vid.paused && vid.buffered.length && lsStreaming) {{
             vid.play().catch(() => {{
-              // If browser blocked autoplay with audio, retry muted cleanly & inform user
               vid.muted = true;
               lsAudioMuted = true;
               const ab = document.getElementById("ls-audio-btn");
@@ -2989,28 +3340,31 @@ async function startLiveStream() {{
         }});
 
         stPill.textContent = `● ${{encName}}${{hasAudio ? " + 🔊" : ""}}`;
+        lsReconnectAttempt = 0;
         startLatencySupervisor(vid);
+        startStreamDiagnosticsLoop(vid);
         const reader = resp.body.getReader();
         while (lsStreaming) {{
           const {{ value, done }} = await reader.read();
-          if (done) break;
+          if (done) {{
+            if (lsStreaming) triggerStreamSelfHeal(IS_HU ? "A szerver lezárta a streamet" : "Stream closed by host");
+            break;
+          }}
           if (value && value.byteLength) {{
+            lsBytesWindow += value.byteLength;
             queue.push(value);
             pump();
           }}
         }}
       }} catch (e) {{
         if (lsStreaming && e?.name !== "AbortError") {{
-          stPill.textContent = IS_HU ? "Stream megszakadt" : "Stream ended";
-          showToast(String(e));
+          triggerStreamSelfHeal(String(e?.message || e));
         }}
       }}
     }}, {{ once: true }});
   }} catch (e) {{
     if (lsStreaming && e?.name !== "AbortError") {{
-      stPill.textContent = IS_HU ? "Stream hiba" : "Stream error";
-      showToast(String(e));
-      stopLiveStream(false);
+      triggerStreamSelfHeal(String(e?.message || e));
       return;
     }}
   }}
@@ -3018,8 +3372,11 @@ async function startLiveStream() {{
   document.getElementById("ls-stage")?.focus({{ preventScroll: true }});
 }}
 
-function stopLiveStream(callApi = true) {{
+function stopLiveStream(callApi = true, keepPlaceholderHidden = false) {{
   lsStreaming = false;
+  clearTimeout(lsReconnectTimer);
+  clearInterval(lsWatchdogTimer);
+  clearInterval(lsDiagTimer);
   cancelAnimationFrame(lsLatRaf);
   cancelAnimationFrame(kbmFlushRaf);
   kbmFlushRaf = 0;
@@ -3027,19 +3384,22 @@ function stopLiveStream(callApi = true) {{
   if (lsAbort) {{ try {{ lsAbort.abort(); }} catch {{}} lsAbort = null; }}
   stopRemoteGamepadLoop();
   const vid = document.getElementById("ls-video");
-  if (vid) {{ vid.pause(); vid.removeAttribute("src"); vid.load(); }}
-  const ph = document.getElementById("ls-placeholder");
-  if (ph) ph.style.display = "block";
-  const latPill = document.getElementById("ls-lat-pill");
-  if (latPill) latPill.style.display = "none";
-  document.getElementById("ls-start-btn")?.classList.remove("hidden");
-  document.getElementById("ls-stop-btn")?.classList.add("hidden");
-  const stPill = document.getElementById("ls-status-pill");
-  if (stPill) stPill.textContent = IS_HU ? "Készen áll" : "Ready";
+  if (vid) {{ vid.onerror = null; vid.pause(); vid.removeAttribute("src"); vid.load(); }}
+  if (!keepPlaceholderHidden) {{
+    showStreamLoader(false);
+    const ph = document.getElementById("ls-placeholder");
+    if (ph) ph.style.display = "block";
+    const latPill = document.getElementById("ls-lat-pill");
+    if (latPill) latPill.style.display = "none";
+    document.getElementById("ls-start-btn")?.classList.remove("hidden");
+    document.getElementById("ls-stop-btn")?.classList.add("hidden");
+    const stPill = document.getElementById("ls-status-pill");
+    if (stPill) stPill.textContent = IS_HU ? "Készen áll" : "Ready";
+  }}
   if (callApi) fetch("/api/stream/stop", {{ method: "POST" }}).catch(() => {{}});
 }}
 
-document.getElementById("ls-start-btn")?.addEventListener("click", startLiveStream);
+document.getElementById("ls-start-btn")?.addEventListener("click", () => startLiveStream(false));
 document.getElementById("ls-stop-btn")?.addEventListener("click", () => stopLiveStream(true));
 document.getElementById("ls-fs-btn")?.addEventListener("click", () => {{
   const st = document.getElementById("ls-stage");
@@ -3147,11 +3507,14 @@ window.addEventListener("gamepadconnected", () => {{
 }});
 
 if (!document.getElementById("app-view").classList.contains("hidden")) {{
-  loadDiagnostics(true);
+  loadDiagnostics(true).finally(() => setTimeout(hideBootPreloader, 120));
+  setTimeout(hideBootPreloader, 2200);
   requestAnimationFrame(rtAnimLoop);
   setInterval(() => {{ if (activeTab === "diag") loadDiagnostics(false); }}, 1000);
   setInterval(() => {{ if (activeTab === "torrents" && ALLOW_T) loadTorrents(); }}, 4000);
-  setInterval(() => {{ if (activeTab !== "diag") loadDiagnostics(false); }}, 6000);
+  setInterval(() => {{ if (activeTab !== "diag") loadDiagnostics(false); }}, 4000);
+}} else {{
+  setTimeout(hideBootPreloader, 280);
 }}
 </script>
 </body>
@@ -3220,6 +3583,16 @@ if (!document.getElementById("app-view").classList.contains("hidden")) {{
         ls_gp_hint = if is_hu { "Aktív: Billentyűzet + Egér (kattints a képre, FPS = Pointer Lock) + Xbox / DualSense kontroller" } else { "Active: Keyboard + Mouse (click stream, FPS = Pointer Lock) + Xbox / DualSense controller" },
         ls_cfg_title = if is_hu { "Stream beállítások (valós időben módosítható)" } else { "Live Stream Settings (Modifiable on the Fly)" },
         ls_cfg_sub = if is_hu { "Alkalmazáskor a PrimeStation menti és újracsatlakoztatja a közvetítést." } else { "Saves to PrimeStation settings and reconnects the live encoder seamlessly." },
+        boot_loading_lbl = if is_hu { "Csatlakozás a PrimeStation konzolhoz..." } else { "Connecting to PrimeStation console..." },
+        conn_lost_title = if is_hu { "Kapcsolat megszakadt" } else { "Connection Interrupted" },
+        conn_lost_desc = if is_hu { "A kapcsolat megszakadt a PrimeStation PC-vel. Automatikus újracsatlakozás folyamatban..." } else { "Connection to your PrimeStation PC was interrupted. Reconnecting automatically..." },
+        conn_retry_lbl = if is_hu { "Újracsatlakozás most" } else { "Reconnect Now" },
+        ls_conn_title = if is_hu { "Élő közvetítés indítása..." } else { "Starting Live Stream..." },
+        ls_conn_sub = if is_hu { "GPU hardveres kódoló és WASAPI hang csatlakoztatása..." } else { "Initializing GPU hardware encoder & WASAPI audio..." },
+        ls_net_lbl = if is_hu { "Hálózat" } else { "Network" },
+        ls_drop_lbl = if is_hu { "Eldobott" } else { "Dropped" },
+        ls_enc_short_lbl = if is_hu { "Kódoló" } else { "Encoder" },
+        ls_heal_lbl = if is_hu { "Öngyógyítás" } else { "Recoveries" },
         ls_enc_lbl = if is_hu { "Kódoló (GPU / CPU)" } else { "Encoder (GPU / CPU)" },
         ls_preset_lbl = if is_hu { "Kódolói profil" } else { "Encoder Preset" },
         ls_preset_fast = if is_hu { "Gyors (p2 / ultrafast)" } else { "Fast (p2 / ultrafast)" },

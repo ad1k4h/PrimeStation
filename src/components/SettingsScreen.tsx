@@ -43,6 +43,7 @@ import {
   Zap,
 } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
+import { EULA_CONTENT } from "../data/eula";
 import { getTranslations } from "../i18n";
 import {
   controllerBus,
@@ -424,9 +425,11 @@ export const SettingsScreen: React.FC = () => {
   const inlineLogRef = useRef<HTMLDivElement | null>(null);
   const logZoomScrollRef = useRef<HTMLDivElement | null>(null);
   const changelogScrollRef = useRef<HTMLDivElement | null>(null);
+  const eulaScrollRef = useRef<HTMLDivElement | null>(null);
   const [logZoomOpen, setLogZoomOpen] = useState(false);
   const [logLevelFilter, setLogLevelFilter] = useState<"all" | "info" | "warn" | "error">("all");
   const [changelogModalOpen, setChangelogModalOpen] = useState(false);
+  const [eulaModalOpen, setEulaModalOpen] = useState(false);
   const [wpSourceFilter, setWpSourceFilter] = useState<string>("all");
   const [wpPreviewItem, setWpPreviewItem] = useState<OnlineWallpaper | null>(null);
   const [wpBrokenIds, setWpBrokenIds] = useState<Record<string, boolean>>({});
@@ -800,6 +803,32 @@ export const SettingsScreen: React.FC = () => {
           return true;
         }
 
+        // Fullscreen EULA Modal — 100% Controller Scrollable!
+        if (eulaModalOpen) {
+          if (action === "circle") {
+            ps5Audio.playBack();
+            setEulaModalOpen(false);
+            return true;
+          }
+          if (action === "up") {
+            eulaScrollRef.current?.scrollBy({ top: -110, behavior: "smooth" });
+            return true;
+          }
+          if (action === "down") {
+            eulaScrollRef.current?.scrollBy({ top: 110, behavior: "smooth" });
+            return true;
+          }
+          if (action === "l1" || action === "l2") {
+            eulaScrollRef.current?.scrollBy({ top: -280, behavior: "smooth" });
+            return true;
+          }
+          if (action === "r1" || action === "r2") {
+            eulaScrollRef.current?.scrollBy({ top: 280, behavior: "smooth" });
+            return true;
+          }
+          return true;
+        }
+
         // Fullscreen Rich Changelog Modal — 100% Controller Scrollable!
         if (changelogModalOpen) {
           if (action === "circle") {
@@ -903,6 +932,7 @@ export const SettingsScreen: React.FC = () => {
         setActiveScreen,
         logZoomOpen,
         changelogModalOpen,
+        eulaModalOpen,
         wpPreviewItem,
         applyOnlineWallpaper,
         displayRevertSnap,
@@ -7112,40 +7142,96 @@ export const SettingsScreen: React.FC = () => {
                 </p>
               </div>
 
-              <div className="pt-2 flex items-center justify-between gap-4 px-4 py-2.5 rounded-xl bg-white/[0.03] border border-white/[0.06]">
-                <div className="min-w-0">
-                  <p className="text-[11px] font-medium text-white/55">
+              <div className="pt-2 flex items-center justify-between gap-4 px-4 py-3 rounded-xl bg-white/[0.03] border border-white/[0.06] flex-wrap">
+                <div className="min-w-0 flex-1">
+                  <p className="text-[11px] font-semibold text-white/70">
                     {settings.language === "hu"
-                      ? "Anonim hardver- és indítási statisztika"
-                      : "Anonymous hardware & launch telemetry"}
+                      ? "Anonim használati és hardver statisztika"
+                      : "Anonymous usage & hardware statistics"}
                   </p>
-                  <p className="text-[10px] text-white/35">
+                  <p className="text-[10px] text-white/45 mt-0.5 leading-relaxed">
                     {settings.language === "hu"
-                      ? "Egyedi névtelen telepítési azonosító és hardver-összegzés (személyes adat nélkül)."
-                      : "Anonymous install ID and hardware summary only (no personal data)."}
+                      ? "Névtelen telepítési azonosítót, használati statisztikát és hardver-összegzést küld (személyes adat vagy fájlok nélkül). Nagyban segíti a fejlesztői munkát és az optimalizálást — bármikor kikapcsolható."
+                      : "Sends an anonymous install ID, usage statistics, and hardware summary (zero personal data or files). Greatly helps ongoing development and hardware optimization — opt out anytime."}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    ps5Audio.playSelect();
-                    void updateSettings({
-                      usageAnalyticsEnabled: !(settings.usageAnalyticsEnabled ?? true),
-                    });
-                  }}
-                  className={`px-3 py-1 rounded-full text-[10px] font-bold cursor-pointer transition shrink-0 ${
-                    (settings.usageAnalyticsEnabled ?? true)
-                      ? "bg-white/18 text-white/85"
-                      : "bg-white/5 text-white/40"
-                  }`}
-                >
-                  {(settings.usageAnalyticsEnabled ?? true) ? t.common.on : t.common.off}
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      setEulaModalOpen(true);
+                    }}
+                    className="px-3 py-1.5 rounded-full text-[10px] font-semibold bg-white/[0.07] hover:bg-white/15 text-white/75 cursor-pointer transition"
+                  >
+                    {settings.language === "hu" ? "Licenc / EULA" : "License / EULA"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      void updateSettings({
+                        usageAnalyticsEnabled: !(settings.usageAnalyticsEnabled ?? true),
+                      });
+                    }}
+                    className={`px-3 py-1.5 rounded-full text-[10px] font-bold cursor-pointer transition ${
+                      (settings.usageAnalyticsEnabled ?? true)
+                        ? "bg-white/18 text-white/90"
+                        : "bg-white/5 text-white/40"
+                    }`}
+                  >
+                    {(settings.usageAnalyticsEnabled ?? true) ? t.common.on : t.common.off}
+                  </button>
+                </div>
               </div>
             </>
           )}
         </div>
       </div>
+
+      {/* EULA & OPEN-SOURCE LICENSE MODAL */}
+      {eulaModalOpen && (() => {
+        const doc = EULA_CONTENT[settings.language === "hu" ? "hu" : "en"];
+        return (
+          <div
+            onClick={() => setEulaModalOpen(false)}
+            className="fixed inset-0 z-[195] bg-black/85 backdrop-blur-2xl flex items-center justify-center p-6"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-3xl max-h-[85vh] ps5-glass rounded-[28px] border border-sky-400/35 p-6 flex flex-col gap-4 shadow-[0_32px_90px_rgba(0,0,0,0.9)]"
+            >
+              <div className="flex items-start justify-between gap-4 shrink-0">
+                <div>
+                  <span className="inline-block px-3 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/35 text-amber-200 text-[11px] font-bold mb-1.5">
+                    {doc.licenseBadge}
+                  </span>
+                  <h2 className="text-xl font-bold text-white">{doc.title}</h2>
+                  <p className="text-xs text-white/55 mt-0.5">{doc.version}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEulaModalOpen(false)}
+                  className="px-4 py-1.5 rounded-full bg-white text-slate-950 text-xs font-bold cursor-pointer"
+                >
+                  {t.common.close}
+                </button>
+              </div>
+              <div
+                ref={eulaScrollRef}
+                className="flex-1 overflow-y-auto rounded-2xl bg-black/45 border border-white/10 p-5 space-y-4 text-xs sm:text-sm text-white/80 leading-relaxed"
+              >
+                {doc.sections.map((sec) => (
+                  <div key={sec.title} className="space-y-1">
+                    <h3 className="text-sm font-bold text-sky-300">{sec.title}</h3>
+                    <p className="text-white/75">{sec.body}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* FULLSCREEN CONTROLLER-NAVIGABLE DIAGNOSTIC LOG ZOOM MODAL */}
       {logZoomOpen && (

@@ -806,7 +806,10 @@ fn spawn_ffmpeg_live_candidate(
     }
 
     // Video encoder profile (identical OBS-grade ASIC tuning as PrimeStation DVR!)
-    cmd.args(["-c:v", encoder, "-g", &gop_str, "-keyint_min", &gop_str, "-bf", "0"]);
+    // Explicit output `-r <fps>` enforces constant CFR timestamps so Chrome MSE NEVER stalls!
+    cmd.args([
+        "-c:v", encoder, "-r", &fps_str, "-g", &gop_str, "-keyint_min", &gop_str, "-bf", "0",
+    ]);
 
     if is_nvenc {
         let nv_preset = match preset_mode {
@@ -957,8 +960,14 @@ fn spawn_ffmpeg_live_candidate(
         }
     }
 
-    // 33ms micro-fragments (2 frames @ 60fps + synchronized AAC audio) flushed immediately to TCP!
+    // 33ms micro-fragments + bounded interleave delta so A/V muxer NEVER deadlocks on static frames!
     cmd.args([
+        "-max_interleave_delta",
+        "500000",
+        "-muxpreload",
+        "0",
+        "-muxdelay",
+        "0",
         "-flush_packets",
         "1",
         "-f",
@@ -1351,13 +1360,15 @@ mod wasapi_loopback {
                     }
                 }
 
-                // When Windows audio is silent, pace steady silence frames to wall-clock so
-                // FFmpeg's A/V muxer NEVER stalls waiting for audio timestamps!
+                // Steady wall-clock pacing & anti-drift anchor so FFmpeg's A/V muxer NEVER stalls
+                // or drifts even when Windows desktop audio transitions between sound and silence!
+                let expected_now =
+                    ((start_t.elapsed().as_secs_f64() * sr as f64) as u64).saturating_add(sr as u64 / 50);
                 if !got_real && !stop_flag.load(Ordering::Relaxed) {
-                    let target_frames =
-                        ((start_t.elapsed().as_secs_f64() * sr as f64) as u64).saturating_add(480);
-                    if target_frames > frames_written {
-                        let missing = (target_frames - frames_written).min(sr as u64 / 25) as usize;
+                    if expected_now > frames_written {
+                        let gap = expected_now - frames_written;
+                        // Cap burst to 40ms per tick; if audio stalled long, re-anchor cleanly
+                        let missing = gap.min(sr as u64 / 25) as usize;
                         if missing > 0 {
                             out_buf.clear();
                             out_buf.resize(missing * 8, 0u8);
@@ -1366,9 +1377,15 @@ mod wasapi_loopback {
                             }
                             frames_written += missing as u64;
                         }
+                        if gap > (sr as u64 / 10) {
+                            frames_written = expected_now;
+                        }
                     }
                     std::thread::sleep(Duration::from_millis(8));
                 } else {
+                    if frames_written > expected_now.saturating_add(sr as u64 / 10) {
+                        frames_written = expected_now;
+                    }
                     std::thread::sleep(Duration::from_millis(4));
                 }
             }

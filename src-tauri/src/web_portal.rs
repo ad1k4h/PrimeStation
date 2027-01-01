@@ -1602,6 +1602,11 @@ async fn handle_connection(
         }
     }
 
+    // Fast zero-lock RTT ping endpoint for Web Companion live stream & connection monitor
+    if req.path == "/api/ping" && req.method == "GET" {
+        return write_json(&mut stream, "200 OK", serde_json::json!({ "ok": true })).await;
+    }
+
     // --- LIVE SCREEN STREAMING (Zero-Copy DXGI ddagrab + WASAPI Audio + Full Remote Input) ---
     if req.path == "/api/stream/config" && req.method == "GET" {
         let (gp_active, gp_kind) = state.live_stream.remote_gamepad_active();

@@ -1252,6 +1252,8 @@ pub struct AppSettings {
     pub install_id: String,
     #[serde(default = "default_true_flag")]
     pub usage_analytics_enabled: bool,
+    #[serde(default)]
+    pub eula_accepted: bool,
 }
 
 fn default_install_id() -> String {
@@ -1331,6 +1333,7 @@ impl Default for AppSettings {
             demo_mode: false,
             install_id: default_install_id(),
             usage_analytics_enabled: true,
+            eula_accepted: false,
         }
     }
 }
