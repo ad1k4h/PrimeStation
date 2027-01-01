@@ -1,9 +1,9 @@
-//! Lightweight, privacy-respecting anonymous startup & hardware heartbeat client.
+//! Lightweight, zero-Cloudflare anonymous startup & live activity heartbeat client.
 //!
-//! Sends a single deduplicated `installId` (random UUID v4 generated once per install) plus
-//! aggregated hardware specifications (CPU, GPU, VRAM, RAM, display resolution/Hz, controller type)
-//! and app version/language on launch & periodic heartbeat — ZERO personal data (no usernames,
-//! no hostnames, no game titles, no file paths). Respects `settings.usage_analytics_enabled`.
+//! - Uses a persistent random `installId` (UUID v4) so every PC is counted once (deduplicated).
+//! - Automatically retries if the server is temporarily unreachable (never errors or slows down UI).
+//! - Sends a 60-second heartbeat while PrimeStation is running (including `inGame: bool`) so the
+//!   `/stats` dashboard shows who is actively using PrimeStation right now in real time.
 
 use crate::AppState;
 use reqwest::Client;
@@ -25,23 +25,19 @@ fn detect_os_label() -> String {
 fn collect_payload(app: &AppHandle, event: &str) -> Option<serde_json::Value> {
     let state = app.try_state::<AppState>()?;
     let (enabled, install_id, lang, ui_scale, vault_on, portal_on, dvr_on, trophies_on, oled_on) =
-        state
-            .settings
-            .lock()
-            .ok()
-            .map(|s| {
-                (
-                    s.usage_analytics_enabled,
-                    s.install_id.clone(),
-                    s.language.clone(),
-                    s.appearance.ui_scale.clone(),
-                    s.save_vault.enabled,
-                    s.web_portal.enabled,
-                    s.capture.instant_replay_enabled,
-                    s.trophies.enabled,
-                    s.oled_protection.enabled,
-                )
-            })?;
+        state.settings.lock().ok().map(|s| {
+            (
+                s.usage_analytics_enabled,
+                s.install_id.clone(),
+                s.language.clone(),
+                s.appearance.ui_scale.clone(),
+                s.save_vault.enabled,
+                s.web_portal.enabled,
+                s.capture.instant_replay_enabled,
+                s.trophies.enabled,
+                s.oled_protection.enabled,
+            )
+        })?;
 
     if !enabled || install_id.trim().is_empty() {
         return None;
@@ -50,6 +46,7 @@ fn collect_payload(app: &AppHandle, event: &str) -> Option<serde_json::Value> {
     let tel = state.telemetry.snapshot();
     let sys_info = crate::system::get_system_info();
     let ctrl = state.dualsense.get_status();
+    let in_game = state.launcher.get_running().is_some();
     let games_count = state
         .games
         .lock()
@@ -77,7 +74,11 @@ fn collect_payload(app: &AppHandle, event: &str) -> Option<serde_json::Value> {
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| {
             let low = gpu_name.to_lowercase();
-            if low.contains("nvidia") || low.contains("geforce") || low.contains("rtx") || low.contains("gtx") {
+            if low.contains("nvidia")
+                || low.contains("geforce")
+                || low.contains("rtx")
+                || low.contains("gtx")
+            {
                 "NVIDIA".to_string()
             } else if low.contains("amd") || low.contains("radeon") {
                 "AMD".to_string()
@@ -105,6 +106,7 @@ fn collect_payload(app: &AppHandle, event: &str) -> Option<serde_json::Value> {
     Some(serde_json::json!({
         "installId": install_id,
         "event": event,
+        "inGame": in_game,
         "version": env!("CARGO_PKG_VERSION"),
         "language": lang,
         "os": detect_os_label(),
@@ -129,47 +131,57 @@ fn collect_payload(app: &AppHandle, event: &str) -> Option<serde_json::Value> {
     }))
 }
 
-async fn send_ping(client: &Client, payload: serde_json::Value) {
-    let _ = client
+async fn send_ping(client: &Client, payload: serde_json::Value) -> bool {
+    match client
         .post(ANALYTICS_ENDPOINT)
-        .header("User-Agent", format!("PrimeStation/{}", env!("CARGO_PKG_VERSION")))
+        .header(
+            "User-Agent",
+            format!("PrimeStation/{}", env!("CARGO_PKG_VERSION")),
+        )
         .json(&payload)
         .send()
-        .await;
+        .await
+    {
+        Ok(resp) => resp.status().is_success(),
+        Err(_) => false,
+    }
 }
 
-/// Spawns the non-blocking startup ping (after 5s settle) + periodic 15-minute active heartbeat.
+/// Spawns the resilient startup ping (with automatic retry if unreachable!) + 60-second live heartbeat.
 pub fn start_activity_ping_worker(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let Ok(client) = Client::builder().timeout(Duration::from_secs(8)).build() else {
             return;
         };
+
         // Brief settle so GPU/display/controller hardware probes are warm before first launch ping
         tokio::time::sleep(Duration::from_secs(5)).await;
-        if let Some(payload) = tauri::async_runtime::spawn_blocking({
-            let a = app.clone();
-            move || collect_payload(&a, "launch")
-        })
-        .await
-        .ok()
-        .flatten()
-        {
-            send_ping(&client, payload).await;
-        }
 
-        // Periodic heartbeat every 15 minutes while app stays open
+        let mut launch_acked = false;
+        let mut retry_delay_secs: u64 = 30;
+
         loop {
-            tokio::time::sleep(Duration::from_secs(15 * 60)).await;
-            if let Some(payload) = tauri::async_runtime::spawn_blocking({
+            let ev = if launch_acked { "heartbeat" } else { "launch" };
+            let payload_opt = tauri::async_runtime::spawn_blocking({
                 let a = app.clone();
-                move || collect_payload(&a, "heartbeat")
+                move || collect_payload(&a, ev)
             })
             .await
             .ok()
-            .flatten()
-            {
-                send_ping(&client, payload).await;
+            .flatten();
+
+            if let Some(payload) = payload_opt {
+                if send_ping(&client, payload).await {
+                    launch_acked = true;
+                    retry_delay_secs = 60;
+                } else if !launch_acked {
+                    // Server temporarily unreachable — back off smoothly up to 120s and retry silently!
+                    retry_delay_secs = (retry_delay_secs * 2).min(120);
+                }
             }
+
+            let wait = if launch_acked { 60 } else { retry_delay_secs };
+            tokio::time::sleep(Duration::from_secs(wait)).await;
         }
     });
 }
