@@ -234,14 +234,20 @@ export const BootSplash: React.FC<BootSplashProps> = ({ onFinish }) => {
           </h2>
         </motion.div>
 
-        {/* Minimal Version & Build Line */}
+        {/* Author Credit + Version & Build Line */}
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
-          transition={{ duration: 0.85, delay: 0.85 }}
-          className="mt-6 text-center space-y-1.5"
+          transition={{ duration: 0.85, delay: 0.75 }}
+          className="mt-7 text-center space-y-1.5"
         >
-          <p className="text-xs tracking-[0.34em] text-sky-300/85 uppercase">
+          <p className="text-xs tracking-[0.26em] text-white/75 uppercase">
+            Engineered by
+          </p>
+          <p className="text-base md:text-lg tracking-[0.14em] text-white font-semibold">
+            Adam &quot;ad1k4h&quot; Kecskes
+          </p>
+          <p className="text-xs tracking-[0.34em] text-sky-300/85 pt-2.5 uppercase">
             PrimeStation • v{appVersion}
           </p>
           <p className="text-[11px] font-mono tracking-[0.26em] text-white/50 uppercase">

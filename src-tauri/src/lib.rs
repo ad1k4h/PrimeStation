@@ -91,8 +91,12 @@ fn get_settings(state: State<AppState>) -> AppSettings {
 async fn save_settings(
     app: AppHandle,
     state: State<'_, AppState>,
-    settings: AppSettings,
+    mut settings: AppSettings,
 ) -> Result<AppSettings, String> {
+    // ALWAYS preserve the permanent machine installation UUID (never rotate or wipe on save/update!)
+    settings.install_id = state
+        .storage
+        .ensure_persistent_install_id(Some(&settings.install_id));
     state
         .dualsense
         .send(DualSenseCommand::SetEnabled(settings.dualsense.enabled));

@@ -1,9 +1,9 @@
-//! Lightweight, zero-backend anonymous startup & live activity heartbeat client.
+//! Lightweight, zero-backend anonymous startup & 60-second live activity heartbeat client.
 //!
-//! - Uses a persistent random `installId` (UUID v4) so every PC is counted once (deduplicated).
-//! - Sends a compact `GET https://primestation.ad1k4h.com/ping?...` request so plain Nginx
-//!   `access_log` records every launch & 60s heartbeat into `/stats/events.log` (returning 204)
-//!   with ZERO server daemon, ZERO PHP, ZERO Node, and ZERO Cloudflare.
+//! - Uses the immutable machine UUID (`install_id.txt`) that NEVER changes across auto-updates.
+//! - Sends a compact `GET https://primestation.ad1k4h.com/ping?...` on startup (`evt=launch`)
+//!   and every 60 seconds while running (`evt=hb`), recorded directly by Nginx `access_log`
+//!   into `/stats/events.log` (`204 No Content`).
 //! - Automatically retries if temporarily unreachable and never blocks or slows down the UI.
 
 use crate::AppState;
@@ -34,7 +34,7 @@ fn trim_len(s: &str, max: usize) -> String {
 
 fn collect_query_params(app: &AppHandle, event: &str) -> Option<Vec<(&'static str, String)>> {
     let state = app.try_state::<AppState>()?;
-    let (enabled, install_id, lang, ui_scale, vault_on, portal_on, dvr_on, trophies_on, oled_on) =
+    let (enabled, raw_id, lang, ui_scale, vault_on, portal_on, dvr_on, trophies_on, oled_on) =
         state.settings.lock().ok().map(|s| {
             (
                 s.usage_analytics_enabled,
@@ -49,9 +49,12 @@ fn collect_query_params(app: &AppHandle, event: &str) -> Option<Vec<(&'static st
             )
         })?;
 
-    if !enabled || install_id.trim().is_empty() {
+    if !enabled {
         return None;
     }
+
+    // Always resolve from permanent `install_id.txt` so it is guaranteed non-empty and immutable across updates!
+    let install_id = state.storage.ensure_persistent_install_id(Some(&raw_id));
 
     let tel = state.telemetry.snapshot();
     let sys_info = crate::system::get_system_info();
@@ -150,7 +153,7 @@ fn collect_query_params(app: &AppHandle, event: &str) -> Option<Vec<(&'static st
     ])
 }
 
-async fn send_ping(client: &Client, params: Vec<(&'static str, String)>) -> bool {
+async fn send_ping(client: &Client, params: Vec<(&'static str, String)>, event: &str) -> bool {
     match client
         .get(ANALYTICS_ENDPOINT)
         .query(&params)
@@ -161,23 +164,42 @@ async fn send_ping(client: &Client, params: Vec<(&'static str, String)>) -> bool
         .send()
         .await
     {
-        Ok(resp) => resp.status().is_success(),
-        Err(_) => false,
+        Ok(resp) => {
+            let ok = resp.status().is_success();
+            if event == "launch" {
+                crate::logger::info(
+                    "telemetry",
+                    &format!("Startup usage ping HTTP {}", resp.status().as_u16()),
+                );
+            } else if !ok {
+                crate::logger::warn(
+                    "telemetry",
+                    &format!("Heartbeat ping returned HTTP {}", resp.status().as_u16()),
+                );
+            }
+            ok
+        }
+        Err(e) => {
+            if event == "launch" {
+                crate::logger::warn("telemetry", &format!("Startup usage ping failed (will retry): {}", e));
+            }
+            false
+        }
     }
 }
 
-/// Spawns the resilient startup ping (with automatic retry if unreachable!) + 60-second live heartbeat.
+/// Spawns the resilient startup ping (2s settle + auto-retry) + continuous 60-second heartbeat!
 pub fn start_activity_ping_worker(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        let Ok(client) = Client::builder().timeout(Duration::from_secs(8)).build() else {
+        let Ok(client) = Client::builder().timeout(Duration::from_secs(10)).build() else {
             return;
         };
 
-        // Brief settle so GPU/display/controller hardware probes are warm before first launch ping
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        // Brief 2s settle so initial GPU/display/controller probes populate cleanly
+        tokio::time::sleep(Duration::from_secs(2)).await;
 
         let mut launch_acked = false;
-        let mut retry_delay_secs: u64 = 30;
+        let mut retry_delay_secs: u64 = 15;
 
         loop {
             let ev = if launch_acked { "hb" } else { "launch" };
@@ -190,12 +212,11 @@ pub fn start_activity_ping_worker(app: AppHandle) {
             .flatten();
 
             if let Some(params) = params_opt {
-                if send_ping(&client, params).await {
+                if send_ping(&client, params, ev).await {
                     launch_acked = true;
                     retry_delay_secs = 60;
                 } else if !launch_acked {
-                    // Server temporarily unreachable — back off smoothly up to 120s and retry silently!
-                    retry_delay_secs = (retry_delay_secs * 2).min(120);
+                    retry_delay_secs = (retry_delay_secs * 2).min(60);
                 }
             }
 

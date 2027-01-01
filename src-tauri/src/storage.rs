@@ -146,6 +146,25 @@ impl Storage {
         Ok(())
     }
 
+    /// Returns the permanent machine installation UUID stored in `install_id.txt`.
+    /// Migrates any existing ID from `settings.json` once, and NEVER changes across auto-updates!
+    pub fn ensure_persistent_install_id(&self, existing: Option<&str>) -> String {
+        let id_path = self.base_dir.join("install_id.txt");
+        if let Ok(saved) = fs::read_to_string(&id_path) {
+            let trimmed = saved.trim();
+            if trimmed.len() >= 8 {
+                return trimmed.to_string();
+            }
+        }
+        let chosen = existing
+            .map(str::trim)
+            .filter(|s| s.len() >= 8)
+            .map(str::to_string)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let _ = fs::write(&id_path, &chosen);
+        chosen
+    }
+
     pub fn load_settings(&self) -> AppSettings {
         let path = self.settings_path();
         if path.exists() {
@@ -171,19 +190,26 @@ impl Storage {
                         settings.profiles[0].name = settings.user_name.clone();
                         settings.profiles[0].avatar_color = settings.avatar_color.clone();
                     }
-                    if !raw.contains("\"installId\"") || settings.install_id.trim().is_empty() {
-                        if settings.install_id.trim().is_empty() {
-                            settings.install_id = uuid::Uuid::new_v4().to_string();
-                        }
+                    let existing_hint = if raw.contains("\"installId\"") && !settings.install_id.trim().is_empty() {
+                        Some(settings.install_id.as_str())
+                    } else {
+                        None
+                    };
+                    let permanent_id = self.ensure_persistent_install_id(existing_hint);
+                    if settings.install_id != permanent_id || !raw.contains("\"installId\"") {
+                        settings.install_id = permanent_id;
                         let _ = self.save_settings(&settings);
                     }
                     return settings;
                 }
             }
             // File exists but couldn't be parsed cleanly: return defaults WITHOUT wiping the user's file!
-            return AppSettings::default();
+            let mut def = AppSettings::default();
+            def.install_id = self.ensure_persistent_install_id(None);
+            return def;
         }
-        let defaults = AppSettings::default();
+        let mut defaults = AppSettings::default();
+        defaults.install_id = self.ensure_persistent_install_id(None);
         let _ = self.save_settings(&defaults);
         defaults
     }
