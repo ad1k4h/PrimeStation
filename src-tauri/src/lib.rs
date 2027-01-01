@@ -927,14 +927,17 @@ async fn install_driver_update_cmd(
 /// so no save data or progress can EVER be lost on shutdown or app close!
 pub(crate) fn persist_critical_state_and_saves_sync(state: &AppState) {
     let base_dir = state.storage.base_dir.clone();
-    let (active_profile_id, save_sync_enabled) = state
+    let (active_profile_folder, save_sync_enabled) = state
         .settings
         .lock()
         .map(|s| {
             let _ = state.storage.save_settings(&s);
-            (s.active_profile_id.clone(), s.save_vault.game_save_sync_enabled)
+            (
+                save_vault::profile_folder_name(&s, &s.active_profile_id),
+                s.save_vault.game_save_sync_enabled,
+            )
         })
-        .unwrap_or_else(|_| ("default".to_string(), false));
+        .unwrap_or_else(|_| ("Player".to_string(), false));
     let games_snapshot = state
         .games
         .lock()
@@ -952,7 +955,7 @@ pub(crate) fn persist_critical_state_and_saves_sync(state: &AppState) {
     state.telemetry.persist_lifetime_stats_now(&base_dir);
     // ONLY copy game saves if the user explicitly opted into Game Save Sync!
     if save_sync_enabled {
-        save_vault::backup_active_profile_local_sync(&base_dir, &games_snapshot, &active_profile_id);
+        save_vault::backup_active_profile_local_sync(&base_dir, &games_snapshot, &active_profile_folder);
     }
 }
 
@@ -1808,7 +1811,7 @@ pub(crate) fn launch_game_inner(
                     .map(|s| {
                         (
                             s.save_vault.clone(),
-                            s.active_profile_id.clone(),
+                            save_vault::profile_folder_name(&s, &s.active_profile_id),
                             s.user_name.clone(),
                         )
                     })
@@ -3262,7 +3265,13 @@ pub(crate) async fn perform_screenshot_capture(
     let (cap_cfg, vault_cfg, profile_id) = state
         .settings
         .lock()
-        .map(|s| (s.capture.clone(), s.save_vault.clone(), s.active_profile_id.clone()))
+        .map(|s| {
+            (
+                s.capture.clone(),
+                s.save_vault.clone(),
+                save_vault::profile_folder_name(&s, &s.active_profile_id),
+            )
+        })
         .unwrap_or_default();
 
     let (is_hu, glyph_family) = current_osd_context(&app);
@@ -3406,7 +3415,13 @@ pub(crate) async fn perform_instant_replay_save(
     let (cap_cfg, vault_cfg, profile_id) = state
         .settings
         .lock()
-        .map(|s| (s.capture.clone(), s.save_vault.clone(), s.active_profile_id.clone()))
+        .map(|s| {
+            (
+                s.capture.clone(),
+                s.save_vault.clone(),
+                save_vault::profile_folder_name(&s, &s.active_profile_id),
+            )
+        })
         .unwrap_or_default();
 
     let (is_hu, glyph_family) = current_osd_context(&app);
@@ -3860,7 +3875,12 @@ async fn refresh_vault_media_cmd(
     let (vault_cfg, profile_id) = state
         .settings
         .lock()
-        .map(|s| (s.save_vault.clone(), s.active_profile_id.clone()))
+        .map(|s| {
+            (
+                s.save_vault.clone(),
+                save_vault::profile_folder_name(&s, &s.active_profile_id),
+            )
+        })
         .unwrap_or_default();
 
     if !vault_cfg.enabled {
@@ -4255,7 +4275,12 @@ async fn backup_primestation_vault_cmd(
     let (vault_cfg, profile_id) = state
         .settings
         .lock()
-        .map(|s| (s.save_vault.clone(), s.active_profile_id.clone()))
+        .map(|s| {
+            (
+                s.save_vault.clone(),
+                save_vault::profile_folder_name(&s, &s.active_profile_id),
+            )
+        })
         .unwrap_or_default();
     let base_dir = state.storage.base_dir.clone();
     let rec =
@@ -4279,7 +4304,12 @@ async fn backup_game_saves_vault_cmd(
     let (vault_cfg, profile_id) = state
         .settings
         .lock()
-        .map(|s| (s.save_vault.clone(), s.active_profile_id.clone()))
+        .map(|s| {
+            (
+                s.save_vault.clone(),
+                save_vault::profile_folder_name(&s, &s.active_profile_id),
+            )
+        })
         .unwrap_or_default();
     let game = {
         let lock = state.games.lock().map_err(|e| e.to_string())?;
@@ -4307,7 +4337,12 @@ async fn backup_all_game_saves_vault_cmd(
     let (vault_cfg, profile_id) = state
         .settings
         .lock()
-        .map(|s| (s.save_vault.clone(), s.active_profile_id.clone()))
+        .map(|s| {
+            (
+                s.save_vault.clone(),
+                save_vault::profile_folder_name(&s, &s.active_profile_id),
+            )
+        })
         .unwrap_or_default();
     let games = state
         .games
@@ -4335,7 +4370,12 @@ async fn check_vault_sync_status_cmd(state: State<'_, AppState>) -> Result<Vault
     let (vault_cfg, profile_id) = state
         .settings
         .lock()
-        .map(|s| (s.save_vault.clone(), s.active_profile_id.clone()))
+        .map(|s| {
+            (
+                s.save_vault.clone(),
+                save_vault::profile_folder_name(&s, &s.active_profile_id),
+            )
+        })
         .unwrap_or_default();
     let games = state
         .games
@@ -4354,7 +4394,12 @@ async fn restore_primestation_vault_cmd(
     let (vault_cfg, profile_id) = state
         .settings
         .lock()
-        .map(|s| (s.save_vault.clone(), s.active_profile_id.clone()))
+        .map(|s| {
+            (
+                s.save_vault.clone(),
+                save_vault::profile_folder_name(&s, &s.active_profile_id),
+            )
+        })
         .unwrap_or_default();
     let base_dir = state.storage.base_dir.clone();
     let _ = save_vault::restore_primestation_bundle(Some(&app), &vault_cfg, &base_dir, &profile_id)
@@ -4396,7 +4441,12 @@ async fn restore_game_saves_vault_cmd(
     let (vault_cfg, profile_id) = state
         .settings
         .lock()
-        .map(|s| (s.save_vault.clone(), s.active_profile_id.clone()))
+        .map(|s| {
+            (
+                s.save_vault.clone(),
+                save_vault::profile_folder_name(&s, &s.active_profile_id),
+            )
+        })
         .unwrap_or_default();
     let game = {
         let lock = state.games.lock().map_err(|e| e.to_string())?;
@@ -4430,8 +4480,8 @@ async fn get_game_save_status_cmd(
     let profile_id = state
         .settings
         .lock()
-        .map(|s| s.active_profile_id.clone())
-        .unwrap_or_else(|_| "default".to_string());
+        .map(|s| save_vault::profile_folder_name(&s, &s.active_profile_id))
+        .unwrap_or_else(|_| "Player".to_string());
     let game = state
         .games
         .lock()
@@ -4456,8 +4506,8 @@ async fn restore_profile_pool_save_cmd(
     let profile_id = state
         .settings
         .lock()
-        .map(|s| s.active_profile_id.clone())
-        .unwrap_or_else(|_| "default".to_string());
+        .map(|s| save_vault::profile_folder_name(&s, &s.active_profile_id))
+        .unwrap_or_else(|_| "Player".to_string());
     let game = state
         .games
         .lock()
@@ -4482,8 +4532,8 @@ async fn restore_safety_save_cmd(
     let profile_id = state
         .settings
         .lock()
-        .map(|s| s.active_profile_id.clone())
-        .unwrap_or_else(|_| "default".to_string());
+        .map(|s| save_vault::profile_folder_name(&s, &s.active_profile_id))
+        .unwrap_or_else(|_| "Player".to_string());
     let game = state
         .games
         .lock()
@@ -4527,8 +4577,8 @@ async fn set_game_custom_save_dir_cmd(
     let profile_id = state
         .settings
         .lock()
-        .map(|s| s.active_profile_id.clone())
-        .unwrap_or_else(|_| "default".to_string());
+        .map(|s| save_vault::profile_folder_name(&s, &s.active_profile_id))
+        .unwrap_or_else(|_| "Player".to_string());
     let base_dir = state.storage.base_dir.clone();
     let g_clone = updated_game.clone();
     let _ = tokio::task::spawn_blocking(move || {
@@ -4546,8 +4596,8 @@ async fn list_profile_saves_status_cmd(
     let profile_id = state
         .settings
         .lock()
-        .map(|s| s.active_profile_id.clone())
-        .unwrap_or_else(|_| "default".to_string());
+        .map(|s| save_vault::profile_folder_name(&s, &s.active_profile_id))
+        .unwrap_or_else(|_| "Player".to_string());
     let games = state
         .games
         .lock()
@@ -4571,7 +4621,12 @@ async fn list_saved_game_backups_cmd(
     let (vault_cfg, profile_id) = state
         .settings
         .lock()
-        .map(|s| (s.save_vault.clone(), s.active_profile_id.clone()))
+        .map(|s| {
+            (
+                s.save_vault.clone(),
+                save_vault::profile_folder_name(&s, &s.active_profile_id),
+            )
+        })
         .unwrap_or_default();
     let games = state
         .games
@@ -4587,7 +4642,7 @@ async fn backup_active_profile_on_logout_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ProfileSwitchSyncResult, String> {
-    let (vault_cfg, profile_id, profile_name) = state
+    let (vault_cfg, profile_id, profile_folder, profile_name) = state
         .settings
         .lock()
         .map(|s| {
@@ -4597,7 +4652,8 @@ async fn backup_active_profile_on_logout_cmd(
                 .find(|p| p.id == s.active_profile_id)
                 .map(|p| p.name.clone())
                 .unwrap_or_else(|| s.user_name.clone());
-            (s.save_vault.clone(), s.active_profile_id.clone(), pname)
+            let pfolder = save_vault::profile_folder_name(&s, &s.active_profile_id);
+            (s.save_vault.clone(), s.active_profile_id.clone(), pfolder, pname)
         })
         .unwrap_or_default();
     if !vault_cfg.game_save_sync_enabled {
@@ -4634,7 +4690,7 @@ async fn backup_active_profile_on_logout_cmd(
             &base_dir,
             &vault_cfg,
             &games,
-            &profile_id,
+            &profile_folder,
             &profile_name,
             None,
         )
@@ -4668,7 +4724,7 @@ async fn switch_profile_with_sync_cmd(
     state: State<'_, AppState>,
     target_profile_id: String,
 ) -> Result<ProfileSwitchSyncResult, String> {
-    let (vault_cfg, prev_id, prev_name, target_name) = state
+    let (vault_cfg, prev_id, prev_folder, prev_name, target_folder, target_name) = state
         .settings
         .lock()
         .map(|s| {
@@ -4684,7 +4740,9 @@ async fn switch_profile_with_sync_cmd(
                 .find(|p| p.id == target_profile_id)
                 .map(|p| p.name.clone())
                 .unwrap_or_else(|| target_profile_id.clone());
-            (s.save_vault.clone(), s.active_profile_id.clone(), pn, tn)
+            let pf = save_vault::profile_folder_name(&s, &s.active_profile_id);
+            let tf = save_vault::profile_folder_name(&s, &target_profile_id);
+            (s.save_vault.clone(), s.active_profile_id.clone(), pf, pn, tf, tn)
         })
         .unwrap_or_default();
 
@@ -4725,7 +4783,7 @@ async fn switch_profile_with_sync_cmd(
             &base_dir,
             &vault_cfg,
             &games,
-            &prev_id,
+            &prev_folder,
             &prev_name,
             Some(&target_name),
         )
@@ -4740,7 +4798,7 @@ async fn switch_profile_with_sync_cmd(
         &base_dir,
         &vault_cfg,
         &games,
-        &target_profile_id,
+        &target_folder,
         &target_name,
         &backed_up_ids,
     )

@@ -332,11 +332,12 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
     transition:border-color .2s;
   }}
   .rt-panel:hover {{ border-color:rgba(56,189,248,.34); }}
-  .rt-phead {{ display:flex; align-items:flex-start; justify-content:space-between; gap:8px; flex-wrap:nowrap; min-height:44px; overflow:hidden; }}
+  .rt-phead {{ display:flex; flex-direction:column; gap:6px; min-height:54px; }}
+  .rt-phead-top {{ display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }}
   .rt-ptitle {{ font-size:.82rem; font-weight:800; letter-spacing:.04em; color:#e2e8f0; display:flex; align-items:center; gap:6px; white-space:nowrap; }}
-  .rt-stats-row {{ display:flex; gap:8px; flex-wrap:nowrap; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:.71rem; font-weight:700; font-variant-numeric:tabular-nums; color:var(--muted); min-height:17px; }}
-  .rt-legend {{ display:flex; gap:6px; flex-wrap:nowrap; overflow:hidden; font-size:.72rem; font-weight:800; font-variant-numeric:tabular-nums; flex-shrink:0; }}
-  .leg-chip {{ display:inline-flex; align-items:center; gap:4px; padding:3px 8px; border-radius:999px; background:rgba(255,255,255,.05); border:1px solid rgba(255,255,255,.08); white-space:nowrap; }}
+  .rt-stats-row {{ display:flex; gap:8px; flex-wrap:wrap; font-size:.7rem; font-weight:700; font-variant-numeric:tabular-nums; color:var(--muted); }}
+  .rt-legend {{ display:flex; gap:6px; flex-wrap:wrap; align-items:center; font-size:.72rem; font-weight:800; font-variant-numeric:tabular-nums; min-height:24px; }}
+  .leg-chip {{ display:inline-flex; align-items:center; gap:5px; padding:3px 9px; border-radius:999px; background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.1); white-space:nowrap; }}
   .leg-chip strong {{ display:inline-block; min-width:34px; text-align:right; }}
   .rt-canvas {{ width:100%; height:176px; display:block; border-radius:12px; cursor:crosshair; touch-action:pan-y; }}
   .rt-grid.single .rt-canvas {{ height:290px; }}
@@ -671,7 +672,7 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
         <div class="rt-grid" id="rt-grid">
           <div class="rt-panel" data-rtpanel="temps">
             <div class="rt-phead">
-              <div>
+              <div class="rt-phead-top">
                 <div class="rt-ptitle">🔥 {rt_temps}</div>
                 <div class="rt-stats-row" id="stat-temps"></div>
               </div>
@@ -683,7 +684,7 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
 
           <div class="rt-panel" data-rtpanel="usage">
             <div class="rt-phead">
-              <div>
+              <div class="rt-phead-top">
                 <div class="rt-ptitle">⚡ {rt_usage}</div>
                 <div class="rt-stats-row" id="stat-usage"></div>
               </div>
@@ -695,7 +696,7 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
 
           <div class="rt-panel" data-rtpanel="clocks">
             <div class="rt-phead">
-              <div>
+              <div class="rt-phead-top">
                 <div class="rt-ptitle">🚀 {rt_clocks}</div>
                 <div class="rt-stats-row" id="stat-clocks"></div>
               </div>
@@ -707,7 +708,7 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
 
           <div class="rt-panel" data-rtpanel="fps">
             <div class="rt-phead">
-              <div>
+              <div class="rt-phead-top">
                 <div class="rt-ptitle">🎮 {rt_fps}</div>
                 <div class="rt-stats-row" id="stat-fps"></div>
               </div>

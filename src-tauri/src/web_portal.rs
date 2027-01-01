@@ -608,13 +608,14 @@ async fn handle_connection(
         .settings
         .lock()
         .map(|s| {
+            let pfolder = crate::save_vault::profile_folder_name(&s, &s.active_profile_id);
             (
                 s.web_portal.clone(),
                 s.transmission.clone(),
                 s.save_vault.clone(),
                 s.performance.clone(),
                 s.language.clone(),
-                s.active_profile_id.clone(),
+                pfolder,
             )
         })
         .unwrap_or_default();
