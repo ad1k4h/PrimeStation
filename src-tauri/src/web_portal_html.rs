@@ -21,6 +21,7 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
     let is_hu = lang == "hu";
     let allow_torrents = cfg.allow_torrents;
     let allow_media = cfg.allow_media;
+    let allow_stream = cfg.allow_live_stream;
     let has_password = !cfg.password.trim().is_empty();
     let default_user = if cfg.username.trim().is_empty() {
         "admin"
@@ -91,7 +92,7 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
     border-bottom:1px solid rgba(148,197,255,.12);
   }}
   .topbar-inner {{
-    max-width:1380px;
+    max-width:min(1760px,96vw);
     margin:0 auto;
     padding:12px 18px;
     display:flex;
@@ -103,7 +104,7 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
   .wrap {{
     position:relative;
     z-index:1;
-    max-width:1380px;
+    max-width:min(1760px,96vw);
     margin:0 auto;
     padding:20px 18px 80px;
   }}
@@ -480,8 +481,19 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
   .pill.hot {{ color:#fda4af; border-color:rgba(251,113,133,.4); background:rgba(251,113,133,.16); }}
   .bar {{ height:7px; background:rgba(255,255,255,.1); border-radius:999px; overflow:hidden; margin:9px 0; }}
   .bar>div {{ height:100%; background:linear-gradient(90deg,#38bdf8,#34d399); border-radius:999px; transition:width .35s; }}
-  .grid {{ display:grid; grid-template-columns:repeat(auto-fill,minmax(360px,1fr)); gap:18px; }}
-  @media (max-width:520px) {{ .grid {{ grid-template-columns:1fr; gap:14px; }} }}
+  /* Huge Responsive Media Gallery Cards (Default: Large 2-col showcase, adapts cleanly to any screen!) */
+  .grid {{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:22px; }}
+  .grid.size-m {{ grid-template-columns:repeat(auto-fill,minmax(380px,1fr)); gap:18px; }}
+  .grid.size-xl {{ grid-template-columns:1fr; gap:26px; max-width:1280px; margin:0 auto; }}
+  @media (min-width:1850px) {{ .grid:not(.size-xl):not(.size-m) {{ grid-template-columns:repeat(3,minmax(0,1fr)); }} }}
+  @media (max-width:920px) {{ .grid,.grid.size-m {{ grid-template-columns:1fr; gap:16px; }} }}
+
+  /* Live Screen Stream & Remote Gamepad Stage */
+  .stream-stage {{ position:relative; width:100%; aspect-ratio:16/9; max-height:76vh; background:#02050c; border:1px solid rgba(56,189,248,.32); border-radius:22px; overflow:hidden; display:flex; align-items:center; justify-content:center; box-shadow:0 28px 70px rgba(0,0,0,.82); }}
+  .stream-stage video {{ width:100%; height:100%; object-fit:contain; background:#000; display:block; }}
+  .stream-overlay-badge {{ position:absolute; top:14px; left:14px; z-index:4; display:flex; gap:8px; flex-wrap:wrap; align-items:center; }}
+  .stream-ctrl-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; align-items:end; }}
+  .gp-touch-bar {{ display:flex; gap:8px; flex-wrap:wrap; align-items:center; justify-content:space-between; padding-top:10px; border-top:1px solid rgba(148,197,255,.12); }}
   .m-card {{ background:rgba(6,11,24,.82); border:1px solid var(--border); border-radius:20px; overflow:hidden; display:flex; flex-direction:column; transition:transform .22s cubic-bezier(.22,1,.36,1),border-color .22s,box-shadow .22s; }}
   .m-card:hover {{ border-color:rgba(56,189,248,.52); transform:translateY(-3px); box-shadow:0 20px 44px rgba(0,0,0,.62); }}
   .m-thumb {{ aspect-ratio:16/9; background:radial-gradient(circle at 50% 45%,#162544,#070d1c); position:relative; cursor:pointer; display:flex; align-items:center; justify-content:center; overflow:hidden; }}
@@ -590,6 +602,7 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
         <nav class="nav-pills">
           <button class="btn active" id="tab-diag">📊 {tab_diag_lbl}</button>
           <button class="btn" id="tab-library">🎮 {tab_lib_lbl}</button>
+          {tab_stream}
           {tab_torrents}
           {tab_media}
         </nav>
@@ -770,9 +783,9 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
       <div id="t-list"></div>
     </section>
 
-    <!-- TAB 4: MEDIA GALLERY (LOCAL + SAVE VAULT) -->
+    <!-- TAB 4: MEDIA GALLERY (LOCAL + SAVE VAULT — HUGE RESPONSIVE CARDS) -->
     <section id="sec-media" class="hidden">
-      <div class="row" style="margin-bottom:14px;">
+      <div class="row" style="margin-bottom:16px;">
         <button class="btn active" data-mf="all">{f_all}</button>
         <button class="btn" data-mf="screenshot">{f_shot}</button>
         <button class="btn" data-mf="video">{f_vid}</button>
@@ -781,9 +794,115 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
         <select id="game-filter" style="width:auto;min-width:170px;padding:8px 12px;border-radius:999px;">
           <option value="all">{all_games_lbl}</option>
         </select>
-        <button class="btn" id="refresh-media-btn" style="margin-left:auto;">↻ {refresh_lbl}</button>
+        <div class="seg" style="margin-left:auto;">
+          <button class="btn" data-msize="m">M</button>
+          <button class="btn active" data-msize="l">L</button>
+          <button class="btn" data-msize="xl">XL</button>
+        </div>
+        <button class="btn" id="refresh-media-btn">↻ {refresh_lbl}</button>
       </div>
       <div class="grid" id="m-grid"></div>
+    </section>
+
+    <!-- TAB 5: LIVE SCREEN STREAM & REMOTE GAMEPAD PLAY -->
+    <section id="sec-stream" class="hidden">
+      <div class="glass" style="margin-bottom:16px;">
+        <div class="row" style="justify-content:space-between;margin-bottom:12px;">
+          <div class="row" style="gap:10px;">
+            <span class="dot" id="ls-dot"></span>
+            <strong style="font-size:1rem;">📡 {tab_stream_lbl}</strong>
+            <span class="pill dl" id="ls-status-pill">{ls_ready_lbl}</span>
+            <span class="pill" id="ls-gp-pill">🎮 {ls_gp_wait_lbl}</span>
+          </div>
+          <div class="row" style="gap:8px;">
+            <button class="btn sky" id="ls-start-btn">▶ {ls_start_lbl}</button>
+            <button class="btn danger hidden" id="ls-stop-btn">⏹ {ls_stop_lbl}</button>
+            <button class="btn" id="ls-fs-btn">⛶ Fullscreen</button>
+          </div>
+        </div>
+
+        <div class="stream-stage" id="ls-stage">
+          <div class="stream-overlay-badge">
+            <span class="pill seed" id="ls-live-tag" style="display:none;">● LIVE</span>
+            <span class="pill" id="ls-codec-tag" style="display:none;"></span>
+          </div>
+          <video id="ls-video" autoplay playsinline muted></video>
+          <div id="ls-placeholder" class="muted" style="position:absolute;text-align:center;padding:20px;">
+            <div style="font-size:2.4rem;margin-bottom:8px;">📡</div>
+            <div style="font-weight:800;color:#e2e8f0;margin-bottom:4px;">{ls_ph_title}</div>
+            <div style="font-size:.82rem;">{ls_ph_desc}</div>
+          </div>
+        </div>
+
+        <!-- Remote Gamepad Quick Touch Controls (works on phone/tablet + shows live physical pad status!) -->
+        <div class="gp-touch-bar" style="margin-top:12px;">
+          <div class="row" style="gap:6px;">
+            <button class="btn" onclick="tapRemoteBtn('up')">▲</button>
+            <button class="btn" onclick="tapRemoteBtn('down')">▼</button>
+            <button class="btn" onclick="tapRemoteBtn('left')">◀</button>
+            <button class="btn" onclick="tapRemoteBtn('right')">▶</button>
+            <button class="btn sky" onclick="tapRemoteBtn('south')">✕ / A</button>
+            <button class="btn" onclick="tapRemoteBtn('east')">○ / B</button>
+            <button class="btn" onclick="tapRemoteBtn('start')">≡ Options</button>
+            <button class="btn" onclick="tapRemoteBtn('home')">⌂ Overlay</button>
+          </div>
+          <span class="muted" style="font-size:.75rem;" id="ls-gp-hint">{ls_gp_hint}</span>
+        </div>
+      </div>
+
+      <!-- Live In-Browser Stream Settings Panel -->
+      <div class="glass">
+        <div class="sec-label">
+          <h2>⚙ {ls_cfg_title}</h2>
+          <span class="muted" style="font-size:.74rem;">{ls_cfg_sub}</span>
+        </div>
+        <div class="stream-ctrl-grid">
+          <div>
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">{ls_mode_lbl}</div>
+            <select id="ls-mode">
+              <option value="transcode">{ls_mode_tr}</option>
+              <option value="source">{ls_mode_src}</option>
+            </select>
+          </div>
+          <div>
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">{ls_codec_lbl}</div>
+            <select id="ls-codec">
+              <option value="h264">H.264 (AVC)</option>
+              <option value="h265">H.265 (HEVC)</option>
+            </select>
+          </div>
+          <div>
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">{ls_res_lbl}</div>
+            <select id="ls-res">
+              <option value="720p">720p</option>
+              <option value="1080p">1080p</option>
+              <option value="1440p">1440p</option>
+              <option value="source">{ls_mode_src}</option>
+            </select>
+          </div>
+          <div>
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">FPS</div>
+            <select id="ls-fps">
+              <option value="30">30 FPS</option>
+              <option value="60">60 FPS</option>
+              <option value="120">120 FPS</option>
+            </select>
+          </div>
+          <div>
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">Bitráta: <strong id="ls-br-lbl" style="color:#38bdf8;">12 Mbit/s</strong></div>
+            <input id="ls-bitrate" type="range" min="2" max="50" step="1" value="12" style="width:100%;accent-color:#38bdf8;" oninput="document.getElementById('ls-br-lbl').textContent=this.value+' Mbit/s'" />
+          </div>
+          <div>
+            <label class="chk-row" style="padding:9px 12px;">
+              <input type="checkbox" id="ls-allow-gp" checked />
+              <span style="font-size:.78rem;">🎮 {ls_gp_en_lbl}</span>
+            </label>
+          </div>
+          <div>
+            <button class="btn primary" id="ls-apply-btn" style="width:100%;justify-content:center;padding:10px 14px;">✓ {ls_apply_lbl}</button>
+          </div>
+        </div>
+      </div>
     </section>
   </main>
 </div>
@@ -869,6 +988,7 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
 const IS_HU = {is_hu_js};
 const ALLOW_T = {allow_t_js};
 const ALLOW_M = {allow_m_js};
+const ALLOW_S = {allow_s_js};
 let activeTab = "diag";
 let libraryItems = [];
 let libFavOnly = false;
@@ -973,18 +1093,21 @@ document.getElementById("logout-btn")?.addEventListener("click", async () => {{
 }});
 
 function switchTab(name) {{
+  if (activeTab === "stream" && name !== "stream") stopLiveStream(false);
   activeTab = name;
-  ["diag","library","torrents","media"].forEach(k => {{
+  ["diag","library","stream","torrents","media"].forEach(k => {{
     document.getElementById("sec-" + k)?.classList.toggle("hidden", k !== name);
     document.getElementById("tab-" + k)?.classList.toggle("active", k === name);
   }});
   if (name === "diag") loadDiagnostics(true);
   if (name === "library") loadLibrary();
+  if (name === "stream") loadStreamConfig();
   if (name === "torrents") loadTorrents();
   if (name === "media") loadMedia();
 }}
 document.getElementById("tab-diag")?.addEventListener("click", () => switchTab("diag"));
 document.getElementById("tab-library")?.addEventListener("click", () => switchTab("library"));
+document.getElementById("tab-stream")?.addEventListener("click", () => switchTab("stream"));
 document.getElementById("tab-torrents")?.addEventListener("click", () => switchTab("torrents"));
 document.getElementById("tab-media")?.addEventListener("click", () => switchTab("media"));
 
@@ -2455,7 +2578,249 @@ document.querySelectorAll("[data-mf]").forEach(btn => {{
     renderMedia();
   }});
 }});
+document.querySelectorAll("[data-msize]").forEach(btn => {{
+  btn.addEventListener("click", () => {{
+    const sz = btn.getAttribute("data-msize");
+    document.querySelectorAll("[data-msize]").forEach(b => b.classList.toggle("active", b === btn));
+    const g = document.getElementById("m-grid");
+    if (g) {{
+      g.classList.remove("size-m", "size-xl");
+      if (sz === "m") g.classList.add("size-m");
+      if (sz === "xl") g.classList.add("size-xl");
+    }}
+  }});
+}});
 document.getElementById("refresh-media-btn")?.addEventListener("click", loadMedia);
+
+// === LIVE SCREEN STREAMING (MSE Low-Latency H.264/H.265) + REMOTE GAMEPAD API (Xbox/DualSense) ===
+let lsAbort = null;
+let lsStreaming = false;
+let lsConfig = {{ mode: "transcode", codec: "h264", resolution: "1080p", fps: 60, bitrateMbps: 12, allowGamepad: true }};
+let gpRafId = 0;
+let gpLastSig = "";
+let gpLastSentMs = 0;
+let gpInFlight = false;
+
+async function loadStreamConfig() {{
+  if (!ALLOW_S) return;
+  try {{
+    const r = await fetch("/api/stream/config");
+    if (!r.ok) return;
+    const c = await r.json();
+    lsConfig = c;
+    document.getElementById("ls-mode").value = c.mode || "transcode";
+    document.getElementById("ls-codec").value = c.codec || "h264";
+    document.getElementById("ls-res").value = c.resolution || "1080p";
+    document.getElementById("ls-fps").value = String(c.fps || 60);
+    const br = Math.round(c.bitrateMbps || 12);
+    document.getElementById("ls-bitrate").value = String(br);
+    document.getElementById("ls-br-lbl").textContent = br + " Mbit/s";
+    document.getElementById("ls-allow-gp").checked = c.allowGamepad !== false;
+    if (!c.ffmpegAvailable) {{
+      document.getElementById("ls-status-pill").textContent = IS_HU ? "FFmpeg szükséges (Beállítások → Rögzítés)" : "FFmpeg required (Settings → Capture)";
+    }}
+  }} catch {{}}
+}}
+
+async function startLiveStream() {{
+  stopLiveStream(false);
+  lsStreaming = true;
+  const vid = document.getElementById("ls-video");
+  const ph = document.getElementById("ls-placeholder");
+  const stPill = document.getElementById("ls-status-pill");
+  const liveTag = document.getElementById("ls-live-tag");
+  const codecTag = document.getElementById("ls-codec-tag");
+  document.getElementById("ls-start-btn")?.classList.add("hidden");
+  document.getElementById("ls-stop-btn")?.classList.remove("hidden");
+  if (ph) ph.style.display = "none";
+  stPill.textContent = IS_HU ? "Csatlakozás..." : "Connecting...";
+  if (liveTag) liveTag.style.display = "inline-flex";
+  if (codecTag) {{
+    codecTag.style.display = "inline-flex";
+    codecTag.textContent = `${{(lsConfig.mode || "transcode").toUpperCase()}} • ${{(lsConfig.codec || "h264").toUpperCase()}} • ${{lsConfig.resolution || "1080p"}} @ ${{lsConfig.fps || 60}}fps`;
+  }}
+
+  const streamUrl = `/api/stream/live.mp4?t=${{Date.now()}}`;
+  const isHevc = (lsConfig.codec || "h264") === "h265";
+  const mimeCandidates = isHevc
+    ? ['video/mp4; codecs="hvc1.1.6.L120.90"', 'video/mp4; codecs="hev1.1.6.L120.90"']
+    : ['video/mp4; codecs="avc1.42E01E"', 'video/mp4; codecs="avc1.4D4028"', 'video/mp4; codecs="avc1.640028"'];
+  const mseMime = window.MediaSource ? mimeCandidates.find(m => MediaSource.isTypeSupported(m)) : null;
+
+  if (mseMime) {{
+    const ms = new MediaSource();
+    vid.src = URL.createObjectURL(ms);
+    lsAbort = new AbortController();
+    ms.addEventListener("sourceopen", async () => {{
+      try {{
+        const sb = ms.addSourceBuffer(mseMime);
+        sb.mode = "segments";
+        const queue = [];
+        const pump = () => {{
+          if (!sb.updating && queue.length && ms.readyState === "open") {{
+            try {{ sb.appendBuffer(queue.shift()); }} catch {{}}
+          }}
+        }};
+        sb.addEventListener("updateend", () => {{
+          // Chase live edge continuously so LAN latency stays ultra-low (~250ms)!
+          try {{
+            if (vid.buffered.length) {{
+              const end = vid.buffered.end(vid.buffered.length - 1);
+              if (end - vid.currentTime > 0.45) vid.currentTime = Math.max(0, end - 0.12);
+              if (end > 25 && !sb.updating) sb.remove(0, end - 12);
+            }}
+          }} catch {{}}
+          pump();
+        }});
+
+        const resp = await fetch(streamUrl, {{ signal: lsAbort.signal }});
+        if (!resp.ok || !resp.body) throw new Error(`HTTP ${{resp.status}}`);
+        stPill.textContent = IS_HU ? "● ÉLŐ KÖZVETÍTÉS" : "● STREAMING LIVE";
+        vid.play().catch(() => {{}});
+        const reader = resp.body.getReader();
+        while (lsStreaming) {{
+          const {{ value, done }} = await reader.read();
+          if (done) break;
+          if (value && value.byteLength) {{
+            queue.push(value);
+            if (queue.length > 24) queue.splice(0, queue.length - 12);
+            pump();
+          }}
+        }}
+      }} catch (e) {{
+        if (lsStreaming && e?.name !== "AbortError") {{
+          stPill.textContent = IS_HU ? "Stream megszakadt" : "Stream ended";
+          showToast(String(e));
+        }}
+      }}
+    }}, {{ once: true }});
+  }} else {{
+    // Fallback direct fragmented MP4 playback (Safari / iOS HEVC native support)
+    vid.src = streamUrl;
+    vid.play().catch(() => {{}});
+    stPill.textContent = IS_HU ? "● ÉLŐ KÖZVETÍTÉS" : "● STREAMING LIVE";
+  }}
+  startRemoteGamepadLoop();
+}}
+
+function stopLiveStream(callApi = true) {{
+  lsStreaming = false;
+  if (lsAbort) {{ try {{ lsAbort.abort(); }} catch {{}} lsAbort = null; }}
+  stopRemoteGamepadLoop();
+  const vid = document.getElementById("ls-video");
+  if (vid) {{ vid.pause(); vid.removeAttribute("src"); vid.load(); }}
+  const ph = document.getElementById("ls-placeholder");
+  if (ph) ph.style.display = "block";
+  const liveTag = document.getElementById("ls-live-tag");
+  if (liveTag) liveTag.style.display = "none";
+  document.getElementById("ls-start-btn")?.classList.remove("hidden");
+  document.getElementById("ls-stop-btn")?.classList.add("hidden");
+  const stPill = document.getElementById("ls-status-pill");
+  if (stPill) stPill.textContent = IS_HU ? "Készen áll" : "Ready";
+  if (callApi) fetch("/api/stream/stop", {{ method: "POST" }}).catch(() => {{}});
+}}
+
+document.getElementById("ls-start-btn")?.addEventListener("click", startLiveStream);
+document.getElementById("ls-stop-btn")?.addEventListener("click", () => stopLiveStream(true));
+document.getElementById("ls-fs-btn")?.addEventListener("click", () => {{
+  const st = document.getElementById("ls-stage");
+  if (document.fullscreenElement) document.exitFullscreen(); else st?.requestFullscreen?.();
+}});
+document.getElementById("ls-mode")?.addEventListener("change", e => {{
+  if (e.target.value === "source") document.getElementById("ls-res").value = "source";
+  else if (document.getElementById("ls-res").value === "source") document.getElementById("ls-res").value = "1080p";
+}});
+document.getElementById("ls-apply-btn")?.addEventListener("click", async () => {{
+  const payload = {{
+    mode: document.getElementById("ls-mode").value,
+    codec: document.getElementById("ls-codec").value,
+    resolution: document.getElementById("ls-res").value,
+    fps: Number(document.getElementById("ls-fps").value),
+    bitrateMbps: Number(document.getElementById("ls-bitrate").value),
+    allowGamepad: document.getElementById("ls-allow-gp").checked,
+  }};
+  const r = await fetch("/api/stream/config", {{
+    method: "POST",
+    headers: {{ "Content-Type": "application/json" }},
+    body: JSON.stringify(payload),
+  }});
+  if (r.ok) {{
+    lsConfig = await r.json();
+    showToast(IS_HU ? "Stream beállítások alkalmazva!" : "Stream settings applied!");
+    if (lsStreaming) startLiveStream();
+  }} else {{
+    showToast(IS_HU ? "Stream beállítás sikertelen" : "Failed to update stream settings");
+  }}
+}});
+
+async function tapRemoteBtn(btnName) {{
+  if (!lsConfig.allowGamepad) {{ showToast(IS_HU ? "Távoli kontroller letiltva" : "Remote gamepad disabled"); return; }}
+  const base = {{ connected: true, kind: "touch", lx: 0, ly: 0, rx: 0, ry: 0, l2: 0, r2: 0 }};
+  const down = {{ ...base, [btnName]: true }};
+  await fetch("/api/stream/gamepad", {{ method: "POST", headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify(down) }}).catch(() => {{}});
+  setTimeout(() => {{
+    fetch("/api/stream/gamepad", {{ method: "POST", headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify(base) }}).catch(() => {{}});
+  }}, 70);
+}}
+
+function startRemoteGamepadLoop() {{
+  cancelAnimationFrame(gpRafId);
+  const poll = () => {{
+    if (!lsStreaming && activeTab !== "stream") return;
+    gpRafId = requestAnimationFrame(poll);
+    if (!lsConfig.allowGamepad) return;
+    const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : [];
+    const pill = document.getElementById("ls-gp-pill");
+    if (!pads.length) {{
+      if (pill) {{ pill.textContent = IS_HU ? "🎮 Csatlakoztass Xbox / DualSense kontrollert" : "🎮 Connect Xbox / DualSense gamepad"; pill.className = "pill"; }}
+      return;
+    }}
+    const gp = pads[0];
+    const idLow = (gp.id || "").toLowerCase();
+    const kind = idLow.includes("dualsense") || idLow.includes("054c") || idLow.includes("dualshock") ? "dualsense"
+      : idLow.includes("xbox") || idLow.includes("xinput") || idLow.includes("045e") ? "xbox" : "gamepad";
+    if (pill) {{
+      pill.textContent = `🎮 ${{kind === "dualsense" ? "DualSense" : kind === "xbox" ? "Xbox / XInput" : "Gamepad"}} AKTÍV`;
+      pill.className = "pill seed";
+    }}
+    const dz = v => (Math.abs(v || 0) < 0.08 ? 0 : Math.round(v * 50) / 50);
+    const b = i => Boolean(gp.buttons[i]?.pressed);
+    const bv = i => Math.round((gp.buttons[i]?.value || 0) * 50) / 50;
+    const frame = {{
+      connected: true,
+      kind,
+      lx: dz(gp.axes[0]), ly: dz(gp.axes[1]),
+      rx: dz(gp.axes[2]), ry: dz(gp.axes[3]),
+      l2: bv(6), r2: bv(7),
+      south: b(0), east: b(1), west: b(2), north: b(3),
+      l1: b(4), r1: b(5), select: b(8), start: b(9),
+      l3: b(10), r3: b(11),
+      up: b(12), down: b(13), left: b(14), right: b(15),
+      home: b(16),
+    }};
+    const sig = JSON.stringify(frame);
+    const now = performance.now();
+    if (!gpInFlight && (sig !== gpLastSig || now - gpLastSentMs > 250)) {{
+      gpLastSig = sig;
+      gpLastSentMs = now;
+      gpInFlight = true;
+      fetch("/api/stream/gamepad", {{
+        method: "POST",
+        headers: {{ "Content-Type": "application/json" }},
+        body: sig,
+      }}).catch(() => {{}}).finally(() => {{ gpInFlight = false; }});
+    }}
+  }};
+  gpRafId = requestAnimationFrame(poll);
+}}
+function stopRemoteGamepadLoop() {{
+  cancelAnimationFrame(gpRafId);
+  gpRafId = 0;
+  gpLastSig = "";
+}}
+window.addEventListener("gamepadconnected", () => {{
+  if (activeTab === "stream") showToast(IS_HU ? "Távoli kontroller csatlakoztatva!" : "Remote gamepad connected!");
+}});
 
 if (!document.getElementById("app-view").classList.contains("hidden")) {{
   loadDiagnostics(true);
@@ -2472,9 +2837,9 @@ if (!document.getElementById("app-view").classList.contains("hidden")) {{
         login_cls = if authed { "hidden" } else { "" },
         app_cls = if authed { "" } else { "hidden" },
         login_sub = if is_hu {
-            "Jelentkezz be a valós idejű diagnosztika, játékkönyvtár, PrimeTorrent és Médiatár távoli eléréséhez."
+            "Jelentkezz be a valós idejű diagnosztika, játékkönyvtár, élő közvetítés, PrimeTorrent és Médiatár távoli eléréséhez."
         } else {
-            "Sign in to access live diagnostics, game library, PrimeTorrent & your Media Gallery remotely."
+            "Sign in to access live diagnostics, game library, live streaming, PrimeTorrent & your Media Gallery remotely."
         },
         no_pass_hint = if !has_password {
             format!(
@@ -2493,6 +2858,7 @@ if (!document.getElementById("app-view").classList.contains("hidden")) {{
         login_btn = if is_hu { "Bejelentkezés" } else { "Sign In" },
         tab_diag_lbl = if is_hu { "Diagnosztika" } else { "Diagnostics" },
         tab_lib_lbl = if is_hu { "Könyvtár" } else { "Library" },
+        tab_stream_lbl = if is_hu { "Élő közvetítés" } else { "Live Stream" },
         logout_lbl = if is_hu { "Kijelentkezés" } else { "Logout" },
         rt_title = if is_hu { "Valós idejű telemetria stúdió" } else { "Real-Time Telemetry Studio" },
         rt_temps = if is_hu { "Hőmérséklet & Teljesítmény (°C / W)" } else { "Temperatures & Power (°C / W)" },
@@ -2500,6 +2866,14 @@ if (!document.getElementById("app-view").classList.contains("hidden")) {{
         rt_clocks = if is_hu { "Processzor & GPU Órajelek (MHz)" } else { "CPU & GPU Frequencies (MHz)" },
         rt_fps = if is_hu { "Élő FPS, 1% / 0.1% Low & Frametime" } else { "Live FPS, 1% / 0.1% Low & Frametime" },
         core_title = if is_hu { "Magonkénti CPU Terhelés & Órajel" } else { "Per-Core CPU Load & Clock Matrix" },
+        tab_stream = if allow_stream {
+            format!(
+                r#"<button class="btn" id="tab-stream">📡 {}</button>"#,
+                if is_hu { "Élő" } else { "Live" }
+            )
+        } else {
+            String::new()
+        },
         tab_torrents = if allow_torrents {
             r#"<button class="btn" id="tab-torrents">⬇ PrimeTorrent</button>"#.to_string()
         } else {
@@ -2513,6 +2887,22 @@ if (!document.getElementById("app-view").classList.contains("hidden")) {{
         } else {
             String::new()
         },
+        ls_ready_lbl = if is_hu { "Készen áll" } else { "Ready" },
+        ls_gp_wait_lbl = if is_hu { "Nyomj gombot a kontrolleren" } else { "Press any gamepad button" },
+        ls_start_lbl = if is_hu { "Élő kép indítása" } else { "Start Live Stream" },
+        ls_stop_lbl = if is_hu { "Leállítás" } else { "Stop" },
+        ls_ph_title = if is_hu { "PrimeStation Élő Közvetítés & Távoli Játék" } else { "PrimeStation Live Stream & Remote Play" },
+        ls_ph_desc = if is_hu { "Kattints az Élő kép indítása gombra. Ha Xbox vagy DualSense kontroller van rádugva erre az eszközre, azonnal vezérelheted vele a PC-t!" } else { "Click Start Live Stream. Connect any Xbox or DualSense controller to this device to control your PC and play live!" },
+        ls_gp_hint = if is_hu { "Támogatott: Xbox / XInput, DualSense, DUALSHOCK 4 (HTML5 Gamepad API)" } else { "Supported: Xbox / XInput, DualSense, DUALSHOCK 4 (HTML5 Gamepad API)" },
+        ls_cfg_title = if is_hu { "Stream beállítások (valós időben módosítható)" } else { "Live Stream Settings (Modifiable on the Fly)" },
+        ls_cfg_sub = if is_hu { "Alkalmazáskor a PrimeStation menti és újracsatlakoztatja a közvetítést." } else { "Saves to PrimeStation settings and reconnects the live encoder seamlessly." },
+        ls_mode_lbl = if is_hu { "Mód" } else { "Mode" },
+        ls_mode_tr = if is_hu { "Transzkód" } else { "Transcode" },
+        ls_mode_src = if is_hu { "Forrás (Natív)" } else { "Source (Native)" },
+        ls_codec_lbl = if is_hu { "Kodek" } else { "Codec" },
+        ls_res_lbl = if is_hu { "Felbontás" } else { "Resolution" },
+        ls_gp_en_lbl = if is_hu { "Kontroller irányítás" } else { "Gamepad Input" },
+        ls_apply_lbl = if is_hu { "Alkalmazás" } else { "Apply" },
         lib_search_ph = if is_hu { "Játék vagy fejlesztő keresése..." } else { "Search game or developer..." },
         sort_recent = if is_hu { "Legutóbb játszott" } else { "Recently Played" },
         sort_title = if is_hu { "Név (A–Z)" } else { "Title (A–Z)" },
@@ -2535,5 +2925,6 @@ if (!document.getElementById("app-view").classList.contains("hidden")) {{
         is_hu_js = if is_hu { "true" } else { "false" },
         allow_t_js = if allow_torrents { "true" } else { "false" },
         allow_m_js = if allow_media { "true" } else { "false" },
+        allow_s_js = if allow_stream { "true" } else { "false" },
     )
 }

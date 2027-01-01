@@ -4,10 +4,12 @@ import {
   Camera,
   Check,
   Download,
+  Gamepad2,
   Globe,
   KeyRound,
   Lock,
   LockOpen,
+  Radio,
   RefreshCw,
   ShieldCheck,
   Smartphone,
@@ -454,6 +456,230 @@ export const WebPortalSettings: React.FC = () => {
             <span className="w-5 h-5 rounded-full bg-white shadow" />
           </span>
         </button>
+
+        {/* Live Screen Streaming + Remote Gamepad Toggle & Settings */}
+        <button
+          onClick={() => {
+            ps5Audio.playSelect();
+            void updateSettings({
+              webPortal: { ...portal, allowLiveStream: !portal.allowLiveStream },
+            });
+          }}
+          className="w-full p-4 rounded-2xl bg-black/30 hover:bg-black/45 border border-white/10 flex items-center justify-between gap-4 text-left cursor-pointer transition"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <Radio className="w-5 h-5 text-emerald-400 shrink-0" />
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-white">
+                {isHu
+                  ? "Élő közvetítés a Web Companionra (Live Stream + Remote Play)"
+                  : "Live Screen Streaming to Web Companion (Remote Play)"}
+              </p>
+              <p className="text-xs text-white/55 mt-0.5">
+                {isHu
+                  ? "Alacsony késleltetésű H.264 / H.265 hardveres élő kép a böngészőbe (Transzkód vagy Forrás), távoli Xbox / DualSense kontroller irányítással."
+                  : "Low-latency hardware-encoded H.264 / H.265 live stream directly to your browser (Transcode or Source) with remote Xbox / DualSense controller input."}
+              </p>
+            </div>
+          </div>
+          <span
+            className={`w-12 h-6 rounded-full p-0.5 transition shrink-0 flex items-center ${
+              portal.allowLiveStream ? "bg-emerald-500 justify-end" : "bg-white/20 justify-start"
+            }`}
+          >
+            <span className="w-5 h-5 rounded-full bg-white shadow" />
+          </span>
+        </button>
+
+        {portal.allowLiveStream && (
+          <div className="p-4 rounded-2xl bg-emerald-500/[0.06] border border-emerald-400/25 space-y-3.5">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {/* Mode: Transcode vs Source */}
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-bold text-white/70">
+                  {isHu ? "Közvetítési mód" : "Stream Mode"}
+                </p>
+                <div className="flex gap-2">
+                  {(
+                    [
+                      { id: "transcode", hu: "Transzkód", en: "Transcode" },
+                      { id: "source", hu: "Forrás (Natív)", en: "Source (Native)" },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        void updateSettings({
+                          webPortal: {
+                            ...portal,
+                            streamMode: m.id,
+                            streamResolution: m.id === "source" ? "source" : portal.streamResolution === "source" ? "1080p" : portal.streamResolution || "1080p",
+                          },
+                        });
+                      }}
+                      className={`flex-1 py-2 rounded-xl text-xs font-bold cursor-pointer transition ${
+                        (portal.streamMode || "transcode") === m.id
+                          ? "bg-white text-slate-950"
+                          : "bg-white/10 text-white/80 hover:bg-white/20"
+                      }`}
+                    >
+                      {isHu ? m.hu : m.en}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Codec: H.264 vs H.265 */}
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-bold text-white/70">
+                  {isHu ? "Videó kodek" : "Video Codec"}
+                </p>
+                <div className="flex gap-2">
+                  {(
+                    [
+                      { id: "h264", label: "H.264 (Univerzális)" },
+                      { id: "h265", label: "H.265 / HEVC" },
+                    ] as const
+                  ).map((c) => (
+                    <button
+                      key={c.id}
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        void updateSettings({ webPortal: { ...portal, streamCodec: c.id } });
+                      }}
+                      className={`flex-1 py-2 rounded-xl text-xs font-bold cursor-pointer transition ${
+                        (portal.streamCodec || "h264") === c.id
+                          ? "bg-white text-slate-950"
+                          : "bg-white/10 text-white/80 hover:bg-white/20"
+                      }`}
+                    >
+                      {c.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Resolution */}
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-bold text-white/70">
+                  {isHu ? "Felbontás" : "Resolution"}
+                </p>
+                <div className="flex gap-1.5 flex-wrap">
+                  {(["720p", "1080p", "1440p", "source"] as const).map((res) => (
+                    <button
+                      key={res}
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        void updateSettings({
+                          webPortal: {
+                            ...portal,
+                            streamResolution: res,
+                            streamMode: res === "source" ? "source" : "transcode",
+                          },
+                        });
+                      }}
+                      className={`px-3 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                        (portal.streamResolution || "1080p") === res
+                          ? "bg-white text-slate-950"
+                          : "bg-white/10 text-white/80 hover:bg-white/20"
+                      }`}
+                    >
+                      {res === "source" ? (isHu ? "Forrás" : "Source") : res}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* FPS */}
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-bold text-white/70">FPS</p>
+                <div className="flex gap-2">
+                  {[30, 60, 120].map((fps) => (
+                    <button
+                      key={fps}
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        void updateSettings({ webPortal: { ...portal, streamFps: fps } });
+                      }}
+                      className={`flex-1 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition ${
+                        (portal.streamFps || 60) === fps
+                          ? "bg-white text-slate-950"
+                          : "bg-white/10 text-white/80 hover:bg-white/20"
+                      }`}
+                    >
+                      {fps} FPS
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Bitrate Slider */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-bold text-white/75">
+                  {isHu ? "Stream bitráta" : "Stream Bitrate"}
+                </span>
+                <span className="font-extrabold text-emerald-300 tabular-nums">
+                  {Math.round(portal.streamBitrateMbps ?? 12)} Mbit/s
+                </span>
+              </div>
+              <input
+                type="range"
+                min={2}
+                max={50}
+                step={1}
+                value={Math.round(portal.streamBitrateMbps ?? 12)}
+                onChange={(e) =>
+                  void updateSettings({
+                    webPortal: { ...portal, streamBitrateMbps: Number(e.target.value) },
+                  })
+                }
+                className="w-full accent-emerald-400"
+              />
+            </div>
+
+            {/* Remote Gamepad Control Switch */}
+            <button
+              onClick={() => {
+                ps5Audio.playSelect();
+                void updateSettings({
+                  webPortal: {
+                    ...portal,
+                    streamAllowGamepad: !(portal.streamAllowGamepad ?? true),
+                  },
+                });
+              }}
+              className="w-full p-3.5 rounded-2xl bg-black/35 hover:bg-black/45 border border-white/10 flex items-center justify-between gap-4 text-left cursor-pointer transition"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <Gamepad2 className="w-4 h-4 text-sky-300 shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-white">
+                    {isHu
+                      ? "Távoli XInput / DualSense kontroller irányítás engedélyezése"
+                      : "Allow Remote XInput / DualSense Controller Input"}
+                  </p>
+                  <p className="text-[11px] text-white/55 mt-0.5">
+                    {isHu
+                      ? "A távoli böngészőhöz csatlakoztatott Xbox vagy DualSense kontrollerrel vezérelhető a PrimeStation és a futó játék (ViGEmBus)."
+                      : "Control PrimeStation menus and live PC games directly from an Xbox or DualSense gamepad connected to the remote browser."}
+                  </p>
+                </div>
+              </div>
+              <span
+                className={`w-11 h-6 rounded-full p-0.5 transition shrink-0 flex items-center ${
+                  (portal.streamAllowGamepad ?? true)
+                    ? "bg-sky-500 justify-end"
+                    : "bg-white/20 justify-start"
+                }`}
+              >
+                <span className="w-5 h-5 rounded-full bg-white shadow" />
+              </span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* 3-Step Quick Guide */}

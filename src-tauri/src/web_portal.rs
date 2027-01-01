@@ -1600,6 +1600,227 @@ async fn handle_connection(
         }
     }
 
+    // --- LIVE SCREEN STREAMING (H.264 / H.265 fMP4) & REMOTE GAMEPAD CONTROL ---
+    if req.path == "/api/stream/config" && req.method == "GET" {
+        let (gp_active, gp_kind) = state.live_stream.remote_gamepad_active();
+        return write_json(
+            &mut stream,
+            "200 OK",
+            serde_json::json!({
+                "enabled": portal_cfg.allow_live_stream,
+                "streaming": state.live_stream.is_streaming(),
+                "mode": portal_cfg.stream_mode,
+                "codec": portal_cfg.stream_codec,
+                "resolution": portal_cfg.stream_resolution,
+                "fps": portal_cfg.stream_fps,
+                "bitrateMbps": portal_cfg.stream_bitrate_mbps,
+                "allowGamepad": portal_cfg.stream_allow_gamepad,
+                "remoteGamepadActive": gp_active,
+                "remoteGamepadKind": gp_kind,
+                "ffmpegAvailable": crate::capture::find_ffmpeg_binary().is_some(),
+            }),
+        )
+        .await;
+    }
+
+    if req.path == "/api/stream/config" && req.method == "POST" {
+        if !portal_cfg.allow_live_stream {
+            return write_json(
+                &mut stream,
+                "403 Forbidden",
+                serde_json::json!({ "error": "Live Stream disabled in PrimeStation Settings" }),
+            )
+            .await;
+        }
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(&req.body) else {
+            return write_json(&mut stream, "400 Bad Request", serde_json::json!({ "error": "Bad JSON" })).await;
+        };
+        let updated = {
+            let Ok(mut s) = state.settings.lock() else {
+                return write_json(&mut stream, "500 Internal Server Error", serde_json::json!({ "error": "Lock error" })).await;
+            };
+            if let Some(m) = v["mode"].as_str() {
+                if matches!(m, "transcode" | "source") {
+                    s.web_portal.stream_mode = m.to_string();
+                }
+            }
+            if let Some(c) = v["codec"].as_str() {
+                if matches!(c, "h264" | "h265") {
+                    s.web_portal.stream_codec = c.to_string();
+                }
+            }
+            if let Some(r) = v["resolution"].as_str() {
+                if matches!(r, "720p" | "1080p" | "1440p" | "source") {
+                    s.web_portal.stream_resolution = r.to_string();
+                }
+            }
+            if let Some(f) = v["fps"].as_u64() {
+                s.web_portal.stream_fps = (f as u32).clamp(24, 120);
+            }
+            if let Some(b) = v["bitrateMbps"].as_f64() {
+                s.web_portal.stream_bitrate_mbps = (b as f32).clamp(2.0, 50.0);
+            }
+            if let Some(g) = v["allowGamepad"].as_bool() {
+                s.web_portal.stream_allow_gamepad = g;
+            }
+            let _ = state.storage.save_settings(&s);
+            s.web_portal.clone()
+        };
+        // Stop current encoder so reconnecting client picks up new codec/mode/resolution cleanly!
+        state.live_stream.stop_stream();
+        let summary = format!(
+            "{} • {} • {} {}fps • {:.0} Mbps • {}",
+            updated.stream_mode.to_uppercase(),
+            updated.stream_codec.to_uppercase(),
+            updated.stream_resolution,
+            updated.stream_fps,
+            updated.stream_bitrate_mbps,
+            client_ip
+        );
+        state.web_portal.push_activity(
+            &client_ip,
+            "info",
+            if lang == "hu" { "Élő közvetítés beállítva" } else { "Live Stream Configured" },
+            &summary,
+        );
+        return write_json(
+            &mut stream,
+            "200 OK",
+            serde_json::json!({
+                "ok": true,
+                "mode": updated.stream_mode,
+                "codec": updated.stream_codec,
+                "resolution": updated.stream_resolution,
+                "fps": updated.stream_fps,
+                "bitrateMbps": updated.stream_bitrate_mbps,
+                "allowGamepad": updated.stream_allow_gamepad,
+            }),
+        )
+        .await;
+    }
+
+    if req.path == "/api/stream/stop" && req.method == "POST" {
+        state.live_stream.stop_stream();
+        return write_json(&mut stream, "200 OK", serde_json::json!({ "ok": true })).await;
+    }
+
+    if req.path == "/api/stream/gamepad" && req.method == "POST" {
+        if !portal_cfg.allow_live_stream || !portal_cfg.stream_allow_gamepad {
+            return write_json(
+                &mut stream,
+                "403 Forbidden",
+                serde_json::json!({ "error": "Remote gamepad disabled" }),
+            )
+            .await;
+        }
+        let Ok(frame) = serde_json::from_slice::<crate::live_stream::RemoteGamepadFrame>(&req.body) else {
+            return write_json(&mut stream, "400 Bad Request", serde_json::json!({ "error": "Bad gamepad frame" })).await;
+        };
+        let in_game_locked =
+            state.launcher.get_running().is_some() && !state.launcher.is_overlay_active();
+        state
+            .live_stream
+            .apply_remote_gamepad(&app, &frame, in_game_locked);
+        return write_json(&mut stream, "200 OK", serde_json::json!({ "ok": true })).await;
+    }
+
+    if req.path == "/api/stream/live.mp4" && req.method == "GET" {
+        if !portal_cfg.allow_live_stream {
+            return write_response(
+                &mut stream,
+                "403 Forbidden",
+                "text/plain",
+                &[],
+                b"Live Stream disabled in PrimeStation Settings",
+            )
+            .await;
+        }
+        let gpu_vendor = state.telemetry.snapshot().gpu_vendor;
+        let spawned = state
+            .live_stream
+            .spawn_live_fmp4(&portal_cfg, gpu_vendor.as_deref());
+        let (mut child, gen) = match spawned {
+            Ok(v) => v,
+            Err(e) => {
+                return write_response(&mut stream, "503 Service Unavailable", "text/plain", &[], e.as_bytes()).await;
+            }
+        };
+        let pid = child.id();
+        let Some(mut stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            state.live_stream.clear_pid_if_matches(pid);
+            return write_response(&mut stream, "500 Internal Server Error", "text/plain", &[], b"Stream pipe unavailable").await;
+        };
+
+        let sub = format!(
+            "{} • {} • {} {}fps • {}",
+            portal_cfg.stream_mode.to_uppercase(),
+            portal_cfg.stream_codec.to_uppercase(),
+            portal_cfg.stream_resolution,
+            portal_cfg.stream_fps,
+            client_ip
+        );
+        state.web_portal.push_activity(
+            &client_ip,
+            "success",
+            if lang == "hu" { "Élő közvetítés elindult" } else { "Live Stream Started" },
+            &sub,
+        );
+        crate::notify_web_portal_event(
+            &app,
+            "Élő közvetítés aktív",
+            "Live Stream Active",
+            &sub,
+            &sub,
+            "info",
+            "LIVE STREAM",
+        );
+
+        let headers = "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nCache-Control: no-store, no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+        if stream.write_all(headers.as_bytes()).await.is_err() {
+            let _ = child.kill();
+            state.live_stream.clear_pid_if_matches(pid);
+            return Ok(());
+        }
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(24);
+        let live_arc = Arc::clone(&state.live_stream);
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buf = vec![0u8; 32_768];
+            loop {
+                if live_arc.current_generation() != gen {
+                    break;
+                }
+                match stdout.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if tx.blocking_send(buf[..n].to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            live_arc.clear_pid_if_matches(pid);
+        });
+
+        while let Some(chunk) = rx.recv().await {
+            let prefix = format!("{:x}\r\n", chunk.len());
+            if stream.write_all(prefix.as_bytes()).await.is_err()
+                || stream.write_all(&chunk).await.is_err()
+                || stream.write_all(b"\r\n").await.is_err()
+            {
+                break;
+            }
+        }
+        let _ = stream.write_all(b"0\r\n\r\n").await;
+        let _ = stream.flush().await;
+        drop(rx);
+        return Ok(());
+    }
+
     write_response(&mut stream, "404 Not Found", "text/plain", &[], b"Not Found").await
 }
 

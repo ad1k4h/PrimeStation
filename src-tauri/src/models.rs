@@ -1140,6 +1140,20 @@ pub struct WebPortalSettings {
     pub password: String,
     pub allow_torrents: bool,
     pub allow_media: bool,
+    /// Enables Live Screen Streaming + Remote Gamepad Play to the Web Companion (default: OFF)
+    pub allow_live_stream: bool,
+    /// "transcode" | "source"
+    pub stream_mode: String,
+    /// "h264" | "h265"
+    pub stream_codec: String,
+    /// "720p" | "1080p" | "1440p" | "source"
+    pub stream_resolution: String,
+    /// 30 | 60 | 120
+    pub stream_fps: u32,
+    /// 2.0..=50.0 Mbps
+    pub stream_bitrate_mbps: f32,
+    /// Allows remote XInput / DualSense controllers connected to the browser to control PrimeStation & games!
+    pub stream_allow_gamepad: bool,
 }
 
 impl Default for WebPortalSettings {
@@ -1151,6 +1165,13 @@ impl Default for WebPortalSettings {
             password: "primestation".to_string(),
             allow_torrents: true,
             allow_media: true,
+            allow_live_stream: false,
+            stream_mode: "transcode".to_string(),
+            stream_codec: "h264".to_string(),
+            stream_resolution: "1080p".to_string(),
+            stream_fps: 60,
+            stream_bitrate_mbps: 12.0,
+            stream_allow_gamepad: true,
         }
     }
 }

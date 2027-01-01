@@ -13,6 +13,7 @@ mod game_tech;
 mod hltb;
 mod iso;
 mod launcher;
+mod live_stream;
 mod logger;
 mod metadata;
 mod models;
@@ -78,6 +79,7 @@ pub struct AppState {
     pub capture: Arc<CaptureManager>,
     pub discord_rpc: Arc<DiscordRpcManager>,
     pub web_portal: Arc<web_portal::WebPortalManager>,
+    pub live_stream: Arc<live_stream::LiveStreamManager>,
 }
 
 #[tauri::command]
@@ -194,6 +196,9 @@ async fn save_settings(
     state
         .web_portal
         .apply_settings(app.clone(), settings.web_portal.clone());
+    if !settings.web_portal.enabled || !settings.web_portal.allow_live_stream {
+        state.live_stream.stop_stream();
+    }
     if state.launcher.get_running().is_none() {
         let game_cnt = state.games.lock().map(|g| g.len()).unwrap_or(0);
         let prof_name = settings.user_name.clone();
@@ -973,6 +978,7 @@ fn exit_app(app: AppHandle, state: State<AppState>) {
     // Guaranteed unstoppable exit (<= 300ms): close embedded browser, drop Always-on-Top,
     // dismiss any hidden game error dialogs, shut down torrent daemon non-blockingly, and guarantee process exit!
     state.capture.stop_replay_buffer();
+    state.live_stream.stop_stream();
     state.web_portal.stop();
     state.discord_rpc.clear_presence();
     if let Ok(s) = state.settings.lock() {
@@ -5325,6 +5331,7 @@ pub fn run() {
                 .unwrap_or_default();
             let discord_mgr = Arc::new(DiscordRpcManager::new(init_discord_cfg));
             let web_portal_mgr = Arc::new(web_portal::WebPortalManager::new());
+            let live_stream_mgr = Arc::new(live_stream::LiveStreamManager::new());
             if init_portal_cfg.enabled {
                 web_portal_mgr.apply_settings(app.handle().clone(), init_portal_cfg);
             }
@@ -5366,6 +5373,7 @@ pub fn run() {
                 capture: capture_mgr,
                 discord_rpc: discord_mgr,
                 web_portal: web_portal_mgr,
+                live_stream: live_stream_mgr,
             });
 
             // Start lightweight Console Z-Order Guardian so stray OS/background windows cannot

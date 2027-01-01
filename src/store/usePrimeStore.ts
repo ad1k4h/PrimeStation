@@ -244,6 +244,13 @@ const DEFAULT_SETTINGS: AppSettings = {
     password: "primestation",
     allowTorrents: true,
     allowMedia: true,
+    allowLiveStream: false,
+    streamMode: "transcode",
+    streamCodec: "h264",
+    streamResolution: "1080p",
+    streamFps: 60,
+    streamBitrateMbps: 12,
+    streamAllowGamepad: true,
   },
   profiles: [
     {
