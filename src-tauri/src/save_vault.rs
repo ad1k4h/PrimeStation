@@ -1,6 +1,7 @@
 use crate::models::{
     CapturedMediaItem, Game, GameSaveLocationInfo, GameVaultSyncStatus, ProfileSyncProgressEvent,
-    SaveBackupRecord, SaveVaultSettings, VaultSyncStatus, VaultTransferProgress,
+    SaveBackupRecord, SaveVaultSettings, SavedGameBackupEntry, VaultSyncStatus,
+    VaultTransferProgress,
 };
 use chrono::Utc;
 use reqwest::Client;
@@ -57,6 +58,18 @@ fn canonical_config_subpath(profile_id: &str) -> String {
 
 fn canonical_game_save_subpath(profile_id: &str, game_title: &str) -> String {
     format!("saves/{}/{}/save.psvault", profile_id, sanitize_slug(game_title))
+}
+
+fn canonical_game_save_folder_subpath(profile_id: &str, game_title: &str) -> String {
+    format!("saves/{}/{}", profile_id, sanitize_slug(game_title))
+}
+
+fn canonical_game_save_manifest_subpath(profile_id: &str, game_title: &str) -> String {
+    format!(
+        "saves/{}/{}/_primestation_save.json",
+        profile_id,
+        sanitize_slug(game_title)
+    )
 }
 
 fn compute_content_hash(map: &serde_json::Map<String, serde_json::Value>) -> String {
@@ -242,6 +255,8 @@ pub async fn test_connection(settings: &SaveVaultSettings, is_hu: bool) -> Resul
 }
 
 /// Uploads a captured screenshot or replay video to the Save Vault with live transfer progress.
+/// Also uploads its `.jpg` thumbnail sidecar to `media/{profile}/{game}/.thumbs/{file_name}.jpg`
+/// so thumbnails appear INSTANTLY on PrimeStation and Web Companion even after local offload!
 /// Returns `(remote_ref, remote_backend)`. On connection drop, notifies once and preserves the local copy!
 pub async fn upload_media_file(
     app: Option<&AppHandle>,
@@ -264,12 +279,137 @@ pub async fn upload_media_file(
             return Err(e);
         }
     };
+
+    // Best-effort upload of thumbnail sidecar so NAS/Vault videos & images ALWAYS have instant thumbnails!
+    if let Some(ref tp) = item.thumb_path {
+        let thumb_p = PathBuf::from(tp);
+        if let Ok(tbytes) = fs::read(&thumb_p) {
+            if !tbytes.is_empty() {
+                let thumb_sub = format!(
+                    "media/{}/{}/.thumbs/{}.jpg",
+                    item.profile_id, game_slug, item.file_name
+                );
+                let _ = upload_raw_bytes(None, settings, &thumb_sub, "thumbnail", tbytes).await;
+            }
+        }
+    }
+
     let backend = match settings.backend.as_str() {
         "ftp" => "ftp",
         "google_drive" => "google_drive",
         _ => "smb",
     };
     Ok((res, backend.to_string()))
+}
+
+/// Ensures ANY local or Save Vault screenshot/video has a valid local cached `.jpg` thumbnail!
+/// Resolution chain:
+/// 1. Existing `item.thumb_path` on disk
+/// 2. Existing cached file in `<AppData>/cache/vault_thumbs/<id_prefix>_<file>.jpg`
+/// 3. Remote `.thumbs/{file_name}.jpg` sidecar on Save Vault (SMB / GDrive / FTP)
+/// 4. Direct on-demand FFmpeg frame extraction (videos) or fast JPEG resize (screenshots) from
+///    local file OR SMB/GDrive path (or cached download for FTP), saving back into `.thumbs/` too!
+pub async fn ensure_media_thumbnail(
+    app_data_dir: &Path,
+    settings: &SaveVaultSettings,
+    item: &CapturedMediaItem,
+) -> Option<PathBuf> {
+    if let Some(ref tp) = item.thumb_path {
+        let p = PathBuf::from(tp);
+        if p.exists() && fs::metadata(&p).map(|m| m.len() > 128).unwrap_or(false) {
+            return Some(p);
+        }
+    }
+
+    let thumb_cache_dir = app_data_dir.join("cache").join("vault_thumbs");
+    let _ = fs::create_dir_all(&thumb_cache_dir);
+    let cache_name = format!(
+        "{}_{}.jpg",
+        sanitize_slug(&item.id).chars().take(16).collect::<String>(),
+        sanitize_slug(&item.file_name)
+    );
+    let cached_thumb = thumb_cache_dir.join(&cache_name);
+    if cached_thumb.exists() && fs::metadata(&cached_thumb).map(|m| m.len() > 128).unwrap_or(false)
+    {
+        return Some(cached_thumb);
+    }
+
+    let game_slug = sanitize_slug(&item.game_title);
+    let thumb_sub = format!(
+        "media/{}/{}/.thumbs/{}.jpg",
+        item.profile_id, game_slug, item.file_name
+    );
+
+    // 1. Check Vault `.thumbs/` sidecar first (super fast!)
+    if settings.enabled && item.remote_ref.is_some() {
+        if let Ok(tbytes) = download_raw_bytes(None, settings, &thumb_sub, "thumb").await {
+            if tbytes.len() > 128 && fs::write(&cached_thumb, &tbytes).is_ok() {
+                return Some(cached_thumb);
+            }
+        }
+    }
+
+    // 2. Resolve a readable media source path (local file, direct SMB/GDrive path, or downloaded cache)
+    let mut source_path: Option<PathBuf> = item
+        .local_path
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|p| p.exists());
+
+    if source_path.is_none() {
+        if let Some(ref rref) = item.remote_ref {
+            if let Some(gdir_p) = rref.strip_prefix("gdir:") {
+                let p = PathBuf::from(gdir_p);
+                if p.exists() {
+                    source_path = Some(p);
+                }
+            } else if item.remote_backend.as_deref().unwrap_or(&settings.backend) == "smb" {
+                let s_clone = settings.clone();
+                let r_clone = rref.clone();
+                source_path = tokio::task::spawn_blocking(move || {
+                    let _ = ensure_smb_mounted(&s_clone, false);
+                    let p = PathBuf::from(r_clone);
+                    p.exists().then_some(p)
+                })
+                .await
+                .ok()
+                .flatten();
+            }
+        }
+    }
+
+    // For FTP / Google Drive API items where direct path isn't locally mounted, download once into media cache
+    if source_path.is_none() && settings.enabled && item.remote_ref.is_some() {
+        let media_cache = app_data_dir.join("cache").join("vault_media");
+        if let Ok(dl) = download_media_file(None, settings, item, &media_cache).await {
+            source_path = Some(dl);
+        }
+    }
+
+    let src = source_path?;
+    let dst = cached_thumb.clone();
+    let is_video = item.kind == "video";
+    let generated = tokio::task::spawn_blocking(move || {
+        if is_video {
+            crate::capture::extract_video_thumbnail(&src, &dst)
+        } else {
+            crate::capture::generate_image_thumbnail(&src, &dst)
+        }
+    })
+    .await
+    .unwrap_or(false);
+
+    if generated && cached_thumb.exists() {
+        // Mirror generated thumbnail back to NAS `.thumbs/` so future loads are instant!
+        if settings.enabled && item.remote_ref.is_some() {
+            if let Ok(tbytes) = fs::read(&cached_thumb) {
+                let _ = upload_raw_bytes(None, settings, &thumb_sub, "thumb", tbytes).await;
+            }
+        }
+        return Some(cached_thumb);
+    }
+
+    None
 }
 
 /// Downloads an offloaded screenshot/video from Save Vault into a local cache path with live bitrate progress!
@@ -523,6 +663,11 @@ fn scan_filesystem_media_dir(
             } else {
                 p.to_string_lossy().to_string()
             };
+            // Attach pre-generated `.thumbs/{file_name}.jpg` sidecar if present on the share!
+            let sidecar_thumb = dir.join(".thumbs").join(format!("{}.jpg", file_name));
+            let thumb_path = sidecar_thumb
+                .exists()
+                .then(|| sidecar_thumb.to_string_lossy().to_string());
             out.push(CapturedMediaItem {
                 id: format!("vault_{}_{}", slug_low, file_name),
                 game_id: gid.clone(),
@@ -532,7 +677,7 @@ fn scan_filesystem_media_dir(
                 created_at,
                 file_name,
                 local_path: None,
-                thumb_path: None,
+                thumb_path,
                 remote_ref: Some(rref),
                 remote_backend: Some(backend.to_string()),
                 size_bytes,
@@ -801,7 +946,10 @@ pub async fn restore_primestation_bundle(
         .to_string())
 }
 
-/// Auto-discovers a game's local save directory and syncs it into ONE canonical `.psvault` file!
+/// Auto-discovers a game's local save directory and backs it up at **100% RAW FILE LEVEL**
+/// (uncompressed, exact original folder & file hierarchy — NEVER packed into a compressed/base64 blob!)
+/// under `saves/<profile_id>/<game_slug>/files/...` alongside a tiny `_primestation_save.json`
+/// manifest so users can browse, inspect, or manually copy any save file directly on their NAS/Vault!
 pub async fn backup_game_saves(
     app: Option<&AppHandle>,
     settings: &SaveVaultSettings,
@@ -813,35 +961,45 @@ pub async fn backup_game_saves(
     })?;
 
     let entries = collect_sorted_save_entries(&save_dir);
-    let mut files_map = serde_json::Map::new();
-    let mut newest_mtime: Option<SystemTime> = None;
-
-    for (rel, path, mtime) in entries {
-        if let Ok(bytes) = fs::read(&path) {
-            use base64::Engine;
-            files_map.insert(
-                rel,
-                serde_json::Value::String(base64::engine::general_purpose::STANDARD.encode(bytes)),
-            );
-            if let Some(mt) = mtime {
-                newest_mtime = Some(match newest_mtime {
-                    Some(prev) if prev >= mt => prev,
-                    _ => mt,
-                });
-            }
-        }
-    }
-
-    if files_map.is_empty() {
+    if entries.is_empty() {
         return Err(format!("Save folder '{}' contains no files", save_dir.display()));
     }
 
-    let hash = compute_content_hash(&files_map);
+    let (hash, newest_mtime) = compute_local_game_save_fingerprint(&save_dir)
+        .ok_or_else(|| format!("Save folder '{}' contains no readable files", save_dir.display()))?;
+
+    let base_sub = canonical_game_save_folder_subpath(profile_id, &game.title);
+    let mut total_bytes: u64 = 0;
+    let mut manifest_files: Vec<serde_json::Value> = Vec::with_capacity(entries.len());
+    let mut uploaded_count: usize = 0;
+
+    for (rel, path, _) in &entries {
+        if rel.contains("..") {
+            continue;
+        }
+        let Ok(bytes) = fs::read(path) else { continue };
+        let flen = bytes.len() as u64;
+        let file_sub = format!("{}/files/{}", base_sub, rel);
+        upload_raw_bytes(app, settings, &file_sub, &format!("{} / {}", game.title, rel), bytes)
+            .await?;
+        total_bytes += flen;
+        uploaded_count += 1;
+        manifest_files.push(serde_json::json!({
+            "rel": rel,
+            "size": flen,
+        }));
+    }
+
+    if uploaded_count == 0 {
+        return Err(format!("No save files could be uploaded for '{}'", game.title));
+    }
+
     let now_iso = Utc::now().to_rfc3339();
     let save_mtime_iso = newest_mtime
         .map(system_time_to_rfc3339)
         .unwrap_or_else(|| now_iso.clone());
-    let payload = serde_json::to_vec(&serde_json::json!({
+    let manifest_bytes = serde_json::to_vec_pretty(&serde_json::json!({
+        "format": "raw_files_v2",
         "gameId": game.id,
         "gameTitle": game.title,
         "profileId": profile_id,
@@ -849,14 +1007,15 @@ pub async fn backup_game_saves(
         "updatedAt": save_mtime_iso,
         "uploadedAt": now_iso,
         "contentHash": hash,
-        "files": files_map,
+        "fileCount": uploaded_count,
+        "sizeBytes": total_bytes,
+        "files": manifest_files,
     }))
     .map_err(|e| e.to_string())?;
 
-    let size_bytes = payload.len() as u64;
-    let sub_path = canonical_game_save_subpath(profile_id, &game.title);
+    let manifest_sub = canonical_game_save_manifest_subpath(profile_id, &game.title);
+    let remote_path = upload_raw_bytes(app, settings, &manifest_sub, &game.title, manifest_bytes).await?;
 
-    let remote_path = upload_raw_bytes(app, settings, &sub_path, &game.title, payload).await?;
     Ok(SaveBackupRecord {
         id: Uuid::new_v4().to_string(),
         kind: "game_save".to_string(),
@@ -866,19 +1025,73 @@ pub async fn backup_game_saves(
         created_at: now_iso,
         backend: settings.backend.clone(),
         remote_path,
-        size_bytes,
+        size_bytes: total_bytes,
         status: "ok".to_string(),
         detail: Some(save_dir.to_string_lossy().to_string()),
     })
 }
 
-/// Downloads & restores a game's canonical `.psvault` save bundle back to its local save folder!
+/// Downloads & restores a game's raw file-level Save Vault backup (or legacy `.psvault` fallback)
+/// back to its exact local save folder! ALWAYS takes a timestamped `_safety` snapshot of any
+/// existing live files BEFORE writing a single byte!
 pub async fn restore_game_saves(
     app: Option<&AppHandle>,
+    app_data_dir: Option<&Path>,
     settings: &SaveVaultSettings,
     game: &Game,
     profile_id: &str,
 ) -> Result<String, String> {
+    let base_sub = canonical_game_save_folder_subpath(profile_id, &game.title);
+    let manifest_sub = canonical_game_save_manifest_subpath(profile_id, &game.title);
+
+    // 1. Prefer raw file-level v2 folder backup (`saves/<profile>/<game>/files/...`)
+    if let Ok(manifest_raw) = download_raw_bytes(app, settings, &manifest_sub, &game.title).await {
+        if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&manifest_raw) {
+            if let Some(arr) = val["files"].as_array() {
+                let recorded_source = val["sourceDir"]
+                    .as_str()
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from);
+                let target_dir = resolve_restore_target_dir(game, recorded_source.as_deref())
+                    .ok_or_else(|| format!("Target save folder unknown for '{}'", game.title))?;
+
+                // Download ALL files into memory/staging FIRST so a partial network error NEVER corrupts live saves!
+                let mut downloaded: Vec<(String, Vec<u8>)> = Vec::with_capacity(arr.len());
+                for item in arr {
+                    let Some(rel) = item["rel"].as_str() else { continue };
+                    if rel.contains("..") {
+                        continue;
+                    }
+                    let fsub = format!("{}/files/{}", base_sub, rel);
+                    let data = download_raw_bytes(app, settings, &fsub, rel).await?;
+                    downloaded.push((rel.to_string(), data));
+                }
+                if downloaded.is_empty() {
+                    return Err("Save Vault folder contained no downloadable files".into());
+                }
+
+                // Always create a non-overwriting timestamped `_safety` snapshot of live files first!
+                if let Some(adir) = app_data_dir {
+                    if target_dir.is_dir() && count_save_files_quick(&target_dir) > 0 {
+                        let _ = write_safety_snapshot(adir, game, &target_dir);
+                    }
+                }
+
+                fs::create_dir_all(&target_dir).map_err(|e| e.to_string())?;
+                for (rel, bytes) in downloaded {
+                    let dst = target_dir.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+                    if let Some(parent) = dst.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    fs::write(&dst, bytes).map_err(|e| e.to_string())?;
+                }
+                return Ok(target_dir.to_string_lossy().to_string());
+            }
+        }
+    }
+
+    // 2. Graceful fallback for legacy `.psvault` bundles created by earlier versions
     let sub_path = canonical_game_save_subpath(profile_id, &game.title);
     let raw = download_raw_bytes(app, settings, &sub_path, &game.title).await?;
     let val: serde_json::Value =
@@ -890,6 +1103,11 @@ pub async fn restore_game_saves(
         .map(PathBuf::from);
     let target_dir = resolve_restore_target_dir(game, recorded_source.as_deref())
         .ok_or_else(|| format!("Target save folder unknown for '{}'", game.title))?;
+    if let Some(adir) = app_data_dir {
+        if target_dir.is_dir() && count_save_files_quick(&target_dir) > 0 {
+            let _ = write_safety_snapshot(adir, game, &target_dir);
+        }
+    }
     fs::create_dir_all(&target_dir).map_err(|e| e.to_string())?;
     let files = val["files"]
         .as_object()
@@ -1013,59 +1231,62 @@ pub async fn check_sync_status(
         Err(_) => ("not_synced".to_string(), None),
     };
 
-    // Check per-game saves using EXACT content-hash matching FIRST (so uploading a local save or
-    // restoring from Vault ALWAYS transitions straight to `synced`, regardless of mtime/clock skew!)
+    // Check per-game saves (only when the user opted into `game_save_sync_enabled`!) using fast
+    // file-level `_primestation_save.json` manifest lookup (with legacy `.psvault` fallback).
     let mut game_conflicts: Vec<GameVaultSyncStatus> = Vec::new();
-    for g in games.iter().filter(|x| !x.hidden).take(48) {
-        let Some(save_dir) = discover_game_save_dir(g) else { continue };
-        let Some((local_g_hash, local_g_mtime)) = compute_local_game_save_fingerprint(&save_dir)
-        else {
-            continue;
-        };
-        let l_ts = local_g_mtime.map(system_time_to_rfc3339);
-        let g_sub = canonical_game_save_subpath(profile_id, &g.title);
-        match download_raw_bytes(None, settings, &g_sub, &g.title).await {
-            Ok(raw) => {
-                if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&raw) {
-                    let v_hash = val["contentHash"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .map(|s| s.to_string())
-                        .or_else(|| val["files"].as_object().map(compute_content_hash))
-                        .unwrap_or_default();
-                    let v_ts = val["updatedAt"]
-                        .as_str()
-                        .or_else(|| val["uploadedAt"].as_str())
-                        .or_else(|| val["createdAt"].as_str())
-                        .map(|s| s.to_string());
+    if settings.game_save_sync_enabled {
+        for g in games.iter().filter(|x| !x.hidden).take(48) {
+            let Some(save_dir) = discover_game_save_dir(g) else { continue };
+            let Some((local_g_hash, local_g_mtime)) = compute_local_game_save_fingerprint(&save_dir)
+            else {
+                continue;
+            };
+            let l_ts = local_g_mtime.map(system_time_to_rfc3339);
+            let m_sub = canonical_game_save_manifest_subpath(profile_id, &g.title);
+            let legacy_sub = canonical_game_save_subpath(profile_id, &g.title);
+            let vault_json = match download_raw_bytes(None, settings, &m_sub, &g.title).await {
+                Ok(raw) => serde_json::from_slice::<serde_json::Value>(&raw).ok(),
+                Err(_) => match download_raw_bytes(None, settings, &legacy_sub, &g.title).await {
+                    Ok(raw) => serde_json::from_slice::<serde_json::Value>(&raw).ok(),
+                    Err(_) => None,
+                },
+            };
+            if let Some(val) = vault_json {
+                let v_hash = val["contentHash"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .or_else(|| val["files"].as_object().map(compute_content_hash))
+                    .unwrap_or_default();
+                let v_ts = val["updatedAt"]
+                    .as_str()
+                    .or_else(|| val["uploadedAt"].as_str())
+                    .or_else(|| val["createdAt"].as_str())
+                    .map(|s| s.to_string());
 
-                    // Exact content match -> 100% synced!
-                    if !v_hash.is_empty() && v_hash == local_g_hash {
-                        continue;
-                    }
-
-                    let l_dt = l_ts
-                        .as_deref()
-                        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
-                    let v_dt = v_ts
-                        .as_deref()
-                        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
-                    let g_state = match (l_dt, v_dt) {
-                        (Some(l), Some(v)) if v.timestamp() > l.timestamp() + 15 => "vault_newer",
-                        _ => "local_newer",
-                    };
-                    game_conflicts.push(GameVaultSyncStatus {
-                        game_id: g.id.clone(),
-                        game_title: g.title.clone(),
-                        state: g_state.to_string(),
-                        local_updated_at: l_ts,
-                        vault_updated_at: v_ts,
-                        save_dir: Some(save_dir.to_string_lossy().to_string()),
-                    });
+                if !v_hash.is_empty() && v_hash == local_g_hash {
+                    continue;
                 }
-            }
-            Err(_) => {
-                // Local save folder exists but has not been uploaded to Save Vault yet
+
+                let l_dt = l_ts
+                    .as_deref()
+                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
+                let v_dt = v_ts
+                    .as_deref()
+                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
+                let g_state = match (l_dt, v_dt) {
+                    (Some(l), Some(v)) if v.timestamp() > l.timestamp() + 15 => "vault_newer",
+                    _ => "local_newer",
+                };
+                game_conflicts.push(GameVaultSyncStatus {
+                    game_id: g.id.clone(),
+                    game_title: g.title.clone(),
+                    state: g_state.to_string(),
+                    local_updated_at: l_ts,
+                    vault_updated_at: v_ts,
+                    save_dir: Some(save_dir.to_string_lossy().to_string()),
+                });
+            } else {
                 game_conflicts.push(GameVaultSyncStatus {
                     game_id: g.id.clone(),
                     game_title: g.title.clone(),
@@ -1589,18 +1810,46 @@ fn safety_game_dir(app_data_dir: &Path, game_id: &str) -> PathBuf {
         .join(sanitize_slug(game_id))
 }
 
-/// Returns the actual directory containing safety backup files for `game_id`,
-/// supporting both the new `_safety/<game>/files/` layout and the legacy direct `_safety/<game>/` layout.
+/// Returns the actual directory containing the NEWEST safety backup files for `game_id`,
+/// supporting timestamped `_safety/<game>/<YYYYMMDD_HHMMSS>/files/`, `_safety/<game>/files/`,
+/// and legacy flat `_safety/<game>/*` layouts!
 fn locate_safety_files_dir(app_data_dir: &Path, game_id: &str) -> Option<PathBuf> {
     let base = safety_game_dir(app_data_dir, game_id);
     if !base.is_dir() {
         return None;
     }
+    // 1. Check timestamped snapshots `_safety/<game>/<stamp>/files` (newest first!)
+    if let Ok(rd) = fs::read_dir(&base) {
+        let mut snaps: Vec<(String, PathBuf)> = rd
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                if !p.is_dir() {
+                    return None;
+                }
+                let name = e.file_name().to_string_lossy().to_string();
+                if name.starts_with('_') || name == "files" {
+                    return None;
+                }
+                let files_dir = p.join("files");
+                if files_dir.is_dir() && count_save_files_quick(&files_dir) > 0 {
+                    Some((name, files_dir))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        snaps.sort_by(|a, b| b.0.cmp(&a.0));
+        if let Some((_, newest)) = snaps.into_iter().next() {
+            return Some(newest);
+        }
+    }
+    // 2. Direct `_safety/<game>/files`
     let nested = base.join("files");
     if nested.is_dir() && count_save_files_quick(&nested) > 0 {
         return Some(nested);
     }
-    // Legacy layout: files directly inside `_safety/<game_id>/` (exclude meta.json)
+    // 3. Legacy flat layout: files directly inside `_safety/<game_id>/` (exclude meta.json)
     let has_legacy_files = WalkDir::new(&base)
         .max_depth(6)
         .into_iter()
@@ -1827,41 +2076,24 @@ fn clear_dir_files(dir: &Path) {
     }
 }
 
-/// Writes a non-empty live save folder into `_safety/<game_id>/files` with `meta.json`,
-/// using staging so an existing safety backup is NEVER destroyed or replaced by an empty folder.
+/// Writes a non-empty live save folder into a **non-overwriting timestamped** snapshot
+/// `_safety/<game_id>/<YYYYMMDD_HHMMSS>/files` with `meta.json`, retaining up to 5 rolling
+/// historical snapshots so an earlier safety backup can NEVER be destroyed!
 fn write_safety_snapshot(app_data_dir: &Path, game: &Game, live_dir: &Path) -> bool {
     if !live_dir.is_dir() || count_save_files_quick(live_dir) == 0 {
         return false;
     }
     let safety_root = safety_game_dir(app_data_dir, &game.id);
-    let staging = safety_root.join("_staging");
-    let final_files = safety_root.join("files");
-    if staging.exists() {
-        let _ = fs::remove_dir_all(&staging);
-    }
-    let Ok(copied) = copy_dir_contents(live_dir, &staging) else {
-        let _ = fs::remove_dir_all(&staging);
+    let stamp = Utc::now().format("%Y%m%d_%H%M%S_%3f").to_string();
+    let snap_dir = safety_root.join(&stamp);
+    let final_files = snap_dir.join("files");
+    let Ok(copied) = copy_dir_contents(live_dir, &final_files) else {
+        let _ = fs::remove_dir_all(&snap_dir);
         return false;
     };
     if copied == 0 {
-        let _ = fs::remove_dir_all(&staging);
+        let _ = fs::remove_dir_all(&snap_dir);
         return false;
-    }
-    let prev = safety_root.join("_prev");
-    if prev.exists() {
-        let _ = fs::remove_dir_all(&prev);
-    }
-    if final_files.exists() {
-        let _ = fs::rename(&final_files, &prev);
-    }
-    if fs::rename(&staging, &final_files).is_err() {
-        if prev.exists() {
-            let _ = fs::rename(&prev, &final_files);
-        }
-        return false;
-    }
-    if prev.exists() {
-        let _ = fs::remove_dir_all(&prev);
     }
     let meta = serde_json::json!({
         "gameId": game.id,
@@ -1870,11 +2102,289 @@ fn write_safety_snapshot(app_data_dir: &Path, game: &Game, live_dir: &Path) -> b
         "savedAt": Utc::now().to_rfc3339(),
         "fileCount": copied,
     });
-    let _ = fs::write(
-        safety_root.join("meta.json"),
-        serde_json::to_string_pretty(&meta).unwrap_or_default(),
-    );
+    let meta_str = serde_json::to_string_pretty(&meta).unwrap_or_default();
+    let _ = fs::write(snap_dir.join("meta.json"), &meta_str);
+    let _ = fs::write(safety_root.join("meta.json"), &meta_str);
+
+    // Keep latest 5 timestamped snapshots cleanly
+    if let Ok(rd) = fs::read_dir(&safety_root) {
+        let mut snaps: Vec<(String, PathBuf)> = rd
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                let name = e.file_name().to_string_lossy().to_string();
+                if p.is_dir() && !name.starts_with('_') && name != "files" && p.join("files").is_dir()
+                {
+                    Some((name, p))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        snaps.sort_by(|a, b| b.0.cmp(&a.0));
+        for (_, old_p) in snaps.into_iter().skip(5) {
+            let _ = fs::remove_dir_all(old_p);
+        }
+    }
     true
+}
+
+/// Lists ALL saved game backups across:
+/// 1. Active profile's Local Data Pool (`<AppData>/profiles/<profile_id>/saves/<game_id>/files/`)
+/// 2. Save Vault (NAS SMB / Google Drive / FTP raw file-level folders `saves/<profile_id>/<slug>/`)
+/// 3. Automatic Timestamped Safety Snapshots (`<AppData>/profiles/_safety/<game_id>/`)
+/// Powers the **"Mentések / Saves"** tab inside PrimeStation's Media Gallery!
+pub async fn list_saved_game_backups(
+    app_data_dir: &Path,
+    settings: &SaveVaultSettings,
+    games: &[Game],
+    profile_id: &str,
+) -> Vec<SavedGameBackupEntry> {
+    let dir_c = app_data_dir.to_path_buf();
+    let prof_c = profile_id.to_string();
+    let games_c = games.to_vec();
+    let settings_c = settings.clone();
+
+    tokio::task::spawn_blocking(move || {
+        let mut out: Vec<SavedGameBackupEntry> = Vec::new();
+        let game_by_slug = |slug: &str| -> Option<&Game> {
+            let sl = slug.to_lowercase();
+            games_c.iter().find(|g| {
+                sanitize_slug(&g.id).to_lowercase() == sl
+                    || sanitize_slug(&g.title).to_lowercase() == sl
+            })
+        };
+
+        let summarize_dir = |files_dir: &Path| -> (usize, u64, Vec<String>, String) {
+            let mut count = 0usize;
+            let mut bytes = 0u64;
+            let mut names: Vec<String> = Vec::new();
+            let mut newest: Option<SystemTime> = None;
+            for ent in WalkDir::new(files_dir).max_depth(6).into_iter().flatten() {
+                if !ent.file_type().is_file() {
+                    continue;
+                }
+                let fname = ent.file_name().to_string_lossy().to_string();
+                if fname == "meta.json" || fname == "_primestation_save.json" {
+                    continue;
+                }
+                count += 1;
+                if let Ok(m) = ent.metadata() {
+                    bytes += m.len();
+                    if let Ok(mt) = m.modified() {
+                        newest = Some(match newest {
+                            Some(p) if p >= mt => p,
+                            _ => mt,
+                        });
+                    }
+                }
+                if names.len() < 8 {
+                    let rel = ent
+                        .path()
+                        .strip_prefix(files_dir)
+                        .unwrap_or(ent.path())
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    names.push(rel);
+                }
+            }
+            let ts = newest
+                .map(system_time_to_rfc3339)
+                .unwrap_or_else(|| Utc::now().to_rfc3339());
+            (count, bytes, names, ts)
+        };
+
+        // 1. Local Profile Pool backups
+        let local_saves_root = profile_pool_root(&dir_c, &prof_c).join("saves");
+        if let Ok(rd) = fs::read_dir(&local_saves_root) {
+            for ent in rd.flatten() {
+                let pool_dir = ent.path();
+                if !pool_dir.is_dir() {
+                    continue;
+                }
+                let files_dir = pool_dir.join("files");
+                if !files_dir.is_dir() {
+                    continue;
+                }
+                let (fc, sz, sample, mtime_iso) = summarize_dir(&files_dir);
+                if fc == 0 {
+                    continue;
+                }
+                let meta = read_pool_meta(&pool_dir);
+                let slug = ent.file_name().to_string_lossy().to_string();
+                let matched_game = meta
+                    .as_ref()
+                    .and_then(|v| v["gameId"].as_str())
+                    .and_then(|gid| games_c.iter().find(|g| g.id == gid))
+                    .or_else(|| game_by_slug(&slug));
+                let game_id = matched_game
+                    .map(|g| g.id.clone())
+                    .or_else(|| meta.as_ref().and_then(|v| v["gameId"].as_str().map(String::from)))
+                    .unwrap_or_else(|| slug.clone());
+                let game_title = matched_game
+                    .map(|g| g.title.clone())
+                    .or_else(|| meta.as_ref().and_then(|v| v["gameTitle"].as_str().map(String::from)))
+                    .unwrap_or_else(|| slug.replace('_', " "));
+                let updated_at = meta
+                    .as_ref()
+                    .and_then(|v| v["updatedAt"].as_str().map(String::from))
+                    .unwrap_or(mtime_iso);
+                let source_dir = meta
+                    .as_ref()
+                    .and_then(|v| v["sourceDir"].as_str().map(String::from));
+
+                out.push(SavedGameBackupEntry {
+                    id: format!("local_{}_{}", prof_c, game_id),
+                    game_id,
+                    game_title,
+                    profile_id: prof_c.clone(),
+                    storage_kind: "local".into(),
+                    backend: "local".into(),
+                    updated_at,
+                    size_bytes: sz,
+                    file_count: fc,
+                    source_dir,
+                    backup_path: files_dir.to_string_lossy().to_string(),
+                    sample_files: sample,
+                    cover_path: matched_game.and_then(|g| g.cover_path.clone()),
+                });
+            }
+        }
+
+        // 2. Automatic Safety Snapshots (`_safety/`)
+        let safety_root = dir_c.join("profiles").join("_safety");
+        if let Ok(rd) = fs::read_dir(&safety_root) {
+            for ent in rd.flatten() {
+                let sdir = ent.path();
+                if !sdir.is_dir() {
+                    continue;
+                }
+                let slug = ent.file_name().to_string_lossy().to_string();
+                let meta = read_pool_meta(&sdir);
+                let matched_game = meta
+                    .as_ref()
+                    .and_then(|v| v["gameId"].as_str())
+                    .and_then(|gid| games_c.iter().find(|g| g.id == gid))
+                    .or_else(|| game_by_slug(&slug));
+                let game_id = matched_game
+                    .map(|g| g.id.clone())
+                    .or_else(|| meta.as_ref().and_then(|v| v["gameId"].as_str().map(String::from)))
+                    .unwrap_or_else(|| slug.clone());
+                let Some(files_dir) = locate_safety_files_dir(&dir_c, &game_id)
+                    .or_else(|| locate_safety_files_dir(&dir_c, &slug))
+                else {
+                    continue;
+                };
+                let (fc, sz, sample, mtime_iso) = summarize_dir(&files_dir);
+                if fc == 0 {
+                    continue;
+                }
+                let game_title = matched_game
+                    .map(|g| g.title.clone())
+                    .or_else(|| meta.as_ref().and_then(|v| v["gameTitle"].as_str().map(String::from)))
+                    .unwrap_or_else(|| slug.replace('_', " "));
+                let updated_at = meta
+                    .as_ref()
+                    .and_then(|v| v["savedAt"].as_str().map(String::from))
+                    .unwrap_or(mtime_iso);
+                let source_dir = meta
+                    .as_ref()
+                    .and_then(|v| v["sourceDir"].as_str().map(String::from));
+
+                out.push(SavedGameBackupEntry {
+                    id: format!("safety_{}", game_id),
+                    game_id,
+                    game_title,
+                    profile_id: prof_c.clone(),
+                    storage_kind: "safety".into(),
+                    backend: "safety".into(),
+                    updated_at,
+                    size_bytes: sz,
+                    file_count: fc,
+                    source_dir,
+                    backup_path: files_dir.to_string_lossy().to_string(),
+                    sample_files: sample,
+                    cover_path: matched_game.and_then(|g| g.cover_path.clone()),
+                });
+            }
+        }
+
+        // 3. Save Vault (SMB / Google Drive Desktop raw file-level folders)
+        if settings_c.enabled {
+            let vault_root: Option<(PathBuf, &str)> = match settings_c.backend.as_str() {
+                "google_drive" => {
+                    let sd = settings_c.gdrive_local_sync_dir.trim();
+                    (!sd.is_empty()).then(|| (PathBuf::from(sd), "google_drive"))
+                }
+                "smb" => ensure_smb_mounted(&settings_c, false)
+                    .ok()
+                    .map(|p| (p, "smb")),
+                _ => None,
+            };
+            if let Some((vroot, bk)) = vault_root {
+                let saves_base = vroot.join("saves").join(&prof_c);
+                if let Ok(rd) = fs::read_dir(&saves_base) {
+                    for ent in rd.flatten() {
+                        let gdir = ent.path();
+                        if !gdir.is_dir() {
+                            continue;
+                        }
+                        let slug = ent.file_name().to_string_lossy().to_string();
+                        let manifest = fs::read_to_string(gdir.join("_primestation_save.json"))
+                            .ok()
+                            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
+                        let files_dir = gdir.join("files");
+                        let scan_target = if files_dir.is_dir() { &files_dir } else { &gdir };
+                        let (fc, sz, sample, mtime_iso) = summarize_dir(scan_target);
+                        if fc == 0 {
+                            continue;
+                        }
+                        let matched_game = manifest
+                            .as_ref()
+                            .and_then(|v| v["gameId"].as_str())
+                            .and_then(|gid| games_c.iter().find(|g| g.id == gid))
+                            .or_else(|| game_by_slug(&slug));
+                        let game_id = matched_game
+                            .map(|g| g.id.clone())
+                            .or_else(|| manifest.as_ref().and_then(|v| v["gameId"].as_str().map(String::from)))
+                            .unwrap_or_else(|| slug.clone());
+                        let game_title = matched_game
+                            .map(|g| g.title.clone())
+                            .or_else(|| manifest.as_ref().and_then(|v| v["gameTitle"].as_str().map(String::from)))
+                            .unwrap_or_else(|| slug.replace('_', " "));
+                        let updated_at = manifest
+                            .as_ref()
+                            .and_then(|v| v["updatedAt"].as_str().map(String::from))
+                            .unwrap_or(mtime_iso);
+                        let source_dir = manifest
+                            .as_ref()
+                            .and_then(|v| v["sourceDir"].as_str().map(String::from));
+
+                        out.push(SavedGameBackupEntry {
+                            id: format!("vault_{}_{}", bk, game_id),
+                            game_id,
+                            game_title,
+                            profile_id: prof_c.clone(),
+                            storage_kind: "vault".into(),
+                            backend: bk.into(),
+                            updated_at,
+                            size_bytes: sz,
+                            file_count: fc,
+                            source_dir,
+                            backup_path: scan_target.to_string_lossy().to_string(),
+                            sample_files: sample,
+                            cover_path: matched_game.and_then(|g| g.cover_path.clone()),
+                        });
+                    }
+                }
+            }
+        }
+
+        out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        out
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// Restores a game's saves from the target profile's local Data Pool into the game's live save

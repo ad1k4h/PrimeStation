@@ -357,6 +357,8 @@ export const api = {
     invoke<string>("restore_game_saves_vault_cmd", { gameId }),
   getGameSaveStatus: (gameId: string) =>
     invoke<import("../types").GameSaveLocationInfo>("get_game_save_status_cmd", { gameId }),
+  listSavedGameBackups: () =>
+    invoke<import("../types").SavedGameBackupEntry[]>("list_saved_game_backups_cmd"),
   restoreProfilePoolSave: (gameId: string) =>
     invoke<string>("restore_profile_pool_save_cmd", { gameId }),
   restoreSafetySave: (gameId: string) =>

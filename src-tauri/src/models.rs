@@ -808,6 +808,26 @@ pub struct GameSaveLocationInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SavedGameBackupEntry {
+    pub id: String,
+    pub game_id: String,
+    pub game_title: String,
+    pub profile_id: String,
+    /// "local" | "vault" | "safety"
+    pub storage_kind: String,
+    pub backend: String,
+    pub updated_at: String,
+    pub size_bytes: u64,
+    pub file_count: usize,
+    pub source_dir: Option<String>,
+    pub backup_path: String,
+    #[serde(default)]
+    pub sample_files: Vec<String>,
+    pub cover_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProfileSyncProgressEvent {
     pub active: bool,
     /// "logout" | "backup" | "restore" | "vault_check" | "done"
@@ -970,6 +990,10 @@ pub struct SaveVaultSettings {
     pub enabled: bool,
     /// "smb" | "ftp" | "google_drive"
     pub backend: String,
+    /// Master opt-in switch for automatic game save backup, profile-switch swapping, upload/restore/clear.
+    /// STRICTLY FALSE by default because certain games with account signatures or anti-tamper checks
+    /// do not tolerate external moving/swapping of live save files!
+    pub game_save_sync_enabled: bool,
     pub auto_backup_on_game_exit: bool,
     pub backup_settings_and_trophies: bool,
     pub upload_captured_media: bool,
@@ -996,7 +1020,8 @@ impl Default for SaveVaultSettings {
         Self {
             enabled: false,
             backend: "smb".to_string(),
-            auto_backup_on_game_exit: true,
+            game_save_sync_enabled: false,
+            auto_backup_on_game_exit: false,
             backup_settings_and_trophies: true,
             upload_captured_media: true,
             delete_local_media_after_upload: true,

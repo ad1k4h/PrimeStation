@@ -1554,34 +1554,25 @@ async fn handle_connection(
             };
 
             if action == "thumb" {
-                let p = item
-                    .thumb_path
-                    .as_deref()
-                    .map(PathBuf::from)
-                    .filter(|x| x.exists())
-                    .or_else(|| {
-                        if item.kind == "screenshot" {
-                            item.local_path.as_deref().map(PathBuf::from).filter(|x| x.exists())
-                        } else {
-                            None
+                // Works for BOTH screenshots AND videos (local OR Save Vault/NAS)!
+                // Automatically extracts & caches JPEG video frames via FFmpeg when missing.
+                if let Some(thumb_path) = crate::save_vault::ensure_media_thumbnail(
+                    &state.storage.base_dir,
+                    &vault_cfg,
+                    &item,
+                )
+                .await
+                {
+                    let tp_str = thumb_path.to_string_lossy().to_string();
+                    if item.thumb_path.as_deref() != Some(tp_str.as_str()) {
+                        if let Ok(mut lock) = state.captured_media.lock() {
+                            if let Some(slot) = lock.iter_mut().find(|m| m.id == item.id) {
+                                slot.thumb_path = Some(tp_str);
+                            }
+                            let _ = state.storage.save_captured_media(&lock);
                         }
-                    });
-                if let Some(path) = p {
-                    return stream_file_with_range(&mut stream, &path, None, None).await;
-                }
-                // For Vault-only screenshots with no local thumbnail yet, fetch & cache cleanly!
-                if item.kind == "screenshot" && item.remote_ref.is_some() {
-                    let cache_dir = state.storage.base_dir.join("cache").join("vault_media");
-                    if let Ok(path) = crate::save_vault::download_media_file(
-                        None,
-                        &vault_cfg,
-                        &item,
-                        &cache_dir,
-                    )
-                    .await
-                    {
-                        return stream_file_with_range(&mut stream, &path, None, None).await;
                     }
+                    return stream_file_with_range(&mut stream, &thumb_path, None, None).await;
                 }
                 return write_response(&mut stream, "404 Not Found", "text/plain", &[], b"No thumbnail").await;
             }

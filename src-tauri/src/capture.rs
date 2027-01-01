@@ -1265,30 +1265,7 @@ impl CaptureManager {
             return Err("REPLAY_MUX_FAILED".to_string());
         }
 
-        let mut tcmd = Command::new(&ffmpeg);
-        tcmd.args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-y",
-            "-ss",
-            "00:00:01",
-            "-i",
-            out_path.to_string_lossy().as_ref(),
-            "-vframes",
-            "1",
-            "-vf",
-            "scale=640:-1",
-            "-q:v",
-            "4",
-            thumb_path.to_string_lossy().as_ref(),
-        ]);
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            tcmd.creation_flags(0x0800_0000 | 0x0000_4000);
-        }
-        let _ = tcmd.status();
+        let _ = extract_video_thumbnail(&out_path, &thumb_path);
 
         let size_bytes = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
         Ok(CapturedMediaItem {
@@ -1311,6 +1288,68 @@ impl CaptureManager {
             height: None,
         })
     }
+}
+
+/// Extracts a crisp 640px wide JPEG thumbnail from any local or SMB/UNC video file using FFmpeg.
+/// Tries timestamp `00:00:01` first, then falls back to frame 0 for ultra-short clips.
+pub fn extract_video_thumbnail(video_path: &Path, thumb_out: &Path) -> bool {
+    let Some(ffmpeg) = find_ffmpeg_binary() else {
+        return false;
+    };
+    if let Some(parent) = thumb_out.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    for seek in ["00:00:01", "00:00:00"] {
+        let mut tcmd = Command::new(&ffmpeg);
+        tcmd.args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-ss",
+            seek,
+            "-i",
+            video_path.to_string_lossy().as_ref(),
+            "-vframes",
+            "1",
+            "-vf",
+            "scale=640:-2",
+            "-q:v",
+            "4",
+            thumb_out.to_string_lossy().as_ref(),
+        ]);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            tcmd.creation_flags(0x0800_0000 | 0x0000_4000);
+        }
+        if tcmd.status().map(|s| s.success()).unwrap_or(false)
+            && thumb_out.exists()
+            && fs::metadata(thumb_out).map(|m| m.len() > 256).unwrap_or(false)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Generates a fast 640px JPEG thumbnail from any local or SMB/UNC screenshot image.
+pub fn generate_image_thumbnail(img_path: &Path, thumb_out: &Path) -> bool {
+    let Ok(img) = image::open(img_path) else {
+        return false;
+    };
+    if let Some(parent) = thumb_out.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let resized = img.resize(640, 360, image::imageops::FilterType::Triangle);
+    if let Ok(mut f) = fs::File::create(thumb_out) {
+        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut f, 82);
+        if enc.encode_image(&resized.to_rgb8()).is_ok() {
+            return thumb_out.exists()
+                && fs::metadata(thumb_out).map(|m| m.len() > 128).unwrap_or(false);
+        }
+    }
+    false
 }
 
 impl Drop for CaptureManager {

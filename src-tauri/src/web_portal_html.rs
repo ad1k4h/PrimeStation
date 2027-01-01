@@ -479,37 +479,57 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
   .pill.hot {{ color:#fda4af; border-color:rgba(251,113,133,.4); background:rgba(251,113,133,.16); }}
   .bar {{ height:7px; background:rgba(255,255,255,.1); border-radius:999px; overflow:hidden; margin:9px 0; }}
   .bar>div {{ height:100%; background:linear-gradient(90deg,#38bdf8,#34d399); border-radius:999px; transition:width .35s; }}
-  .grid {{ display:grid; grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:14px; }}
-  .m-card {{ background:rgba(6,11,24,.78); border:1px solid var(--border); border-radius:18px; overflow:hidden; display:flex; flex-direction:column; transition:.2s; }}
-  .m-card:hover {{ border-color:rgba(56,189,248,.42); transform:translateY(-2px); }}
-  .m-thumb {{ aspect-ratio:16/9; background:#0b1224; position:relative; cursor:pointer; display:flex; align-items:center; justify-content:center; overflow:hidden; }}
-  .m-thumb img {{ width:100%; height:100%; object-fit:cover; }}
-  .badge {{ position:absolute; top:8px; left:8px; background:rgba(0,0,0,.78); padding:3px 9px; border-radius:999px; font-size:.7rem; font-weight:700; }}
-  .badge-right {{ position:absolute; top:8px; right:8px; display:flex; gap:5px; }}
-  .badge-vault {{ background:rgba(14,165,233,.92); color:#fff; padding:3px 8px; border-radius:999px; font-size:.66rem; font-weight:800; }}
-  .badge-local {{ background:rgba(16,185,129,.88); color:#022c22; padding:3px 8px; border-radius:999px; font-size:.66rem; font-weight:800; }}
-  .badge-wait {{ background:rgba(251,191,36,.92); color:#451a03; padding:3px 8px; border-radius:999px; font-size:.66rem; font-weight:800; }}
-  .m-meta {{ padding:10px 12px; display:flex; align-items:center; justify-content:space-between; gap:8px; }}
-  .m-meta .t {{ font-size:.83rem; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
-  .m-meta small {{ color:var(--muted); font-size:.71rem; display:block; margin-top:2px; }}
+  .grid {{ display:grid; grid-template-columns:repeat(auto-fill,minmax(360px,1fr)); gap:18px; }}
+  @media (max-width:520px) {{ .grid {{ grid-template-columns:1fr; gap:14px; }} }}
+  .m-card {{ background:rgba(6,11,24,.82); border:1px solid var(--border); border-radius:20px; overflow:hidden; display:flex; flex-direction:column; transition:transform .22s cubic-bezier(.22,1,.36,1),border-color .22s,box-shadow .22s; }}
+  .m-card:hover {{ border-color:rgba(56,189,248,.52); transform:translateY(-3px); box-shadow:0 20px 44px rgba(0,0,0,.62); }}
+  .m-thumb {{ aspect-ratio:16/9; background:radial-gradient(circle at 50% 45%,#162544,#070d1c); position:relative; cursor:pointer; display:flex; align-items:center; justify-content:center; overflow:hidden; }}
+  .m-thumb img {{ width:100%; height:100%; object-fit:cover; transition:transform .35s cubic-bezier(.22,1,.36,1); }}
+  .m-card:hover .m-thumb img {{ transform:scale(1.04); }}
+  .m-play-orb {{ position:absolute; width:58px; height:58px; border-radius:999px; background:rgba(255,255,255,.92); color:#020617; display:grid; place-items:center; font-size:1.35rem; padding-left:3px; box-shadow:0 12px 32px rgba(0,0,0,.65); transition:transform .2s,background .2s; pointer-events:none; }}
+  .m-card:hover .m-play-orb {{ transform:scale(1.1); background:#38bdf8; }}
+  .badge {{ position:absolute; top:10px; left:10px; background:rgba(0,0,0,.78); padding:4px 10px; border-radius:999px; font-size:.74rem; font-weight:800; backdrop-filter:blur(8px); }}
+  .badge-right {{ position:absolute; top:10px; right:10px; display:flex; gap:6px; }}
+  .badge-vault {{ background:rgba(14,165,233,.92); color:#fff; padding:4px 9px; border-radius:999px; font-size:.69rem; font-weight:800; }}
+  .badge-local {{ background:rgba(16,185,129,.88); color:#022c22; padding:4px 9px; border-radius:999px; font-size:.69rem; font-weight:800; }}
+  .badge-wait {{ background:rgba(251,191,36,.92); color:#451a03; padding:4px 9px; border-radius:999px; font-size:.69rem; font-weight:800; }}
+  .m-meta {{ padding:12px 14px; display:flex; align-items:center; justify-content:space-between; gap:10px; }}
+  .m-meta .t {{ font-size:.94rem; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
+  .m-meta small {{ color:var(--muted); font-size:.75rem; display:block; margin-top:2px; }}
 
   /* Login Box */
   .login-box {{ max-width:410px; margin:11vh auto; padding:28px; }}
 
-  /* Modals & Custom Media Player */
-  .modal {{ position:fixed; inset:0; background:rgba(3,6,14,.94); backdrop-filter:blur(18px); display:none; align-items:center; justify-content:center; z-index:99; padding:18px; flex-direction:column; gap:12px; }}
+  /* Modals & PrimePlayer Web Cinema Shell (Keyboard + Mobile Touch) */
+  .modal {{ position:fixed; inset:0; background:rgba(2,5,12,.96); backdrop-filter:blur(22px); display:none; align-items:center; justify-content:center; z-index:99; padding:12px; flex-direction:column; gap:10px; }}
   .modal.open {{ display:flex; }}
-  .viewer-head {{ width:min(1080px,96vw); display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }}
-  .viewer-stage {{ position:relative; width:min(1080px,96vw); max-height:72vh; display:flex; align-items:center; justify-content:center; background:#02050c; border:1px solid rgba(255,255,255,.12); border-radius:20px; overflow:hidden; box-shadow:0 24px 60px rgba(0,0,0,.75); }}
-  .viewer-stage img {{ max-width:100%; max-height:72vh; object-fit:contain; transition:transform .24s cubic-bezier(.22,1,.36,1); cursor:zoom-in; }}
-  .viewer-stage img.zoomed {{ transform:scale(1.9); cursor:zoom-out; }}
-  .viewer-stage video {{ width:100%; max-height:72vh; background:#000; display:block; }}
-  .nav-arrow {{ position:absolute; top:50%; transform:translateY(-50%); width:44px; height:44px; border-radius:999px; border:1px solid rgba(255,255,255,.22); background:rgba(8,14,28,.78); color:#fff; font-size:1.25rem; cursor:pointer; display:flex; align-items:center; justify-content:center; z-index:4; transition:.16s; }}
+  .pp-shell {{ position:relative; width:min(1360px,97vw); height:min(84vh,820px); background:#02050c; border:1px solid rgba(148,197,255,.18); border-radius:24px; overflow:hidden; display:flex; align-items:center; justify-content:center; box-shadow:0 30px 80px rgba(0,0,0,.88); user-select:none; -webkit-user-select:none; }}
+  @media (max-width:700px) {{ .pp-shell {{ width:100vw; height:86vh; border-radius:16px; }} }}
+  .pp-shell.hud-hidden .pp-top, .pp-shell.hud-hidden .pp-bottom, .pp-shell.hud-hidden .nav-arrow {{ opacity:0; pointer-events:none; }}
+  .pp-shell.hud-hidden {{ cursor:none; }}
+  .pp-top {{ position:absolute; top:0; left:0; right:0; z-index:6; padding:14px 18px; background:linear-gradient(180deg,rgba(2,6,18,.88),transparent); display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; transition:opacity .25s; }}
+  .pp-stage {{ width:100%; height:100%; display:flex; align-items:center; justify-content:center; position:relative; }}
+  .pp-stage img {{ max-width:100%; max-height:100%; object-fit:contain; transition:transform .24s cubic-bezier(.22,1,.36,1); cursor:zoom-in; }}
+  .pp-stage img.zoomed {{ transform:scale(2.1); cursor:zoom-out; }}
+  .pp-stage video {{ width:100%; height:100%; object-fit:contain; background:#000; display:block; }}
+  .pp-bottom {{ position:absolute; left:0; right:0; bottom:0; z-index:6; padding:16px 18px 14px; background:linear-gradient(0deg,rgba(2,6,18,.94) 15%,rgba(2,6,18,.68) 70%,transparent); display:flex; flex-direction:column; gap:10px; transition:opacity .25s; }}
+  .pp-track {{ position:relative; height:18px; display:flex; align-items:center; cursor:pointer; touch-action:none; }}
+  .pp-rail {{ position:relative; width:100%; height:6px; border-radius:999px; background:rgba(255,255,255,.18); overflow:hidden; transition:height .15s; }}
+  .pp-track:hover .pp-rail {{ height:9px; }}
+  .pp-buf {{ position:absolute; left:0; top:0; bottom:0; width:0%; background:rgba(255,255,255,.28); border-radius:999px; }}
+  .pp-prog {{ position:absolute; left:0; top:0; bottom:0; width:0%; background:linear-gradient(90deg,#38bdf8,#34d399); border-radius:999px; box-shadow:0 0 12px rgba(56,189,248,.65); }}
+  .pp-hover-time {{ position:absolute; bottom:24px; transform:translateX(-50%); background:rgba(4,9,22,.94); border:1px solid rgba(56,189,248,.45); padding:3px 8px; border-radius:8px; font-size:.72rem; font-weight:800; font-variant-numeric:tabular-nums; color:#fff; pointer-events:none; display:none; }}
+  .pp-seek-flash {{ position:absolute; top:50%; transform:translateY(-50%); z-index:7; padding:12px 18px; border-radius:999px; background:rgba(4,10,24,.82); border:1px solid rgba(56,189,248,.5); color:#fff; font-weight:900; font-size:1.05rem; pointer-events:none; opacity:0; transition:opacity .22s; }}
+  .pp-seek-flash.left {{ left:14%; }}
+  .pp-seek-flash.right {{ right:14%; }}
+  .pp-seek-flash.show {{ opacity:1; }}
+  .pp-brand-tag {{ padding:3px 9px; border-radius:999px; background:rgba(56,189,248,.18); border:1px solid rgba(56,189,248,.42); color:#7dd3fc; font-size:.66rem; font-weight:900; letter-spacing:.08em; text-transform:uppercase; }}
+  .pp-kbd-hint {{ font-size:.69rem; color:var(--muted); display:flex; gap:10px; flex-wrap:wrap; }}
+  @media (max-width:700px) {{ .pp-kbd-hint {{ display:none; }} }}
+  .nav-arrow {{ position:absolute; top:50%; transform:translateY(-50%); width:46px; height:46px; border-radius:999px; border:1px solid rgba(255,255,255,.24); background:rgba(8,14,28,.76); color:#fff; font-size:1.4rem; cursor:pointer; display:flex; align-items:center; justify-content:center; z-index:6; transition:opacity .22s,background .16s,color .16s; backdrop-filter:blur(8px); }}
   .nav-arrow:hover {{ background:#fff; color:#020617; }}
   .nav-arrow.prev {{ left:14px; }}
   .nav-arrow.next {{ right:14px; }}
-  .v-bar {{ width:min(1080px,96vw); background:rgba(15,23,42,.88); border:1px solid rgba(255,255,255,.14); border-radius:18px; padding:12px 16px; display:flex; flex-direction:column; gap:10px; }}
-  .seek {{ width:100%; accent-color:#38bdf8; height:6px; cursor:pointer; }}
   .confirm-card {{ width:min(440px,94vw); background:rgba(12,20,40,.98); border:1px solid rgba(148,197,255,.22); border-radius:24px; padding:24px; display:flex; flex-direction:column; gap:14px; box-shadow:0 28px 70px rgba(0,0,0,.88); }}
   .game-modal-card {{ width:min(780px,96vw); max-height:88vh; overflow-y:auto; background:rgba(10,16,32,.97); border:1px solid rgba(148,197,255,.2); border-radius:24px; box-shadow:0 28px 70px rgba(0,0,0,.88); }}
   .gm-hero {{ position:relative; height:215px; background:#050814; overflow:hidden; }}
@@ -772,39 +792,57 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
   <div class="game-modal-card" id="game-modal-content"></div>
 </div>
 
-<!-- Sleek Console-Style Photo Viewer & Custom Video Player -->
+<!-- PrimePlayer Web (Cinema Video Player & 4K Photo Viewer — Keyboard & Mobile Touch Ready) -->
 <div class="modal" id="preview-modal">
-  <div class="viewer-head">
-    <div style="min-width:0;flex:1;">
-      <div id="preview-title" style="font-weight:800;font-size:1rem;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></div>
-      <div id="preview-sub" class="muted" style="font-size:.78rem;"></div>
-    </div>
-    <div class="row">
-      <button class="btn hidden" id="preview-zoom-btn">🔍 Zoom</button>
-      <a id="preview-dl" class="btn sky" download>↓ {dl_lbl}</a>
-      <button class="btn danger" id="preview-del-btn">🗑 {del_lbl}</button>
-      <button class="btn" id="preview-close">✕ {close_lbl}</button>
-    </div>
-  </div>
-  <div class="viewer-stage" id="viewer-stage">
-    <button class="nav-arrow prev" id="preview-prev" title="Prev">‹</button>
-    <div id="preview-body" style="width:100%;display:flex;align-items:center;justify-content:center;"></div>
-    <button class="nav-arrow next" id="preview-next" title="Next">›</button>
-  </div>
-  <div class="v-bar hidden" id="v-controls">
-    <input type="range" class="seek" id="v-seek" min="0" max="1000" value="0" />
-    <div class="row" style="justify-content:space-between;">
-      <div class="row" style="gap:8px;">
-        <button class="btn primary" id="v-play" style="padding:7px 14px;">▶</button>
-        <button class="btn" id="v-back5" style="padding:7px 11px;">-5s</button>
-        <button class="btn" id="v-fwd5" style="padding:7px 11px;">+5s</button>
-        <span id="v-time" class="muted" style="font-variant-numeric:tabular-nums;font-weight:700;color:#e2e8f0;">0:00 / 0:00</span>
+  <div class="pp-shell" id="pp-shell">
+    <div class="pp-top">
+      <div class="row" style="gap:10px;min-width:0;flex:1;">
+        <span class="pp-brand-tag">PrimePlayer</span>
+        <div style="min-width:0;flex:1;">
+          <div id="preview-title" style="font-weight:900;font-size:1rem;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></div>
+          <div id="preview-sub" class="muted" style="font-size:.76rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></div>
+        </div>
       </div>
-      <div class="row" style="gap:8px;">
-        <button class="btn" id="v-mute" style="padding:7px 11px;">🔊</button>
-        <input type="range" id="v-vol" min="0" max="1" step="0.05" value="1" style="width:82px;accent-color:#38bdf8;" />
-        <button class="btn" id="v-speed" style="padding:7px 11px;">1×</button>
-        <button class="btn" id="v-fs" style="padding:7px 11px;">⛶</button>
+      <div class="row" style="gap:7px;">
+        <button class="btn hidden" id="preview-zoom-btn">🔍 Zoom</button>
+        <a id="preview-dl" class="btn sky" download>↓ {dl_lbl}</a>
+        <button class="btn danger" id="preview-del-btn">🗑 {del_lbl}</button>
+        <button class="btn" id="preview-close">✕ {close_lbl}</button>
+      </div>
+    </div>
+
+    <div class="pp-seek-flash left" id="pp-flash-l">⏪ -10s</div>
+    <div class="pp-seek-flash right" id="pp-flash-r">+10s ⏩</div>
+    <button class="nav-arrow prev" id="preview-prev" title="Prev">‹</button>
+    <div class="pp-stage" id="preview-body"></div>
+    <button class="nav-arrow next" id="preview-next" title="Next">›</button>
+
+    <div class="pp-bottom hidden" id="v-controls">
+      <div class="pp-track" id="pp-track">
+        <div class="pp-hover-time" id="pp-hover-time">0:00</div>
+        <div class="pp-rail">
+          <div class="pp-buf" id="pp-buf"></div>
+          <div class="pp-prog" id="pp-prog"></div>
+        </div>
+      </div>
+      <div class="row" style="justify-content:space-between;gap:8px;">
+        <div class="row" style="gap:7px;">
+          <button class="btn primary" id="v-play" style="padding:7px 15px;">▶</button>
+          <button class="btn" id="v-back10" style="padding:7px 11px;">-10s</button>
+          <button class="btn" id="v-fwd10" style="padding:7px 11px;">+10s</button>
+          <span id="v-time" style="font-variant-numeric:tabular-nums;font-weight:800;font-size:.82rem;color:#f1f5f9;">0:00 / 0:00</span>
+        </div>
+        <div class="row" style="gap:7px;">
+          <button class="btn" id="v-mute" style="padding:7px 11px;">🔊</button>
+          <input type="range" id="v-vol" min="0" max="1" step="0.05" value="1" style="width:76px;accent-color:#38bdf8;" />
+          <button class="btn" id="v-speed" style="padding:7px 11px;">1×</button>
+          <button class="btn" id="v-loop" style="padding:7px 11px;" title="Loop">🔁</button>
+          <button class="btn" id="v-pip" style="padding:7px 11px;" title="Picture-in-Picture">⧉</button>
+          <button class="btn" id="v-fs" style="padding:7px 11px;" title="Fullscreen">⛶</button>
+        </div>
+      </div>
+      <div class="pp-kbd-hint">
+        <span>Space/K: Play</span><span>←/→: ±5s</span><span>J/L: ±10s</span><span>↑/↓: Vol</span><span>M: Mute</span><span>F: Fullscreen</span><span>N/P: Next/Prev</span>
       </div>
     </div>
   </div>
@@ -956,20 +994,27 @@ function setConnOnline(ok) {{
   dot.style.boxShadow = ok ? "0 0 12px var(--emerald)" : "0 0 12px var(--amber)";
 }}
 
-// === ULTRA-SMOOTH 60FPS CONTINUOUS-TIME GLOW-CANVAS TELEMETRY ENGINE ===
-// Uses monotonic `performance.now()` timestamps with a fixed 2.4s lookahead buffer +
-// Fritsch-Carlson Monotone Cubic Hermite interpolation (ZERO overshoot, ZERO ringing) +
-// exponentially damped Y-axis scaling so curves glide like glass with ZERO jumping!
+// === ZERO-JUMP OSCILLOSCOPE STRIP-CHART TELEMETRY ENGINE (60FPS) ===
+// Why an already-drawn line can NEVER bend, jump, or shimmer here:
+// 1. Immutable per-sample Hermite tangents (`p._m[key]`): computed ONCE as soon as sample `i+1`
+//    arrives and frozen forever! Since `playheadT` always trails 3.0s (2-3 samples) behind real-time,
+//    100% of the visible curve uses FINAL, IMMUTABLE tangents — new incoming samples NEVER alter
+//    a single pixel of any curve segment already drawn on screen!
+// 2. Fixed world-time sampling grid: polyline vertices are pinned to absolute timestamps and
+//    strictly translate left rigidly pixel-by-pixel like an oscilloscope strip chart!
+// 3. Monotonic non-decreasing `playheadT` + non-shrinking Y-axis ceiling (zero vertical jump!).
 const RT_CAP = 360;
-const RT_LAG_MS = 2400;
+const RT_LAG_MS = 3000;
+const RT_KEYS = ["cpuTemp","gpuTemp","gpuW","cpuPct","gpuPct","ramPct","vramPct","cpuBoostMhz","gpuMhz","gpuMemMhz","fps","low1","low01","frameMs"];
 let rtWindow = 60;
 const rtBuf = [];
 let rtSeeded = false;
 let rtPaused = false;
 let rtPausedPerfMs = 0;
+let rtLastPlayheadT = 0;
 let rtHoverFrac = null;
 let rtHoverPanel = null;
-const rtSmoothMaxY = {{ temps: 100, usage: 100, clocks: 3000, fps: 120 }};
+const rtHighWaterMaxY = {{ temps: 100, usage: 100, clocks: 3000, fps: 120 }};
 let cachedSysInfo = null;
 let cachedAudioState = null;
 let cachedTopProcs = [];
@@ -978,6 +1023,44 @@ let lastNowPlayingKey = "";
 let lastCoreCount = 0;
 let lastHwHtml = "";
 let lastExtraHtml = "";
+
+// Finalizes immutable Fritsch-Carlson Monotone Hermite tangent for sample `i` using (i-1, i, i+1).
+// Once baked on `rtBuf[i]._m[key]`, it NEVER changes again!
+function bakeImmutableTangentsAt(idx) {{
+  if (idx < 1 || idx >= rtBuf.length - 1) return;
+  const pPrev = rtBuf[idx - 1], pCur = rtBuf[idx], pNext = rtBuf[idx + 1];
+  if (!pCur._m) pCur._m = {{}};
+  for (const key of RT_KEYS) {{
+    if (pCur._m[key] !== undefined) continue;
+    const y0 = pPrev[key], y1 = pCur[key], y2 = pNext[key];
+    if (y0 == null || y1 == null || y2 == null || !isFinite(y0) || !isFinite(y1) || !isFinite(y2)) continue;
+    const h0 = Math.max(1, pCur.t - pPrev.t);
+    const h1 = Math.max(1, pNext.t - pCur.t);
+    const d0 = (y1 - y0) / h0;
+    const d1 = (y2 - y1) / h1;
+    if (d0 * d1 <= 0) {{
+      pCur._m[key] = 0;
+    }} else {{
+      const w1 = 2 * h1 + h0;
+      const w2 = h1 + 2 * h0;
+      pCur._m[key] = (w1 + w2) / (w1 / d0 + w2 / d1);
+    }}
+  }}
+}}
+
+function evalBakedHermite(pA, pB, key, x) {{
+  const dt = Math.max(1, pB.t - pA.t);
+  const s = Math.min(1, Math.max(0, (x - pA.t) / dt));
+  const y0 = pA[key], y1 = pB[key];
+  const secant = (y1 - y0) / dt;
+  const m0 = (pA._m && pA._m[key] !== undefined) ? pA._m[key] : secant;
+  const m1 = (pB._m && pB._m[key] !== undefined) ? pB._m[key] : secant;
+  const s2 = s * s, s3 = s2 * s;
+  return (2 * s3 - 3 * s2 + 1) * y0
+    + (s3 - 2 * s2 + s) * dt * m0
+    + (-2 * s3 + 3 * s2) * y1
+    + (s3 - s2) * dt * m1;
+}}
 
 function seedRtHistory(history, vramTotMb) {{
   if (rtSeeded || !Array.isArray(history) || !history.length) return;
@@ -990,6 +1073,7 @@ function seedRtHistory(history, vramTotMb) {{
     rtBuf.push({{
       t: perfNow - ageMs,
       wallT: p.timestampMs || wallNow,
+      _m: {{}},
       cpuTemp: p.cpuTempC ?? null,
       gpuTemp: p.gpuTempC ?? null,
       gpuW: p.gpuPowerW ?? null,
@@ -1008,13 +1092,13 @@ function seedRtHistory(history, vramTotMb) {{
     }});
   }});
   rtBuf.sort((a, b) => a.t - b.t);
+  for (let i = 1; i < rtBuf.length - 1; i++) bakeImmutableTangentsAt(i);
 }}
 
 function pushRtSample(tel, fps) {{
   if (rtPaused) return;
   const perfNow = performance.now();
   const prevT = rtBuf.length ? rtBuf[rtBuf.length - 1].t : 0;
-  // Strictly monotonic timestamp (never duplicate or go backwards)
   const sampleT = Math.max(perfNow, prevT + 50);
   const vramPct = tel.gpuVramTotalMb && tel.gpuVramUsedMb != null
     ? Math.min(100, (tel.gpuVramUsedMb / tel.gpuVramTotalMb) * 100)
@@ -1022,6 +1106,7 @@ function pushRtSample(tel, fps) {{
   rtBuf.push({{
     t: sampleT,
     wallT: Date.now(),
+    _m: {{}},
     cpuTemp: tel.cpuTempC ?? null,
     gpuTemp: tel.gpuTempC ?? null,
     gpuW: tel.gpuPowerW ?? null,
@@ -1038,51 +1123,9 @@ function pushRtSample(tel, fps) {{
     low01: fps?.low01Fps ?? null,
     frameMs: fps?.frametimeMs ?? null,
   }});
+  if (rtBuf.length >= 3) bakeImmutableTangentsAt(rtBuf.length - 2);
   while (rtBuf.length > RT_CAP) rtBuf.shift();
   updateRtLegends();
-}}
-
-// Monotone Cubic Hermite (Fritsch-Carlson) evaluator for non-uniform timestamps (ts[], ys[])!
-// Guaranteed C1 continuous and strictly bounded inside each segment's [min, max] range —
-// ZERO overshoot, ZERO wobble, ZERO right-edge snap!
-function buildMonotoneSpline(ts, ys) {{
-  const n = ts.length;
-  const m = new Array(n).fill(0);
-  if (n < 2) return (x) => (n ? ys[0] : 0);
-  const h = new Array(n - 1);
-  const d = new Array(n - 1);
-  for (let i = 0; i < n - 1; i++) {{
-    h[i] = Math.max(1, ts[i + 1] - ts[i]);
-    d[i] = (ys[i + 1] - ys[i]) / h[i];
-  }}
-  m[0] = d[0];
-  m[n - 1] = d[n - 2];
-  for (let i = 1; i < n - 1; i++) {{
-    if (d[i - 1] * d[i] <= 0) {{
-      m[i] = 0;
-    }} else {{
-      const w1 = 2 * h[i] + h[i - 1];
-      const w2 = h[i] + 2 * h[i - 1];
-      m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i]);
-    }}
-  }}
-  return (x) => {{
-    if (x <= ts[0]) return ys[0];
-    if (x >= ts[n - 1]) return ys[n - 1];
-    let lo = 0, hi = n - 2;
-    while (lo < hi) {{
-      const mid = (lo + hi + 1) >> 1;
-      if (ts[mid] <= x) lo = mid;
-      else hi = mid - 1;
-    }}
-    const dt = h[lo];
-    const s = (x - ts[lo]) / dt;
-    const s2 = s * s, s3 = s2 * s;
-    return (2 * s3 - 3 * s2 + 1) * ys[lo]
-      + (s3 - 2 * s2 + s) * dt * m[lo]
-      + (-2 * s3 + 3 * s2) * ys[lo + 1]
-      + (s3 - s2) * dt * m[lo + 1];
-  }};
 }}
 
 function calcSeriesStats(slice, key) {{
@@ -1155,35 +1198,33 @@ function drawGlowChart(canvasId, panelKey, series, opts) {{
   const winMs = rtWindow * 1000;
   const basePerf = rtPaused ? rtPausedPerfMs : performance.now();
   const latestSampleT = rtBuf.length ? rtBuf[rtBuf.length - 1].t : basePerf;
-  const firstSampleT = rtBuf.length ? rtBuf[0].t : basePerf;
-  // Smooth continuous playhead trailing 2.4s behind real-time once 2.4s of data exists
-  const spanMs = Math.max(0, latestSampleT - firstSampleT);
-  const effectiveLag = spanMs >= RT_LAG_MS + 600 ? RT_LAG_MS : Math.min(RT_LAG_MS, spanMs * 0.45);
-  const playheadT = Math.min(latestSampleT, basePerf - effectiveLag);
+  // Strictly monotonic constant-lag playhead (trails RT_LAG_MS=3s behind real-time so EVERY
+  // rendered curve segment is 100% finalized and IMMUTABLE — never bends when new samples arrive!)
+  const rawPlayhead = Math.min(latestSampleT, basePerf - RT_LAG_MS);
+  if (!rtPaused) {{
+    rtLastPlayheadT = rtLastPlayheadT > 0 ? Math.max(rtLastPlayheadT, rawPlayhead) : rawPlayhead;
+  }}
+  const playheadT = rtPaused ? Math.min(latestSampleT, rtLastPlayheadT || rawPlayhead) : rtLastPlayheadT;
   const startT = playheadT - winMs;
-  // Keep 2 extra samples outside [startT, playheadT] on both ends so spline slopes stay exact!
-  const visible = rtBuf.filter(p => p.t >= startT - 4000 && p.t <= playheadT + 4000);
+  const visible = rtBuf.filter(p => p.t >= startT - 5000 && p.t <= playheadT + 5000);
 
   let minY = opts.minY ?? 0;
-  let targetMaxY = opts.maxY ?? 100;
+  let maxY = opts.maxY ?? 100;
   if (opts.autoMax) {{
-    let peak = opts.minTop ?? 60;
+    // Non-shrinking high-water ceiling: ONLY expands if a value exceeds current ceiling,
+    // NEVER shrinks/oscillates as old peaks scroll off -> already-drawn lines stay 100% vertically rock-steady!
+    let peak = Math.max(opts.minTop ?? 60, rtHighWaterMaxY[panelKey] || 0);
     for (const s of series) {{
       if (s.secondary) continue;
       for (const p of visible) {{
         const v = p[s.key];
-        if (v != null && v > peak) peak = v;
+        if (v != null && v * 1.12 > peak) peak = v * 1.12;
       }}
     }}
-    targetMaxY = Math.ceil((peak * 1.15) / (opts.step || 10)) * (opts.step || 10);
+    const stepped = Math.ceil(peak / (opts.step || 10)) * (opts.step || 10);
+    if (stepped > (rtHighWaterMaxY[panelKey] || 0)) rtHighWaterMaxY[panelKey] = stepped;
+    maxY = rtHighWaterMaxY[panelKey];
   }}
-  // Exponentially smooth Y-axis ceiling so gridlines & curves NEVER snap vertically!
-  if (rtSmoothMaxY[panelKey] == null || Math.abs(rtSmoothMaxY[panelKey] - targetMaxY) > targetMaxY * 2) {{
-    rtSmoothMaxY[panelKey] = targetMaxY;
-  }} else {{
-    rtSmoothMaxY[panelKey] += (targetMaxY - rtSmoothMaxY[panelKey]) * 0.08;
-  }}
-  const maxY = opts.autoMax ? rtSmoothMaxY[panelKey] : targetMaxY;
 
   // Subtle vertical time-grid & horizontal value-grid
   ctx.font = "600 10px Inter,system-ui,sans-serif";
@@ -1236,10 +1277,10 @@ function drawGlowChart(canvasId, panelKey, series, opts) {{
     ctx.restore();
   }}
 
-  if (visible.length < 2) {{
+  if (visible.length < 2 || playheadT <= visible[0].t) {{
     ctx.fillStyle = "rgba(148,163,184,0.6)";
     ctx.textAlign = "center";
-    ctx.fillText(IS_HU ? "Élő telemetria adatfolyam pufferelése (2-3 minta)..." : "Buffering real-time telemetry (2-3 samples)...", padL + plotW / 2, padT + plotH / 2);
+    ctx.fillText(IS_HU ? "Élő telemetria pufferelése (3 mp)..." : "Buffering real-time telemetry (3s)...", padL + plotW / 2, padT + plotH / 2);
     return;
   }}
 
@@ -1250,7 +1291,10 @@ function drawGlowChart(canvasId, panelKey, series, opts) {{
 
   let anyDrawn = false;
   const edgeBadges = [];
-  const pulseR = 5.2 + Math.sin(performance.now() * 0.005) * 1.8;
+  const pulseR = 5.0 + Math.sin(performance.now() * 0.0045) * 1.6;
+  // FIXED world-time grid step so every vertex stays pinned to its exact timestamp and strictly
+  // translates left pixel-by-pixel with ZERO sub-pixel wobble!
+  const gridStepMs = Math.max(150, Math.round(winMs / 160));
 
   for (const s of series) {{
     const sMin = s.minY ?? minY;
@@ -1261,28 +1305,27 @@ function drawGlowChart(canvasId, panelKey, series, opts) {{
       return padT + plotH * (1 - norm);
     }};
 
-    const ts = [];
-    const ys = [];
-    for (const p of visible) {{
-      const v = p[s.key];
-      if (v != null && isFinite(v)) {{
-        ts.push(p.t);
-        ys.push(v);
-      }}
-    }}
-    if (ts.length < 2) continue;
+    const valid = visible.filter(p => p[s.key] != null && isFinite(p[s.key]));
+    if (valid.length < 2) continue;
 
-    const evalSpline = buildMonotoneSpline(ts, ys);
-    const tFrom = Math.max(startT, ts[0]);
-    const tTo = Math.min(playheadT, ts[ts.length - 1]);
+    const tFrom = Math.max(startT, valid[0].t);
+    const tTo = Math.min(playheadT, valid[valid.length - 1].t);
     if (tTo <= tFrom) continue;
 
-    const subSteps = Math.max(32, Math.min(200, Math.round(((tTo - tFrom) / winMs) * plotW * 0.6)));
+    // Collect fixed world-time ticks + exact start/end boundaries
+    const sampleTimes = [tFrom];
+    const firstTick = Math.ceil(tFrom / gridStepMs) * gridStepMs;
+    for (let tk = firstTick; tk < tTo; tk += gridStepMs) {{
+      if (tk > tFrom) sampleTimes.push(tk);
+    }}
+    sampleTimes.push(tTo);
+
     const pts = [];
+    let segIdx = 0;
     let lastVal = null;
-    for (let k = 0; k <= subSteps; k++) {{
-      const tk = tFrom + ((tTo - tFrom) * k) / subSteps;
-      const interp = Math.min(sMax, Math.max(sMin, evalSpline(tk)));
+    for (const tk of sampleTimes) {{
+      while (segIdx < valid.length - 2 && valid[segIdx + 1].t < tk) segIdx++;
+      const interp = Math.min(sMax, Math.max(sMin, evalBakedHermite(valid[segIdx], valid[segIdx + 1], s.key, tk)));
       const x = padL + plotW - ((playheadT - tk) / winMs) * plotW;
       pts.push({{ x, y: toY(interp), raw: interp }});
       lastVal = interp;
@@ -1475,6 +1518,9 @@ document.getElementById("rt-pause-btn")?.addEventListener("click", e => {{
 }});
 document.getElementById("rt-clear-btn")?.addEventListener("click", () => {{
   rtBuf.length = 0;
+  rtLastPlayheadT = 0;
+  rtHighWaterMaxY.clocks = 3000;
+  rtHighWaterMaxY.fps = 120;
   showToast(IS_HU ? "Grafikon előzmény törölve" : "Chart buffer cleared");
 }});
 
@@ -2151,7 +2197,8 @@ function renderMedia() {{
     return `<div class="m-card">
       <div class="m-thumb" onclick="openPreviewIdx(${{idx}})">
         <img src="/api/media/${{idEnc}}/thumb" onerror="this.style.display='none'" loading="lazy" />
-        <span class="badge">${{isVid ? "▶ " + (m.durationSecs || 30) + "s" : "📷 IMG"}}</span>
+        ${{isVid ? `<div class="m-play-orb">▶</div>` : ""}}
+        <span class="badge">${{isVid ? "🎬 " + (m.durationSecs || 30) + "s" : "📷 " + (m.width && m.height ? m.width + "×" + m.height : "IMG")}}</span>
         <div class="badge-right">${{badges.join("")}}</div>
       </div>
       <div class="m-meta">
@@ -2160,8 +2207,8 @@ function renderMedia() {{
           <small>${{fmtSize(m.sizeBytes)}} • ${{new Date(m.createdAt).toLocaleString()}}</small>
         </div>
         <div class="row" style="gap:6px;flex-wrap:nowrap;">
-          <a class="btn sky" style="padding:6px 10px;font-size:.76rem;" href="/api/media/${{idEnc}}/file?download=1" download>↓</a>
-          <button class="btn danger" style="padding:6px 10px;font-size:.76rem;" onclick="askDeleteMedia(${{idx}})">🗑</button>
+          <a class="btn sky" style="padding:7px 12px;font-size:.8rem;" href="/api/media/${{idEnc}}/file?download=1" download>↓</a>
+          <button class="btn danger" style="padding:7px 12px;font-size:.8rem;" onclick="askDeleteMedia(${{idx}})">🗑</button>
         </div>
       </div>
     </div>`;
@@ -2185,44 +2232,139 @@ function askDeleteMedia(idx, closePreviewAfter = false) {{
   }});
 }}
 
+// === PRIMEPLAYER WEB (Keyboard Shortcuts + Mobile Touch Gestures + Auto-Hide HUD) ===
 let activeVideoEl = null;
-const SPEEDS = [0.5, 1, 1.5, 2];
+const SPEEDS = [0.5, 1, 1.25, 1.5, 2];
 let speedIdx = 1;
+let hudHideTimer = null;
+let lastTapTime = 0;
+let lastTapSide = "";
+let touchStartX = 0;
+
+function showPrimeHud(keepOpen = false) {{
+  const sh = document.getElementById("pp-shell");
+  if (!sh) return;
+  sh.classList.remove("hud-hidden");
+  clearTimeout(hudHideTimer);
+  if (!keepOpen && activeVideoEl && !activeVideoEl.paused) {{
+    hudHideTimer = setTimeout(() => {{
+      if (activeVideoEl && !activeVideoEl.paused) sh.classList.add("hud-hidden");
+    }}, 2800);
+  }}
+}}
+function flashSeekIndicator(side, label) {{
+  const el = document.getElementById(side === "left" ? "pp-flash-l" : "pp-flash-r");
+  if (!el) return;
+  el.textContent = label;
+  el.classList.add("show");
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove("show"), 650);
+}}
+function seekBy(deltaSec) {{
+  if (!activeVideoEl) return;
+  activeVideoEl.currentTime = Math.max(0, Math.min(activeVideoEl.duration || 99999, activeVideoEl.currentTime + deltaSec));
+  flashSeekIndicator(deltaSec < 0 ? "left" : "right", deltaSec < 0 ? `⏪ ${{deltaSec}}s` : `+${{deltaSec}}s ⏩`);
+  showPrimeHud();
+}}
+
 function bindVideoControls(vid) {{
   activeVideoEl = vid;
   speedIdx = 1;
   const bar = document.getElementById("v-controls");
   const playBtn = document.getElementById("v-play");
-  const seek = document.getElementById("v-seek");
+  const track = document.getElementById("pp-track");
+  const prog = document.getElementById("pp-prog");
+  const bufBar = document.getElementById("pp-buf");
+  const hoverTime = document.getElementById("pp-hover-time");
   const timeEl = document.getElementById("v-time");
   const muteBtn = document.getElementById("v-mute");
   const volIn = document.getElementById("v-vol");
   const speedBtn = document.getElementById("v-speed");
+  const loopBtn = document.getElementById("v-loop");
+  const pipBtn = document.getElementById("v-pip");
+  const shell = document.getElementById("pp-shell");
   bar.classList.remove("hidden");
   speedBtn.textContent = "1×";
+  loopBtn.classList.toggle("active", Boolean(vid.loop));
+
   const sync = () => {{
     if (!vid) return;
     playBtn.textContent = vid.paused ? "▶" : "❚❚";
     const dur = vid.duration || 0, cur = vid.currentTime || 0;
-    if (dur > 0) seek.value = String(Math.round((cur / dur) * 1000));
+    const pct = dur > 0 ? Math.min(100, (cur / dur) * 100) : 0;
+    if (prog) prog.style.width = pct.toFixed(2) + "%";
+    if (bufBar && dur > 0 && vid.buffered.length) {{
+      const bEnd = vid.buffered.end(vid.buffered.length - 1);
+      bufBar.style.width = Math.min(100, (bEnd / dur) * 100).toFixed(2) + "%";
+    }}
     timeEl.textContent = `${{fmtTime(cur)}} / ${{fmtTime(dur)}}`;
     muteBtn.textContent = vid.muted || vid.volume === 0 ? "🔇" : "🔊";
+    volIn.value = String(vid.muted ? 0 : vid.volume);
+    if (vid.paused) showPrimeHud(true);
   }};
+
+  // Interactive scrub bar (Mouse + Touch drag + hover timestamp preview!)
+  let scrubbing = false;
+  const scrubAt = (clientX, commit) => {{
+    if (!track || !vid.duration) return;
+    const r = track.getBoundingClientRect();
+    const frac = Math.min(1, Math.max(0, (clientX - r.left) / Math.max(1, r.width)));
+    const targetSec = frac * vid.duration;
+    if (hoverTime) {{
+      hoverTime.style.display = "block";
+      hoverTime.style.left = (frac * 100).toFixed(1) + "%";
+      hoverTime.textContent = fmtTime(targetSec);
+    }}
+    if (commit) {{
+      vid.currentTime = targetSec;
+      sync();
+    }}
+  }};
+  track.onpointerdown = e => {{ scrubbing = true; track.setPointerCapture?.(e.pointerId); scrubAt(e.clientX, true); showPrimeHud(true); }};
+  track.onpointermove = e => {{ scrubAt(e.clientX, scrubbing); }};
+  track.onpointerup = () => {{ scrubbing = false; if (hoverTime) hoverTime.style.display = "none"; showPrimeHud(); }};
+  track.onpointerleave = () => {{ if (!scrubbing && hoverTime) hoverTime.style.display = "none"; }};
+
+  // Mobile double-tap left/right = ±10s, single-tap = toggle play/HUD
+  vid.onclick = e => {{
+    const now = Date.now();
+    const r = vid.getBoundingClientRect();
+    const frac = (e.clientX - r.left) / Math.max(1, r.width);
+    const side = frac < 0.35 ? "left" : frac > 0.65 ? "right" : "center";
+    if (now - lastTapTime < 300 && side === lastTapSide && side !== "center") {{
+      lastTapTime = 0;
+      seekBy(side === "left" ? -10 : 10);
+      return;
+    }}
+    lastTapTime = now;
+    lastTapSide = side;
+    if (shell.classList.contains("hud-hidden")) {{
+      showPrimeHud();
+    }} else {{
+      vid.paused ? vid.play() : vid.pause();
+      showPrimeHud();
+    }}
+  }};
+
   vid.addEventListener("timeupdate", sync);
+  vid.addEventListener("progress", sync);
   vid.addEventListener("loadedmetadata", sync);
-  vid.addEventListener("play", sync);
-  vid.addEventListener("pause", sync);
-  vid.addEventListener("click", () => (vid.paused ? vid.play() : vid.pause()));
-  playBtn.onclick = () => (vid.paused ? vid.play() : vid.pause());
-  document.getElementById("v-back5").onclick = () => {{ vid.currentTime = Math.max(0, vid.currentTime - 5); }};
-  document.getElementById("v-fwd5").onclick = () => {{ vid.currentTime = Math.min(vid.duration || 9999, vid.currentTime + 5); }};
-  seek.oninput = () => {{ if (vid.duration) vid.currentTime = (Number(seek.value) / 1000) * vid.duration; }};
-  muteBtn.onclick = () => {{ vid.muted = !vid.muted; sync(); }};
-  volIn.oninput = () => {{ vid.volume = Number(volIn.value); vid.muted = vid.volume === 0; sync(); }};
-  speedBtn.onclick = () => {{ speedIdx = (speedIdx + 1) % SPEEDS.length; vid.playbackRate = SPEEDS[speedIdx]; speedBtn.textContent = SPEEDS[speedIdx] + "×"; }};
-  document.getElementById("v-fs").onclick = () => {{ const st = document.getElementById("viewer-stage"); if (document.fullscreenElement) document.exitFullscreen(); else st.requestFullscreen?.(); }};
+  vid.addEventListener("play", () => {{ sync(); showPrimeHud(); }});
+  vid.addEventListener("pause", () => {{ sync(); showPrimeHud(true); }});
+  playBtn.onclick = () => {{ vid.paused ? vid.play() : vid.pause(); showPrimeHud(); }};
+  document.getElementById("v-back10").onclick = () => seekBy(-10);
+  document.getElementById("v-fwd10").onclick = () => seekBy(10);
+  muteBtn.onclick = () => {{ vid.muted = !vid.muted; sync(); showPrimeHud(); }};
+  volIn.oninput = () => {{ vid.volume = Number(volIn.value); vid.muted = vid.volume === 0; sync(); showPrimeHud(); }};
+  speedBtn.onclick = () => {{ speedIdx = (speedIdx + 1) % SPEEDS.length; vid.playbackRate = SPEEDS[speedIdx]; speedBtn.textContent = SPEEDS[speedIdx] + "×"; showPrimeHud(); }};
+  loopBtn.onclick = () => {{ vid.loop = !vid.loop; loopBtn.classList.toggle("active", vid.loop); showPrimeHud(); }};
+  pipBtn.onclick = async () => {{ try {{ if (document.pictureInPictureElement) await document.exitPictureInPicture(); else if (vid.requestPictureInPicture) await vid.requestPictureInPicture(); }} catch {{}} }};
+  document.getElementById("v-fs").onclick = () => {{ if (document.fullscreenElement) document.exitFullscreen(); else shell.requestFullscreen?.(); }};
+  shell.onmousemove = () => showPrimeHud();
   sync();
+  showPrimeHud();
 }}
+
 function openPreviewIdx(idx) {{
   const list = window.__filteredMedia || [];
   if (!list.length) return;
@@ -2233,6 +2375,7 @@ function openPreviewIdx(idx) {{
   const body = document.getElementById("preview-body");
   const zoomBtn = document.getElementById("preview-zoom-btn");
   activeVideoEl = null;
+  showPrimeHud(true);
   document.getElementById("preview-title").textContent = `${{m.gameTitle || "PrimeStation"}} (${{activePreviewIdx + 1}} / ${{list.length}})`;
   document.getElementById("preview-sub").textContent = `${{m.fileName}}${{m.sizeBytes ? " • " + fmtSize(m.sizeBytes) : ""}}${{m.hasVault ? " • Save Vault" : ""}}${{m.hasLocal ? (IS_HU ? " • Helyi" : " • Local") : ""}}`;
   const dl = document.getElementById("preview-dl");
@@ -2241,7 +2384,7 @@ function openPreviewIdx(idx) {{
   document.getElementById("preview-del-btn").onclick = () => askDeleteMedia(activePreviewIdx, true);
   if (m.kind === "video") {{
     zoomBtn.classList.add("hidden");
-    body.innerHTML = `<video id="active-player" src="/api/media/${{idEnc}}/file" autoplay playsinline></video>`;
+    body.innerHTML = `<video id="active-player" src="/api/media/${{idEnc}}/file" poster="/api/media/${{idEnc}}/thumb" autoplay playsinline></video>`;
     const vid = document.getElementById("active-player");
     if (vid) bindVideoControls(vid);
   }} else {{
@@ -2250,29 +2393,59 @@ function openPreviewIdx(idx) {{
     body.innerHTML = `<img id="active-photo" src="/api/media/${{idEnc}}/file" alt="" />`;
     const img = document.getElementById("active-photo");
     const toggleZoom = () => img?.classList.toggle("zoomed");
+    img?.addEventListener("dblclick", toggleZoom);
     img?.addEventListener("click", toggleZoom);
     zoomBtn.onclick = toggleZoom;
   }}
   modal.classList.add("open");
 }}
 function closePreview() {{
+  clearTimeout(hudHideTimer);
   activeVideoEl = null;
   activePreviewIdx = -1;
+  if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {{}});
   document.getElementById("preview-body").innerHTML = "";
   document.getElementById("v-controls").classList.add("hidden");
+  document.getElementById("pp-shell")?.classList.remove("hud-hidden");
   document.getElementById("preview-modal").classList.remove("open");
 }}
 document.getElementById("preview-close")?.addEventListener("click", closePreview);
 document.getElementById("preview-prev")?.addEventListener("click", () => openPreviewIdx(activePreviewIdx - 1));
 document.getElementById("preview-next")?.addEventListener("click", () => openPreviewIdx(activePreviewIdx + 1));
+document.getElementById("preview-modal")?.addEventListener("click", e => {{ if (e.target.id === "preview-modal") closePreview(); }});
+
+// Mobile swipe left/right on photo viewer for next/prev!
+const ppShellEl = document.getElementById("pp-shell");
+ppShellEl?.addEventListener("touchstart", e => {{ if (e.touches[0]) touchStartX = e.touches[0].clientX; }}, {{ passive: true }});
+ppShellEl?.addEventListener("touchend", e => {{
+  if (activeVideoEl || !e.changedTouches[0]) return;
+  const dx = e.changedTouches[0].clientX - touchStartX;
+  if (Math.abs(dx) > 65) openPreviewIdx(activePreviewIdx + (dx < 0 ? 1 : -1));
+}}, {{ passive: true }});
+
 document.addEventListener("keydown", e => {{
   if (document.getElementById("confirm-modal").classList.contains("open")) {{ if (e.key === "Escape") document.getElementById("confirm-cancel").click(); return; }}
   if (document.getElementById("game-modal").classList.contains("open")) {{ if (e.key === "Escape") document.getElementById("game-modal").classList.remove("open"); return; }}
   if (!document.getElementById("preview-modal").classList.contains("open")) return;
-  if (e.key === "Escape") closePreview();
-  else if (e.key === "ArrowLeft") openPreviewIdx(activePreviewIdx - 1);
-  else if (e.key === "ArrowRight") openPreviewIdx(activePreviewIdx + 1);
-  else if (e.key === " " && activeVideoEl) {{ e.preventDefault(); activeVideoEl.paused ? activeVideoEl.play() : activeVideoEl.pause(); }}
+  const k = e.key.toLowerCase();
+  if (e.key === "Escape") {{ closePreview(); return; }}
+  if (k === "n") {{ openPreviewIdx(activePreviewIdx + 1); return; }}
+  if (k === "p") {{ openPreviewIdx(activePreviewIdx - 1); return; }}
+  if (activeVideoEl) {{
+    if (e.key === " " || k === "k") {{ e.preventDefault(); activeVideoEl.paused ? activeVideoEl.play() : activeVideoEl.pause(); showPrimeHud(); }}
+    else if (e.key === "ArrowLeft") {{ e.preventDefault(); seekBy(-5); }}
+    else if (e.key === "ArrowRight") {{ e.preventDefault(); seekBy(5); }}
+    else if (k === "j") {{ e.preventDefault(); seekBy(-10); }}
+    else if (k === "l") {{ e.preventDefault(); seekBy(10); }}
+    else if (e.key === "ArrowUp") {{ e.preventDefault(); activeVideoEl.volume = Math.min(1, activeVideoEl.volume + 0.1); activeVideoEl.muted = false; showPrimeHud(); }}
+    else if (e.key === "ArrowDown") {{ e.preventDefault(); activeVideoEl.volume = Math.max(0, activeVideoEl.volume - 0.1); showPrimeHud(); }}
+    else if (k === "m") {{ activeVideoEl.muted = !activeVideoEl.muted; showPrimeHud(); }}
+    else if (k === "f") {{ const sh = document.getElementById("pp-shell"); if (document.fullscreenElement) document.exitFullscreen(); else sh.requestFullscreen?.(); }}
+  }} else {{
+    if (e.key === "ArrowLeft") openPreviewIdx(activePreviewIdx - 1);
+    else if (e.key === "ArrowRight") openPreviewIdx(activePreviewIdx + 1);
+    else if (k === "z") document.getElementById("active-photo")?.classList.toggle("zoomed");
+  }}
 }});
 document.querySelectorAll("[data-mf]").forEach(btn => {{
   btn.addEventListener("click", () => {{

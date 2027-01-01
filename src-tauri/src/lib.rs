@@ -927,14 +927,14 @@ async fn install_driver_update_cmd(
 /// so no save data or progress can EVER be lost on shutdown or app close!
 pub(crate) fn persist_critical_state_and_saves_sync(state: &AppState) {
     let base_dir = state.storage.base_dir.clone();
-    let active_profile_id = state
+    let (active_profile_id, save_sync_enabled) = state
         .settings
         .lock()
         .map(|s| {
             let _ = state.storage.save_settings(&s);
-            s.active_profile_id.clone()
+            (s.active_profile_id.clone(), s.save_vault.game_save_sync_enabled)
         })
-        .unwrap_or_else(|_| "default".to_string());
+        .unwrap_or_else(|_| ("default".to_string(), false));
     let games_snapshot = state
         .games
         .lock()
@@ -950,7 +950,10 @@ pub(crate) fn persist_critical_state_and_saves_sync(state: &AppState) {
         let _ = state.storage.save_captured_media(&cm);
     }
     state.telemetry.persist_lifetime_stats_now(&base_dir);
-    save_vault::backup_active_profile_local_sync(&base_dir, &games_snapshot, &active_profile_id);
+    // ONLY copy game saves if the user explicitly opted into Game Save Sync!
+    if save_sync_enabled {
+        save_vault::backup_active_profile_local_sync(&base_dir, &games_snapshot, &active_profile_id);
+    }
 }
 
 #[tauri::command]
@@ -1816,8 +1819,8 @@ pub(crate) fn launch_game_inner(
                     rpc.set_menu_presence(game_cnt, &prof_name);
                 });
 
-                // ALWAYS mirror the exited game's saves into the active profile's local Data Pool!
-                {
+                // ONLY touch/backup game saves if the user explicitly enabled Game Save Sync!
+                if vault_cfg.game_save_sync_enabled {
                     let g_pool = game_for_exit.clone();
                     let base_pool = st.storage.base_dir.clone();
                     let pid_pool = prof_id.clone();
@@ -1828,30 +1831,30 @@ pub(crate) fn launch_game_inner(
                             &g_pool,
                         );
                     });
-                }
 
-                if vault_cfg.enabled && vault_cfg.auto_backup_on_game_exit {
-                    let g_exit = game_for_exit.clone();
-                    let vault_records_arc = Arc::clone(&st.vault_records);
-                    let app_v = app_for_save.clone();
-                    let base_v = st.storage.base_dir.clone();
-                    tauri::async_runtime::spawn(async move {
-                        if let Ok(rec) = save_vault::backup_game_saves(
-                        Some(&app_v),
-                        &vault_cfg,
-                        &g_exit,
-                        &prof_id,
-                    )
-                    .await
-                    {
-                            if let Ok(mut lock) = vault_records_arc.lock() {
-                                lock.insert(0, rec.clone());
-                                lock.truncate(80);
-                                let _ = Storage::new(base_v).save_vault_records(&lock);
+                    if vault_cfg.enabled && vault_cfg.auto_backup_on_game_exit {
+                        let g_exit = game_for_exit.clone();
+                        let vault_records_arc = Arc::clone(&st.vault_records);
+                        let app_v = app_for_save.clone();
+                        let base_v = st.storage.base_dir.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Ok(rec) = save_vault::backup_game_saves(
+                                Some(&app_v),
+                                &vault_cfg,
+                                &g_exit,
+                                &prof_id,
+                            )
+                            .await
+                            {
+                                if let Ok(mut lock) = vault_records_arc.lock() {
+                                    lock.insert(0, rec.clone());
+                                    lock.truncate(80);
+                                    let _ = Storage::new(base_v).save_vault_records(&lock);
+                                }
+                                let _ = app_v.emit("vault-backup-completed", rec);
                             }
-                            let _ = app_v.emit("vault-backup-completed", rec);
-                        }
-                    });
+                        });
+                    }
                 }
             }
             let (resume_tx, tx_cfg) = settings_for_exit
@@ -3904,6 +3907,9 @@ async fn refresh_vault_media_cmd(
                     }) {
                         existing.remote_ref = r.remote_ref.clone();
                         existing.remote_backend = r.remote_backend.clone();
+                        if existing.thumb_path.is_none() && r.thumb_path.is_some() {
+                            existing.thumb_path = r.thumb_path.clone();
+                        }
                         if existing.size_bytes == 0 {
                             existing.size_bytes = r.size_bytes;
                         }
@@ -3942,6 +3948,47 @@ async fn refresh_vault_media_cmd(
                     None => lock.clone(),
                 }
             };
+            // Background thumbnail hydration for any Vault/NAS images or videos missing a local thumbnail!
+            let missing_thumbs: Vec<CapturedMediaItem> = merged_filtered
+                .iter()
+                .filter(|m| {
+                    !m.thumb_path
+                        .as_deref()
+                        .map(|p| std::path::Path::new(p).exists())
+                        .unwrap_or(false)
+                })
+                .take(24)
+                .cloned()
+                .collect();
+            if !missing_thumbs.is_empty() {
+                let app_th = app.clone();
+                let base_th = state.storage.base_dir.clone();
+                let vault_th = vault_cfg.clone();
+                let media_arc = Arc::clone(&state.captured_media);
+                tauri::async_runtime::spawn(async move {
+                    let mut any_updated = false;
+                    for item in missing_thumbs {
+                        if let Some(tp) =
+                            save_vault::ensure_media_thumbnail(&base_th, &vault_th, &item).await
+                        {
+                            let tp_str = tp.to_string_lossy().to_string();
+                            if let Ok(mut lock) = media_arc.lock() {
+                                if let Some(slot) = lock.iter_mut().find(|m| m.id == item.id) {
+                                    slot.thumb_path = Some(tp_str);
+                                    any_updated = true;
+                                }
+                            }
+                        }
+                    }
+                    if any_updated {
+                        if let Ok(lock) = media_arc.lock() {
+                            let _ = Storage::new(base_th).save_captured_media(&lock);
+                        }
+                        let _ = app_th.emit("captured-media-updated", ());
+                    }
+                });
+            }
+
             Ok(VaultMediaRefreshResult {
                 items: merged_filtered,
                 vault_enabled: true,
@@ -4358,10 +4405,16 @@ async fn restore_game_saves_vault_cmd(
             .cloned()
             .ok_or_else(|| "Game not found".to_string())?
     };
-    let restored_path =
-        save_vault::restore_game_saves(Some(&app), &vault_cfg, &game, &profile_id).await?;
-    // Mirror restored Vault saves straight back into the active profile's local Data Pool!
     let base_dir = state.storage.base_dir.clone();
+    let restored_path = save_vault::restore_game_saves(
+        Some(&app),
+        Some(&base_dir),
+        &vault_cfg,
+        &game,
+        &profile_id,
+    )
+    .await?;
+    // Mirror restored Vault saves straight back into the active profile's local Data Pool!
     let _ = tokio::task::spawn_blocking(move || {
         save_vault::backup_game_to_profile_pool(&base_dir, &profile_id, &game)
     })
@@ -4512,6 +4565,24 @@ async fn list_profile_saves_status_cmd(
 }
 
 #[tauri::command]
+async fn list_saved_game_backups_cmd(
+    state: State<'_, AppState>,
+) -> Result<Vec<models::SavedGameBackupEntry>, String> {
+    let (vault_cfg, profile_id) = state
+        .settings
+        .lock()
+        .map(|s| (s.save_vault.clone(), s.active_profile_id.clone()))
+        .unwrap_or_default();
+    let games = state
+        .games
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let base_dir = state.storage.base_dir.clone();
+    Ok(save_vault::list_saved_game_backups(&base_dir, &vault_cfg, &games, &profile_id).await)
+}
+
+#[tauri::command]
 async fn backup_active_profile_on_logout_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -4529,6 +4600,27 @@ async fn backup_active_profile_on_logout_cmd(
             (s.save_vault.clone(), s.active_profile_id.clone(), pname)
         })
         .unwrap_or_default();
+    if !vault_cfg.game_save_sync_enabled {
+        let _ = app.emit(
+            "profile-sync-progress",
+            models::ProfileSyncProgressEvent {
+                active: false,
+                phase: "done".to_string(),
+                profile_name,
+                target_profile_name: None,
+                current_game: None,
+                done: 1,
+                total: 1,
+            },
+        );
+        return Ok(ProfileSwitchSyncResult {
+            active_profile_id: profile_id,
+            backed_up_count: 0,
+            restored_count: 0,
+            vault_mirrored_count: 0,
+            vault_conflicts: Vec::new(),
+        });
+    }
     let games = state
         .games
         .lock()
@@ -4595,6 +4687,29 @@ async fn switch_profile_with_sync_cmd(
             (s.save_vault.clone(), s.active_profile_id.clone(), pn, tn)
         })
         .unwrap_or_default();
+
+    // Respect opt-in safety setting: NEVER move, swap, or clear live game save folders unless explicitly enabled!
+    if !vault_cfg.game_save_sync_enabled {
+        let _ = app.emit(
+            "profile-sync-progress",
+            models::ProfileSyncProgressEvent {
+                active: false,
+                phase: "done".to_string(),
+                profile_name: target_name,
+                target_profile_name: None,
+                current_game: None,
+                done: 1,
+                total: 1,
+            },
+        );
+        return Ok(ProfileSwitchSyncResult {
+            active_profile_id: target_profile_id,
+            backed_up_count: 0,
+            restored_count: 0,
+            vault_mirrored_count: 0,
+            vault_conflicts: Vec::new(),
+        });
+    }
 
     let games = state
         .games
@@ -5439,6 +5554,7 @@ pub fn run() {
             restore_primestation_vault_cmd,
             restore_game_saves_vault_cmd,
             get_game_save_status_cmd,
+            list_saved_game_backups_cmd,
             restore_profile_pool_save_cmd,
             restore_safety_save_cmd,
             set_game_custom_save_dir_cmd,

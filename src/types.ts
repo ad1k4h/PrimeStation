@@ -176,6 +176,22 @@ export interface GameSaveLocationInfo {
   hasSafetyBackup?: boolean;
 }
 
+export interface SavedGameBackupEntry {
+  id: string;
+  gameId: string;
+  gameTitle: string;
+  profileId: string;
+  storageKind: "local" | "vault" | "safety" | string;
+  backend: string;
+  updatedAt: string;
+  sizeBytes: number;
+  fileCount: number;
+  sourceDir?: string | null;
+  backupPath: string;
+  sampleFiles: string[];
+  coverPath?: string | null;
+}
+
 export interface ProfileSyncProgressEvent {
   active: boolean;
   phase: "logout" | "backup" | "restore" | "vault_check" | "done" | string;
@@ -337,6 +353,7 @@ export interface OledProtectionSettings {
 export interface SaveVaultSettings {
   enabled: boolean;
   backend: "smb" | "ftp" | "google_drive" | string;
+  gameSaveSyncEnabled?: boolean;
   autoBackupOnGameExit: boolean;
   backupSettingsAndTrophies: boolean;
   uploadCapturedMedia: boolean;

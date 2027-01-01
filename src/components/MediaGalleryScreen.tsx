@@ -7,11 +7,16 @@ import {
   ChevronRight,
   Cloud,
   Film,
+  FolderOpen,
+  HardDrive,
   Loader2,
   Play,
+  RotateCcw,
+  Shield,
   Trash2,
   X,
 } from "lucide-react";
+import { listen } from "@tauri-apps/api/event";
 import { ps5Audio } from "../audio/ps5Audio";
 import { useConsoleInput } from "../input/controllerEngine";
 import {
@@ -21,7 +26,7 @@ import {
 } from "../input/spatialNav";
 import { api, isTauriRuntime, resolveAssetUrl } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
-import type { CapturedMediaItem } from "../types";
+import type { CapturedMediaItem, SavedGameBackupEntry } from "../types";
 import { BottomHintBar } from "./BottomHintBar";
 import { formatBitrate } from "./TopBar";
 
@@ -49,17 +54,84 @@ export const MediaGalleryScreen: React.FC = () => {
 
   const isHu = settings.language === "hu";
   const [selectedGameId, setSelectedGameId] = useState<string>("all");
-  const [kindFilter, setKindFilter] = useState<"all" | "screenshot" | "video">("all");
+  const [kindFilter, setKindFilter] = useState<"all" | "screenshot" | "video" | "saves">("all");
+  const [savedBackups, setSavedBackups] = useState<SavedGameBackupEntry[]>([]);
+  const [savesLoading, setSavesLoading] = useState(false);
+  const [restoringSaveId, setRestoringSaveId] = useState<string | null>(null);
+  const [confirmRestoreEntry, setConfirmRestoreEntry] = useState<SavedGameBackupEntry | null>(null);
   const [viewerItem, setViewerItem] = useState<CapturedMediaItem | null>(null);
   const [viewerUrl, setViewerUrl] = useState<string | null>(null);
   const [viewerLoading, setViewerLoading] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
+  const loadSavedBackups = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    setSavesLoading(true);
+    try {
+      const list = await api.listSavedGameBackups();
+      setSavedBackups(list);
+    } catch {
+      setSavedBackups([]);
+    } finally {
+      setSavesLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     void loadCapturedMedia(null);
+    void loadSavedBackups();
     const id = window.setTimeout(() => focusFirstIn(containerRef.current, false), 80);
     return () => window.clearTimeout(id);
-  }, [loadCapturedMedia]);
+  }, [loadCapturedMedia, loadSavedBackups]);
+
+  // Refresh media list automatically whenever background NAS/Vault thumbnail hydration finishes!
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let unlisten: (() => void) | null = null;
+    void listen("captured-media-updated", () => {
+      void api.listCapturedMedia(null).then((items) => {
+        usePrimeStore.setState({ capturedMedia: items });
+      });
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  const executeSaveRestore = useCallback(
+    async (entry: SavedGameBackupEntry) => {
+      if (!isTauriRuntime()) return;
+      setRestoringSaveId(entry.id);
+      try {
+        let restoredPath = "";
+        if (entry.storageKind === "vault") {
+          restoredPath = await api.restoreGameSavesVault(entry.gameId);
+        } else if (entry.storageKind === "safety") {
+          restoredPath = await api.restoreSafetySave(entry.gameId);
+        } else {
+          restoredPath = await api.restoreProfilePoolSave(entry.gameId);
+        }
+        pushToast({
+          title: isHu ? "Játékmentés visszaállítva!" : "Game Save Restored!",
+          subtitle: `${entry.gameTitle} → ${restoredPath}`,
+          kind: "success",
+        });
+        void loadSavedBackups();
+      } catch (e) {
+        pushToast({
+          title: isHu ? "Mentés visszaállítási hiba" : "Save Restore Failed",
+          subtitle: String(e),
+          kind: "warning",
+        });
+      } finally {
+        setRestoringSaveId(null);
+        setConfirmRestoreEntry(null);
+      }
+    },
+    [isHu, pushToast, loadSavedBackups],
+  );
 
   const gameChips = useMemo(() => {
     const map = new Map<string, { id: string; title: string; count: number }>();
@@ -74,11 +146,17 @@ export const MediaGalleryScreen: React.FC = () => {
     return Array.from(map.values()).sort((a, b) => b.count - a.count);
   }, [capturedMedia]);
 
+  const filteredSaves = useMemo(
+    () =>
+      savedBackups.filter((s) => selectedGameId === "all" || s.gameId === selectedGameId),
+    [savedBackups, selectedGameId],
+  );
+
   const filtered = useMemo(
     () =>
       capturedMedia.filter((m) => {
         if (selectedGameId !== "all" && m.gameId !== selectedGameId) return false;
-        if (kindFilter !== "all" && m.kind !== kindFilter) return false;
+        if (kindFilter !== "all" && kindFilter !== "saves" && m.kind !== kindFilter) return false;
         return true;
       }),
     [capturedMedia, selectedGameId, kindFilter],
@@ -253,12 +331,17 @@ export const MediaGalleryScreen: React.FC = () => {
         </div>
 
         {/* Type filter */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           {(
             [
               { id: "all", hu: "Összes", en: "All" },
               { id: "screenshot", hu: "Screenshotok", en: "Screenshots" },
               { id: "video", hu: "Replay Videók", en: "Replay Clips" },
+              {
+                id: "saves",
+                hu: `Mentések (${savedBackups.length})`,
+                en: `Game Saves (${savedBackups.length})`,
+              },
             ] as const
           ).map((f) => (
             <button
@@ -266,6 +349,7 @@ export const MediaGalleryScreen: React.FC = () => {
               onClick={() => {
                 ps5Audio.playTab();
                 setKindFilter(f.id);
+                if (f.id === "saves") void loadSavedBackups();
               }}
               className={`px-4 py-2 rounded-full text-xs font-bold transition cursor-pointer ${
                 kindFilter === f.id
@@ -337,9 +421,153 @@ export const MediaGalleryScreen: React.FC = () => {
         </div>
       )}
 
-      {/* Main Grid */}
+      {/* Main Grid (Media OR Saved Game Backups) */}
       <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar px-2 py-2">
-        {filtered.length === 0 ? (
+        {kindFilter === "saves" ? (
+          savesLoading && filteredSaves.length === 0 ? (
+            <div className="h-full ps5-glass rounded-3xl p-10 flex flex-col items-center justify-center text-center gap-3">
+              <Loader2 className="w-12 h-12 text-sky-400 animate-spin" />
+              <h3 className="text-xl font-bold text-white">
+                {isHu ? "Mentések keresése..." : "Scanning Game Saves..."}
+              </h3>
+            </div>
+          ) : filteredSaves.length === 0 ? (
+            <div className="h-full ps5-glass rounded-3xl p-10 flex flex-col items-center justify-center text-center gap-3">
+              <HardDrive className="w-14 h-14 text-sky-400/60" />
+              <h3 className="text-xl font-bold text-white">
+                {isHu ? "Még nincs elmentett játékmentés" : "No Saved Game Backups Yet"}
+              </h3>
+              <p className="text-sm text-white/60 max-w-xl leading-relaxed">
+                {isHu
+                  ? "A játékmentések nyers, tömörítetlen fájlszinten jelennek meg itt (Helyi profil adattár, Save Vault NAS és Biztonsági mentések). A Beállítások → Save Vault menüben vagy egy játék opcióiban készíthetsz biztonsági mentést."
+                  : "Raw, uncompressed file-level game save backups (Local Profile Pool, Save Vault NAS, and Safety Snapshots) appear here. Enable or trigger a backup from Settings → Save Vault."}
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4">
+              {filteredSaves.map((entry) => {
+                const cover = resolveAssetUrl(entry.coverPath);
+                const sizeText =
+                  entry.sizeBytes >= 1024 * 1024
+                    ? `${(entry.sizeBytes / (1024 * 1024)).toFixed(1)} MB`
+                    : `${Math.max(1, Math.round(entry.sizeBytes / 1024))} KB`;
+                const badgeCls =
+                  entry.storageKind === "vault"
+                    ? "bg-sky-500/20 text-sky-200 border-sky-400/40"
+                    : entry.storageKind === "safety"
+                      ? "bg-amber-500/20 text-amber-200 border-amber-400/40"
+                      : "bg-emerald-500/20 text-emerald-200 border-emerald-400/40";
+                const badgeLabel =
+                  entry.storageKind === "vault"
+                    ? `Vault (${entry.backend.toUpperCase()})`
+                    : entry.storageKind === "safety"
+                      ? isHu
+                        ? "Biztonsági (_safety)"
+                        : "Safety Snapshot"
+                      : isHu
+                        ? "Helyi Profil"
+                        : "Local Profile";
+                return (
+                  <div
+                    key={entry.id}
+                    className="rounded-2xl bg-black/50 border border-white/12 hover:border-sky-400/45 p-4 flex flex-col gap-3 transition"
+                  >
+                    <div className="flex items-start gap-3">
+                      <div className="w-14 h-14 rounded-xl overflow-hidden bg-slate-900 border border-white/10 shrink-0 flex items-center justify-center">
+                        {cover ? (
+                          <img src={cover} alt="" className="w-full h-full object-cover" />
+                        ) : (
+                          <HardDrive className="w-6 h-6 text-sky-300/70" />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="text-sm font-bold text-white truncate">
+                            {entry.gameTitle}
+                          </h3>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0 flex items-center gap-1 ${badgeCls}`}
+                          >
+                            {entry.storageKind === "vault" ? (
+                              <Cloud className="w-3 h-3" />
+                            ) : entry.storageKind === "safety" ? (
+                              <Shield className="w-3 h-3" />
+                            ) : (
+                              <HardDrive className="w-3 h-3" />
+                            )}
+                            <span>{badgeLabel}</span>
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-white/60 mt-0.5">
+                          {entry.fileCount} {isHu ? "fájl" : "files"} • {sizeText} •{" "}
+                          {new Date(entry.updatedAt).toLocaleString()}
+                        </p>
+                        {entry.sourceDir && (
+                          <p
+                            className="text-[10px] font-mono text-white/45 truncate mt-1"
+                            title={entry.sourceDir}
+                          >
+                            {entry.sourceDir}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    {entry.sampleFiles.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {entry.sampleFiles.slice(0, 6).map((fn) => (
+                          <span
+                            key={fn}
+                            className="px-2 py-0.5 rounded-md bg-white/[0.06] border border-white/10 text-[10px] font-mono text-white/75 truncate max-w-[190px]"
+                          >
+                            {fn}
+                          </span>
+                        ))}
+                        {entry.fileCount > entry.sampleFiles.length && (
+                          <span className="px-2 py-0.5 rounded-md bg-white/[0.06] text-[10px] text-white/50">
+                            +{entry.fileCount - entry.sampleFiles.length}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="flex items-center gap-2 pt-1 mt-auto">
+                      <button
+                        onClick={() => {
+                          ps5Audio.playSelect();
+                          if (isTauriRuntime()) void api.revealPath(entry.backupPath);
+                        }}
+                        className="flex-1 h-9 px-3 rounded-xl bg-white/10 hover:bg-white hover:text-slate-950 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5" />
+                        <span>{isHu ? "Mappa megnyitása" : "Open Folder"}</span>
+                      </button>
+                      <button
+                        disabled={restoringSaveId === entry.id}
+                        onClick={() => {
+                          ps5Audio.playSelect();
+                          setConfirmRestoreEntry(entry);
+                        }}
+                        className="flex-1 h-9 px-3 rounded-xl bg-sky-500/20 hover:bg-sky-400 text-sky-100 hover:text-slate-950 border border-sky-400/40 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition disabled:opacity-50"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>
+                          {restoringSaveId === entry.id
+                            ? isHu
+                              ? "Visszaállítás..."
+                              : "Restoring..."
+                            : isHu
+                              ? "Visszaállítás"
+                              : "Restore"}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )
+        ) : filtered.length === 0 ? (
           <div className="h-full ps5-glass rounded-3xl p-10 flex flex-col items-center justify-center text-center gap-3">
             {capturedMediaLoading ? (
               <>
@@ -442,6 +670,59 @@ export const MediaGalleryScreen: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* Restore Game Save Confirmation Dialog */}
+      <AnimatePresence>
+        {confirmRestoreEntry && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setConfirmRestoreEntry(null)}
+            className="fixed inset-0 z-[260] bg-black/80 backdrop-blur-xl flex items-center justify-center p-6"
+          >
+            <motion.div
+              initial={{ scale: 0.94, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.94, opacity: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-lg rounded-3xl ps5-glass border border-white/15 p-6 space-y-4"
+            >
+              <h3 className="text-lg font-bold text-white">
+                {isHu ? "Játékmentés visszaállítása?" : "Restore Game Save?"}
+              </h3>
+              <p className="text-xs text-white/75 leading-relaxed">
+                {isHu
+                  ? `A(z) "${confirmRestoreEntry.gameTitle}" jelenlegi élő mentéséről automatikusan készül egy időbélyegzett biztonsági másolat (_safety), mielőtt a kiválasztott ${confirmRestoreEntry.fileCount} nyers mentésfájl visszaírásra kerülne.`
+                  : `A timestamped safety backup (_safety) of "${confirmRestoreEntry.gameTitle}"'s current live save will be created automatically before restoring these ${confirmRestoreEntry.fileCount} raw save files.`}
+              </p>
+              {confirmRestoreEntry.sourceDir && (
+                <p className="text-[11px] font-mono text-sky-200/80 bg-black/40 border border-white/10 rounded-xl px-3 py-2 break-all">
+                  {confirmRestoreEntry.sourceDir}
+                </p>
+              )}
+              <div className="flex items-center justify-end gap-2.5 pt-2">
+                <button
+                  onClick={() => {
+                    ps5Audio.playBack();
+                    setConfirmRestoreEntry(null);
+                  }}
+                  className="px-5 py-2.5 rounded-full bg-white/10 hover:bg-white/20 text-xs font-bold text-white cursor-pointer"
+                >
+                  {isHu ? "Mégse" : "Cancel"}
+                </button>
+                <button
+                  disabled={restoringSaveId !== null}
+                  onClick={() => void executeSaveRestore(confirmRestoreEntry)}
+                  className="px-5 py-2.5 rounded-full bg-sky-400 hover:bg-sky-300 text-slate-950 text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                >
+                  {isHu ? "Visszaállítás indítása" : "Restore Save Files"}
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* True Edge-to-Edge Fullscreen Viewer (4K Photos & Instant Replay Clips) */}
       <AnimatePresence>

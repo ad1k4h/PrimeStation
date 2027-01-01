@@ -1597,33 +1597,66 @@ export const ConsoleExtrasSettings: React.FC = () => {
           </div>
         )}
 
-        <div className="space-y-2">
-          <div className="p-3 rounded-xl bg-amber-500/12 border border-amber-400/30 text-amber-200 text-xs flex items-center gap-2">
-            <ShieldAlert className="w-4 h-4 shrink-0" />
-            <span>
-              {isHu
-                ? "Figyelmeztetés: A játékbeli mentések (Save Game) automatikus felismerése és mentése nem minden játéknál garantált, mivel a játékok eltérő mappákban tárolhatják a mentéseiket."
-                : "Notice: Automatic game save detection and backup cannot be guaranteed for every game, as titles may store save files in non-standard folders."}
-            </span>
+        <div className="space-y-2.5">
+          <div className="p-3.5 rounded-2xl bg-amber-500/12 border border-amber-400/35 text-amber-100 text-xs flex items-start gap-2.5 leading-relaxed">
+            <ShieldAlert className="w-4 h-4 shrink-0 text-amber-300 mt-0.5" />
+            <div className="space-y-1">
+              <p className="font-bold text-amber-200">
+                {isHu
+                  ? "Fontos figyelmeztetés — Játékmentések automatikus kezelése"
+                  : "Important Notice — Automatic Game Save Management"}
+              </p>
+              <p className="text-amber-100/85">
+                {isHu
+                  ? "Bizonyos játékok fiókhoz kötött aláírást, belső ellenőrzőösszeget (checksum) vagy felhő-metaadatokat használnak, ezért nem tolerálják a mentésfájlok külső mozgatását, cserélését vagy törlését — ez a mentés sérüléséhez (korrupciójához) vezethet. Emiatt az automatikus játékmentés-szinkronizálás, profilváltáskori csere és feltöltés/letöltés alapértelmezetten KI van kapcsolva. Engedélyezésekor minden mentés nyers, tömörítetlen fájlszinten készül, és visszaállítás előtt időbélyegzett biztonsági másolat jön létre."
+                  : "Certain games rely on account-bound signatures, anti-tamper checksums, or cloud-synced metadata and do not tolerate external moving, swapping, or deletion of save files, which can lead to save corruption. For your safety, automatic game save syncing, profile-switch swapping, and upload/download are disabled by default. When enabled, all backups are saved as raw, uncompressed files, and a timestamped safety copy is always created before any restore."}
+              </p>
+            </div>
           </div>
           <ToggleButtonRow
             title={
               isHu
-                ? "Játékbeli mentések automatikus mentése kilépéskor"
-                : "Auto-Backup In-Game Saves on Game Exit"
+                ? "Játékmentések szinkronizálása / feltöltése / profil-cseréje (Alap: KI)"
+                : "Game Save Sync, Upload & Profile Swapping (Default: OFF)"
             }
             desc={
               isHu
-                ? "Felismeri a Documents, Saved Games, AppData, Steam userdata és egyéb helyi mentésmappákat."
-                : "Auto-discovers Documents, Saved Games, AppData, Steam userdata, and other local save folders."
+                ? "Kikapcsolva a PrimeStation soha nem nyúl hozzá, nem mozgat és nem töröl egyetlen játékmentést sem. Bekapcsolva nyers, fájlszintű mentések készülnek."
+                : "When OFF, PrimeStation never touches, moves, or deletes any live game save folder. When ON, raw uncompressed file-level backups are used."
             }
-            checked={vault.autoBackupOnGameExit}
+            checked={Boolean(vault.gameSaveSyncEnabled)}
             onToggle={() =>
               void updateSettings({
-                saveVault: { ...vault, autoBackupOnGameExit: !vault.autoBackupOnGameExit },
+                saveVault: {
+                  ...vault,
+                  gameSaveSyncEnabled: !vault.gameSaveSyncEnabled,
+                  autoBackupOnGameExit: !vault.gameSaveSyncEnabled
+                    ? vault.autoBackupOnGameExit
+                    : false,
+                },
               })
             }
           />
+          {vault.gameSaveSyncEnabled && (
+            <ToggleButtonRow
+              title={
+                isHu
+                  ? "Játékbeli mentések automatikus fájlszintű mentése kilépéskor"
+                  : "Auto-Backup In-Game Saves (Raw Files) on Game Exit"
+              }
+              desc={
+                isHu
+                  ? "Játékból kilépve az eredeti mappaszerkezetben, tömörítés nélkül másolja le a mentésfájlokat a profil adattárba és a Save Vault-ba."
+                  : "Copies raw uncompressed save files preserving folder structure into your profile pool and Save Vault on game exit."
+              }
+              checked={vault.autoBackupOnGameExit}
+              onToggle={() =>
+                void updateSettings({
+                  saveVault: { ...vault, autoBackupOnGameExit: !vault.autoBackupOnGameExit },
+                })
+              }
+            />
+          )}
           <ToggleButtonRow
             title={
               isHu

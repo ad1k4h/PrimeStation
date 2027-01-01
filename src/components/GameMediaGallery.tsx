@@ -11,6 +11,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { listen } from "@tauri-apps/api/event";
 import { ps5Audio } from "../audio/ps5Audio";
 import { useConsoleInput } from "../input/controllerEngine";
 import { api, isTauriRuntime, resolveAssetUrl } from "../lib/tauri";
@@ -47,6 +48,21 @@ export const GameMediaGallery: React.FC<GameMediaGalleryProps> = ({ game }) => {
   useEffect(() => {
     void loadCapturedMedia(game.id);
   }, [game.id, loadCapturedMedia]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let unlisten: (() => void) | null = null;
+    void listen("captured-media-updated", () => {
+      void api.listCapturedMedia(null).then((all) => {
+        usePrimeStore.setState({ capturedMedia: all });
+      });
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
 
   const items = useMemo(
     () => capturedMedia.filter((m) => m.gameId === game.id),

@@ -210,7 +210,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   saveVault: {
     enabled: false,
     backend: "smb",
-    autoBackupOnGameExit: true,
+    gameSaveSyncEnabled: false,
+    autoBackupOnGameExit: false,
     backupSettingsAndTrophies: true,
     uploadCapturedMedia: true,
     deleteLocalMediaAfterUpload: true,
