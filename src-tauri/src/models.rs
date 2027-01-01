@@ -1140,19 +1140,29 @@ pub struct WebPortalSettings {
     pub password: String,
     pub allow_torrents: bool,
     pub allow_media: bool,
-    /// Enables Live Screen Streaming + Remote Gamepad Play to the Web Companion (default: OFF)
+    /// Enables Live Screen Streaming + Remote Control to the Web Companion (default: OFF; zero idle load!)
     pub allow_live_stream: bool,
+    /// "auto" | "nvenc" | "amf" | "qsv" | "cpu"
+    pub stream_encoder: String,
+    /// "fast" | "balanced" | "quality"
+    pub stream_preset: String,
+    /// "cbr" | "vbr" | "cqp"
+    pub stream_rate_control: String,
     /// "transcode" | "source"
     pub stream_mode: String,
     /// "h264" | "h265"
     pub stream_codec: String,
-    /// "720p" | "1080p" | "1440p" | "source"
+    /// "720p" | "1080p" | "1440p" | "2160p" | "source"
     pub stream_resolution: String,
     /// 30 | 60 | 120
     pub stream_fps: u32,
-    /// 2.0..=50.0 Mbps
+    /// 2.0..=80.0 Mbps
     pub stream_bitrate_mbps: f32,
-    /// Allows remote XInput / DualSense controllers connected to the browser to control PrimeStation & games!
+    /// Capture & stream live Windows system audio via native WASAPI Loopback (AAC)
+    pub stream_audio_enabled: bool,
+    /// 128 | 192 | 256 | 320 kbps
+    pub stream_audio_bitrate_kbps: u32,
+    /// Allows remote Keyboard, Mouse (incl. FPS Pointer Lock) & XInput/DualSense Gamepad input!
     pub stream_allow_gamepad: bool,
 }
 
@@ -1166,11 +1176,16 @@ impl Default for WebPortalSettings {
             allow_torrents: true,
             allow_media: true,
             allow_live_stream: false,
+            stream_encoder: "auto".to_string(),
+            stream_preset: "fast".to_string(),
+            stream_rate_control: "cbr".to_string(),
             stream_mode: "transcode".to_string(),
             stream_codec: "h264".to_string(),
             stream_resolution: "1080p".to_string(),
             stream_fps: 60,
-            stream_bitrate_mbps: 12.0,
+            stream_bitrate_mbps: 15.0,
+            stream_audio_enabled: true,
+            stream_audio_bitrate_kbps: 192,
             stream_allow_gamepad: true,
         }
     }

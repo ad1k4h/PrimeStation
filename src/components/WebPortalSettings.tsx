@@ -493,6 +493,45 @@ export const WebPortalSettings: React.FC = () => {
 
         {portal.allowLiveStream && (
           <div className="p-4 rounded-2xl bg-emerald-500/[0.06] border border-emerald-400/25 space-y-3.5">
+            <p className="text-[11px] text-emerald-200/80 font-medium">
+              {isHu
+                ? "⚡ Igény alapú (On-Demand): 0% CPU/GPU terhelés amíg senki nem indítja el a streamet a Web Companion felületen. Zero-copy DXGI ddagrab + WASAPI rendszerhang."
+                : "⚡ On-Demand Streaming: 0% CPU/GPU load until a viewer explicitly requests the stream in Web Companion. Zero-copy DXGI ddagrab + native WASAPI system audio."}
+            </p>
+
+            {/* Hardware / CPU Encoder Selector (identical to DVR!) */}
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-bold text-white/70">
+                {isHu ? "Kódoló motor (GPU / CPU)" : "Video Encoder Engine (GPU / CPU)"}
+              </p>
+              <div className="flex gap-1.5 flex-wrap">
+                {(
+                  [
+                    { id: "auto", label: "Auto (GPU)" },
+                    { id: "nvenc", label: "NVENC (NVIDIA)" },
+                    { id: "amf", label: "AMF (AMD)" },
+                    { id: "qsv", label: "QSV (Intel)" },
+                    { id: "cpu", label: "CPU (x264/x265)" },
+                  ] as const
+                ).map((enc) => (
+                  <button
+                    key={enc.id}
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      void updateSettings({ webPortal: { ...portal, streamEncoder: enc.id } });
+                    }}
+                    className={`px-3 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                      (portal.streamEncoder || "auto") === enc.id
+                        ? "bg-white text-slate-950"
+                        : "bg-white/10 text-white/80 hover:bg-white/20"
+                    }`}
+                  >
+                    {enc.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {/* Mode: Transcode vs Source */}
               <div className="space-y-1.5">
@@ -566,7 +605,7 @@ export const WebPortalSettings: React.FC = () => {
                   {isHu ? "Felbontás" : "Resolution"}
                 </p>
                 <div className="flex gap-1.5 flex-wrap">
-                  {(["720p", "1080p", "1440p", "source"] as const).map((res) => (
+                  {(["720p", "1080p", "1440p", "2160p", "source"] as const).map((res) => (
                     <button
                       key={res}
                       onClick={() => {
@@ -585,7 +624,7 @@ export const WebPortalSettings: React.FC = () => {
                           : "bg-white/10 text-white/80 hover:bg-white/20"
                       }`}
                     >
-                      {res === "source" ? (isHu ? "Forrás" : "Source") : res}
+                      {res === "source" ? (isHu ? "Forrás" : "Source") : res === "2160p" ? "4K" : res}
                     </button>
                   ))}
                 </div>
@@ -613,24 +652,86 @@ export const WebPortalSettings: React.FC = () => {
                   ))}
                 </div>
               </div>
+
+              {/* Encoder Preset */}
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-bold text-white/70">
+                  {isHu ? "Kódolói profil (Preset)" : "Encoder Preset"}
+                </p>
+                <div className="flex gap-1.5">
+                  {(
+                    [
+                      { id: "fast", hu: "Gyors (p2)", en: "Fast (p2)" },
+                      { id: "balanced", hu: "Kiegyens. (p4)", en: "Balanced (p4)" },
+                      { id: "quality", hu: "Minőség (p6)", en: "Quality (p6)" },
+                    ] as const
+                  ).map((p) => (
+                    <button
+                      key={p.id}
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        void updateSettings({ webPortal: { ...portal, streamPreset: p.id } });
+                      }}
+                      className={`flex-1 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                        (portal.streamPreset || "fast") === p.id
+                          ? "bg-white text-slate-950"
+                          : "bg-white/10 text-white/80 hover:bg-white/20"
+                      }`}
+                    >
+                      {isHu ? p.hu : p.en}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Rate Control */}
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-bold text-white/70">
+                  {isHu ? "Bitráta vezérlés" : "Rate Control"}
+                </p>
+                <div className="flex gap-1.5">
+                  {(
+                    [
+                      { id: "cbr", label: isHu ? "CBR (Ajánlott)" : "CBR (Rec.)" },
+                      { id: "vbr", label: "VBR" },
+                      { id: "cqp", label: "CQP" },
+                    ] as const
+                  ).map((rc) => (
+                    <button
+                      key={rc.id}
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        void updateSettings({ webPortal: { ...portal, streamRateControl: rc.id } });
+                      }}
+                      className={`flex-1 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                        (portal.streamRateControl || "cbr") === rc.id
+                          ? "bg-white text-slate-950"
+                          : "bg-white/10 text-white/80 hover:bg-white/20"
+                      }`}
+                    >
+                      {rc.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
 
-            {/* Bitrate Slider */}
+            {/* Bitrate Slider (2 - 80 Mbps) */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-bold text-white/75">
                   {isHu ? "Stream bitráta" : "Stream Bitrate"}
                 </span>
                 <span className="font-extrabold text-emerald-300 tabular-nums">
-                  {Math.round(portal.streamBitrateMbps ?? 12)} Mbit/s
+                  {Math.round(portal.streamBitrateMbps ?? 15)} Mbit/s
                 </span>
               </div>
               <input
                 type="range"
                 min={2}
-                max={50}
+                max={80}
                 step={1}
-                value={Math.round(portal.streamBitrateMbps ?? 12)}
+                value={Math.round(portal.streamBitrateMbps ?? 15)}
                 onChange={(e) =>
                   void updateSettings({
                     webPortal: { ...portal, streamBitrateMbps: Number(e.target.value) },
@@ -640,7 +741,70 @@ export const WebPortalSettings: React.FC = () => {
               />
             </div>
 
-            {/* Remote Gamepad Control Switch */}
+            {/* Live Audio (WASAPI Loopback) Switch + Audio Bitrate */}
+            <div className="p-3.5 rounded-2xl bg-black/35 border border-white/10 space-y-2.5">
+              <button
+                onClick={() => {
+                  ps5Audio.playSelect();
+                  void updateSettings({
+                    webPortal: {
+                      ...portal,
+                      streamAudioEnabled: !(portal.streamAudioEnabled ?? true),
+                    },
+                  });
+                }}
+                className="w-full flex items-center justify-between gap-4 text-left cursor-pointer"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-white">
+                    {isHu
+                      ? "🔊 Élő rendszer- és játékhang továbbítása (Windows WASAPI Loopback)"
+                      : "🔊 Stream Live System & Game Audio (Windows WASAPI Loopback)"}
+                  </p>
+                  <p className="text-[11px] text-white/55 mt-0.5">
+                    {isHu
+                      ? "Közvetlenül a Windows hangkimenetről rögzíti a sztereó hangot (nincs szükség virtuális kábelre)."
+                      : "Captures stereo audio directly from your Windows output device — no virtual audio cables needed."}
+                  </p>
+                </div>
+                <span
+                  className={`w-11 h-6 rounded-full p-0.5 transition shrink-0 flex items-center ${
+                    (portal.streamAudioEnabled ?? true)
+                      ? "bg-emerald-500 justify-end"
+                      : "bg-white/20 justify-start"
+                  }`}
+                >
+                  <span className="w-5 h-5 rounded-full bg-white shadow" />
+                </span>
+              </button>
+              {(portal.streamAudioEnabled ?? true) && (
+                <div className="flex items-center gap-2 pt-1">
+                  <span className="text-[11px] font-bold text-white/60">
+                    {isHu ? "Hang bitráta:" : "Audio bitrate:"}
+                  </span>
+                  {[128, 192, 256, 320].map((ab) => (
+                    <button
+                      key={ab}
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        void updateSettings({
+                          webPortal: { ...portal, streamAudioBitrateKbps: ab },
+                        });
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition ${
+                        (portal.streamAudioBitrateKbps ?? 192) === ab
+                          ? "bg-white text-slate-950"
+                          : "bg-white/10 text-white/75 hover:bg-white/20"
+                      }`}
+                    >
+                      {ab}k
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Remote Input Switch (Keyboard + Mouse + Gamepad) */}
             <button
               onClick={() => {
                 ps5Audio.playSelect();

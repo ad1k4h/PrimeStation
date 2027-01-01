@@ -818,18 +818,17 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
           <div class="row" style="gap:8px;">
             <button class="btn sky" id="ls-start-btn">▶ {ls_start_lbl}</button>
             <button class="btn danger hidden" id="ls-stop-btn">⏹ {ls_stop_lbl}</button>
+            <button class="btn active" id="ls-audio-btn" title="Audio">🔊</button>
+            <input id="ls-vol" type="range" min="0" max="1" step="0.05" value="1" style="width:76px;accent-color:#38bdf8;" title="Volume" />
             <button class="btn active" id="ls-kbm-btn" title="Keyboard &amp; Mouse">🖱+⌨️ ON</button>
             <button class="btn" id="ls-lock-btn" title="Pointer Lock for 3D FPS games">🎯 FPS</button>
             <button class="btn" id="ls-fs-btn">⛶ Fullscreen</button>
           </div>
         </div>
 
+        <!-- 100% clean unobstructed video canvas (ZERO overlay text on top of the picture!) -->
         <div class="stream-stage" id="ls-stage" tabindex="0" style="outline:none;cursor:crosshair;">
-          <div class="stream-overlay-badge">
-            <span class="pill seed" id="ls-live-tag" style="display:none;">● LIVE</span>
-            <span class="pill" id="ls-codec-tag" style="display:none;"></span>
-          </div>
-          <video id="ls-video" autoplay playsinline muted style="user-select:none;-webkit-user-drag:none;"></video>
+          <video id="ls-video" autoplay playsinline style="user-select:none;-webkit-user-drag:none;"></video>
           <div id="ls-placeholder" class="muted" style="position:absolute;text-align:center;padding:20px;pointer-events:none;">
             <div style="font-size:2.4rem;margin-bottom:8px;">📡</div>
             <div style="font-weight:800;color:#e2e8f0;margin-bottom:4px;">{ls_ph_title}</div>
@@ -861,10 +860,13 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
         </div>
         <div class="stream-ctrl-grid">
           <div>
-            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">{ls_mode_lbl}</div>
-            <select id="ls-mode">
-              <option value="transcode">{ls_mode_tr}</option>
-              <option value="source">{ls_mode_src}</option>
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">{ls_enc_lbl}</div>
+            <select id="ls-encoder">
+              <option value="auto">Auto (GPU)</option>
+              <option value="nvenc">NVENC (NVIDIA)</option>
+              <option value="amf">AMF (AMD)</option>
+              <option value="qsv">QSV (Intel)</option>
+              <option value="cpu">CPU (x264 / x265)</option>
             </select>
           </div>
           <div>
@@ -875,11 +877,19 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
             </select>
           </div>
           <div>
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">{ls_mode_lbl}</div>
+            <select id="ls-mode">
+              <option value="transcode">{ls_mode_tr}</option>
+              <option value="source">{ls_mode_src}</option>
+            </select>
+          </div>
+          <div>
             <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">{ls_res_lbl}</div>
             <select id="ls-res">
               <option value="720p">720p</option>
               <option value="1080p">1080p</option>
               <option value="1440p">1440p</option>
+              <option value="2160p">2160p (4K)</option>
               <option value="source">{ls_mode_src}</option>
             </select>
           </div>
@@ -892,8 +902,39 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
             </select>
           </div>
           <div>
-            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">Bitráta: <strong id="ls-br-lbl" style="color:#38bdf8;">12 Mbit/s</strong></div>
-            <input id="ls-bitrate" type="range" min="2" max="50" step="1" value="12" style="width:100%;accent-color:#38bdf8;" oninput="document.getElementById('ls-br-lbl').textContent=this.value+' Mbit/s'" />
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">{ls_preset_lbl}</div>
+            <select id="ls-preset">
+              <option value="fast">{ls_preset_fast}</option>
+              <option value="balanced">{ls_preset_bal}</option>
+              <option value="quality">{ls_preset_qual}</option>
+            </select>
+          </div>
+          <div>
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">{ls_rc_lbl}</div>
+            <select id="ls-rc">
+              <option value="cbr">CBR ({ls_rec_lbl})</option>
+              <option value="vbr">VBR</option>
+              <option value="cqp">CQP / CRF</option>
+            </select>
+          </div>
+          <div>
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">Bitráta: <strong id="ls-br-lbl" style="color:#38bdf8;">15 Mbit/s</strong></div>
+            <input id="ls-bitrate" type="range" min="2" max="80" step="1" value="15" style="width:100%;accent-color:#38bdf8;" oninput="document.getElementById('ls-br-lbl').textContent=this.value+' Mbit/s'" />
+          </div>
+          <div>
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">{ls_audio_br_lbl}</div>
+            <select id="ls-audio-br">
+              <option value="128">128 kbps AAC</option>
+              <option value="192">192 kbps AAC</option>
+              <option value="256">256 kbps AAC</option>
+              <option value="320">320 kbps AAC</option>
+            </select>
+          </div>
+          <div>
+            <label class="chk-row" style="padding:9px 12px;">
+              <input type="checkbox" id="ls-audio-en" checked />
+              <span style="font-size:.78rem;">🔊 {ls_audio_en_lbl}</span>
+            </label>
           </div>
           <div>
             <label class="chk-row" style="padding:9px 12px;">
@@ -2758,6 +2799,32 @@ document.getElementById("ls-lock-btn")?.addEventListener("click", () => {{
   else stage?.requestPointerLock?.();
 }});
 
+let lsAudioMuted = false;
+document.getElementById("ls-audio-btn")?.addEventListener("click", e => {{
+  lsAudioMuted = !lsAudioMuted;
+  e.currentTarget.classList.toggle("active", !lsAudioMuted);
+  e.currentTarget.textContent = lsAudioMuted ? "🔇" : "🔊";
+  const vid = document.getElementById("ls-video");
+  if (vid) vid.muted = lsAudioMuted;
+}});
+document.getElementById("ls-vol")?.addEventListener("input", e => {{
+  const vid = document.getElementById("ls-video");
+  if (vid) {{
+    vid.volume = Number(e.target.value);
+    if (vid.volume > 0 && lsAudioMuted) {{
+      lsAudioMuted = false;
+      vid.muted = false;
+      const ab = document.getElementById("ls-audio-btn");
+      if (ab) {{ ab.classList.add("active"); ab.textContent = "🔊"; }}
+    }}
+  }}
+}});
+window.addEventListener("beforeunload", () => {{
+  if (lsStreaming) {{
+    try {{ navigator.sendBeacon("/api/stream/stop"); }} catch {{}}
+  }}
+}});
+
 async function loadStreamConfig() {{
   if (!ALLOW_S) return;
   try {{
@@ -2765,13 +2832,18 @@ async function loadStreamConfig() {{
     if (!r.ok) return;
     const c = await r.json();
     lsConfig = c;
+    document.getElementById("ls-encoder").value = c.encoder || "auto";
+    document.getElementById("ls-preset").value = c.preset || "fast";
+    document.getElementById("ls-rc").value = c.rateControl || "cbr";
     document.getElementById("ls-mode").value = c.mode || "transcode";
     document.getElementById("ls-codec").value = c.codec || "h264";
     document.getElementById("ls-res").value = c.resolution || "1080p";
     document.getElementById("ls-fps").value = String(c.fps || 60);
-    const br = Math.round(c.bitrateMbps || 12);
+    const br = Math.round(c.bitrateMbps || 15);
     document.getElementById("ls-bitrate").value = String(br);
     document.getElementById("ls-br-lbl").textContent = br + " Mbit/s";
+    document.getElementById("ls-audio-en").checked = c.audioEnabled !== false;
+    document.getElementById("ls-audio-br").value = String(c.audioBitrateKbps || 192);
     document.getElementById("ls-allow-gp").checked = c.allowGamepad !== false;
     if (!c.ffmpegAvailable) {{
       document.getElementById("ls-status-pill").textContent = IS_HU ? "FFmpeg szükséges (Beállítások → Rögzítés)" : "FFmpeg required (Settings → Capture)";
@@ -2790,19 +2862,21 @@ function startLatencySupervisor(vid) {{
       if (vid.buffered.length) {{
         const end = vid.buffered.end(vid.buffered.length - 1);
         const lag = end - vid.currentTime;
-        // Aggressive near-zero latency live-edge chasing!
-        if (lag > 0.14) {{
-          vid.currentTime = Math.max(0, end - 0.012);
+        // Smooth, zero-stutter live-edge pacing (NEVER flush decoder on small drift!)
+        if (lag > 0.75) {{
+          vid.currentTime = Math.max(0, end - 0.05);
           vid.playbackRate = 1.0;
-        }} else if (lag > 0.045) {{
-          vid.playbackRate = 1.12;
+        }} else if (lag > 0.18) {{
+          vid.playbackRate = 1.06;
+        }} else if (lag > 0.09) {{
+          vid.playbackRate = 1.02;
         }} else if (vid.playbackRate !== 1.0) {{
           vid.playbackRate = 1.0;
         }}
         if (latPill) {{
           const ms = Math.max(0, Math.round(lag * 1000));
           latPill.textContent = `⚡ ${{ms}}ms`;
-          latPill.className = ms <= 60 ? "pill seed" : ms <= 130 ? "pill dl" : "pill pause";
+          latPill.className = ms <= 90 ? "pill seed" : ms <= 200 ? "pill dl" : "pill pause";
         }}
       }}
     }} catch {{}}
@@ -2816,54 +2890,105 @@ async function startLiveStream() {{
   const vid = document.getElementById("ls-video");
   const ph = document.getElementById("ls-placeholder");
   const stPill = document.getElementById("ls-status-pill");
-  const liveTag = document.getElementById("ls-live-tag");
-  const codecTag = document.getElementById("ls-codec-tag");
   document.getElementById("ls-start-btn")?.classList.add("hidden");
   document.getElementById("ls-stop-btn")?.classList.remove("hidden");
   if (ph) ph.style.display = "none";
   stPill.textContent = IS_HU ? "Csatlakozás..." : "Connecting...";
-  if (liveTag) liveTag.style.display = "inline-flex";
-  if (codecTag) {{
-    codecTag.style.display = "inline-flex";
-    codecTag.textContent = `${{(lsConfig.mode || "transcode").toUpperCase()}} • ${{(lsConfig.codec || "h264").toUpperCase()}} • ${{lsConfig.resolution || "1080p"}} @ ${{lsConfig.fps || 60}}fps`;
-  }}
+  vid.muted = lsAudioMuted;
+  vid.volume = Number(document.getElementById("ls-vol")?.value ?? 1);
 
   const streamUrl = `/api/stream/live.mp4?t=${{Date.now()}}`;
   const isHevc = (lsConfig.codec || "h264") === "h265";
-  const mimeCandidates = isHevc
-    ? ['video/mp4; codecs="hvc1.1.6.L120.90"', 'video/mp4; codecs="hev1.1.6.L120.90"']
-    : ['video/mp4; codecs="avc1.42E01E"', 'video/mp4; codecs="avc1.4D4028"', 'video/mp4; codecs="avc1.640028"'];
-  const mseMime = window.MediaSource ? mimeCandidates.find(m => MediaSource.isTypeSupported(m)) : null;
+  lsAbort = new AbortController();
 
-  if (mseMime) {{
+  try {{
+    // Fetch first to read exact X-Stream-Audio & X-Stream-Encoder headers before creating MSE SourceBuffer!
+    const resp = await fetch(streamUrl, {{ signal: lsAbort.signal }});
+    if (!resp.ok || !resp.body) throw new Error(`HTTP ${{resp.status}}`);
+    const hasAudio = resp.headers.get("x-stream-audio") === "1";
+    const encName = resp.headers.get("x-stream-encoder") || (lsConfig.codec || "h264");
+    const mimeCandidates = isHevc
+      ? (hasAudio
+          ? ['video/mp4; codecs="hvc1.1.6.L120.90, mp4a.40.2"', 'video/mp4; codecs="hev1.1.6.L120.90, mp4a.40.2"']
+          : ['video/mp4; codecs="hvc1.1.6.L120.90"', 'video/mp4; codecs="hev1.1.6.L120.90"'])
+      : (hasAudio
+          ? ['video/mp4; codecs="avc1.42E01E, mp4a.40.2"', 'video/mp4; codecs="avc1.4D4028, mp4a.40.2"', 'video/mp4; codecs="avc1.640028, mp4a.40.2"']
+          : ['video/mp4; codecs="avc1.42E01E"', 'video/mp4; codecs="avc1.4D4028"', 'video/mp4; codecs="avc1.640028"']);
+    const mseMime = window.MediaSource ? mimeCandidates.find(m => MediaSource.isTypeSupported(m)) : null;
+
+    if (!mseMime) {{
+      // Fallback native fMP4 playback (e.g. Safari HEVC)
+      try {{ lsAbort.abort(); }} catch {{}}
+      vid.src = streamUrl;
+      vid.play().catch(() => {{ vid.muted = true; vid.play().catch(() => {{}}); }});
+      startLatencySupervisor(vid);
+      stPill.textContent = `● ${{encName}}${{hasAudio ? " + 🔊" : ""}}`;
+      startRemoteGamepadLoop();
+      return;
+    }}
+
     const ms = new MediaSource();
     vid.src = URL.createObjectURL(ms);
-    lsAbort = new AbortController();
     ms.addEventListener("sourceopen", async () => {{
       try {{
         const sb = ms.addSourceBuffer(mseMime);
         sb.mode = "segments";
         const queue = [];
+        let appending = false;
+
         const pump = () => {{
-          if (!sb.updating && queue.length && ms.readyState === "open") {{
-            try {{ sb.appendBuffer(queue.shift()); }} catch {{}}
-          }}
-        }};
-        sb.addEventListener("updateend", () => {{
+          if (appending || sb.updating || !queue.length || ms.readyState !== "open") return;
+          // Trim old buffer safely ONLY when plenty behind currentTime
           try {{
             if (vid.buffered.length) {{
+              const start = vid.buffered.start(0);
               const end = vid.buffered.end(vid.buffered.length - 1);
-              if (end - vid.currentTime > 0.12) vid.currentTime = Math.max(0, end - 0.01);
-              if (end > 8 && !sb.updating) sb.remove(0, end - 3);
+              if (end - start > 8 && vid.currentTime - start > 4) {{
+                appending = true;
+                sb.remove(start, Math.max(start, vid.currentTime - 2.5));
+                return;
+              }}
             }}
           }} catch {{}}
+          // Coalesce queued chunks into a single appendBuffer call (ZERO dropped bytes, ZERO MP4 corruption!)
+          let chunk;
+          if (queue.length === 1) {{
+            chunk = queue.shift();
+          }} else {{
+            let total = 0;
+            for (const c of queue) total += c.byteLength;
+            chunk = new Uint8Array(total);
+            let off = 0;
+            while (queue.length) {{
+              const c = queue.shift();
+              chunk.set(c, off);
+              off += c.byteLength;
+            }}
+          }}
+          try {{
+            appending = true;
+            sb.appendBuffer(chunk);
+          }} catch {{
+            appending = false;
+          }}
+        }};
+
+        sb.addEventListener("updateend", () => {{
+          appending = false;
+          if (vid.paused && vid.buffered.length && lsStreaming) {{
+            vid.play().catch(() => {{
+              // If browser blocked autoplay with audio, retry muted cleanly & inform user
+              vid.muted = true;
+              lsAudioMuted = true;
+              const ab = document.getElementById("ls-audio-btn");
+              if (ab) {{ ab.classList.remove("active"); ab.textContent = "🔇"; }}
+              vid.play().catch(() => {{}});
+            }});
+          }}
           pump();
         }});
 
-        const resp = await fetch(streamUrl, {{ signal: lsAbort.signal }});
-        if (!resp.ok || !resp.body) throw new Error(`HTTP ${{resp.status}}`);
-        stPill.textContent = IS_HU ? "● ÉLŐ (ULL)" : "● LIVE (ULL)";
-        vid.play().catch(() => {{}});
+        stPill.textContent = `● ${{encName}}${{hasAudio ? " + 🔊" : ""}}`;
         startLatencySupervisor(vid);
         const reader = resp.body.getReader();
         while (lsStreaming) {{
@@ -2871,8 +2996,6 @@ async function startLiveStream() {{
           if (done) break;
           if (value && value.byteLength) {{
             queue.push(value);
-            // Keep queue razor-thin so stale buffered frames NEVER add latency!
-            if (queue.length > 6) queue.splice(0, queue.length - 3);
             pump();
           }}
         }}
@@ -2883,11 +3006,13 @@ async function startLiveStream() {{
         }}
       }}
     }}, {{ once: true }});
-  }} else {{
-    vid.src = streamUrl;
-    vid.play().catch(() => {{}});
-    startLatencySupervisor(vid);
-    stPill.textContent = IS_HU ? "● ÉLŐ (ULL)" : "● LIVE (ULL)";
+  }} catch (e) {{
+    if (lsStreaming && e?.name !== "AbortError") {{
+      stPill.textContent = IS_HU ? "Stream hiba" : "Stream error";
+      showToast(String(e));
+      stopLiveStream(false);
+      return;
+    }}
   }}
   startRemoteGamepadLoop();
   document.getElementById("ls-stage")?.focus({{ preventScroll: true }});
@@ -2905,8 +3030,6 @@ function stopLiveStream(callApi = true) {{
   if (vid) {{ vid.pause(); vid.removeAttribute("src"); vid.load(); }}
   const ph = document.getElementById("ls-placeholder");
   if (ph) ph.style.display = "block";
-  const liveTag = document.getElementById("ls-live-tag");
-  if (liveTag) liveTag.style.display = "none";
   const latPill = document.getElementById("ls-lat-pill");
   if (latPill) latPill.style.display = "none";
   document.getElementById("ls-start-btn")?.classList.remove("hidden");
@@ -2928,11 +3051,16 @@ document.getElementById("ls-mode")?.addEventListener("change", e => {{
 }});
 document.getElementById("ls-apply-btn")?.addEventListener("click", async () => {{
   const payload = {{
+    encoder: document.getElementById("ls-encoder").value,
+    preset: document.getElementById("ls-preset").value,
+    rateControl: document.getElementById("ls-rc").value,
     mode: document.getElementById("ls-mode").value,
     codec: document.getElementById("ls-codec").value,
     resolution: document.getElementById("ls-res").value,
     fps: Number(document.getElementById("ls-fps").value),
     bitrateMbps: Number(document.getElementById("ls-bitrate").value),
+    audioEnabled: document.getElementById("ls-audio-en").checked,
+    audioBitrateKbps: Number(document.getElementById("ls-audio-br").value),
     allowGamepad: document.getElementById("ls-allow-gp").checked,
   }};
   const r = await fetch("/api/stream/config", {{
@@ -2942,7 +3070,7 @@ document.getElementById("ls-apply-btn")?.addEventListener("click", async () => {
   }});
   if (r.ok) {{
     lsConfig = await r.json();
-    showToast(IS_HU ? "Stream beállítások alkalmazva!" : "Stream settings applied!");
+    showToast(IS_HU ? "Stream beállítások mentve!" : "Stream settings saved!");
     if (lsStreaming) startLiveStream();
   }} else {{
     showToast(IS_HU ? "Stream beállítás sikertelen" : "Failed to update stream settings");
@@ -3092,6 +3220,15 @@ if (!document.getElementById("app-view").classList.contains("hidden")) {{
         ls_gp_hint = if is_hu { "Aktív: Billentyűzet + Egér (kattints a képre, FPS = Pointer Lock) + Xbox / DualSense kontroller" } else { "Active: Keyboard + Mouse (click stream, FPS = Pointer Lock) + Xbox / DualSense controller" },
         ls_cfg_title = if is_hu { "Stream beállítások (valós időben módosítható)" } else { "Live Stream Settings (Modifiable on the Fly)" },
         ls_cfg_sub = if is_hu { "Alkalmazáskor a PrimeStation menti és újracsatlakoztatja a közvetítést." } else { "Saves to PrimeStation settings and reconnects the live encoder seamlessly." },
+        ls_enc_lbl = if is_hu { "Kódoló (GPU / CPU)" } else { "Encoder (GPU / CPU)" },
+        ls_preset_lbl = if is_hu { "Kódolói profil" } else { "Encoder Preset" },
+        ls_preset_fast = if is_hu { "Gyors (p2 / ultrafast)" } else { "Fast (p2 / ultrafast)" },
+        ls_preset_bal = if is_hu { "Kiegyensúlyozott (p4)" } else { "Balanced (p4)" },
+        ls_preset_qual = if is_hu { "Minőség (p6)" } else { "Quality (p6)" },
+        ls_rc_lbl = if is_hu { "Bitráta vezérlés" } else { "Rate Control" },
+        ls_rec_lbl = if is_hu { "Ajánlott" } else { "Recommended" },
+        ls_audio_br_lbl = if is_hu { "Hang bitráta" } else { "Audio Bitrate" },
+        ls_audio_en_lbl = if is_hu { "Rendszerhang (WASAPI)" } else { "System Audio (WASAPI)" },
         ls_mode_lbl = if is_hu { "Mód" } else { "Mode" },
         ls_mode_tr = if is_hu { "Transzkód" } else { "Transcode" },
         ls_mode_src = if is_hu { "Forrás (Natív)" } else { "Source (Native)" },

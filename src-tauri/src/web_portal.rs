@@ -1602,21 +1602,30 @@ async fn handle_connection(
         }
     }
 
-    // --- LIVE SCREEN STREAMING (H.264 / H.265 fMP4) & REMOTE GAMEPAD CONTROL ---
+    // --- LIVE SCREEN STREAMING (Zero-Copy DXGI ddagrab + WASAPI Audio + Full Remote Input) ---
     if req.path == "/api/stream/config" && req.method == "GET" {
         let (gp_active, gp_kind) = state.live_stream.remote_gamepad_active();
+        let (act_enc, act_cap, act_audio) = state.live_stream.active_info();
         return write_json(
             &mut stream,
             "200 OK",
             serde_json::json!({
                 "enabled": portal_cfg.allow_live_stream,
                 "streaming": state.live_stream.is_streaming(),
+                "encoder": portal_cfg.stream_encoder,
+                "preset": portal_cfg.stream_preset,
+                "rateControl": portal_cfg.stream_rate_control,
                 "mode": portal_cfg.stream_mode,
                 "codec": portal_cfg.stream_codec,
                 "resolution": portal_cfg.stream_resolution,
                 "fps": portal_cfg.stream_fps,
                 "bitrateMbps": portal_cfg.stream_bitrate_mbps,
+                "audioEnabled": portal_cfg.stream_audio_enabled,
+                "audioBitrateKbps": portal_cfg.stream_audio_bitrate_kbps,
                 "allowGamepad": portal_cfg.stream_allow_gamepad,
+                "activeEncoder": act_enc,
+                "activeCapture": act_cap,
+                "activeAudio": act_audio,
                 "remoteGamepadActive": gp_active,
                 "remoteGamepadKind": gp_kind,
                 "ffmpegAvailable": crate::capture::find_ffmpeg_binary().is_some(),
@@ -1641,6 +1650,21 @@ async fn handle_connection(
             let Ok(mut s) = state.settings.lock() else {
                 return write_json(&mut stream, "500 Internal Server Error", serde_json::json!({ "error": "Lock error" })).await;
             };
+            if let Some(e) = v["encoder"].as_str() {
+                if matches!(e, "auto" | "nvenc" | "amf" | "qsv" | "cpu") {
+                    s.web_portal.stream_encoder = e.to_string();
+                }
+            }
+            if let Some(p) = v["preset"].as_str() {
+                if matches!(p, "fast" | "balanced" | "quality") {
+                    s.web_portal.stream_preset = p.to_string();
+                }
+            }
+            if let Some(rc) = v["rateControl"].as_str() {
+                if matches!(rc, "cbr" | "vbr" | "cqp") {
+                    s.web_portal.stream_rate_control = rc.to_string();
+                }
+            }
             if let Some(m) = v["mode"].as_str() {
                 if matches!(m, "transcode" | "source") {
                     s.web_portal.stream_mode = m.to_string();
@@ -1652,7 +1676,7 @@ async fn handle_connection(
                 }
             }
             if let Some(r) = v["resolution"].as_str() {
-                if matches!(r, "720p" | "1080p" | "1440p" | "source") {
+                if matches!(r, "720p" | "1080p" | "1440p" | "2160p" | "source") {
                     s.web_portal.stream_resolution = r.to_string();
                 }
             }
@@ -1660,7 +1684,13 @@ async fn handle_connection(
                 s.web_portal.stream_fps = (f as u32).clamp(24, 120);
             }
             if let Some(b) = v["bitrateMbps"].as_f64() {
-                s.web_portal.stream_bitrate_mbps = (b as f32).clamp(2.0, 50.0);
+                s.web_portal.stream_bitrate_mbps = (b as f32).clamp(2.0, 80.0);
+            }
+            if let Some(a) = v["audioEnabled"].as_bool() {
+                s.web_portal.stream_audio_enabled = a;
+            }
+            if let Some(ab) = v["audioBitrateKbps"].as_u64() {
+                s.web_portal.stream_audio_bitrate_kbps = (ab as u32).clamp(96, 320);
             }
             if let Some(g) = v["allowGamepad"].as_bool() {
                 s.web_portal.stream_allow_gamepad = g;
@@ -1668,11 +1698,13 @@ async fn handle_connection(
             let _ = state.storage.save_settings(&s);
             s.web_portal.clone()
         };
-        // Stop current encoder so reconnecting client picks up new codec/mode/resolution cleanly!
-        state.live_stream.stop_stream();
+        // Stop current encoder ONLY if already running; NEVER auto-start without viewer request!
+        if state.live_stream.is_streaming() {
+            state.live_stream.stop_stream();
+        }
         let summary = format!(
             "{} • {} • {} {}fps • {:.0} Mbps • {}",
-            updated.stream_mode.to_uppercase(),
+            updated.stream_encoder.to_uppercase(),
             updated.stream_codec.to_uppercase(),
             updated.stream_resolution,
             updated.stream_fps,
@@ -1690,11 +1722,16 @@ async fn handle_connection(
             "200 OK",
             serde_json::json!({
                 "ok": true,
+                "encoder": updated.stream_encoder,
+                "preset": updated.stream_preset,
+                "rateControl": updated.stream_rate_control,
                 "mode": updated.stream_mode,
                 "codec": updated.stream_codec,
                 "resolution": updated.stream_resolution,
                 "fps": updated.stream_fps,
                 "bitrateMbps": updated.stream_bitrate_mbps,
+                "audioEnabled": updated.stream_audio_enabled,
+                "audioBitrateKbps": updated.stream_audio_bitrate_kbps,
                 "allowGamepad": updated.stream_allow_gamepad,
             }),
         )
@@ -1754,28 +1791,38 @@ async fn handle_connection(
             .await;
         }
         let gpu_vendor = state.telemetry.snapshot().gpu_vendor;
-        let spawned = state
-            .live_stream
-            .spawn_live_fmp4(&portal_cfg, gpu_vendor.as_deref());
-        let (mut child, gen) = match spawned {
-            Ok(v) => v,
+        let spawned = {
+            let live_arc = Arc::clone(&state.live_stream);
+            let cfg_clone = portal_cfg.clone();
+            tokio::task::spawn_blocking(move || {
+                live_arc.spawn_live_fmp4(&cfg_clone, gpu_vendor.as_deref())
+            })
+            .await
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?
+        };
+        let mut session = match spawned {
+            Ok(s) => s,
             Err(e) => {
                 return write_response(&mut stream, "503 Service Unavailable", "text/plain", &[], e.as_bytes()).await;
             }
         };
-        let pid = child.id();
-        let Some(mut stdout) = child.stdout.take() else {
-            let _ = child.kill();
+        let pid = session.child.id();
+        let gen = session.generation;
+        let audio_stop = Arc::clone(&session.audio_stop);
+        let Some(mut stdout) = session.child.stdout.take() else {
+            audio_stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = session.child.kill();
             state.live_stream.clear_pid_if_matches(pid);
             return write_response(&mut stream, "500 Internal Server Error", "text/plain", &[], b"Stream pipe unavailable").await;
         };
 
         let sub = format!(
-            "{} • {} • {} {}fps • {}",
-            portal_cfg.stream_mode.to_uppercase(),
-            portal_cfg.stream_codec.to_uppercase(),
+            "{} ({}) • {} {}fps • {}{}",
+            session.encoder,
+            session.capture_mode,
             portal_cfg.stream_resolution,
             portal_cfg.stream_fps,
+            if session.has_audio { "Hang ON • " } else { "" },
             client_ip
         );
         state.web_portal.push_activity(
@@ -1794,18 +1841,25 @@ async fn handle_connection(
             "LIVE STREAM",
         );
 
-        let headers = "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nCache-Control: no-store, no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+        let headers = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nX-Stream-Audio: {}\r\nX-Stream-Encoder: {}\r\nX-Stream-Capture: {}\r\nCache-Control: no-store, no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+            if session.has_audio { "1" } else { "0" },
+            session.encoder,
+            session.capture_mode
+        );
         if stream.write_all(headers.as_bytes()).await.is_err() {
-            let _ = child.kill();
+            audio_stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = session.child.kill();
             state.live_stream.clear_pid_if_matches(pid);
             return Ok(());
         }
 
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(8);
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(32);
         let live_arc = Arc::clone(&state.live_stream);
+        let mut child = session.child;
         std::thread::spawn(move || {
             use std::io::Read;
-            let mut buf = vec![0u8; 8_192];
+            let mut buf = vec![0u8; 16_384];
             loop {
                 if live_arc.current_generation() != gen {
                     break;
@@ -1819,6 +1873,7 @@ async fn handle_connection(
                     }
                 }
             }
+            audio_stop.store(true, std::sync::atomic::Ordering::SeqCst);
             let _ = child.kill();
             let _ = child.wait();
             live_arc.clear_pid_if_matches(pid);
@@ -1837,6 +1892,10 @@ async fn handle_connection(
         let _ = stream.write_all(b"0\r\n\r\n").await;
         let _ = stream.flush().await;
         drop(rx);
+        // Guarantee FFmpeg + WASAPI loopback stop immediately when TCP viewer closes!
+        if state.live_stream.current_generation() == gen {
+            state.live_stream.stop_stream();
+        }
         return Ok(());
     }
 

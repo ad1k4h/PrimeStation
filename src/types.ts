@@ -418,11 +418,16 @@ export interface WebPortalSettings {
   allowTorrents: boolean;
   allowMedia: boolean;
   allowLiveStream?: boolean;
+  streamEncoder?: "auto" | "nvenc" | "amf" | "qsv" | "cpu" | string;
+  streamPreset?: "fast" | "balanced" | "quality" | string;
+  streamRateControl?: "cbr" | "vbr" | "cqp" | string;
   streamMode?: "transcode" | "source" | string;
   streamCodec?: "h264" | "h265" | string;
-  streamResolution?: "720p" | "1080p" | "1440p" | "source" | string;
+  streamResolution?: "720p" | "1080p" | "1440p" | "2160p" | "source" | string;
   streamFps?: number;
   streamBitrateMbps?: number;
+  streamAudioEnabled?: boolean;
+  streamAudioBitrateKbps?: number;
   streamAllowGamepad?: boolean;
 }
 
