@@ -171,6 +171,12 @@ impl Storage {
                         settings.profiles[0].name = settings.user_name.clone();
                         settings.profiles[0].avatar_color = settings.avatar_color.clone();
                     }
+                    if !raw.contains("\"installId\"") || settings.install_id.trim().is_empty() {
+                        if settings.install_id.trim().is_empty() {
+                            settings.install_id = uuid::Uuid::new_v4().to_string();
+                        }
+                        let _ = self.save_settings(&settings);
+                    }
                     return settings;
                 }
             }

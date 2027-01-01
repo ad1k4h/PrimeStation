@@ -1212,6 +1212,18 @@ pub struct AppSettings {
     pub active_profile_id: String,
     pub show_profile_picker_on_boot: bool,
     pub demo_mode: bool,
+    #[serde(default = "default_install_id")]
+    pub install_id: String,
+    #[serde(default = "default_true_flag")]
+    pub usage_analytics_enabled: bool,
+}
+
+fn default_install_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+fn default_true_flag() -> bool {
+    true
 }
 
 impl Default for AppSettings {
@@ -1281,6 +1293,8 @@ impl Default for AppSettings {
             active_profile_id: "default".to_string(),
             show_profile_picker_on_boot: true,
             demo_mode: false,
+            install_id: default_install_id(),
+            usage_analytics_enabled: true,
         }
     }
 }

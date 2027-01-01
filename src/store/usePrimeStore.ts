@@ -265,6 +265,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   activeProfileId: "default",
   showProfilePickerOnBoot: true,
   demoMode: false,
+  usageAnalyticsEnabled: true,
 };
 
 const DEFAULT_CONTROLLER: ControllerStatus = {

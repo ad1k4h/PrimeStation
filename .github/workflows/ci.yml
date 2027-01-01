@@ -65,7 +65,7 @@ jobs:
           $headBody = (git log -1 --pretty=%b).Trim()
 
           $sb = [System.Text.StringBuilder]::new()
-          [void]$sb.AppendLine("PrimeStation v1.1.0 — Build #$buildNum (Windows x64)")
+          [void]$sb.AppendLine("PrimeStation v1.1.1 — Build #$buildNum (Windows x64)")
           [void]$sb.AppendLine("[build-num:$buildNum] [build:$sha]")
           [void]$sb.AppendLine("")
           [void]$sb.AppendLine("## ✨ Kiadás összefoglaló / Release Highlights")
@@ -93,12 +93,12 @@ jobs:
 
           Set-Content -Path "RELEASE_NOTES.md" -Value $sb.ToString() -Encoding UTF8
 
-      - name: "Publish Rolling v1.1.0 Release (Build #${{ github.run_number }}) for Auto-Updater"
+      - name: "Publish Rolling v1.1.1 Release (Build #${{ github.run_number }}) for Auto-Updater"
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.1.0
-          name: "PrimeStation v1.1.0 (Build #${{ github.run_number }})"
+          tag_name: v1.1.1
+          name: "PrimeStation v1.1.1 (Build #${{ github.run_number }})"
           draft: false
           prerelease: false
           make_latest: true

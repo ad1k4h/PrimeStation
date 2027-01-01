@@ -24,6 +24,7 @@ mod scanner;
 mod sensors;
 mod storage;
 mod system;
+mod telemetry_ping;
 mod toast_osd;
 mod translator;
 mod transmission;
@@ -5388,6 +5389,7 @@ pub fn run() {
             // connectivity returns, pending local screenshots & replays are uploaded automatically
             // and cleaned up locally (when `delete_local_media_after_upload` is enabled)!
             start_vault_media_sync_worker(app.handle().clone());
+            telemetry_ping::start_activity_ping_worker(app.handle().clone());
 
             // Check for any explicit one-shot `_pending_restore.json` save recovery requests on Save Vault
             {

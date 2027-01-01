@@ -3451,7 +3451,7 @@ pub async fn install_google_drive_app(app: Option<&AppHandle>, is_hu: bool) -> R
 
         let client = Client::builder()
             .timeout(Duration::from_secs(300))
-            .user_agent("PrimeStation/1.1.0")
+            .user_agent("PrimeStation/1.1.1")
             .build()
             .map_err(|e| e.to_string())?;
 

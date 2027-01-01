@@ -545,7 +545,7 @@ export const DashboardHub: React.FC<{
           </div>
           <div className="flex items-center gap-1.5 flex-wrap pt-0.5 text-[11px] tabular-nums">
             <span className="px-2.5 py-0.5 rounded-full bg-white/[0.07] border border-white/10 text-white/75 font-medium">
-              PrimeStation v1.1.0
+              PrimeStation v1.1.1
             </span>
             {telemetry && (
               <span className="px-2.5 py-0.5 rounded-full bg-white/[0.07] border border-white/10 text-white/75">

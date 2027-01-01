@@ -1137,7 +1137,7 @@ export const SettingsScreen: React.FC = () => {
                 <button
                   onClick={() => {
                     pushToast({
-                      title: "PrimeStation v1.1.0",
+                      title: "PrimeStation v1.1.1",
                       subtitle:
                         settings.language === "hu"
                           ? "Konzol értesítés sikeresen megjelenítve!"
@@ -6389,7 +6389,7 @@ export const SettingsScreen: React.FC = () => {
                     <div className="flex items-center gap-2.5">
                       <h3 className="text-xl font-semibold text-white">PrimeStation</h3>
                       <span className="px-2.5 py-0.5 rounded-full bg-sky-500/25 border border-sky-400/40 text-xs font-semibold text-sky-200">
-                        v{systemInfo?.appVersion || "1.1.0"}
+                        v{systemInfo?.appVersion || "1.1.1"}
                         {systemInfo?.buildNumber ? ` • Build #${systemInfo.buildNumber}` : ""}
                       </span>
                     </div>
@@ -6423,7 +6423,7 @@ export const SettingsScreen: React.FC = () => {
                     <p className="text-xs text-white/65 mt-0.5">
                       {t.settings.currentVersion}:{" "}
                       <span className="text-sky-300 font-semibold">
-                        v{systemInfo?.appVersion || "1.1.0"}
+                        v{systemInfo?.appVersion || "1.1.1"}
                         {systemInfo?.buildNumber ? ` (Build #${systemInfo.buildNumber})` : ""}
                       </span>{" "}
                       • github.com/ad1k4h/PrimeStation
@@ -7110,6 +7110,37 @@ export const SettingsScreen: React.FC = () => {
                     ? "Kontroller tipp: lépj le a napló dobozra a D-Paddel a görgetéshez, vagy nyomj X / Kinagyítás gombot a teljes képernyős, szűrhető naplónézethez. A 24 óránál régebbi sorok automatikusan törlődnek."
                     : "Controller tip: move down onto the log box to scroll with D-Pad, or press Cross / Zoom Fullscreen for the full-screen filterable log viewer. Lines older than 24 hours are pruned automatically."}
                 </p>
+              </div>
+
+              <div className="pt-2 flex items-center justify-between gap-4 px-4 py-2.5 rounded-xl bg-white/[0.03] border border-white/[0.06]">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-medium text-white/55">
+                    {settings.language === "hu"
+                      ? "Anonim hardver- és indítási statisztika"
+                      : "Anonymous hardware & launch telemetry"}
+                  </p>
+                  <p className="text-[10px] text-white/35">
+                    {settings.language === "hu"
+                      ? "Egyedi névtelen telepítési azonosító és hardver-összegzés (személyes adat nélkül)."
+                      : "Anonymous install ID and hardware summary only (no personal data)."}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    ps5Audio.playSelect();
+                    void updateSettings({
+                      usageAnalyticsEnabled: !(settings.usageAnalyticsEnabled ?? true),
+                    });
+                  }}
+                  className={`px-3 py-1 rounded-full text-[10px] font-bold cursor-pointer transition shrink-0 ${
+                    (settings.usageAnalyticsEnabled ?? true)
+                      ? "bg-white/18 text-white/85"
+                      : "bg-white/5 text-white/40"
+                  }`}
+                >
+                  {(settings.usageAnalyticsEnabled ?? true) ? t.common.on : t.common.off}
+                </button>
               </div>
             </>
           )}

@@ -724,6 +724,8 @@ export interface AppSettings {
   activeProfileId?: string;
   showProfilePickerOnBoot?: boolean;
   demoMode: boolean;
+  installId?: string;
+  usageAnalyticsEnabled?: boolean;
 }
 
 export interface ConnectedControllerInfo {
