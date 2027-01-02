@@ -139,12 +139,12 @@ impl AppleTvStreamManager {
         secret
     }
 
-    fn build_local_api_client() -> Result<reqwest::Client, String> {
+    fn build_local_api_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         reqwest::Client::builder()
             .danger_accept_invalid_certs(true)
-            .timeout(Duration::from_secs(6))
+            .timeout(Duration::from_secs(timeout_secs))
             .connect_timeout(Duration::from_secs(3))
             .http1_only()
             .build()
@@ -459,45 +459,156 @@ impl AppleTvStreamManager {
     }
 
     /// Submits the 4-digit PIN displayed on the Apple TV Moonlight app directly to Sunshine's local API!
+    ///
+    /// Modern LizardByte/Sunshine releases require retrieving the active 32-hex `pairing_id`
+    /// from `GET /api/pin` (`{"pairings": [{"id": "...", "name": "...", "address": "..."}]}`)
+    /// and submitting `{"pairing_id", "pin", "name"}` to `POST /api/pin` (which remains open
+    /// while Moonlight finishes the TLS/AES handshake). Older Sunshine versions without
+    /// `GET /api/pin` fall back automatically to legacy `{"pin", "name"}`.
     pub async fn pair_pin(&self, pin: &str, device_name: &str) -> Result<String, String> {
         let clean_pin = validate_pairing_pin(pin)?;
         if !self.is_running() {
             return Err("Apple TV Host is not running — enable it first.".to_string());
         }
-        let clean_name = if device_name.trim().is_empty() {
+        let requested_name: String = device_name.trim().chars().take(48).collect();
+        let fallback_name = if requested_name.is_empty() {
             "Apple TV".to_string()
         } else {
-            device_name.trim().chars().take(48).collect()
+            requested_name.clone()
         };
 
-        let client = Self::build_local_api_client()?;
+        // POST /api/pin stays open up to Sunshine's ping_timeout (10s+) during handshake
+        let client = Self::build_local_api_client(25)?;
         let secret = self.ensure_api_secret();
-        let resp = client
-            .post(format!("{SUNSHINE_API_BASE}/api/pin"))
-            .basic_auth(SUNSHINE_API_USER, Some(&secret))
-            .json(&serde_json::json!({
-                "pin": clean_pin,
-                "name": clean_name,
-            }))
-            .send()
-            .await
-            .map_err(|e| format!("Could not reach Apple TV Host API: {e}"))?;
 
-        if !resp.status().is_success() {
+        // Step 1: Query pending pairing requests via `GET /api/pin` (retry briefly in case
+        // Moonlight's pairing request just hit the LAN).
+        let mut legacy_mode = false;
+        let mut pending: Vec<PendingPairing> = Vec::new();
+        for attempt in 0..4 {
+            let resp = client
+                .get(format!("{SUNSHINE_API_BASE}/api/pin"))
+                .basic_auth(SUNSHINE_API_USER, Some(&secret))
+                .send()
+                .await
+                .map_err(|e| format!("Could not reach Apple TV Host API: {e}"))?;
+
             let code = resp.status().as_u16();
-            let txt = resp.text().await.unwrap_or_default();
-            return Err(format!("PIN pairing rejected (HTTP {code}): {txt}"));
+            if code == 404 || code == 405 {
+                legacy_mode = true;
+                break;
+            }
+            if !resp.status().is_success() {
+                let txt = resp.text().await.unwrap_or_default();
+                return Err(format!("Could not fetch pending Apple TV pairing (HTTP {code}): {txt}"));
+            }
+            let json: serde_json::Value = resp.json().await.unwrap_or_default();
+            pending = parse_pending_pairings(&json);
+            if !pending.is_empty() || attempt == 3 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(350)).await;
         }
 
-        let body: serde_json::Value = resp.json().await.unwrap_or_default();
-        if body["status"].as_bool() == Some(false) {
+        // Legacy Sunshine fallback (pre-pairing_id API)
+        if legacy_mode {
+            let resp = client
+                .post(format!("{SUNSHINE_API_BASE}/api/pin"))
+                .basic_auth(SUNSHINE_API_USER, Some(&secret))
+                .json(&serde_json::json!({
+                    "pin": clean_pin,
+                    "name": fallback_name,
+                }))
+                .send()
+                .await
+                .map_err(|e| format!("Could not reach Apple TV Host API: {e}"))?;
+
+            if !resp.status().is_success() {
+                let code = resp.status().as_u16();
+                let txt = resp.text().await.unwrap_or_default();
+                return Err(format!("PIN pairing rejected (HTTP {code}): {txt}"));
+            }
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            if body["status"].as_bool() == Some(false) {
+                return Err(
+                    "PIN pairing failed — make sure the 4-digit PIN dialog is currently open on your Apple TV!"
+                        .to_string(),
+                );
+            }
+            crate::logger::info("appletv", &format!("Paired Apple TV / Moonlight client '{fallback_name}' (legacy API)"));
+            return Ok(fallback_name);
+        }
+
+        if pending.is_empty() {
             return Err(
-                "PIN pairing failed — make sure the 4-digit PIN dialog is currently open on your Apple TV!"
+                "No active Apple TV pairing request detected — open Moonlight on Apple TV, tap your PC so the 4-digit PIN is shown on screen, then submit the PIN immediately."
                     .to_string(),
             );
         }
-        crate::logger::info("appletv", &format!("Paired Apple TV / Moonlight client '{clean_name}'"));
-        Ok(clean_name)
+
+        // Step 2: Submit the PIN against pending pairing session(s), trying newest first!
+        let mut last_err = String::new();
+        for p in &pending {
+            let final_name = if !requested_name.is_empty() {
+                requested_name.clone()
+            } else if !p.client_name.is_empty() {
+                p.client_name.chars().take(48).collect()
+            } else {
+                "Apple TV".to_string()
+            };
+
+            let resp = client
+                .post(format!("{SUNSHINE_API_BASE}/api/pin"))
+                .basic_auth(SUNSHINE_API_USER, Some(&secret))
+                .json(&serde_json::json!({
+                    "pairing_id": p.id,
+                    "pin": clean_pin,
+                    "name": final_name,
+                }))
+                .send()
+                .await
+                .map_err(|e| format!("Could not reach Apple TV Host API: {e}"))?;
+
+            let code = resp.status().as_u16();
+            let raw_txt = resp.text().await.unwrap_or_default();
+            let body: serde_json::Value = serde_json::from_str(&raw_txt).unwrap_or_default();
+
+            if (200..300).contains(&code) && body["status"].as_bool() != Some(false) {
+                crate::logger::info(
+                    "appletv",
+                    &format!(
+                        "Paired Apple TV / Moonlight client '{}' (pairing_id={}, addr={})",
+                        final_name, p.id, p.address
+                    ),
+                );
+                return Ok(final_name);
+            }
+
+            let detail = body["error"]
+                .as_str()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| {
+                    if !raw_txt.trim().is_empty() {
+                        raw_txt.trim().to_string()
+                    } else {
+                        format!("HTTP {code}")
+                    }
+                });
+            crate::logger::warn(
+                "appletv",
+                &format!("PIN attempt failed for pairing_id={} ({}): {}", p.id, p.address, detail),
+            );
+            last_err = detail;
+        }
+
+        if last_err.is_empty() || last_err == "{\"status\":false}" {
+            Err(
+                "PIN pairing failed — double-check the 4-digit PIN and make sure the pairing popup is still open on your Apple TV."
+                    .to_string(),
+            )
+        } else {
+            Err(format!("PIN pairing failed: {last_err}"))
+        }
     }
 
     /// Fetches all currently paired Apple TV / Moonlight clients from Sunshine's local API.
@@ -505,7 +616,7 @@ impl AppleTvStreamManager {
         if !self.is_running() {
             return Vec::new();
         }
-        let Ok(client) = Self::build_local_api_client() else {
+        let Ok(client) = Self::build_local_api_client(5) else {
             return Vec::new();
         };
         let secret = self.ensure_api_secret();
@@ -542,7 +653,7 @@ impl AppleTvStreamManager {
         if !self.is_running() {
             return Err("Apple TV Host is not running.".to_string());
         }
-        let client = Self::build_local_api_client()?;
+        let client = Self::build_local_api_client(8)?;
         let secret = self.ensure_api_secret();
         let resp = client
             .post(format!("{SUNSHINE_API_BASE}/api/clients/unpair"))
@@ -603,6 +714,47 @@ impl Drop for AppleTvStreamManager {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingPairing {
+    id: String,
+    client_name: String,
+    address: String,
+}
+
+fn is_valid_pairing_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn parse_pending_pairings(val: &serde_json::Value) -> Vec<PendingPairing> {
+    let arr = val["pairings"].as_array().or_else(|| val.as_array());
+    let Some(items) = arr else {
+        return Vec::new();
+    };
+    let mut out: Vec<PendingPairing> = items
+        .iter()
+        .filter_map(|item| {
+            let id = item["id"]
+                .as_str()
+                .or_else(|| item["pairing_id"].as_str())?
+                .trim()
+                .to_string();
+            if !is_valid_pairing_id(&id) {
+                return None;
+            }
+            let client_name = item["name"].as_str().unwrap_or("").trim().to_string();
+            let address = item["address"].as_str().unwrap_or("").trim().to_string();
+            Some(PendingPairing {
+                id,
+                client_name,
+                address,
+            })
+        })
+        .collect();
+    // Try the newest pending request first
+    out.reverse();
+    out
 }
 
 pub fn validate_pairing_pin(raw: &str) -> Result<String, String> {
@@ -856,5 +1008,34 @@ mod tests {
         assert!(apps.len() >= 2);
         assert_eq!(apps[0]["name"], "PrimeStation (4K Console)");
         assert_eq!(apps[1]["name"], "Windows Desktop");
+    }
+
+    #[test]
+    fn parses_sunshine_pending_pairings_newest_first_and_validates_hex32() {
+        let payload = serde_json::json!({
+            "pairings": [
+                {
+                    "id": "0123456789abcdef0123456789abcdef",
+                    "name": "Old iPhone",
+                    "address": "192.168.1.10"
+                },
+                {
+                    "id": "not-valid-hex",
+                    "name": "Broken",
+                    "address": "192.168.1.11"
+                },
+                {
+                    "id": "ABCDEF0123456789abcdef0123456789",
+                    "name": "Apple TV 4K",
+                    "address": "192.168.1.42"
+                }
+            ]
+        });
+        let list = parse_pending_pairings(&payload);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, "ABCDEF0123456789abcdef0123456789");
+        assert_eq!(list[0].client_name, "Apple TV 4K");
+        assert_eq!(list[1].id, "0123456789abcdef0123456789abcdef");
+        assert_eq!(list[1].client_name, "Old iPhone");
     }
 }

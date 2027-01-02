@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.2.1). Leave empty to use package.json version (1.2.1)."
+        description: "Release tag (e.g. v1.2.2). Leave empty to use package.json version (1.2.2)."
         required: false
         default: ""
 
@@ -41,7 +41,7 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Sync version from tag (defaults to v1.2.1)
+      - name: Sync version from tag (defaults to v1.2.2)
         id: meta
         shell: pwsh
         run: |
