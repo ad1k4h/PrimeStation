@@ -759,6 +759,10 @@ pub struct CaptureSettings {
     pub replay_keyframe_sec: u32,
     /// CPU encoder thread count when using x264/x265 (0 = auto, 2..=16; default 4)
     pub replay_cpu_threads: u32,
+    /// Record desktop / game audio via Windows WASAPI Loopback (default: ON)
+    pub replay_audio_enabled: bool,
+    /// AAC audio bitrate in kbps (128, 192, 256, 320; default: 192)
+    pub replay_audio_bitrate_kbps: u32,
     /// Optional custom output directory (empty -> <AppData>/media)
     pub media_dir: String,
 }
@@ -783,6 +787,8 @@ impl Default for CaptureSettings {
             replay_rate_control: "cbr".to_string(),
             replay_keyframe_sec: 2,
             replay_cpu_threads: 4,
+            replay_audio_enabled: true,
+            replay_audio_bitrate_kbps: 192,
             media_dir: String::new(),
         }
     }

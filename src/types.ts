@@ -249,6 +249,8 @@ export interface CaptureSettings {
   replayRateControl?: "vbr" | "cbr" | "cqp" | string;
   replayKeyframeSec?: number;
   replayCpuThreads?: number;
+  replayAudioEnabled?: boolean;
+  replayAudioBitrateKbps?: number;
   mediaDir: string;
 }
 

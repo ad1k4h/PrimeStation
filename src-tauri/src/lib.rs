@@ -225,7 +225,9 @@ async fn save_settings(
         || prev_cap.replay_tune != settings.capture.replay_tune
         || prev_cap.replay_rate_control != settings.capture.replay_rate_control
         || prev_cap.replay_keyframe_sec != settings.capture.replay_keyframe_sec
-        || prev_cap.replay_cpu_threads != settings.capture.replay_cpu_threads;
+        || prev_cap.replay_cpu_threads != settings.capture.replay_cpu_threads
+        || prev_cap.replay_audio_enabled != settings.capture.replay_audio_enabled
+        || prev_cap.replay_audio_bitrate_kbps != settings.capture.replay_audio_bitrate_kbps;
     if !settings.capture.instant_replay_enabled {
         state.capture.stop_replay_buffer();
     } else if state.launcher.get_running().is_some()

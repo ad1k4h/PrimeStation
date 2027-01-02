@@ -195,6 +195,8 @@ const DEFAULT_SETTINGS: AppSettings = {
     replayRateControl: "cbr",
     replayKeyframeSec: 2,
     replayCpuThreads: 4,
+    replayAudioEnabled: true,
+    replayAudioBitrateKbps: 192,
     mediaDir: "",
   },
   trophies: {

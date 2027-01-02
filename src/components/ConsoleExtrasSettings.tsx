@@ -92,6 +92,8 @@ export const ConsoleExtrasSettings: React.FC = () => {
     replayRateControl: "cbr",
     replayKeyframeSec: 2,
     replayCpuThreads: 4,
+    replayAudioEnabled: true,
+    replayAudioBitrateKbps: 192,
     mediaDir: "",
     ...(settings.capture ?? {}),
   };
@@ -1183,6 +1185,72 @@ export const ConsoleExtrasSettings: React.FC = () => {
                       </div>
                     </div>
                   </div>
+                </div>
+
+                {/* System / Game Audio Recording (Native WASAPI Loopback -> AAC 48kHz Stereo) */}
+                <div className="pt-2.5 border-t border-white/10 grid grid-cols-1 md:grid-cols-2 gap-3 items-center">
+                  <button
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      void updateSettings({
+                        capture: {
+                          ...cap,
+                          replayAudioEnabled: !(cap.replayAudioEnabled ?? true),
+                        },
+                      });
+                    }}
+                    className="p-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/10 flex items-center justify-between gap-3 text-left transition cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-white">
+                        {isHu
+                          ? "Játék- és rendszerhang rögzítése (WASAPI)"
+                          : "Record Game & System Audio (WASAPI)"}
+                      </p>
+                      <p className="text-[11px] text-white/55 mt-0.5 leading-snug">
+                        {isHu
+                          ? "Automatikus 48 kHz sztereó rögzítés (5.1/7.1 downmix + eszközváltás-követés)."
+                          : "Automatic 48 kHz stereo capture (5.1/7.1 downmix + follows output switches)."}
+                      </p>
+                    </div>
+                    <span
+                      className={`w-11 h-6 rounded-full p-0.5 transition shrink-0 flex items-center ${
+                        (cap.replayAudioEnabled ?? true)
+                          ? "bg-sky-500 justify-end"
+                          : "bg-white/20 justify-start"
+                      }`}
+                    >
+                      <span className="w-5 h-5 rounded-full bg-white shadow" />
+                    </span>
+                  </button>
+
+                  {(cap.replayAudioEnabled ?? true) && (
+                    <div className="space-y-1.5">
+                      <p className="text-xs font-semibold text-white/75">
+                        {isHu ? "Hang bitráta (AAC 48 kHz Sztereó)" : "Audio Bitrate (AAC 48 kHz Stereo)"}
+                      </p>
+                      <div className="flex gap-1.5 flex-wrap">
+                        {([128, 192, 256, 320] as const).map((kbps) => (
+                          <button
+                            key={kbps}
+                            onClick={() => {
+                              ps5Audio.playSelect();
+                              void updateSettings({
+                                capture: { ...cap, replayAudioBitrateKbps: kbps },
+                              });
+                            }}
+                            className={`flex-1 py-1.5 px-2.5 rounded-xl text-[11px] font-bold cursor-pointer ${
+                              (cap.replayAudioBitrateKbps ?? 192) === kbps
+                                ? "bg-white text-slate-950"
+                                : "bg-white/10 text-white/80 hover:bg-white/20"
+                            }`}
+                          >
+                            {kbps === 192 ? `${kbps}k (★)` : `${kbps}k`}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
 

@@ -346,6 +346,836 @@ fn list_monotonic_ts_segments(dir: &Path) -> Vec<(String, u64, PathBuf)> {
     list
 }
 
+struct DvrProcess {
+    child: Child,
+    audio_stop: Option<Arc<AtomicBool>>,
+}
+
+fn kill_dvr_process(proc: &mut DvrProcess) {
+    if let Some(ref flag) = proc.audio_stop {
+        flag.store(true, Ordering::SeqCst);
+    }
+    kill_child_tree(&mut proc.child);
+}
+
+// =========================================================================
+// OBS-GRADE NATIVE WINDOWS WASAPI LOOPBACK DVR AUDIO CAPTURE ENGINE
+// - Captures desktop/game audio on ANY Windows output (HDMI, USB, BT, 5.1/7.1)
+// - Optional silent render keepalive prevents WASAPI silence stalls
+// - Automatically follows Windows default audio output switches mid-game!
+// - Lock-stepped to QPC monotonic clock (Instant::now) -> 0ms A/V drift!
+// =========================================================================
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+mod dvr_audio {
+    use std::collections::VecDeque;
+    use std::process::ChildStdin;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    pub const TARGET_SAMPLE_RATE: u32 = 48_000;
+
+    /// ITU-R BS.775 multi-channel -> stereo downmix (keeps Center dialogue on 5.1/7.1 headsets & AVRs!).
+    pub fn downmix_frame_f32(ch: &[f32]) -> (f32, f32) {
+        match ch.len() {
+            0 => (0.0, 0.0),
+            1 => (ch[0].clamp(-1.0, 1.0), ch[0].clamp(-1.0, 1.0)),
+            2 | 3 => (ch[0].clamp(-1.0, 1.0), ch[1].clamp(-1.0, 1.0)),
+            4 | 5 => {
+                // Quad / 4.1 (FL, FR, BL, BR)
+                let l = ch[0] + 0.5 * ch[2];
+                let r = ch[1] + 0.5 * ch[3];
+                (l.clamp(-1.0, 1.0), r.clamp(-1.0, 1.0))
+            }
+            6 | 7 => {
+                // 5.1 SMPTE (FL, FR, FC, LFE, BL, BR)
+                let l = ch[0] + 0.707 * ch[2] + 0.5 * ch[4];
+                let r = ch[1] + 0.707 * ch[2] + 0.5 * ch[5];
+                (l.clamp(-1.0, 1.0), r.clamp(-1.0, 1.0))
+            }
+            _ => {
+                // 7.1 SMPTE (FL, FR, FC, LFE, BL, BR, SL, SR)
+                let l = ch[0] + 0.707 * ch[2] + 0.5 * ch[4] + 0.5 * ch[6];
+                let r = ch[1] + 0.707 * ch[2] + 0.5 * ch[5] + 0.5 * ch[7];
+                (l.clamp(-1.0, 1.0), r.clamp(-1.0, 1.0))
+            }
+        }
+    }
+
+    #[inline]
+    fn f32_to_i16(v: f32) -> i16 {
+        (v.clamp(-1.0, 1.0) * 32767.0).round() as i16
+    }
+
+    /// Streaming zero-click stereo linear resampler (any input Hz -> exact 48000 Hz stereo i16).
+    /// Fast 1:1 passthrough when `in_rate == out_rate`.
+    pub struct StereoResampler {
+        in_rate: u32,
+        out_rate: u32,
+        phase: f64,
+        prev: (f32, f32),
+        has_prev: bool,
+    }
+
+    impl StereoResampler {
+        pub fn new(in_rate: u32, out_rate: u32) -> Self {
+            Self {
+                in_rate: in_rate.max(8_000),
+                out_rate: out_rate.max(8_000),
+                phase: 0.0,
+                prev: (0.0, 0.0),
+                has_prev: false,
+            }
+        }
+
+        pub fn push_frames(&mut self, frames: &[(f32, f32)], out: &mut VecDeque<(i16, i16)>) {
+            if frames.is_empty() {
+                return;
+            }
+            if self.in_rate == self.out_rate {
+                for &(l, r) in frames {
+                    out.push_back((f32_to_i16(l), f32_to_i16(r)));
+                }
+                self.prev = *frames.last().unwrap();
+                self.has_prev = true;
+                return;
+            }
+
+            let step = (self.in_rate as f64) / (self.out_rate as f64);
+            let n = frames.len();
+            let n_f = n as f64;
+
+            while self.phase < n_f {
+                if self.phase < 0.0 {
+                    let t = (self.phase + 1.0).clamp(0.0, 1.0) as f32;
+                    let a = if self.has_prev { self.prev } else { frames[0] };
+                    let b = frames[0];
+                    let l = a.0 + (b.0 - a.0) * t;
+                    let r = a.1 + (b.1 - a.1) * t;
+                    out.push_back((f32_to_i16(l), f32_to_i16(r)));
+                    self.phase += step;
+                } else {
+                    let idx = self.phase.floor() as usize;
+                    if idx + 1 >= n {
+                        // Need next chunk's first sample for smooth cross-chunk interpolation
+                        break;
+                    }
+                    let t = (self.phase - (idx as f64)) as f32;
+                    let a = frames[idx];
+                    let b = frames[idx + 1];
+                    let l = a.0 + (b.0 - a.0) * t;
+                    let r = a.1 + (b.1 - a.1) * t;
+                    out.push_back((f32_to_i16(l), f32_to_i16(r)));
+                    self.phase += step;
+                }
+            }
+
+            self.prev = frames[n - 1];
+            self.has_prev = true;
+            self.phase -= n_f;
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    mod win_wasapi {
+        use super::{downmix_frame_f32, StereoResampler, TARGET_SAMPLE_RATE};
+        use std::collections::VecDeque;
+        use std::ffi::c_void;
+        use std::io::Write;
+        use std::process::ChildStdin;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        #[repr(C)]
+        #[derive(Copy, Clone, PartialEq, Eq)]
+        struct GUID {
+            data1: u32,
+            data2: u16,
+            data3: u16,
+            data4: [u8; 8],
+        }
+
+        #[repr(C)]
+        #[allow(dead_code)]
+        struct WAVEFORMATEX {
+            w_format_tag: u16,
+            n_channels: u16,
+            n_samples_per_sec: u32,
+            n_avg_bytes_per_sec: u32,
+            n_block_align: u16,
+            w_bits_per_sample: u16,
+            cb_size: u16,
+        }
+
+        const CLSCTX_ALL: u32 = 23;
+        const COINIT_MULTITHREADED: u32 = 0x0;
+        const AUDCLNT_SHAREMODE_SHARED: u32 = 0;
+        const AUDCLNT_STREAMFLAGS_LOOPBACK: u32 = 0x0002_0000;
+        const AUDCLNT_BUFFERFLAGS_SILENT: u32 = 0x2;
+
+        const CLSID_MMDEVICEENUMERATOR: GUID = GUID {
+            data1: 0xBCDE0395,
+            data2: 0xE52F,
+            data3: 0x467C,
+            data4: [0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E],
+        };
+        const IID_IMMDEVICEENUMERATOR: GUID = GUID {
+            data1: 0xA95664D2,
+            data2: 0x9614,
+            data3: 0x4F35,
+            data4: [0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6],
+        };
+        const IID_IAUDIOCLIENT: GUID = GUID {
+            data1: 0x1CB9AD4C,
+            data2: 0xDBFA,
+            data3: 0x4C32,
+            data4: [0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2],
+        };
+        const IID_IAUDIOCAPTURECLIENT: GUID = GUID {
+            data1: 0xC8ADBD64,
+            data2: 0xE71E,
+            data3: 0x48A0,
+            data4: [0xA4, 0xDE, 0x18, 0x5C, 0x39, 0x5C, 0xD3, 0x17],
+        };
+        const IID_IAUDIORENDERCLIENT: GUID = GUID {
+            data1: 0xF294ACFC,
+            data2: 0x3146,
+            data3: 0x4483,
+            data4: [0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2, 0x60, 0xE2],
+        };
+
+        #[link(name = "ole32")]
+        extern "system" {
+            fn CoInitializeEx(pvReserved: *mut c_void, dwCoInit: u32) -> i32;
+            fn CoUninitialize();
+            fn CoCreateInstance(
+                rclsid: *const GUID,
+                pUnkOuter: *mut c_void,
+                dwClsContext: u32,
+                riid: *const GUID,
+                ppv: *mut *mut c_void,
+            ) -> i32;
+            fn CoTaskMemFree(pv: *mut c_void);
+        }
+
+        unsafe fn com_release(ptr: *mut c_void) {
+            if ptr.is_null() {
+                return;
+            }
+            let vtbl = *(ptr as *const *const usize);
+            let release: extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(*vtbl.add(2));
+            release(ptr);
+        }
+
+        unsafe fn read_device_id(device: *mut c_void) -> String {
+            let dvtbl = *(device as *const *const usize);
+            let get_id: extern "system" fn(*mut c_void, *mut *mut u16) -> i32 =
+                std::mem::transmute(*dvtbl.add(5));
+            let mut wstr: *mut u16 = std::ptr::null_mut();
+            if get_id(device, &mut wstr) < 0 || wstr.is_null() {
+                return String::new();
+            }
+            let mut len = 0usize;
+            while len < 512 && *wstr.add(len) != 0 {
+                len += 1;
+            }
+            let s = String::from_utf16_lossy(std::slice::from_raw_parts(wstr, len));
+            CoTaskMemFree(wstr as *mut c_void);
+            s
+        }
+
+        unsafe fn get_default_render_device() -> Option<*mut c_void> {
+            let mut enumerator: *mut c_void = std::ptr::null_mut();
+            if CoCreateInstance(
+                &CLSID_MMDEVICEENUMERATOR,
+                std::ptr::null_mut(),
+                CLSCTX_ALL,
+                &IID_IMMDEVICEENUMERATOR,
+                &mut enumerator,
+            ) < 0
+                || enumerator.is_null()
+            {
+                return None;
+            }
+            let evtbl = *(enumerator as *const *const usize);
+            let get_default: extern "system" fn(*mut c_void, u32, u32, *mut *mut c_void) -> i32 =
+                std::mem::transmute(*evtbl.add(4));
+            let mut device: *mut c_void = std::ptr::null_mut();
+            let hr = get_default(enumerator, 0 /* eRender */, 0 /* eConsole */, &mut device);
+            com_release(enumerator);
+            if hr < 0 || device.is_null() {
+                None
+            } else {
+                Some(device)
+            }
+        }
+
+        unsafe fn get_default_render_device_id() -> Option<String> {
+            let dev = get_default_render_device()?;
+            let id = read_device_id(dev);
+            com_release(dev);
+            if id.is_empty() {
+                None
+            } else {
+                Some(id)
+            }
+        }
+
+        struct WasapiLoopbackSession {
+            device_id: String,
+            cap_ac: *mut c_void,
+            cap_cc: *mut c_void,
+            render_ac: *mut c_void,
+            render_rc: *mut c_void,
+            render_buf_frames: u32,
+            sample_rate: u32,
+            channels: u16,
+            bits: u16,
+            is_float: bool,
+            resampler: StereoResampler,
+            scratch_ch: Vec<f32>,
+            scratch_stereo: Vec<(f32, f32)>,
+        }
+
+        impl Drop for WasapiLoopbackSession {
+            fn drop(&mut self) {
+                unsafe {
+                    if !self.cap_ac.is_null() {
+                        let acvtbl = *(self.cap_ac as *const *const usize);
+                        let stop_fn: extern "system" fn(*mut c_void) -> i32 =
+                            std::mem::transmute(*acvtbl.add(11));
+                        let _ = stop_fn(self.cap_ac);
+                    }
+                    com_release(self.cap_cc);
+                    com_release(self.cap_ac);
+
+                    if !self.render_ac.is_null() {
+                        let rvtbl = *(self.render_ac as *const *const usize);
+                        let stop_fn: extern "system" fn(*mut c_void) -> i32 =
+                            std::mem::transmute(*rvtbl.add(11));
+                        let _ = stop_fn(self.render_ac);
+                    }
+                    com_release(self.render_rc);
+                    com_release(self.render_ac);
+                }
+            }
+        }
+
+        impl WasapiLoopbackSession {
+            unsafe fn open_default() -> Option<Self> {
+                let device = get_default_render_device()?;
+                let device_id = read_device_id(device);
+                let dvtbl = *(device as *const *const usize);
+                let activate: extern "system" fn(
+                    *mut c_void,
+                    *const GUID,
+                    u32,
+                    *mut c_void,
+                    *mut *mut c_void,
+                ) -> i32 = std::mem::transmute(*dvtbl.add(3));
+
+                // 1. Activate primary Loopback Capture client
+                let mut cap_ac: *mut c_void = std::ptr::null_mut();
+                if activate(
+                    device,
+                    &IID_IAUDIOCLIENT,
+                    CLSCTX_ALL,
+                    std::ptr::null_mut(),
+                    &mut cap_ac,
+                ) < 0
+                    || cap_ac.is_null()
+                {
+                    com_release(device);
+                    return None;
+                }
+
+                let acvtbl = *(cap_ac as *const *const usize);
+                let get_mix_fmt: extern "system" fn(*mut c_void, *mut *mut WAVEFORMATEX) -> i32 =
+                    std::mem::transmute(*acvtbl.add(8));
+                let mut pwfx: *mut WAVEFORMATEX = std::ptr::null_mut();
+                if get_mix_fmt(cap_ac, &mut pwfx) < 0 || pwfx.is_null() {
+                    com_release(cap_ac);
+                    com_release(device);
+                    return None;
+                }
+
+                let sr = (*pwfx).n_samples_per_sec.max(8_000);
+                let ch = (*pwfx).n_channels.max(1);
+                let bits = (*pwfx).w_bits_per_sample;
+                let tag = (*pwfx).w_format_tag;
+                let cb_size = (*pwfx).cb_size;
+                let is_float = if tag == 3 {
+                    true
+                } else if tag == 0xFFFE && cb_size >= 22 {
+                    // WAVEFORMATEXTENSIBLE::SubFormat starts at offset 24 (IEEE_FLOAT data1 == 3)
+                    let sub_data1 =
+                        std::ptr::read_unaligned((pwfx as *const u8).add(24) as *const u32);
+                    sub_data1 == 3
+                } else {
+                    false
+                };
+
+                let initialize: extern "system" fn(
+                    *mut c_void,
+                    u32,
+                    u32,
+                    i64,
+                    i64,
+                    *const WAVEFORMATEX,
+                    *const GUID,
+                ) -> i32 = std::mem::transmute(*acvtbl.add(3));
+                let hr_init = initialize(
+                    cap_ac,
+                    AUDCLNT_SHAREMODE_SHARED,
+                    AUDCLNT_STREAMFLAGS_LOOPBACK,
+                    400_000, // 40ms loopback buffer
+                    0,
+                    pwfx,
+                    std::ptr::null(),
+                );
+                CoTaskMemFree(pwfx as *mut c_void);
+                if hr_init < 0 {
+                    com_release(cap_ac);
+                    com_release(device);
+                    return None;
+                }
+
+                let get_service: extern "system" fn(
+                    *mut c_void,
+                    *const GUID,
+                    *mut *mut c_void,
+                ) -> i32 = std::mem::transmute(*acvtbl.add(14));
+                let mut cap_cc: *mut c_void = std::ptr::null_mut();
+                if get_service(cap_ac, &IID_IAUDIOCAPTURECLIENT, &mut cap_cc) < 0 || cap_cc.is_null()
+                {
+                    com_release(cap_ac);
+                    com_release(device);
+                    return None;
+                }
+
+                let start_fn: extern "system" fn(*mut c_void) -> i32 =
+                    std::mem::transmute(*acvtbl.add(10));
+                if start_fn(cap_ac) < 0 {
+                    com_release(cap_cc);
+                    com_release(cap_ac);
+                    com_release(device);
+                    return None;
+                }
+
+                // 2. Optional OBS-style silent render keepalive on the SAME endpoint so Windows
+                // keeps clocking loopback packets smoothly even during total silence in menus!
+                let mut render_ac: *mut c_void = std::ptr::null_mut();
+                let mut render_rc: *mut c_void = std::ptr::null_mut();
+                let mut render_buf_frames: u32 = 0;
+                if activate(
+                    device,
+                    &IID_IAUDIOCLIENT,
+                    CLSCTX_ALL,
+                    std::ptr::null_mut(),
+                    &mut render_ac,
+                ) >= 0
+                    && !render_ac.is_null()
+                {
+                    let rvtbl = *(render_ac as *const *const usize);
+                    let r_get_mix: extern "system" fn(*mut c_void, *mut *mut WAVEFORMATEX) -> i32 =
+                        std::mem::transmute(*rvtbl.add(8));
+                    let mut r_pwfx: *mut WAVEFORMATEX = std::ptr::null_mut();
+                    let mut ok = false;
+                    if r_get_mix(render_ac, &mut r_pwfx) >= 0 && !r_pwfx.is_null() {
+                        let r_init: extern "system" fn(
+                            *mut c_void,
+                            u32,
+                            u32,
+                            i64,
+                            i64,
+                            *const WAVEFORMATEX,
+                            *const GUID,
+                        ) -> i32 = std::mem::transmute(*rvtbl.add(3));
+                        let hr_ri = r_init(
+                            render_ac,
+                            AUDCLNT_SHAREMODE_SHARED,
+                            0,
+                            10_000_000, // 1s silent buffer
+                            0,
+                            r_pwfx,
+                            std::ptr::null(),
+                        );
+                        CoTaskMemFree(r_pwfx as *mut c_void);
+                        if hr_ri >= 0 {
+                            let r_buf_sz: extern "system" fn(*mut c_void, *mut u32) -> i32 =
+                                std::mem::transmute(*rvtbl.add(4));
+                            let r_get_svc: extern "system" fn(
+                                *mut c_void,
+                                *const GUID,
+                                *mut *mut c_void,
+                            ) -> i32 = std::mem::transmute(*rvtbl.add(14));
+                            if r_buf_sz(render_ac, &mut render_buf_frames) >= 0
+                                && render_buf_frames > 0
+                                && r_get_svc(render_ac, &IID_IAUDIORENDERCLIENT, &mut render_rc)
+                                    >= 0
+                                && !render_rc.is_null()
+                            {
+                                let rcvtbl = *(render_rc as *const *const usize);
+                                let r_get_buf: extern "system" fn(
+                                    *mut c_void,
+                                    u32,
+                                    *mut *mut u8,
+                                ) -> i32 = std::mem::transmute(*rcvtbl.add(3));
+                                let r_rel_buf: extern "system" fn(*mut c_void, u32, u32) -> i32 =
+                                    std::mem::transmute(*rcvtbl.add(4));
+                                let mut r_ptr: *mut u8 = std::ptr::null_mut();
+                                if r_get_buf(render_rc, render_buf_frames, &mut r_ptr) >= 0 {
+                                    let _ = r_rel_buf(
+                                        render_rc,
+                                        render_buf_frames,
+                                        AUDCLNT_BUFFERFLAGS_SILENT,
+                                    );
+                                    let r_start: extern "system" fn(*mut c_void) -> i32 =
+                                        std::mem::transmute(*rvtbl.add(10));
+                                    if r_start(render_ac) >= 0 {
+                                        ok = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !ok {
+                        com_release(render_rc);
+                        com_release(render_ac);
+                        render_rc = std::ptr::null_mut();
+                        render_ac = std::ptr::null_mut();
+                        render_buf_frames = 0;
+                    }
+                }
+
+                com_release(device);
+                Some(Self {
+                    device_id,
+                    cap_ac,
+                    cap_cc,
+                    render_ac,
+                    render_rc,
+                    render_buf_frames,
+                    sample_rate: sr,
+                    channels: ch,
+                    bits,
+                    is_float,
+                    resampler: StereoResampler::new(sr, TARGET_SAMPLE_RATE),
+                    scratch_ch: vec![0.0; ch as usize],
+                    scratch_stereo: Vec::with_capacity(2048),
+                })
+            }
+
+            unsafe fn top_up_silent_keepalive(&mut self) {
+                if self.render_ac.is_null()
+                    || self.render_rc.is_null()
+                    || self.render_buf_frames == 0
+                {
+                    return;
+                }
+                let rvtbl = *(self.render_ac as *const *const usize);
+                let get_pad: extern "system" fn(*mut c_void, *mut u32) -> i32 =
+                    std::mem::transmute(*rvtbl.add(6));
+                let mut padding: u32 = 0;
+                if get_pad(self.render_ac, &mut padding) < 0 {
+                    return;
+                }
+                let avail = self.render_buf_frames.saturating_sub(padding);
+                if avail > self.render_buf_frames / 4 {
+                    let rcvtbl = *(self.render_rc as *const *const usize);
+                    let get_buf: extern "system" fn(*mut c_void, u32, *mut *mut u8) -> i32 =
+                        std::mem::transmute(*rcvtbl.add(3));
+                    let rel_buf: extern "system" fn(*mut c_void, u32, u32) -> i32 =
+                        std::mem::transmute(*rcvtbl.add(4));
+                    let mut ptr: *mut u8 = std::ptr::null_mut();
+                    if get_buf(self.render_rc, avail, &mut ptr) >= 0 {
+                        let _ = rel_buf(self.render_rc, avail, AUDCLNT_BUFFERFLAGS_SILENT);
+                    }
+                }
+            }
+
+            /// Drains all available loopback packets into `out` (48kHz stereo i16).
+            /// Returns `false` if the Windows audio endpoint was invalidated and needs reopening.
+            unsafe fn drain_packets(&mut self, out: &mut VecDeque<(i16, i16)>) -> bool {
+                let ccvtbl = *(self.cap_cc as *const *const usize);
+                let get_buffer: extern "system" fn(
+                    *mut c_void,
+                    *mut *mut u8,
+                    *mut u32,
+                    *mut u32,
+                    *mut u64,
+                    *mut u64,
+                ) -> i32 = std::mem::transmute(*ccvtbl.add(3));
+                let release_buffer: extern "system" fn(*mut c_void, u32) -> i32 =
+                    std::mem::transmute(*ccvtbl.add(4));
+                let get_next_pkt: extern "system" fn(*mut c_void, *mut u32) -> i32 =
+                    std::mem::transmute(*ccvtbl.add(5));
+
+                let channels = self.channels as usize;
+                let bps = (self.bits / 8).max(1) as usize;
+                if self.scratch_ch.len() < channels {
+                    self.scratch_ch.resize(channels, 0.0);
+                }
+
+                loop {
+                    let mut pkt_frames: u32 = 0;
+                    let hr_pkt = get_next_pkt(self.cap_cc, &mut pkt_frames);
+                    if hr_pkt < 0 {
+                        return false;
+                    }
+                    if pkt_frames == 0 {
+                        break;
+                    }
+
+                    let mut data_ptr: *mut u8 = std::ptr::null_mut();
+                    let mut num_frames: u32 = 0;
+                    let mut flags: u32 = 0;
+                    let mut dev_pos: u64 = 0;
+                    let mut qpc_pos: u64 = 0;
+                    let hr_buf = get_buffer(
+                        self.cap_cc,
+                        &mut data_ptr,
+                        &mut num_frames,
+                        &mut flags,
+                        &mut dev_pos,
+                        &mut qpc_pos,
+                    );
+                    if hr_buf < 0 {
+                        return false;
+                    }
+
+                    if num_frames > 0 {
+                        let n = num_frames as usize;
+                        self.scratch_stereo.clear();
+                        self.scratch_stereo.reserve(n);
+
+                        if (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || data_ptr.is_null() {
+                            self.scratch_stereo.resize(n, (0.0, 0.0));
+                        } else if self.is_float && bps == 4 {
+                            let f32_ptr = data_ptr as *const f32;
+                            for f in 0..n {
+                                let base = f * channels;
+                                for c in 0..channels {
+                                    self.scratch_ch[c] =
+                                        std::ptr::read_unaligned(f32_ptr.add(base + c));
+                                }
+                                self.scratch_stereo
+                                    .push(downmix_frame_f32(&self.scratch_ch[..channels]));
+                            }
+                        } else if !self.is_float && bps == 2 {
+                            let i16_ptr = data_ptr as *const i16;
+                            for f in 0..n {
+                                let base = f * channels;
+                                for c in 0..channels {
+                                    let s = std::ptr::read_unaligned(i16_ptr.add(base + c));
+                                    self.scratch_ch[c] = (s as f32) / 32768.0;
+                                }
+                                self.scratch_stereo
+                                    .push(downmix_frame_f32(&self.scratch_ch[..channels]));
+                            }
+                        } else if !self.is_float && bps == 3 {
+                            for f in 0..n {
+                                let base = f * channels * 3;
+                                for c in 0..channels {
+                                    let off = base + c * 3;
+                                    let b0 = *data_ptr.add(off) as i32;
+                                    let b1 = *data_ptr.add(off + 1) as i32;
+                                    let b2 = (*data_ptr.add(off + 2) as i8) as i32;
+                                    let val = b0 | (b1 << 8) | (b2 << 16);
+                                    self.scratch_ch[c] = (val as f32) / 8388608.0;
+                                }
+                                self.scratch_stereo
+                                    .push(downmix_frame_f32(&self.scratch_ch[..channels]));
+                            }
+                        } else if !self.is_float && bps == 4 {
+                            let i32_ptr = data_ptr as *const i32;
+                            for f in 0..n {
+                                let base = f * channels;
+                                for c in 0..channels {
+                                    let s = std::ptr::read_unaligned(i32_ptr.add(base + c));
+                                    self.scratch_ch[c] = (s as f32) / 2147483648.0;
+                                }
+                                self.scratch_stereo
+                                    .push(downmix_frame_f32(&self.scratch_ch[..channels]));
+                            }
+                        } else {
+                            self.scratch_stereo.resize(n, (0.0, 0.0));
+                        }
+
+                        let _ = release_buffer(self.cap_cc, num_frames);
+                        self.resampler.push_frames(&self.scratch_stereo, out);
+                    } else {
+                        let _ = release_buffer(self.cap_cc, 0);
+                        break;
+                    }
+                }
+                true
+            }
+        }
+
+        pub fn spawn_feeder(mut stdin: ChildStdin, stop_flag: Arc<AtomicBool>) {
+            std::thread::spawn(move || unsafe {
+                let hr_co = CoInitializeEx(std::ptr::null_mut(), COINIT_MULTITHREADED);
+                let mut session = WasapiLoopbackSession::open_default();
+                if let Some(ref s) = session {
+                    crate::logger::info(
+                        "capture",
+                        &format!(
+                            "DVR WASAPI Loopback audio attached ({} Hz {}ch -> {} Hz stereo AAC)",
+                            s.sample_rate, s.channels, TARGET_SAMPLE_RATE
+                        ),
+                    );
+                } else {
+                    crate::logger::warn(
+                        "capture",
+                        "DVR WASAPI Loopback device not ready yet — feeding silence & auto-retrying",
+                    );
+                }
+
+                let mut pending: VecDeque<(i16, i16)> = VecDeque::with_capacity(8192);
+                let mut out_bytes: Vec<u8> = Vec::with_capacity(4800 * 4);
+
+                // Prime 2x 10ms chunks so we lock `start` to the EXACT millisecond FFmpeg
+                // finishes initializing NVENC/ddagrab and begins pulling from pipe:0!
+                let primer = [0u8; 480 * 4];
+                for _ in 0..2 {
+                    if stop_flag.load(Ordering::Relaxed) {
+                        drop(session);
+                        if hr_co >= 0 {
+                            CoUninitialize();
+                        }
+                        return;
+                    }
+                    if stdin.write_all(&primer).is_err() {
+                        drop(session);
+                        if hr_co >= 0 {
+                            CoUninitialize();
+                        }
+                        return;
+                    }
+                }
+
+                // Drain pre-init stale packets so real audio starts cleanly at t=0.000
+                if let Some(ref mut s) = session {
+                    let _ = s.drain_packets(&mut pending);
+                }
+                pending.clear();
+
+                let start = Instant::now();
+                let mut frames_emitted: u64 = 0;
+                let mut last_dev_check = Instant::now();
+                let mut last_keepalive = Instant::now();
+
+                while !stop_flag.load(Ordering::Relaxed) {
+                    let mut need_reopen = false;
+                    if let Some(ref mut s) = session {
+                        if last_keepalive.elapsed() >= Duration::from_millis(250) {
+                            s.top_up_silent_keepalive();
+                            last_keepalive = Instant::now();
+                        }
+                        if !s.drain_packets(&mut pending) {
+                            need_reopen = true;
+                        }
+                    }
+                    if need_reopen {
+                        crate::logger::info(
+                            "capture",
+                            "DVR WASAPI endpoint invalidated — seamlessly reattaching",
+                        );
+                        session = None;
+                        session = WasapiLoopbackSession::open_default();
+                    }
+
+                    // Follow Windows default playback device switches (TV <-> Headset) live!
+                    if last_dev_check.elapsed() >= Duration::from_secs(2) {
+                        last_dev_check = Instant::now();
+                        let cur_id = session.as_ref().map(|s| s.device_id.clone());
+                        match cur_id {
+                            Some(id) => {
+                                if let Some(def_id) = get_default_render_device_id() {
+                                    if !id.is_empty() && def_id != id {
+                                        crate::logger::info(
+                                            "capture",
+                                            "DVR audio following Windows default playback device change",
+                                        );
+                                        session = None;
+                                        session = WasapiLoopbackSession::open_default();
+                                    }
+                                }
+                            }
+                            None => {
+                                session = WasapiLoopbackSession::open_default();
+                                if let Some(ref s) = session {
+                                    crate::logger::info(
+                                        "capture",
+                                        &format!(
+                                            "DVR WASAPI Loopback auto-attached ({} Hz {}ch)",
+                                            s.sample_rate, s.channels
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                    }
+
+                    // Anti-drift ceiling: never let queued audio drift > 150ms behind real-time video!
+                    if pending.len() > 7_200 {
+                        let drop_cnt = pending.len() - 2_400;
+                        pending.drain(..drop_cnt);
+                    }
+
+                    let elapsed_frames =
+                        (start.elapsed().as_secs_f64() * (TARGET_SAMPLE_RATE as f64)) as u64;
+                    let behind = elapsed_frames.saturating_sub(frames_emitted);
+
+                    // Emit live WASAPI packets promptly once 10ms (480 frames) is ready,
+                    // or emit silence if >=30ms elapsed without packets so FFmpeg NEVER stalls!
+                    let emit_count: usize = if pending.len() >= 480 && behind >= 480 {
+                        (behind.min(4_800) as usize).min(pending.len())
+                    } else if behind >= 1_440 {
+                        behind.min(4_800) as usize
+                    } else {
+                        0
+                    };
+
+                    if emit_count > 0 {
+                        out_bytes.clear();
+                        out_bytes.reserve(emit_count * 4);
+                        for _ in 0..emit_count {
+                            let (l, r) = pending.pop_front().unwrap_or((0, 0));
+                            out_bytes.extend_from_slice(&l.to_le_bytes());
+                            out_bytes.extend_from_slice(&r.to_le_bytes());
+                        }
+                        if stdin.write_all(&out_bytes).is_err() {
+                            break;
+                        }
+                        frames_emitted += emit_count as u64;
+                    }
+
+                    std::thread::sleep(Duration::from_millis(8));
+                }
+
+                // Release all COM interfaces BEFORE CoUninitialize()!
+                drop(session);
+                if hr_co >= 0 {
+                    CoUninitialize();
+                }
+            });
+        }
+    }
+
+    pub fn spawn_dvr_audio_feeder(stdin: ChildStdin, stop_flag: Arc<AtomicBool>) {
+        #[cfg(target_os = "windows")]
+        {
+            win_wasapi::spawn_feeder(stdin, stop_flag);
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (stdin, stop_flag);
+        }
+    }
+}
+
 fn spawn_ffmpeg_dvr_process(
     ffmpeg: &Path,
     seg_dir: &Path,
@@ -353,7 +1183,8 @@ fn spawn_ffmpeg_dvr_process(
     encoder: &str,
     settings: &CaptureSettings,
     start_number: u64,
-) -> Result<Child, String> {
+    record_audio: bool,
+) -> Result<DvrProcess, String> {
     let seg_secs = settings.replay_keyframe_sec.clamp(1, 2);
     let (scale_opt, fps, mbps) =
         parse_replay_profile(&settings.replay_quality, settings.replay_bitrate_mbps);
@@ -389,6 +1220,8 @@ fn spawn_ffmpeg_dvr_process(
     let tune_mode = settings.replay_tune.as_str();
     let rc_mode = settings.replay_rate_control.as_str();
     let cpu_threads = settings.replay_cpu_threads.min(16);
+    let with_audio = record_audio && cfg!(target_os = "windows");
+    let audio_kbps = settings.replay_audio_bitrate_kbps.clamp(96, 320);
 
     let seg_pattern = seg_dir.join("seg_%08d.ts");
     let mut cmd = Command::new(ffmpeg);
@@ -406,41 +1239,117 @@ fn spawn_ffmpeg_dvr_process(
                 Some("3840:2160") => (3840, 2160),
                 _ => (mon_w, mon_h),
             };
-            cmd.args([
-                "-filter_complex",
-                &format!(
-                    "ddagrab=framerate={}:draw_mouse=0:output_fmt=bgra,scale_d3d11=width={}:height={}:output_fmt=nv12",
-                    fps_str, tw, th
-                ),
-            ]);
+            if with_audio {
+                cmd.args([
+                    "-thread_queue_size",
+                    "1024",
+                    "-f",
+                    "s16le",
+                    "-ar",
+                    "48000",
+                    "-ac",
+                    "2",
+                    "-i",
+                    "pipe:0",
+                ]);
+                cmd.args([
+                    "-filter_complex",
+                    &format!(
+                        "ddagrab=framerate={}:draw_mouse=0:output_fmt=bgra,scale_d3d11=width={}:height={}:output_fmt=nv12[vout]",
+                        fps_str, tw, th
+                    ),
+                    "-map",
+                    "[vout]",
+                    "-map",
+                    "0:a",
+                ]);
+            } else {
+                cmd.args([
+                    "-filter_complex",
+                    &format!(
+                        "ddagrab=framerate={}:draw_mouse=0:output_fmt=bgra,scale_d3d11=width={}:height={}:output_fmt=nv12",
+                        fps_str, tw, th
+                    ),
+                ]);
+            }
         } else if cap_mode == "ddagrab_gpu" {
             // OBS-GRADE 100% ZERO-COPY GPU PIPELINE (NATIVE MONITOR RESOLUTION IN VRAM):
             // Passes D3D11 BGRA frames directly from DXGI Desktop Duplication to NVENC/AMF/QSV ASIC!
             // ~0.3% CPU, 0% PCIe download, 0% 3D GPU shader load — identical to OBS Studio / ShadowPlay!
-            cmd.args([
-                "-filter_complex",
-                &format!("ddagrab=framerate={}:draw_mouse=0:output_fmt=bgra", fps_str),
-            ]);
+            if with_audio {
+                cmd.args([
+                    "-thread_queue_size",
+                    "1024",
+                    "-f",
+                    "s16le",
+                    "-ar",
+                    "48000",
+                    "-ac",
+                    "2",
+                    "-i",
+                    "pipe:0",
+                ]);
+                cmd.args([
+                    "-filter_complex",
+                    &format!(
+                        "ddagrab=framerate={}:draw_mouse=0:output_fmt=bgra[vout]",
+                        fps_str
+                    ),
+                    "-map",
+                    "[vout]",
+                    "-map",
+                    "0:a",
+                ]);
+            } else {
+                cmd.args([
+                    "-filter_complex",
+                    &format!("ddagrab=framerate={}:draw_mouse=0:output_fmt=bgra", fps_str),
+                ]);
+            }
         } else if cap_mode == "ddagrab_sw" {
             // Software download fallback (used ONLY when CPU encoder is explicitly selected or GPU zero-copy unavailable).
             // Cap filter threads to 2 so it never steals CPU cores from the game!
             let pix_fmt = if is_hw { "nv12" } else { "yuv420p" };
-            cmd.args([
-                "-filter_threads",
-                "2",
-                "-filter_complex",
-                &format!(
-                    "ddagrab=framerate={}:draw_mouse=0,hwdownload,format=bgra,{},format={}",
-                    fps_str, scale_filter, pix_fmt
-                ),
-            ]);
+            if with_audio {
+                cmd.args([
+                    "-thread_queue_size",
+                    "1024",
+                    "-f",
+                    "s16le",
+                    "-ar",
+                    "48000",
+                    "-ac",
+                    "2",
+                    "-i",
+                    "pipe:0",
+                    "-filter_threads",
+                    "2",
+                    "-filter_complex",
+                    &format!(
+                        "ddagrab=framerate={}:draw_mouse=0,hwdownload,format=bgra,{},format={}[vout]",
+                        fps_str, scale_filter, pix_fmt
+                    ),
+                    "-map",
+                    "[vout]",
+                    "-map",
+                    "0:a",
+                ]);
+            } else {
+                cmd.args([
+                    "-filter_threads",
+                    "2",
+                    "-filter_complex",
+                    &format!(
+                        "ddagrab=framerate={}:draw_mouse=0,hwdownload,format=bgra,{},format={}",
+                        fps_str, scale_filter, pix_fmt
+                    ),
+                ]);
+            }
         } else {
             let pix_fmt = if is_hw { "nv12" } else { "yuv420p" };
             cmd.args([
                 "-thread_queue_size",
                 "64",
-                "-filter_threads",
-                "2",
                 "-f",
                 "gdigrab",
                 "-framerate",
@@ -450,7 +1359,35 @@ fn spawn_ffmpeg_dvr_process(
                 "-i",
                 "desktop",
             ]);
-            cmd.args(["-vf", &format!("{},format={}", scale_filter, pix_fmt)]);
+            if with_audio {
+                cmd.args([
+                    "-thread_queue_size",
+                    "1024",
+                    "-f",
+                    "s16le",
+                    "-ar",
+                    "48000",
+                    "-ac",
+                    "2",
+                    "-i",
+                    "pipe:0",
+                    "-filter_threads",
+                    "2",
+                    "-vf",
+                    &format!("setpts=PTS-STARTPTS,{},format={}", scale_filter, pix_fmt),
+                    "-map",
+                    "0:v",
+                    "-map",
+                    "1:a",
+                ]);
+            } else {
+                cmd.args([
+                    "-filter_threads",
+                    "2",
+                    "-vf",
+                    &format!("{},format={}", scale_filter, pix_fmt),
+                ]);
+            }
         }
     }
     #[cfg(target_os = "macos")]
@@ -661,6 +1598,12 @@ fn spawn_ffmpeg_dvr_process(
         }
     }
 
+    // Encode live WASAPI Loopback audio stream as AAC 48kHz Stereo when enabled!
+    if with_audio {
+        let a_bitrate = format!("{}k", audio_kbps);
+        cmd.args(["-c:a", "aac", "-b:a", &a_bitrate, "-ar", "48000", "-ac", "2"]);
+    }
+
     // MONOTONIC SEGMENT SEQUENCE (NO `-segment_wrap`!):
     // Guarantees strict chronological ordering (`seg_00000001.ts`, `seg_00000002.ts`, ...)
     // with continuous PTS (`-reset_timestamps 0`) + SPS/PPS headers on every chunk!
@@ -684,7 +1627,11 @@ fn spawn_ffmpeg_dvr_process(
 
     let log_path = seg_dir.join("ffmpeg_err.log");
     let err_file = fs::File::create(&log_path).ok();
-    cmd.stdin(Stdio::null()).stdout(Stdio::null());
+    if with_audio {
+        cmd.stdin(Stdio::piped()).stdout(Stdio::null());
+    } else {
+        cmd.stdin(Stdio::null()).stdout(Stdio::null());
+    }
     if let Some(f) = err_file {
         cmd.stderr(Stdio::from(f));
     } else {
@@ -699,13 +1646,26 @@ fn spawn_ffmpeg_dvr_process(
         cmd.creation_flags(0x0800_0000 | 0x0000_4000);
     }
 
-    cmd.spawn().map_err(|e| e.to_string())
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let audio_stop = if with_audio {
+        if let Some(stdin) = child.stdin.take() {
+            let stop = Arc::new(AtomicBool::new(false));
+            dvr_audio::spawn_dvr_audio_feeder(stdin, Arc::clone(&stop));
+            Some(stop)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    Ok(DvrProcess { child, audio_stop })
 }
 
 /// Manages instant Screenshot capture + OBS-grade zero-stutter GPU Instant Replay DVR
 /// with atomic generation cancellation and instant Win32 hard-kill on disable!
 pub struct CaptureManager {
-    replay_child: Arc<Mutex<Option<Child>>>,
+    replay_child: Arc<Mutex<Option<DvrProcess>>>,
     replay_temp_dir: Mutex<Option<PathBuf>>,
     active_encoder: Mutex<String>,
     ram_ring: Arc<Mutex<VecDeque<Vec<u8>>>>,
@@ -734,9 +1694,12 @@ impl CaptureManager {
             return false;
         }
         if let Ok(mut guard) = self.replay_child.lock() {
-            if let Some(child) = guard.as_mut() {
-                if let Ok(None) = child.try_wait() {
+            if let Some(proc) = guard.as_mut() {
+                if let Ok(None) = proc.child.try_wait() {
                     return true;
+                }
+                if let Some(ref flag) = proc.audio_stop {
+                    flag.store(true, Ordering::SeqCst);
                 }
                 *guard = None;
             }
@@ -811,288 +1774,306 @@ impl CaptureManager {
         let capture_modes: &[&str] = &["default"];
 
         let mut last_err = String::new();
+        let audio_passes: &[bool] = if settings.replay_audio_enabled && cfg!(target_os = "windows") {
+            &[true, false]
+        } else {
+            &[false]
+        };
 
-        'cap_loop: for &cap_mode in capture_modes {
-            for encoder in &encoders {
-                if self.generation.load(Ordering::SeqCst) != my_gen
-                    || !self.enabled_gate.load(Ordering::SeqCst)
-                {
-                    let _ = fs::remove_dir_all(&seg_dir);
-                    return Ok("cancelled".to_string());
-                }
-
-                let is_hw = encoder.ends_with("_nvenc")
-                    || encoder.ends_with("_amf")
-                    || encoder.ends_with("_qsv");
-                if (cap_mode == "ddagrab_gpu" || cap_mode == "ddagrab_gpu_scale") && !is_hw {
-                    continue;
-                }
-
-                if let Ok(rd) = fs::read_dir(&seg_dir) {
-                    for e in rd.flatten() {
-                        let _ = fs::remove_file(e.path());
+        for &with_audio in audio_passes {
+            'cap_loop: for &cap_mode in capture_modes {
+                for encoder in &encoders {
+                    if self.generation.load(Ordering::SeqCst) != my_gen
+                        || !self.enabled_gate.load(Ordering::SeqCst)
+                    {
+                        let _ = fs::remove_dir_all(&seg_dir);
+                        return Ok("cancelled".to_string());
                     }
-                }
 
-                match spawn_ffmpeg_dvr_process(&ffmpeg, &seg_dir, cap_mode, encoder, settings, 0) {
-                    Ok(mut child) => {
-                        let mut produced_bytes = false;
-                        let mut exited_status: Option<std::process::ExitStatus> = None;
-                        // Fast 100ms polling (ready in ~300-600ms, max 2.4s timeout per candidate)
-                        for _ in 0..24 {
-                            if self.generation.load(Ordering::SeqCst) != my_gen
-                                || !self.enabled_gate.load(Ordering::SeqCst)
-                            {
-                                kill_child_tree(&mut child);
-                                let _ = fs::remove_dir_all(&seg_dir);
-                                return Ok("cancelled".to_string());
-                            }
-                            std::thread::sleep(std::time::Duration::from_millis(100));
-                            match child.try_wait() {
-                                Ok(Some(st)) => {
-                                    exited_status = Some(st);
-                                    break;
-                                }
-                                Ok(None) => {
-                                    if !list_monotonic_ts_segments(&seg_dir).is_empty() {
-                                        produced_bytes = true;
-                                        break;
-                                    }
-                                }
-                                Err(_) => break,
-                            }
+                    let is_hw = encoder.ends_with("_nvenc")
+                        || encoder.ends_with("_amf")
+                        || encoder.ends_with("_qsv");
+                    if (cap_mode == "ddagrab_gpu" || cap_mode == "ddagrab_gpu_scale") && !is_hw {
+                        continue;
+                    }
+
+                    if let Ok(rd) = fs::read_dir(&seg_dir) {
+                        for e in rd.flatten() {
+                            let _ = fs::remove_file(e.path());
                         }
+                    }
 
-                        if produced_bytes && exited_status.is_none() {
-                            // Final cancellation check right before committing child handle!
-                            if self.generation.load(Ordering::SeqCst) != my_gen
-                                || !self.enabled_gate.load(Ordering::SeqCst)
-                            {
-                                kill_child_tree(&mut child);
-                                let _ = fs::remove_dir_all(&seg_dir);
-                                return Ok("cancelled".to_string());
-                            }
-
-                            let cache_mode = if settings.replay_cache_mode == "ram" {
-                                "ram"
-                            } else {
-                                "disk"
-                            };
-                            let max_bytes =
-                                (settings.replay_cache_max_mb.clamp(128, 4096) as u64)
-                                    * 1024
-                                    * 1024;
-                            let mode_short = match cap_mode {
-                                "ddagrab_gpu_scale" => "GPU-ZeroCopy+Scale",
-                                "ddagrab_gpu" => "GPU-ZeroCopy",
-                                "ddagrab_sw" => "DXGI-SW",
-                                other => other,
-                            };
-                            let label = format!(
-                                "{} • {} • {:.1}M • {}",
-                                encoder,
-                                mode_short,
-                                mbps,
-                                cache_mode.to_uppercase()
-                            );
-                            if let Ok(mut g) = self.replay_child.lock() {
-                                *g = Some(child);
-                            }
-                            if let Ok(mut d) = self.replay_temp_dir.lock() {
-                                *d = Some(seg_dir.clone());
-                            }
-                            if let Ok(mut e) = self.active_encoder.lock() {
-                                *e = label.clone();
-                            }
-                            if let Ok(mut m) = self.active_cache_mode.lock() {
-                                *m = cache_mode.to_string();
-                            }
-                            if let Ok(mut ring) = self.ram_ring.lock() {
-                                ring.clear();
-                            }
-
-                            // Spawn Live Rolling Pruner + DXGI Auto-Reconnect Watchdog!
-                            let stop_flag = Arc::new(AtomicBool::new(false));
-                            if let Ok(mut ks) = self.keeper_stop.lock() {
-                                *ks = Some(Arc::clone(&stop_flag));
-                            }
-                            let child_arc = Arc::clone(&self.replay_child);
-                            let gen_arc = Arc::clone(&self.generation);
-                            let gate_arc = Arc::clone(&self.enabled_gate);
-                            let dir_k = seg_dir.clone();
-                            let ring_k = Arc::clone(&self.ram_ring);
-                            let ffmpeg_k = ffmpeg.clone();
-                            let cap_mode_k = cap_mode.to_string();
-                            let encoder_k = encoder.clone();
-                            let settings_k = settings.clone();
-                            let is_ram = cache_mode == "ram";
-                            let keep_chunks = ((duration / 2) as usize).saturating_add(3);
-
-                            std::thread::spawn(move || {
-                                let mut last_seg_name = String::new();
-                                let mut last_seg_size: u64 = 0;
-                                let mut last_progress = std::time::Instant::now();
-                                let mut seq_base: u64 = 1000;
-
-                                while !stop_flag.load(Ordering::Relaxed)
-                                    && gen_arc.load(Ordering::SeqCst) == my_gen
-                                    && gate_arc.load(Ordering::SeqCst)
+                    match spawn_ffmpeg_dvr_process(
+                        &ffmpeg, &seg_dir, cap_mode, encoder, settings, 0, with_audio,
+                    ) {
+                        Ok(mut proc) => {
+                            let mut produced_bytes = false;
+                            let mut exited_status: Option<std::process::ExitStatus> = None;
+                            // Fast 100ms polling (ready in ~300-600ms, max 2.4s timeout per candidate)
+                            for _ in 0..24 {
+                                if self.generation.load(Ordering::SeqCst) != my_gen
+                                    || !self.enabled_gate.load(Ordering::SeqCst)
                                 {
-                                    std::thread::sleep(std::time::Duration::from_millis(700));
-                                    if stop_flag.load(Ordering::Relaxed)
-                                        || gen_arc.load(Ordering::SeqCst) != my_gen
-                                        || !gate_arc.load(Ordering::SeqCst)
-                                    {
+                                    kill_dvr_process(&mut proc);
+                                    let _ = fs::remove_dir_all(&seg_dir);
+                                    return Ok("cancelled".to_string());
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(100));
+                                match proc.child.try_wait() {
+                                    Ok(Some(st)) => {
+                                        exited_status = Some(st);
                                         break;
                                     }
-
-                                    let list = list_monotonic_ts_segments(&dir_k);
-                                    if let Some((ref newest_name, newest_sz, _)) = list.last() {
-                                        if newest_name != &last_seg_name
-                                            || *newest_sz != last_seg_size
-                                        {
-                                            last_seg_name = newest_name.clone();
-                                            last_seg_size = *newest_sz;
-                                            last_progress = std::time::Instant::now();
+                                    Ok(None) => {
+                                        if !list_monotonic_ts_segments(&seg_dir).is_empty() {
+                                            produced_bytes = true;
+                                            break;
                                         }
                                     }
+                                    Err(_) => break,
+                                }
+                            }
 
-                                    // 1. Prune / ingest completed segments strictly in chronological order
-                                    if is_ram {
-                                        if list.len() >= 2 {
-                                            for (_, _, path) in &list[..list.len() - 1] {
-                                                if let Ok(bytes) = fs::read(path) {
-                                                    let _ = fs::remove_file(path);
-                                                    if let Ok(mut ring) = ring_k.lock() {
-                                                        ring.push_back(bytes);
-                                                        while ring.len() > keep_chunks {
-                                                            ring.pop_front();
-                                                        }
-                                                        let mut sum: u64 = ring
-                                                            .iter()
-                                                            .map(|b| b.len() as u64)
-                                                            .sum();
-                                                        while sum > max_bytes && ring.len() > 1 {
-                                                            if let Some(old) = ring.pop_front() {
-                                                                sum = sum.saturating_sub(
-                                                                    old.len() as u64,
-                                                                );
+                            if produced_bytes && exited_status.is_none() {
+                                // Final cancellation check right before committing child handle!
+                                if self.generation.load(Ordering::SeqCst) != my_gen
+                                    || !self.enabled_gate.load(Ordering::SeqCst)
+                                {
+                                    kill_dvr_process(&mut proc);
+                                    let _ = fs::remove_dir_all(&seg_dir);
+                                    return Ok("cancelled".to_string());
+                                }
+
+                                let cache_mode = if settings.replay_cache_mode == "ram" {
+                                    "ram"
+                                } else {
+                                    "disk"
+                                };
+                                let max_bytes =
+                                    (settings.replay_cache_max_mb.clamp(128, 4096) as u64)
+                                        * 1024
+                                        * 1024;
+                                let mode_short = match cap_mode {
+                                    "ddagrab_gpu_scale" => "GPU-ZeroCopy+Scale",
+                                    "ddagrab_gpu" => "GPU-ZeroCopy",
+                                    "ddagrab_sw" => "DXGI-SW",
+                                    other => other,
+                                };
+                                let audio_tag = if with_audio {
+                                    format!("AAC {}k", settings.replay_audio_bitrate_kbps.clamp(96, 320))
+                                } else {
+                                    "No-Audio".to_string()
+                                };
+                                let label = format!(
+                                    "{} • {} • {:.1}M • {} • {}",
+                                    encoder,
+                                    mode_short,
+                                    mbps,
+                                    audio_tag,
+                                    cache_mode.to_uppercase()
+                                );
+                                if let Ok(mut g) = self.replay_child.lock() {
+                                    *g = Some(proc);
+                                }
+                                if let Ok(mut d) = self.replay_temp_dir.lock() {
+                                    *d = Some(seg_dir.clone());
+                                }
+                                if let Ok(mut e) = self.active_encoder.lock() {
+                                    *e = label.clone();
+                                }
+                                if let Ok(mut m) = self.active_cache_mode.lock() {
+                                    *m = cache_mode.to_string();
+                                }
+                                if let Ok(mut ring) = self.ram_ring.lock() {
+                                    ring.clear();
+                                }
+
+                                // Spawn Live Rolling Pruner + DXGI Auto-Reconnect Watchdog!
+                                let stop_flag = Arc::new(AtomicBool::new(false));
+                                if let Ok(mut ks) = self.keeper_stop.lock() {
+                                    *ks = Some(Arc::clone(&stop_flag));
+                                }
+                                let child_arc = Arc::clone(&self.replay_child);
+                                let gen_arc = Arc::clone(&self.generation);
+                                let gate_arc = Arc::clone(&self.enabled_gate);
+                                let dir_k = seg_dir.clone();
+                                let ring_k = Arc::clone(&self.ram_ring);
+                                let ffmpeg_k = ffmpeg.clone();
+                                let cap_mode_k = cap_mode.to_string();
+                                let encoder_k = encoder.clone();
+                                let settings_k = settings.clone();
+                                let is_ram = cache_mode == "ram";
+                                let seg_secs = settings.replay_keyframe_sec.clamp(1, 2);
+                                let keep_chunks = ((duration / seg_secs) as usize).saturating_add(3);
+
+                                std::thread::spawn(move || {
+                                    let mut last_seg_name = String::new();
+                                    let mut last_seg_size: u64 = 0;
+                                    let mut last_progress = std::time::Instant::now();
+                                    let mut seq_base: u64 = 1000;
+
+                                    while !stop_flag.load(Ordering::Relaxed)
+                                        && gen_arc.load(Ordering::SeqCst) == my_gen
+                                        && gate_arc.load(Ordering::SeqCst)
+                                    {
+                                        std::thread::sleep(std::time::Duration::from_millis(700));
+                                        if stop_flag.load(Ordering::Relaxed)
+                                            || gen_arc.load(Ordering::SeqCst) != my_gen
+                                            || !gate_arc.load(Ordering::SeqCst)
+                                        {
+                                            break;
+                                        }
+
+                                        let list = list_monotonic_ts_segments(&dir_k);
+                                        if let Some((ref newest_name, newest_sz, _)) = list.last() {
+                                            if newest_name != &last_seg_name
+                                                || *newest_sz != last_seg_size
+                                            {
+                                                last_seg_name = newest_name.clone();
+                                                last_seg_size = *newest_sz;
+                                                last_progress = std::time::Instant::now();
+                                            }
+                                        }
+
+                                        // 1. Prune / ingest completed segments strictly in chronological order
+                                        if is_ram {
+                                            if list.len() >= 2 {
+                                                for (_, _, path) in &list[..list.len() - 1] {
+                                                    if let Ok(bytes) = fs::read(path) {
+                                                        let _ = fs::remove_file(path);
+                                                        if let Ok(mut ring) = ring_k.lock() {
+                                                            ring.push_back(bytes);
+                                                            while ring.len() > keep_chunks {
+                                                                ring.pop_front();
+                                                            }
+                                                            let mut sum: u64 = ring
+                                                                .iter()
+                                                                .map(|b| b.len() as u64)
+                                                                .sum();
+                                                            while sum > max_bytes && ring.len() > 1 {
+                                                                if let Some(old) = ring.pop_front() {
+                                                                    sum = sum.saturating_sub(
+                                                                        old.len() as u64,
+                                                                    );
+                                                                }
                                                             }
                                                         }
                                                     }
                                                 }
                                             }
-                                        }
-                                    } else {
-                                        let mut idx = 0usize;
-                                        let mut total_sz: u64 =
-                                            list.iter().map(|(_, s, _)| *s).sum();
-                                        while list.len().saturating_sub(idx) > keep_chunks
-                                            || (total_sz > max_bytes && idx + 2 < list.len())
-                                        {
-                                            let (_, sz, ref p) = list[idx];
-                                            let _ = fs::remove_file(p);
-                                            total_sz = total_sz.saturating_sub(sz);
-                                            idx += 1;
-                                        }
-                                    }
-
-                                    // 2. Self-healing DXGI Watchdog (reconnects on DXGI_ERROR_ACCESS_LOST / exit)
-                                    let child_dead = child_arc
-                                        .lock()
-                                        .ok()
-                                        .map(|mut g| match g.as_mut() {
-                                            Some(ch) => matches!(ch.try_wait(), Ok(Some(_))),
-                                            None => true,
-                                        })
-                                        .unwrap_or(false);
-                                    let stalled = last_progress.elapsed()
-                                        >= std::time::Duration::from_secs(10);
-
-                                    if (child_dead || stalled)
-                                        && !stop_flag.load(Ordering::Relaxed)
-                                        && gen_arc.load(Ordering::SeqCst) == my_gen
-                                        && gate_arc.load(Ordering::SeqCst)
-                                    {
-                                        crate::logger::info(
-                                            "capture",
-                                            &format!(
-                                                "DVR watchdog reconnecting {} ({}) [dead={}, stalled={}]",
-                                                encoder_k, cap_mode_k, child_dead, stalled
-                                            ),
-                                        );
-                                        if let Ok(mut g) = child_arc.lock() {
-                                            if let Some(mut old) = g.take() {
-                                                kill_child_tree(&mut old);
-                                            }
-                                        }
-                                        if let Some((ref nm, _, _)) =
-                                            list_monotonic_ts_segments(&dir_k).last()
-                                        {
-                                            if let Some(num) = nm
-                                                .strip_prefix("seg_")
-                                                .and_then(|s| s.strip_suffix(".ts"))
-                                                .and_then(|s| s.parse::<u64>().ok())
+                                        } else {
+                                            let mut idx = 0usize;
+                                            let mut total_sz: u64 =
+                                                list.iter().map(|(_, s, _)| *s).sum();
+                                            while list.len().saturating_sub(idx) > keep_chunks
+                                                || (total_sz > max_bytes && idx + 2 < list.len())
                                             {
-                                                seq_base = seq_base.max(num + 10);
+                                                let (_, sz, ref p) = list[idx];
+                                                let _ = fs::remove_file(p);
+                                                total_sz = total_sz.saturating_sub(sz);
+                                                idx += 1;
                                             }
                                         }
-                                        if let Ok(mut fresh) = spawn_ffmpeg_dvr_process(
-                                            &ffmpeg_k,
-                                            &dir_k,
-                                            &cap_mode_k,
-                                            &encoder_k,
-                                            &settings_k,
-                                            seq_base,
-                                        ) {
-                                            if gen_arc.load(Ordering::SeqCst) != my_gen
-                                                || !gate_arc.load(Ordering::SeqCst)
-                                            {
-                                                kill_child_tree(&mut fresh);
-                                                break;
-                                            }
+
+                                        // 2. Self-healing DXGI Watchdog (reconnects on DXGI_ERROR_ACCESS_LOST / exit)
+                                        let child_dead = child_arc
+                                            .lock()
+                                            .ok()
+                                            .map(|mut g| match g.as_mut() {
+                                                Some(p) => matches!(p.child.try_wait(), Ok(Some(_))),
+                                                None => true,
+                                            })
+                                            .unwrap_or(false);
+                                        let stalled = last_progress.elapsed()
+                                            >= std::time::Duration::from_secs(10);
+
+                                        if (child_dead || stalled)
+                                            && !stop_flag.load(Ordering::Relaxed)
+                                            && gen_arc.load(Ordering::SeqCst) == my_gen
+                                            && gate_arc.load(Ordering::SeqCst)
+                                        {
+                                            crate::logger::info(
+                                                "capture",
+                                                &format!(
+                                                    "DVR watchdog reconnecting {} ({}, audio={}) [dead={}, stalled={}]",
+                                                    encoder_k, cap_mode_k, with_audio, child_dead, stalled
+                                                ),
+                                            );
                                             if let Ok(mut g) = child_arc.lock() {
-                                                *g = Some(fresh);
+                                                if let Some(mut old) = g.take() {
+                                                    kill_dvr_process(&mut old);
+                                                }
                                             }
-                                            seq_base += 1000;
-                                            last_progress = std::time::Instant::now();
+                                            if let Some((ref nm, _, _)) =
+                                                list_monotonic_ts_segments(&dir_k).last()
+                                            {
+                                                if let Some(num) = nm
+                                                    .strip_prefix("seg_")
+                                                    .and_then(|s| s.strip_suffix(".ts"))
+                                                    .and_then(|s| s.parse::<u64>().ok())
+                                                {
+                                                    seq_base = seq_base.max(num + 10);
+                                                }
+                                            }
+                                            if let Ok(mut fresh) = spawn_ffmpeg_dvr_process(
+                                                &ffmpeg_k,
+                                                &dir_k,
+                                                &cap_mode_k,
+                                                &encoder_k,
+                                                &settings_k,
+                                                seq_base,
+                                                with_audio,
+                                            ) {
+                                                if gen_arc.load(Ordering::SeqCst) != my_gen
+                                                    || !gate_arc.load(Ordering::SeqCst)
+                                                {
+                                                    kill_dvr_process(&mut fresh);
+                                                    break;
+                                                }
+                                                if let Ok(mut g) = child_arc.lock() {
+                                                    *g = Some(fresh);
+                                                }
+                                                seq_base += 1000;
+                                                last_progress = std::time::Instant::now();
+                                            }
                                         }
                                     }
-                                }
-                            });
+                                });
 
-                            crate::logger::info(
-                                "capture",
-                                &format!(
-                                    "Instant Replay DVR RUNNING ({}s, {} @ {}fps, {:.1} Mbps, {})",
-                                    duration, settings.replay_quality, fps, mbps, label
-                                ),
+                                crate::logger::info(
+                                    "capture",
+                                    &format!(
+                                        "Instant Replay DVR RUNNING ({}s, {} @ {}fps, {:.1} Mbps, {})",
+                                        duration, settings.replay_quality, fps, mbps, label
+                                    ),
+                                );
+                                return Ok(label);
+                            }
+
+                            kill_dvr_process(&mut proc);
+                            let log_path = seg_dir.join("ffmpeg_err.log");
+                            let stderr_txt = fs::read_to_string(&log_path).unwrap_or_default();
+                            last_err = format!(
+                                "{}/{} (audio={}) failed ({:?}): {}",
+                                cap_mode,
+                                encoder,
+                                with_audio,
+                                exited_status,
+                                stderr_txt.lines().last().unwrap_or("no footage written")
                             );
-                            return Ok(label);
-                        }
+                            crate::logger::warn("capture", &last_err);
 
-                        kill_child_tree(&mut child);
-                        let log_path = seg_dir.join("ffmpeg_err.log");
-                        let stderr_txt = fs::read_to_string(&log_path).unwrap_or_default();
-                        last_err = format!(
-                            "{}/{} failed ({:?}): {}",
-                            cap_mode,
-                            encoder,
-                            exited_status,
-                            stderr_txt.lines().last().unwrap_or("no footage written")
-                        );
-                        crate::logger::warn("capture", &last_err);
-
-                        let err_l = stderr_txt.to_lowercase();
-                        if cap_mode.starts_with("ddagrab")
-                            && (err_l.contains("no such filter")
-                                || err_l.contains("desktop duplication"))
-                        {
-                            continue 'cap_loop;
+                            let err_l = stderr_txt.to_lowercase();
+                            if cap_mode.starts_with("ddagrab")
+                                && (err_l.contains("no such filter")
+                                    || err_l.contains("desktop duplication"))
+                            {
+                                continue 'cap_loop;
+                            }
                         }
-                    }
-                    Err(e) => {
-                        last_err = e;
+                        Err(e) => {
+                            last_err = e;
+                        }
                     }
                 }
             }
@@ -1113,8 +2094,8 @@ impl CaptureManager {
             }
         }
         if let Ok(mut g) = self.replay_child.lock() {
-            if let Some(mut child) = g.take() {
-                kill_child_tree(&mut child);
+            if let Some(mut proc) = g.take() {
+                kill_dvr_process(&mut proc);
             }
         }
         kill_orphaned_primestation_ffmpeg();
@@ -1156,7 +2137,9 @@ impl CaptureManager {
             .ok_or_else(|| "REPLAY_NOT_ACTIVE".to_string())?;
 
         let ffmpeg = find_ffmpeg_binary().ok_or_else(|| "FFMPEG_MISSING".to_string())?;
-        let wanted_chunks = ((settings.replay_duration_secs.clamp(15, 120) / 2) as usize).max(1);
+        let seg_secs = settings.replay_keyframe_sec.clamp(1, 2);
+        let wanted_chunks =
+            ((settings.replay_duration_secs.clamp(15, 120) / seg_secs) as usize).max(1);
         let is_ram = self
             .active_cache_mode
             .lock()
@@ -1293,6 +2276,10 @@ impl CaptureManager {
             "0",
             "-i",
             concat_file.to_string_lossy().as_ref(),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a?",
             "-c",
             "copy",
             "-avoid_negative_ts",
@@ -1330,7 +2317,7 @@ impl CaptureManager {
             remote_ref: None,
             remote_backend: None,
             size_bytes,
-            duration_secs: Some(((chunk_count as u32) * 2).max(2)),
+            duration_secs: Some(((chunk_count as u32) * seg_secs).max(seg_secs)),
             width: None,
             height: None,
         })
@@ -1859,5 +2846,43 @@ mod tests {
 
         let cpu_cands = resolve_encoder_candidates(Path::new("ffmpeg"), "cpu", "hevc", Some("nvidia"));
         assert_eq!(cpu_cands, vec!["libx265".to_string(), "libx264".to_string()]);
+    }
+
+    #[test]
+    fn dvr_audio_downmix_and_resampler_work_cleanly() {
+        // Mono -> Stereo
+        assert_eq!(dvr_audio::downmix_frame_f32(&[0.5]), (0.5, 0.5));
+        // Stereo passthrough
+        assert_eq!(dvr_audio::downmix_frame_f32(&[0.25, -0.75]), (0.25, -0.75));
+        // 5.1 surround keeps Center dialogue channel balanced across L & R
+        let (l, r) = dvr_audio::downmix_frame_f32(&[0.1, 0.2, 0.5, 0.0, 0.1, 0.0]);
+        assert!((l - (0.1 + 0.707 * 0.5 + 0.05)).abs() < 0.001);
+        assert!((r - (0.2 + 0.707 * 0.5)).abs() < 0.001);
+
+        // 48kHz -> 48kHz exact 1:1 passthrough
+        let mut r48 = dvr_audio::StereoResampler::new(48_000, dvr_audio::TARGET_SAMPLE_RATE);
+        let mut out = VecDeque::new();
+        r48.push_frames(&[(0.5, -0.5); 480], &mut out);
+        assert_eq!(out.len(), 480);
+
+        // 44.1kHz -> 48kHz across 100 chunks (1.000s = 44,100 in -> ~48,000 out)
+        let mut r44 = dvr_audio::StereoResampler::new(44_100, dvr_audio::TARGET_SAMPLE_RATE);
+        let mut out44 = VecDeque::new();
+        for _ in 0..100 {
+            r44.push_frames(&[(0.25, -0.25); 441], &mut out44);
+        }
+        assert!(
+            (out44.len() as i64 - 48_000).abs() <= 4,
+            "expected ~48000 resampled frames, got {}",
+            out44.len()
+        );
+
+        // 96kHz -> 48kHz exact 2:1 downsampling
+        let mut r96 = dvr_audio::StereoResampler::new(96_000, dvr_audio::TARGET_SAMPLE_RATE);
+        let mut out96 = VecDeque::new();
+        for _ in 0..10 {
+            r96.push_frames(&[(0.1, -0.1); 960], &mut out96);
+        }
+        assert!((out96.len() as i64 - 4_800).abs() <= 2);
     }
 }
