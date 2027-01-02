@@ -504,8 +504,8 @@ impl LiveStreamManager {
 
         let fps = cfg.stream_fps.clamp(24, 120);
         let nominal_frame_dur = Duration::from_nanos(1_000_000_000u64 / fps as u64);
-        // Tight bounded queue (6 frames) prevents latency buildup while holding the initial IDR during LAN DTLS (~40ms)
-        let (au_tx, mut au_rx) = tokio::sync::mpsc::channel::<(Bytes, bool)>(6);
+        // Bounded 16-frame queue prevents P-frame drops during momentary micro-bursts while keeping LAN latency <1 frame!
+        let (au_tx, mut au_rx) = tokio::sync::mpsc::channel::<(Bytes, bool)>(16);
         let live_reader = Arc::clone(self);
 
         std::thread::spawn(move || {
@@ -524,6 +524,7 @@ impl LiveStreamManager {
             }
             let mut last_send = Instant::now();
             let mut sent_first_idr = false;
+            let stall_threshold = nominal_frame_dur.saturating_mul(4).max(Duration::from_millis(80));
             while let Some((au_bytes, is_idr)) = au_rx.recv().await {
                 if live_writer.current_generation() != gen {
                     break;
@@ -539,13 +540,19 @@ impl LiveStreamManager {
                     last_send = Instant::now();
                 }
                 let now = Instant::now();
-                let dt = now
-                    .duration_since(last_send)
-                    .clamp(Duration::from_millis(2), Duration::from_millis(120));
+                let wall_dt = now.duration_since(last_send);
                 last_send = now;
+                // Glass-smooth constant RTP timestamp cadence (exact 90kHz / fps per frame!) so
+                // Chrome's WebRTC jitter buffer NEVER micro-stutters from pipe arrival jitter.
+                // Only advance extra RTP duration after a genuine >4-frame capture stall!
+                let frame_dur = if wall_dt > stall_threshold {
+                    wall_dt.min(Duration::from_millis(250))
+                } else {
+                    nominal_frame_dur
+                };
                 let sample = Sample {
                     data: au_bytes,
-                    duration: if dt > Duration::from_millis(4) { dt } else { nominal_frame_dur },
+                    duration: frame_dur,
                     ..Default::default()
                 };
                 if video_track.write_sample(&sample).await.is_err() {
@@ -613,12 +620,14 @@ impl LiveStreamManager {
         }
 
         let (mon_w, mon_h) = crate::capture::detect_primary_monitor_dims();
-        let is_source = cfg.stream_mode.eq_ignore_ascii_case("source")
-            || cfg.stream_resolution.eq_ignore_ascii_case("source");
+        let res_lower = cfg.stream_resolution.trim().to_lowercase();
+        let is_explicit_res = matches!(res_lower.as_str(), "720p" | "1080p" | "1440p" | "2160p" | "4k");
+        let is_source = res_lower == "source"
+            || (cfg.stream_mode.eq_ignore_ascii_case("source") && !is_explicit_res);
         let target_dims: Option<(u32, u32)> = if is_source {
             None
         } else {
-            match cfg.stream_resolution.as_str() {
+            match res_lower.as_str() {
                 "720p" => Some((1280, 720)),
                 "1440p" => Some((2560, 1440)),
                 "2160p" | "4k" => Some((3840, 2160)),
@@ -629,6 +638,8 @@ impl LiveStreamManager {
             None => false,
             Some((tw, th)) => tw != mon_w || th != mon_h,
         };
+        #[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
+        let force_cpu_scaler = cfg.stream_scaler.eq_ignore_ascii_case("cpu");
 
         let mut last_err = String::from("No compatible video capture/encoder pipeline found");
         let err_log_path = std::env::temp_dir().join("primestation_live_stream_ffmpeg.log");
@@ -640,7 +651,10 @@ impl LiveStreamManager {
                 || encoder.ends_with("_qsv");
 
             #[cfg(target_os = "windows")]
-            let cap_modes: Vec<&'static str> = if is_hw {
+            let cap_modes: Vec<&'static str> = if force_cpu_scaler {
+                // User explicitly chose CPU software scaling (useful when GPU is 100% saturated)
+                vec!["ddagrab_sw", "gdigrab"]
+            } else if is_hw {
                 if needs_scale {
                     vec!["ddagrab_gpu_scale", "ddagrab_sw", "gdigrab"]
                 } else {
@@ -1006,7 +1020,12 @@ fn spawn_ffmpeg_video_candidate(
         "low_delay",
     ]);
 
-    // Pure Video Capture — captures PrimeStation UI, Desktop, Overlay, AND Games with cursor!
+    // Pure Video Capture — captures PrimeStation UI, Desktop, Overlay, AND Games!
+    // Hardware OS cursor drawing is OFF by default (`stream_show_cursor = false`) so picking up the
+    // mouse in-game never overlays a stray Windows arrow on top of the game!
+    #[cfg_attr(all(not(target_os = "windows"), not(target_os = "macos")), allow(unused_variables))]
+    let draw_mouse = if cfg.stream_show_cursor { "1" } else { "0" };
+
     #[cfg(target_os = "windows")]
     {
         let sw_scale = match target_dims {
@@ -1021,8 +1040,8 @@ fn spawn_ffmpeg_video_candidate(
             cmd.args([
                 "-filter_complex",
                 &format!(
-                    "ddagrab=framerate={}:draw_mouse=1:output_fmt=bgra,scale_d3d11=width={}:height={}:output_fmt=nv12[vout]",
-                    fps_str, tw, th
+                    "ddagrab=framerate={}:dup_frames=1:draw_mouse={}:output_fmt=bgra,scale_d3d11=width={}:height={}:output_fmt=nv12[vout]",
+                    fps_str, draw_mouse, tw, th
                 ),
                 "-map",
                 "[vout]",
@@ -1032,8 +1051,8 @@ fn spawn_ffmpeg_video_candidate(
             cmd.args([
                 "-filter_complex",
                 &format!(
-                    "ddagrab=framerate={}:draw_mouse=1:output_fmt=bgra,scale_d3d11=width={}:height={}:output_fmt=nv12[vout]",
-                    fps_str, mw, mh
+                    "ddagrab=framerate={}:dup_frames=1:draw_mouse={}:output_fmt=bgra,scale_d3d11=width={}:height={}:output_fmt=nv12[vout]",
+                    fps_str, draw_mouse, mw, mh
                 ),
                 "-map",
                 "[vout]",
@@ -1042,8 +1061,8 @@ fn spawn_ffmpeg_video_candidate(
             cmd.args([
                 "-filter_complex",
                 &format!(
-                    "ddagrab=framerate={}:draw_mouse=1:output_fmt=bgra[vout]",
-                    fps_str
+                    "ddagrab=framerate={}:dup_frames=1:draw_mouse={}:output_fmt=bgra[vout]",
+                    fps_str, draw_mouse
                 ),
                 "-map",
                 "[vout]",
@@ -1055,8 +1074,8 @@ fn spawn_ffmpeg_video_candidate(
                 "2",
                 "-filter_complex",
                 &format!(
-                    "ddagrab=framerate={}:draw_mouse=1,hwdownload,format=bgra,{},format={}[vout]",
-                    fps_str, sw_scale, pix_fmt
+                    "ddagrab=framerate={}:dup_frames=1:draw_mouse={},hwdownload,format=bgra,{},format={}[vout]",
+                    fps_str, draw_mouse, sw_scale, pix_fmt
                 ),
                 "-map",
                 "[vout]",
@@ -1073,7 +1092,7 @@ fn spawn_ffmpeg_video_candidate(
                 "-framerate",
                 &fps_str,
                 "-draw_mouse",
-                "1",
+                draw_mouse,
                 "-i",
                 "desktop",
                 "-vf",
@@ -1094,7 +1113,7 @@ fn spawn_ffmpeg_video_candidate(
             "-framerate",
             &fps_str,
             "-capture_cursor",
-            "1",
+            draw_mouse,
             "-i",
             "1:none",
             "-vf",
@@ -1202,7 +1221,7 @@ fn spawn_ffmpeg_video_candidate(
             cmd.args(["-profile:v", "main"]);
         }
         if output_fmt == StreamOutputFormat::RawAnnexBH264 {
-            cmd.args(["-forced-idr", "1"]);
+            cmd.args(["-forced-idr", "1", "-aud", "1"]);
         }
     } else if is_amf {
         let amf_q = match preset_mode {
@@ -1285,7 +1304,7 @@ fn spawn_ffmpeg_video_candidate(
             cmd.args(["-tag:v", "hvc1"]);
         } else {
             let x264_base = if output_fmt == StreamOutputFormat::RawAnnexBH264 {
-                "sliced-threads=1:rc-lookahead=0:sync-lookahead=0:repeat-headers=1:annexb=1"
+                "sliced-threads=1:rc-lookahead=0:sync-lookahead=0:repeat-headers=1:annexb=1:aud=1"
             } else {
                 "sliced-threads=1:rc-lookahead=0:sync-lookahead=0"
             };
@@ -1293,24 +1312,24 @@ fn spawn_ffmpeg_video_candidate(
                 "fastdecode" => {
                     cmd.args(["-tune", "fastdecode"]);
                     if output_fmt == StreamOutputFormat::RawAnnexBH264 {
-                        cmd.args(["-x264-params", "repeat-headers=1:annexb=1"]);
+                        cmd.args(["-x264-params", "repeat-headers=1:annexb=1:aud=1"]);
                     }
                 }
                 "film" => {
                     cmd.args(["-tune", "film"]);
                     if output_fmt == StreamOutputFormat::RawAnnexBH264 {
-                        cmd.args(["-x264-params", "repeat-headers=1:annexb=1"]);
+                        cmd.args(["-x264-params", "repeat-headers=1:annexb=1:aud=1"]);
                     }
                 }
                 "animation" => {
                     cmd.args(["-tune", "animation"]);
                     if output_fmt == StreamOutputFormat::RawAnnexBH264 {
-                        cmd.args(["-x264-params", "repeat-headers=1:annexb=1"]);
+                        cmd.args(["-x264-params", "repeat-headers=1:annexb=1:aud=1"]);
                     }
                 }
                 "none" => {
                     if output_fmt == StreamOutputFormat::RawAnnexBH264 {
-                        cmd.args(["-x264-params", "repeat-headers=1:annexb=1"]);
+                        cmd.args(["-x264-params", "repeat-headers=1:annexb=1:aud=1"]);
                     }
                 }
                 _ => {
@@ -1349,12 +1368,28 @@ fn spawn_ffmpeg_video_candidate(
     }
 
     // Output container: Raw Annex-B H.264 for zero-delay WebRTC UDP RTP, or per-frame fMP4 fallback!
+    // `-avioflags direct -max_delay 0 -flush_packets 1` eliminates FFmpeg's 32KB stdout batching
+    // so every single 60Hz frame arrives smoothly without bursty clumping!
     match output_fmt {
         StreamOutputFormat::RawAnnexBH264 => {
-            cmd.args(["-flush_packets", "1", "-f", "h264", "pipe:1"]);
+            cmd.args([
+                "-avioflags",
+                "direct",
+                "-max_delay",
+                "0",
+                "-flush_packets",
+                "1",
+                "-f",
+                "h264",
+                "pipe:1",
+            ]);
         }
         StreamOutputFormat::Fmp4 => {
             cmd.args([
+                "-avioflags",
+                "direct",
+                "-max_delay",
+                "0",
                 "-flush_packets",
                 "1",
                 "-f",
@@ -1377,7 +1412,10 @@ fn spawn_ffmpeg_video_candidate(
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000 | 0x0000_4000);
+        // GPU zero-copy encoding uses <1% CPU: run at ABOVE_NORMAL_PRIORITY_CLASS (0x8000) so
+        // 99% game load NEVER starves ddagrab's 60Hz VSync tick! CPU software encoding runs at NORMAL.
+        let prio_flag = if is_hw { 0x0000_8000 } else { 0 };
+        cmd.creation_flags(0x0800_0000 | prio_flag);
     }
 
     cmd.spawn()
@@ -1386,8 +1424,9 @@ fn spawn_ffmpeg_video_candidate(
 
 /// Zero-delay Annex-B H.264 Access-Unit splitter for WebRTC RTP (`TrackLocalStaticSample`).
 /// Reads raw FFmpeg `-f h264 pipe:1`, groups SPS/PPS/SEI + VCL slices into exact per-frame
-/// Access Units, caches SPS/PPS for instant keyframe recovery, and uses non-blocking `try_send`
-/// on non-keyframe overflow so LAN latency NEVER accumulates!
+/// Access Units, caches SPS/PPS for instant keyframe recovery, and tracks reference-chain
+/// integrity (if a P-frame ever drops during a network hiccup, cleanly waits for the next IDR
+/// instead of feeding corrupted P-frames that cause decoder stutter!).
 fn stream_annexb_access_units<R: std::io::Read>(
     mut reader: R,
     tx: tokio::sync::mpsc::Sender<(Bytes, bool)>,
@@ -1400,13 +1439,15 @@ fn stream_annexb_access_units<R: std::io::Read>(
     let mut has_vcl = false;
     let mut cur_is_idr = false;
     let mut cur_has_sps = false;
+    let mut wait_for_idr = false;
     let mut last_sps: Option<Vec<u8>> = None;
     let mut last_pps: Option<Vec<u8>> = None;
 
     let flush_au = |au: &mut Vec<u8>,
                     is_idr: &mut bool,
                     has_vcl_f: &mut bool,
-                    has_sps_f: &mut bool|
+                    has_sps_f: &mut bool,
+                    wait_idr: &mut bool|
      -> bool {
         if !au.is_empty() && *has_vcl_f {
             let bytes = Bytes::from(std::mem::take(au));
@@ -1414,10 +1455,19 @@ fn stream_annexb_access_units<R: std::io::Read>(
             *is_idr = false;
             *has_vcl_f = false;
             *has_sps_f = false;
+            if *wait_idr && !idr {
+                return true;
+            }
             match tx.try_send((bytes, idr)) {
-                Ok(()) => true,
+                Ok(()) => {
+                    if idr {
+                        *wait_idr = false;
+                    }
+                    true
+                }
                 Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
-                    // Drop stale frame rather than letting FFmpeg's stdout buffer build lag!
+                    // Never feed broken P-frames after a queue drop — wait cleanly for next IDR!
+                    *wait_idr = true;
                     true
                 }
                 Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => false,
@@ -1482,7 +1532,7 @@ fn stream_annexb_access_units<R: std::io::Read>(
             match nal_type {
                 7 => {
                     // SPS starts a new Access Unit if we already accumulated a VCL frame
-                    if has_vcl && !flush_au(&mut cur_au, &mut cur_is_idr, &mut has_vcl, &mut cur_has_sps) {
+                    if has_vcl && !flush_au(&mut cur_au, &mut cur_is_idr, &mut has_vcl, &mut cur_has_sps, &mut wait_for_idr) {
                         return;
                     }
                     last_sps = Some(nal.to_vec());
@@ -1491,7 +1541,7 @@ fn stream_annexb_access_units<R: std::io::Read>(
                     cur_au.extend_from_slice(nal);
                 }
                 8 => {
-                    if has_vcl && !flush_au(&mut cur_au, &mut cur_is_idr, &mut has_vcl, &mut cur_has_sps) {
+                    if has_vcl && !flush_au(&mut cur_au, &mut cur_is_idr, &mut has_vcl, &mut cur_has_sps, &mut wait_for_idr) {
                         return;
                     }
                     last_pps = Some(nal.to_vec());
@@ -1500,7 +1550,7 @@ fn stream_annexb_access_units<R: std::io::Read>(
                 }
                 6 | 9 => {
                     // SEI or AUD: boundary before next frame
-                    if has_vcl && !flush_au(&mut cur_au, &mut cur_is_idr, &mut has_vcl, &mut cur_has_sps) {
+                    if has_vcl && !flush_au(&mut cur_au, &mut cur_is_idr, &mut has_vcl, &mut cur_has_sps, &mut wait_for_idr) {
                         return;
                     }
                     if nal_type == 6 {
@@ -1512,7 +1562,7 @@ fn stream_annexb_access_units<R: std::io::Read>(
                     // VCL Slice (1 = non-IDR, 5 = IDR): first_mb_in_slice == 0 iff bit 7 of byte 1 is 1
                     let is_first_slice = nal.len() >= 2 && (nal[1] & 0x80) != 0;
                     if has_vcl && is_first_slice {
-                        if !flush_au(&mut cur_au, &mut cur_is_idr, &mut has_vcl, &mut cur_has_sps) {
+                        if !flush_au(&mut cur_au, &mut cur_is_idr, &mut has_vcl, &mut cur_has_sps, &mut wait_for_idr) {
                             return;
                         }
                     }
@@ -1542,7 +1592,7 @@ fn stream_annexb_access_units<R: std::io::Read>(
         let last_start = sc_positions.last().unwrap().0;
         pending.drain(..last_start);
     }
-    let _ = flush_au(&mut cur_au, &mut cur_is_idr, &mut has_vcl, &mut cur_has_sps);
+    let _ = flush_au(&mut cur_au, &mut cur_is_idr, &mut has_vcl, &mut cur_has_sps, &mut wait_for_idr);
 }
 
 fn kill_pid_tree(pid: u32) {

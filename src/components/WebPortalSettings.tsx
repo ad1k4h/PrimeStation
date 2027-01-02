@@ -502,15 +502,17 @@ export const WebPortalSettings: React.FC = () => {
             {/* Hardware / CPU Encoder Selector (with dynamic per-encoder presets & tunes!) */}
             <div className="space-y-1.5">
               <p className="text-[11px] font-bold text-white/70">
-                {isHu ? "Kódoló motor (GPU / CPU)" : "Video Encoder Engine (GPU / CPU)"}
+                {isHu
+                  ? "Transzkódoló / Videó kódoló motor (GPU / CPU)"
+                  : "Transcoder / Video Encoder Engine (GPU / CPU)"}
               </p>
               <div className="flex gap-1.5 flex-wrap">
                 {(
                   [
-                    { id: "auto", label: "Auto (GPU)", defPreset: "p2", defTune: "ll" },
-                    { id: "nvenc", label: "NVENC (NVIDIA)", defPreset: "p2", defTune: "ll" },
-                    { id: "amf", label: "AMF (AMD)", defPreset: "speed", defTune: "ultralowlatency" },
-                    { id: "qsv", label: "QSV (Intel)", defPreset: "veryfast", defTune: "low_power" },
+                    { id: "auto", label: "Auto (GPU ★)", defPreset: "p2", defTune: "ll" },
+                    { id: "nvenc", label: "GPU — NVENC (NVIDIA)", defPreset: "p2", defTune: "ll" },
+                    { id: "amf", label: "GPU — AMF (AMD)", defPreset: "speed", defTune: "ultralowlatency" },
+                    { id: "qsv", label: "GPU — QSV (Intel)", defPreset: "veryfast", defTune: "low_power" },
                     { id: "cpu", label: "CPU (x264 / x265)", defPreset: "ultrafast", defTune: "zerolatency" },
                   ] as const
                 ).map((enc) => (
@@ -537,6 +539,46 @@ export const WebPortalSettings: React.FC = () => {
                   </button>
                 ))}
               </div>
+            </div>
+
+            {/* Hardware GPU VRAM vs CPU Software Resolution Scaler (4K -> 1080p) */}
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-bold text-white/70">
+                {isHu
+                  ? "Felbontás-skálázás / Átméretezés végrehajtója (4K → 1080p)"
+                  : "Resolution Scaling Engine (e.g. 4K → 1080p Transcode)"}
+              </p>
+              <div className="flex gap-1.5 flex-wrap">
+                {(
+                  [
+                    { id: "auto", hu: "Auto (GPU VRAM ★)", en: "Auto (GPU VRAM ★)" },
+                    { id: "gpu", hu: "GPU (D3D11 Hardveres)", en: "GPU (D3D11 Hardware)" },
+                    { id: "cpu", hu: "CPU (Szoftveres)", en: "CPU (Software)" },
+                  ] as const
+                ).map((sc) => (
+                  <button
+                    key={sc.id}
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      void updateSettings({
+                        webPortal: { ...portal, streamScaler: sc.id },
+                      });
+                    }}
+                    className={`px-3 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                      (portal.streamScaler || "auto") === sc.id
+                        ? "bg-white text-slate-950"
+                        : "bg-white/10 text-white/80 hover:bg-white/20"
+                    }`}
+                  >
+                    {isHu ? sc.hu : sc.en}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[10px] text-white/50">
+                {isHu
+                  ? "GPU VRAM módban a videokártya a saját memóriájában skáláz (0% CPU, nulla másolás). Ha másik felbontást választasz, a Transzkód mód automatikusan bekapcsol."
+                  : "GPU VRAM mode scales directly inside video memory (0% CPU, zero copy). Selecting any target resolution automatically enables Transcode mode."}
+              </p>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -975,6 +1017,42 @@ export const WebPortalSettings: React.FC = () => {
                 </div>
               )}
             </div>
+
+            {/* Show Windows OS Cursor in Live Stream (Default OFF for clean in-game play!) */}
+            <button
+              onClick={() => {
+                ps5Audio.playSelect();
+                void updateSettings({
+                  webPortal: {
+                    ...portal,
+                    streamShowCursor: !(portal.streamShowCursor ?? false),
+                  },
+                });
+              }}
+              className="w-full p-3.5 rounded-2xl bg-black/35 hover:bg-black/45 border border-white/10 flex items-center justify-between gap-4 text-left cursor-pointer transition"
+            >
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-white">
+                  {isHu
+                    ? "🖱 Windows rendszerkurzor mutatása a streamben (Alap: KI)"
+                    : "🖱 Show Windows OS Cursor in Live Stream (Default: OFF)"}
+                </p>
+                <p className="text-[11px] text-white/55 mt-0.5">
+                  {isHu
+                    ? "Kikapcsolva játék közben egérmozgatáskor sem jelenik meg idegen Windows nyíl a kép felett (a játék saját kurzora ettől még látszik)."
+                    : "When off, picking up the mouse in-game never overlays a stray Windows arrow on the stream (the game's own cursor remains visible)."}
+                </p>
+              </div>
+              <span
+                className={`w-11 h-6 rounded-full p-0.5 transition shrink-0 flex items-center ${
+                  (portal.streamShowCursor ?? false)
+                    ? "bg-sky-500 justify-end"
+                    : "bg-white/20 justify-start"
+                }`}
+              >
+                <span className="w-5 h-5 rounded-full bg-white shadow" />
+              </span>
+            </button>
 
             {/* Remote Input Switch (Keyboard + Mouse + Gamepad) */}
             <button

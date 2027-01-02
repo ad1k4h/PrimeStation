@@ -1210,6 +1210,8 @@ pub struct WebPortalSettings {
     pub allow_live_stream: bool,
     /// "auto" | "nvenc" | "amf" | "qsv" | "cpu"
     pub stream_encoder: String,
+    /// Where 4K->1080p scaling runs: "auto" (GPU VRAM ★) | "gpu" (D3D11 Hardware) | "cpu" (Software)
+    pub stream_scaler: String,
     /// Encoder-specific preset: NVENC `p1..p6`, CPU `ultrafast|superfast|veryfast|faster|fast|medium`, AMF `speed|balanced|quality`, QSV `veryfast|faster|fast|medium`
     pub stream_preset: String,
     /// Encoder-specific tune: CPU `zerolatency|fastdecode|film|animation|none`, NVENC `ll|ull|hq`, AMF `ultralowlatency|lowlatency|transcoding`
@@ -1236,6 +1238,8 @@ pub struct WebPortalSettings {
     pub stream_audio_bitrate_kbps: u32,
     /// Allows remote Keyboard, Mouse (incl. FPS Pointer Lock) & XInput/DualSense Gamepad input!
     pub stream_allow_gamepad: bool,
+    /// Composite Windows hardware OS cursor onto live stream (default: OFF so picking up mouse in-game never shows a stray cursor!)
+    pub stream_show_cursor: bool,
 }
 
 impl Default for WebPortalSettings {
@@ -1249,6 +1253,7 @@ impl Default for WebPortalSettings {
             allow_media: true,
             allow_live_stream: false,
             stream_encoder: "auto".to_string(),
+            stream_scaler: "auto".to_string(),
             stream_preset: "p2".to_string(),
             stream_tune: "ll".to_string(),
             stream_rate_control: "cbr".to_string(),
@@ -1262,6 +1267,7 @@ impl Default for WebPortalSettings {
             stream_audio_enabled: true,
             stream_audio_bitrate_kbps: 192,
             stream_allow_gamepad: true,
+            stream_show_cursor: false,
         }
     }
 }

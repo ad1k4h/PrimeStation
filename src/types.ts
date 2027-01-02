@@ -455,6 +455,7 @@ export interface WebPortalSettings {
   allowMedia: boolean;
   allowLiveStream?: boolean;
   streamEncoder?: "auto" | "nvenc" | "amf" | "qsv" | "cpu" | string;
+  streamScaler?: "auto" | "gpu" | "cpu" | string;
   streamPreset?: string;
   streamTune?: string;
   streamRateControl?: "cbr" | "vbr" | "cqp" | string;
@@ -468,6 +469,7 @@ export interface WebPortalSettings {
   streamAudioEnabled?: boolean;
   streamAudioBitrateKbps?: number;
   streamAllowGamepad?: boolean;
+  streamShowCursor?: boolean;
 }
 
 export interface WebPortalStatus {

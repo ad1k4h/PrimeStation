@@ -1,26 +1,53 @@
-//! Lightweight, zero-backend anonymous startup & 60-second live activity heartbeat client.
+//! Lightweight, zero-backend anonymous startup & 2-minute live activity heartbeat client.
 //!
 //! - Uses the immutable machine UUID (`install_id.txt`) that NEVER changes across auto-updates.
 //! - Sends a compact `GET https://primestation.ad1k4h.com/ping?...` on startup (`evt=launch`)
-//!   and every 60 seconds while running (`evt=hb`), recorded directly by Nginx `access_log`
+//!   and every 2 minutes (120s) while running (`evt=hb`), recorded directly by Nginx `access_log`
 //!   into `/stats/events.log` (`204 No Content`).
-//! - Automatically retries if temporarily unreachable and never blocks or slows down the UI.
+//! - Uses fresh HTTP/1.1 non-pooled connections so Nginx's 65s keepalive timeout never causes
+//!   stale-socket drops between 2-minute heartbeats, and retries cleanly on transient errors.
 
 use crate::AppState;
+use once_cell::sync::OnceCell;
 use reqwest::Client;
 use std::time::Duration;
+use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
 use tauri::{AppHandle, Manager};
 
 const ANALYTICS_ENDPOINT: &str = "https://primestation.ad1k4h.com/ping";
+const HEARTBEAT_INTERVAL_SECS: u64 = 120;
+
+static STATIC_HW_CACHE: OnceCell<(String, u32, String)> = OnceCell::new();
 
 fn detect_os_label() -> String {
-    let name = sysinfo::System::name().unwrap_or_else(|| std::env::consts::OS.to_string());
-    let ver = sysinfo::System::os_version().unwrap_or_default();
+    let name = System::name().unwrap_or_else(|| std::env::consts::OS.to_string());
+    let ver = System::os_version().unwrap_or_default();
     if ver.is_empty() {
         name
     } else {
         format!("{} {}", name, ver)
     }
+}
+
+/// One-time lightweight CPU brand + RAM + OS probe (NEVER calls `System::new_all()` per ping!).
+fn cached_static_hw() -> &'static (String, u32, String) {
+    STATIC_HW_CACHE.get_or_init(|| {
+        let mut sys = System::new_with_specifics(
+            RefreshKind::nothing()
+                .with_cpu(CpuRefreshKind::everything())
+                .with_memory(MemoryRefreshKind::everything()),
+        );
+        sys.refresh_memory();
+        let cpu = sys
+            .cpus()
+            .first()
+            .map(|c| c.brand().trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Unknown CPU".to_string());
+        let ram_gb = ((sys.total_memory() as f64) / (1024.0 * 1024.0 * 1024.0)).round() as u32;
+        let os = detect_os_label();
+        (cpu, ram_gb, os)
+    })
 }
 
 fn trim_len(s: &str, max: usize) -> String {
@@ -57,7 +84,7 @@ fn collect_query_params(app: &AppHandle, event: &str) -> Option<Vec<(&'static st
     let install_id = state.storage.ensure_persistent_install_id(Some(&raw_id));
 
     let tel = state.telemetry.snapshot();
-    let sys_info = crate::system::get_system_info();
+    let (cached_cpu, cached_ram_gb, cached_os) = cached_static_hw();
     let ctrl = state.dualsense.get_status();
     let in_game = state.launcher.get_running().is_some();
     let games_count = state
@@ -71,9 +98,17 @@ fn collect_query_params(app: &AppHandle, event: &str) -> Option<Vec<(&'static st
         let res = if dm.current_width > 0 && dm.current_height > 0 {
             format!("{}x{}", dm.current_width, dm.current_height)
         } else {
-            String::new()
+            let (dw, dh) = crate::capture::detect_primary_monitor_dims();
+            format!("{}x{}", dw, dh)
         };
         (res, dm.current_refresh_hz)
+    };
+
+    let cpu_brand = cached_cpu.as_str();
+    let ram_gb = if tel.ram_total_gb > 0.5 {
+        tel.ram_total_gb.round() as u32
+    } else {
+        *cached_ram_gb
     };
 
     let gpu_name = tel
@@ -105,17 +140,9 @@ fn collect_query_params(app: &AppHandle, event: &str) -> Option<Vec<(&'static st
         .gpu_vram_total_mb
         .map(|mb| format!("{:.1}", (mb as f64) / 1024.0))
         .unwrap_or_default();
-    let ram_gb = sys_info.total_memory_gb.round() as u32;
     let cpu_cores = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(0);
-    let final_res = if !resolution.is_empty() {
-        resolution
-    } else if sys_info.display_width > 0 && sys_info.display_height > 0 {
-        format!("{}x{}", sys_info.display_width, sys_info.display_height)
-    } else {
-        String::new()
-    };
 
     let mut feats: Vec<&str> = Vec::new();
     if vault_on { feats.push("v"); }
@@ -130,14 +157,14 @@ fn collect_query_params(app: &AppHandle, event: &str) -> Option<Vec<(&'static st
         ("ig", if in_game { "1".to_string() } else { "0".to_string() }),
         ("v", env!("CARGO_PKG_VERSION").to_string()),
         ("l", trim_len(&lang, 8)),
-        ("os", trim_len(&detect_os_label(), 48)),
-        ("cpu", trim_len(&sys_info.cpu_brand, 72)),
+        ("os", trim_len(cached_os, 48)),
+        ("cpu", trim_len(cpu_brand, 72)),
         ("cc", cpu_cores.to_string()),
         ("gpu", trim_len(&gpu_name, 72)),
         ("gv", trim_len(&gpu_vendor, 16)),
         ("vr", gpu_vram_gb),
         ("ram", ram_gb.to_string()),
-        ("res", trim_len(&final_res, 24)),
+        ("res", trim_len(&resolution, 24)),
         ("hz", refresh_hz.to_string()),
         (
             "ct",
@@ -161,38 +188,58 @@ async fn send_ping(client: &Client, params: Vec<(&'static str, String)>, event: 
             "User-Agent",
             format!("PrimeStation/{}", env!("CARGO_PKG_VERSION")),
         )
+        .header("Connection", "close")
+        .header("Cache-Control", "no-cache")
         .send()
         .await
     {
         Ok(resp) => {
+            let status = resp.status().as_u16();
             let ok = resp.status().is_success();
             if event == "launch" {
                 crate::logger::info(
                     "telemetry",
-                    &format!("Startup usage ping HTTP {}", resp.status().as_u16()),
+                    &format!("Startup usage ping HTTP {}", status),
                 );
             } else if !ok {
                 crate::logger::warn(
                     "telemetry",
-                    &format!("Heartbeat ping returned HTTP {}", resp.status().as_u16()),
+                    &format!("2-min heartbeat ping returned HTTP {}", status),
                 );
             }
             ok
         }
         Err(e) => {
-            if event == "launch" {
-                crate::logger::warn("telemetry", &format!("Startup usage ping failed (will retry): {}", e));
-            }
+            crate::logger::warn(
+                "telemetry",
+                &format!("Usage {} ping failed (will retry): {}", event, e),
+            );
             false
         }
     }
 }
 
-/// Spawns the resilient startup ping (2s settle + auto-retry) + continuous 60-second heartbeat!
+/// Spawns the resilient startup ping (2s settle + auto-retry) + continuous 2-minute (120s) heartbeat!
 pub fn start_activity_ping_worker(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        let Ok(client) = Client::builder().timeout(Duration::from_secs(10)).build() else {
-            return;
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+
+        let client = match Client::builder()
+            .timeout(Duration::from_secs(12))
+            .connect_timeout(Duration::from_secs(8))
+            .pool_max_idle_per_host(0)
+            .http1_only()
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                crate::logger::error(
+                    "telemetry",
+                    &format!("Failed to build telemetry HTTP client: {}", e),
+                );
+                return;
+            }
         };
 
         // Brief 2s settle so initial GPU/display/controller probes populate cleanly
@@ -211,16 +258,24 @@ pub fn start_activity_ping_worker(app: AppHandle) {
             .ok()
             .flatten();
 
-            if let Some(params) = params_opt {
+            let wait = if let Some(params) = params_opt {
                 if send_ping(&client, params, ev).await {
                     launch_acked = true;
-                    retry_delay_secs = 60;
+                    retry_delay_secs = 20;
+                    HEARTBEAT_INTERVAL_SECS
                 } else if !launch_acked {
+                    let cur = retry_delay_secs;
                     retry_delay_secs = (retry_delay_secs * 2).min(60);
+                    cur
+                } else {
+                    // Heartbeat failed transiently -> retry in 20s instead of waiting 2 full minutes!
+                    20
                 }
-            }
+            } else {
+                // Analytics disabled in settings -> re-check quietly every 2 minutes
+                HEARTBEAT_INTERVAL_SECS
+            };
 
-            let wait = if launch_acked { 60 } else { retry_delay_secs };
             tokio::time::sleep(Duration::from_secs(wait)).await;
         }
     });

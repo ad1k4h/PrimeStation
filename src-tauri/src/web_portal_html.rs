@@ -563,7 +563,8 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
   @keyframes radarWave {{ 0% {{ transform:scale(.85); opacity:.9; }} 100% {{ transform:scale(1.45); opacity:0; }} }}
 
   /* Live Screen Stream & Remote Gamepad Stage */
-  .stream-stage {{ position:relative; width:100%; aspect-ratio:16/9; max-height:76vh; background:#02050c; border:1px solid rgba(56,189,248,.32); border-radius:22px; overflow:hidden; display:flex; align-items:center; justify-content:center; box-shadow:0 28px 70px rgba(0,0,0,.82); }}
+  .stream-stage {{ position:relative; width:100%; aspect-ratio:16/9; max-height:76vh; background:#02050c; border:1px solid rgba(56,189,248,.32); border-radius:22px; overflow:hidden; display:flex; align-items:center; justify-content:center; box-shadow:0 28px 70px rgba(0,0,0,.82); cursor:default; }}
+  .stream-stage.live-playing, .stream-stage.live-playing * {{ cursor:none !important; }}
   .stream-stage video {{ width:100%; height:100%; object-fit:contain; background:#000; display:block; }}
   .stream-stage-loader {{ position:absolute; inset:0; z-index:5; background:rgba(2,6,16,.84); backdrop-filter:blur(14px); display:none; flex-direction:column; align-items:center; justify-content:center; gap:12px; text-align:center; padding:20px; }}
   .stream-stage-loader.show {{ display:flex; }}
@@ -977,8 +978,8 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
           </div>
         </div>
 
-        <!-- 100% clean unobstructed video canvas (ZERO overlay text on top of the picture!) -->
-        <div class="stream-stage" id="ls-stage" tabindex="0" style="outline:none;cursor:crosshair;">
+        <!-- 100% clean unobstructed video canvas (ZERO overlay text or browser cursor on top of the picture!) -->
+        <div class="stream-stage" id="ls-stage" tabindex="0" style="outline:none;">
           <video id="ls-video" autoplay playsinline style="user-select:none;-webkit-user-drag:none;"></video>
           <div id="ls-placeholder" class="muted" style="position:absolute;text-align:center;padding:20px;pointer-events:none;">
             <div style="font-size:2.4rem;margin-bottom:8px;">📡</div>
@@ -1045,11 +1046,19 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
           <div>
             <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">{ls_enc_lbl}</div>
             <select id="ls-encoder">
-              <option value="auto">Auto (GPU)</option>
-              <option value="nvenc">NVENC (NVIDIA)</option>
-              <option value="amf">AMF (AMD)</option>
-              <option value="qsv">QSV (Intel)</option>
+              <option value="auto">Auto (GPU ★)</option>
+              <option value="nvenc">GPU — NVENC (NVIDIA)</option>
+              <option value="amf">GPU — AMF (AMD)</option>
+              <option value="qsv">GPU — QSV (Intel)</option>
               <option value="cpu">CPU (x264 / x265)</option>
+            </select>
+          </div>
+          <div>
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">{ls_scaler_lbl}</div>
+            <select id="ls-scaler">
+              <option value="auto">Auto (GPU VRAM ★)</option>
+              <option value="gpu">GPU (D3D11 Hardware)</option>
+              <option value="cpu">CPU (Software)</option>
             </select>
           </div>
           <div>
@@ -1140,6 +1149,12 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
             <label class="chk-row" style="padding:9px 12px;">
               <input type="checkbox" id="ls-allow-gp" checked />
               <span style="font-size:.78rem;">🎮 {ls_gp_en_lbl}</span>
+            </label>
+          </div>
+          <div>
+            <label class="chk-row" style="padding:9px 12px;">
+              <input type="checkbox" id="ls-show-cursor" />
+              <span style="font-size:.78rem;">🖱 {ls_cursor_lbl}</span>
             </label>
           </div>
           <div>
@@ -3307,6 +3322,8 @@ async function loadStreamConfig() {{
     lsConfig = c;
     const enc = c.encoder || "auto";
     document.getElementById("ls-encoder").value = enc;
+    const scEl = document.getElementById("ls-scaler");
+    if (scEl) scEl.value = c.scaler || "auto";
     syncEncoderDynamicDropdowns(enc, c.preset, c.tune);
     document.getElementById("ls-rc").value = c.rateControl || "cbr";
     const kfEl = document.getElementById("ls-kf");
@@ -3323,6 +3340,8 @@ async function loadStreamConfig() {{
     document.getElementById("ls-audio-en").checked = c.audioEnabled !== false;
     document.getElementById("ls-audio-br").value = String(c.audioBitrateKbps || 192);
     document.getElementById("ls-allow-gp").checked = c.allowGamepad !== false;
+    const curEl = document.getElementById("ls-show-cursor");
+    if (curEl) curEl.checked = c.showCursor === true;
     if (!c.ffmpegAvailable) {{
       document.getElementById("ls-status-pill").textContent = IS_HU ? "FFmpeg szükséges (Beállítások → Rögzítés)" : "FFmpeg required (Settings → Capture)";
     }}
@@ -3636,8 +3655,10 @@ async function startWebRtcStream(vid, stPill) {{
     if (!lsStreaming || lsPc !== pc) return;
     try {{
       if (ev.receiver) {{
-        if ("playoutDelayHint" in ev.receiver) ev.receiver.playoutDelayHint = 0;
-        if ("jitterBufferTarget" in ev.receiver) ev.receiver.jitterBufferTarget = 0;
+        // 1-frame (16ms) smooth VSync jitter cushion absorbs tiny LAN/Wi-Fi arrival jitter
+        // cleanly without micro-stuttering while staying ~30ms glass-to-glass!
+        if ("playoutDelayHint" in ev.receiver) ev.receiver.playoutDelayHint = 0.016;
+        if ("jitterBufferTarget" in ev.receiver) ev.receiver.jitterBufferTarget = 16;
       }}
     }} catch {{}}
     const stream = (ev.streams && ev.streams[0]) ? ev.streams[0] : new MediaStream([ev.track]);
@@ -3692,8 +3713,9 @@ async function startWebRtcStream(vid, stPill) {{
 
   const encName = ans.encoder || "h264";
   const capName = ans.capture || "";
+  const capNice = capName === "ddagrab_gpu_scale" ? "GPU VRAM Scale" : capName === "ddagrab_gpu_nv12" || capName === "ddagrab_gpu" ? "GPU Zero-Copy" : capName === "ddagrab_sw" ? "CPU Scale" : capName;
   const encEl = document.getElementById("lsd-enc");
-  if (encEl) encEl.textContent = `WebRTC UDP • ${{encName}}${{capName ? " • " + capName.replace("ddagrab_", "DDA ") : ""}}`;
+  if (encEl) encEl.textContent = `WebRTC UDP • ${{encName}}${{capNice ? " • " + capNice : ""}}`;
   stPill.textContent = `⚡ WebRTC • ${{encName}}${{lsConfig.audioEnabled !== false ? " + 🔊" : ""}}`;
   startStreamDiagnosticsLoop(vid);
 }}
@@ -3706,6 +3728,7 @@ async function startLiveStream(isReconnect = false) {{
   }}
   stopLiveStream(false, true);
   lsStreaming = true;
+  document.getElementById("ls-stage")?.classList.add("live-playing");
   const vid = document.getElementById("ls-video");
   const ph = document.getElementById("ls-placeholder");
   const stPill = document.getElementById("ls-status-pill");
@@ -3882,6 +3905,7 @@ async function startLiveStream(isReconnect = false) {{
 
 function stopLiveStream(callApi = true, keepPlaceholderHidden = false) {{
   lsStreaming = false;
+  document.getElementById("ls-stage")?.classList.remove("live-playing");
   stopLiveAudio();
   clearTimeout(lsReconnectTimer);
   clearInterval(lsWatchdogTimer);
@@ -3920,22 +3944,32 @@ document.getElementById("ls-mode")?.addEventListener("change", e => {{
   if (e.target.value === "source") document.getElementById("ls-res").value = "source";
   else if (document.getElementById("ls-res").value === "source") document.getElementById("ls-res").value = "1080p";
 }});
+document.getElementById("ls-res")?.addEventListener("change", e => {{
+  const modeEl = document.getElementById("ls-mode");
+  if (modeEl) modeEl.value = e.target.value === "source" ? "source" : "transcode";
+}});
 document.getElementById("ls-apply-btn")?.addEventListener("click", async () => {{
+  const chosenRes = document.getElementById("ls-res").value;
+  const chosenMode = chosenRes === "source" ? "source" : "transcode";
+  const modeEl = document.getElementById("ls-mode");
+  if (modeEl) modeEl.value = chosenMode;
   const payload = {{
     encoder: document.getElementById("ls-encoder").value,
+    scaler: document.getElementById("ls-scaler")?.value || "auto",
     preset: document.getElementById("ls-preset").value,
     tune: document.getElementById("ls-tune").value,
     rateControl: document.getElementById("ls-rc").value,
     keyframeSec: Number(document.getElementById("ls-kf")?.value || 1),
     cpuThreads: Number(document.getElementById("ls-threads")?.value ?? 4),
-    mode: document.getElementById("ls-mode").value,
+    mode: chosenMode,
     codec: document.getElementById("ls-codec").value,
-    resolution: document.getElementById("ls-res").value,
+    resolution: chosenRes,
     fps: Number(document.getElementById("ls-fps").value),
     bitrateMbps: Number(document.getElementById("ls-bitrate").value),
     audioEnabled: document.getElementById("ls-audio-en").checked,
     audioBitrateKbps: Number(document.getElementById("ls-audio-br").value),
     allowGamepad: document.getElementById("ls-allow-gp").checked,
+    showCursor: Boolean(document.getElementById("ls-show-cursor")?.checked),
   }};
   const r = await fetch("/api/stream/config", {{
     method: "POST",
@@ -4137,7 +4171,9 @@ if (!document.getElementById("app-view").classList.contains("hidden")) {{
         ls_drop_lbl = if is_hu { "Eldobott" } else { "Dropped" },
         ls_enc_short_lbl = if is_hu { "Kódoló" } else { "Encoder" },
         ls_heal_lbl = if is_hu { "Öngyógyítás" } else { "Recoveries" },
-        ls_enc_lbl = if is_hu { "Kódoló (GPU / CPU)" } else { "Encoder (GPU / CPU)" },
+        ls_enc_lbl = if is_hu { "Transzkódoló / Kódoló (GPU / CPU)" } else { "Transcoder / Encoder (GPU / CPU)" },
+        ls_scaler_lbl = if is_hu { "Skálázás / Átméretezés (GPU / CPU)" } else { "Resolution Scaler (GPU / CPU)" },
+        ls_cursor_lbl = if is_hu { "Windows egérkurzor a képben" } else { "Show Windows Cursor in Stream" },
         ls_preset_lbl = if is_hu { "Kódolói profil" } else { "Encoder Preset" },
         ls_tune_lbl = if is_hu { "Tune / Optimalizálás" } else { "Encoder Tune" },
         ls_rc_lbl = if is_hu { "Bitráta vezérlés" } else { "Rate Control" },

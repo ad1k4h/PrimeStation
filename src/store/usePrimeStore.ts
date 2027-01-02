@@ -252,6 +252,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     allowMedia: true,
     allowLiveStream: false,
     streamEncoder: "auto",
+    streamScaler: "auto",
     streamPreset: "p2",
     streamTune: "ll",
     streamRateControl: "cbr",
@@ -265,6 +266,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     streamAudioEnabled: true,
     streamAudioBitrateKbps: 192,
     streamAllowGamepad: true,
+    streamShowCursor: false,
   },
   profiles: [
     {

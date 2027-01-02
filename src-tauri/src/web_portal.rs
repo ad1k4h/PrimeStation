@@ -1695,6 +1695,7 @@ async fn handle_connection(
                 "enabled": portal_cfg.allow_live_stream,
                 "streaming": state.live_stream.is_streaming(),
                 "encoder": portal_cfg.stream_encoder,
+                "scaler": portal_cfg.stream_scaler,
                 "preset": portal_cfg.stream_preset,
                 "tune": portal_cfg.stream_tune,
                 "rateControl": portal_cfg.stream_rate_control,
@@ -1708,6 +1709,7 @@ async fn handle_connection(
                 "audioEnabled": portal_cfg.stream_audio_enabled,
                 "audioBitrateKbps": portal_cfg.stream_audio_bitrate_kbps,
                 "allowGamepad": portal_cfg.stream_allow_gamepad,
+                "showCursor": portal_cfg.stream_show_cursor,
                 "activeEncoder": act_enc,
                 "activeCapture": act_cap,
                 "activeAudio": act_audio,
@@ -1738,6 +1740,11 @@ async fn handle_connection(
             if let Some(e) = v["encoder"].as_str() {
                 if matches!(e, "auto" | "nvenc" | "amf" | "qsv" | "cpu") {
                     s.web_portal.stream_encoder = e.to_string();
+                }
+            }
+            if let Some(sc) = v["scaler"].as_str() {
+                if matches!(sc, "auto" | "gpu" | "cpu") {
+                    s.web_portal.stream_scaler = sc.to_string();
                 }
             }
             if let Some(p) = v["preset"].as_str() {
@@ -1785,7 +1792,18 @@ async fn handle_connection(
             if let Some(r) = v["resolution"].as_str() {
                 if matches!(r, "720p" | "1080p" | "1440p" | "2160p" | "source") {
                     s.web_portal.stream_resolution = r.to_string();
+                    // Keep Mode & Resolution automatically synchronized (selecting 1080p enables Transcode!)
+                    s.web_portal.stream_mode = if r == "source" {
+                        "source".to_string()
+                    } else {
+                        "transcode".to_string()
+                    };
                 }
+            }
+            if s.web_portal.stream_mode == "source" && s.web_portal.stream_resolution != "source" {
+                s.web_portal.stream_resolution = "source".to_string();
+            } else if s.web_portal.stream_mode == "transcode" && s.web_portal.stream_resolution == "source" {
+                s.web_portal.stream_resolution = "1080p".to_string();
             }
             if let Some(f) = v["fps"].as_u64() {
                 s.web_portal.stream_fps = (f as u32).clamp(24, 120);
@@ -1801,6 +1819,9 @@ async fn handle_connection(
             }
             if let Some(g) = v["allowGamepad"].as_bool() {
                 s.web_portal.stream_allow_gamepad = g;
+            }
+            if let Some(cur) = v["showCursor"].as_bool() {
+                s.web_portal.stream_show_cursor = cur;
             }
             let _ = state.storage.save_settings(&s);
             s.web_portal.clone()
@@ -1830,6 +1851,7 @@ async fn handle_connection(
             serde_json::json!({
                 "ok": true,
                 "encoder": updated.stream_encoder,
+                "scaler": updated.stream_scaler,
                 "preset": updated.stream_preset,
                 "tune": updated.stream_tune,
                 "rateControl": updated.stream_rate_control,
@@ -1843,6 +1865,7 @@ async fn handle_connection(
                 "audioEnabled": updated.stream_audio_enabled,
                 "audioBitrateKbps": updated.stream_audio_bitrate_kbps,
                 "allowGamepad": updated.stream_allow_gamepad,
+                "showCursor": updated.stream_show_cursor,
             }),
         )
         .await;
