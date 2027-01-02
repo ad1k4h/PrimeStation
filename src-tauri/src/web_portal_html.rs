@@ -722,6 +722,7 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
           <button class="btn active" id="tab-diag">📊 {tab_diag_lbl}</button>
           <button class="btn" id="tab-library">🎮 {tab_lib_lbl}</button>
           {tab_stream}
+          <button class="btn" id="tab-appletv">📺 Apple TV</button>
           {tab_torrents}
           {tab_media}
         </nav>
@@ -1184,6 +1185,122 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
         </div>
       </div>
     </section>
+
+    <!-- TAB 6: APPLE TV / MOONLIGHT ZERO-LATENCY STREAMING HOST (MANAGED SUNSHINE ENGINE) -->
+    <section id="sec-appletv" class="hidden">
+      <div class="glass" style="margin-bottom:16px;">
+        <div class="row" style="justify-content:space-between;margin-bottom:14px;">
+          <div class="row" style="gap:10px;">
+            <span class="dot" id="atv-dot" style="background:var(--muted);box-shadow:none;"></span>
+            <strong style="font-size:1.05rem;">📺 {atv_title_lbl}</strong>
+            <span class="pill" id="atv-status-pill">...</span>
+            <span class="pill dl" id="atv-ip-pill" style="display:none;">IP</span>
+            <span class="pill" id="atv-vigem-pill" style="display:none;">🎮 ViGEmBus</span>
+          </div>
+          <div class="row" style="gap:8px;">
+            <button class="btn sky hidden" id="atv-install-btn">⬇ {atv_install_lbl}</button>
+            <button class="btn primary" id="atv-start-btn">▶ {atv_start_lbl}</button>
+            <button class="btn danger hidden" id="atv-stop-btn">⏹ {atv_stop_lbl}</button>
+            <button class="btn" id="atv-refresh-btn">↻ {refresh_lbl}</button>
+          </div>
+        </div>
+
+        <p class="muted" style="margin:0 0 14px;line-height:1.5;">{atv_intro_lbl}</p>
+        <div id="atv-err-box" class="stream-lowfps-banner" style="margin-bottom:12px;"></div>
+
+        <!-- 4-Digit Apple TV Moonlight PIN Pairing -->
+        <div style="padding:14px;border-radius:16px;background:rgba(56,189,248,.07);border:1px solid rgba(56,189,248,.24);margin-bottom:14px;">
+          <div style="font-size:.82rem;font-weight:800;color:#7dd3fc;margin-bottom:8px;">🔗 {atv_pin_title}</div>
+          <div class="row" style="gap:8px;">
+            <input id="atv-pin-in" type="text" inputmode="numeric" maxlength="4" placeholder="{atv_pin_ph}" style="width:140px;text-align:center;font-size:1.1rem;font-weight:900;letter-spacing:.28em;" />
+            <input id="atv-name-in" type="text" value="Apple TV" placeholder="{atv_dev_ph}" style="flex:1;min-width:160px;" />
+            <button class="btn sky" id="atv-pair-btn">✓ {atv_pair_btn}</button>
+          </div>
+          <div class="muted" style="font-size:.74rem;margin-top:7px;">{atv_pin_hint}</div>
+        </div>
+
+        <!-- Paired Apple TV Devices -->
+        <div>
+          <div style="font-size:.76rem;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:#93c5fd;margin-bottom:8px;">{atv_paired_lbl}</div>
+          <div id="atv-clients-list" class="row" style="gap:8px;"></div>
+        </div>
+      </div>
+
+      <!-- Apple TV Zero-Latency Encoder & Controller Settings -->
+      <div class="glass">
+        <div class="sec-label">
+          <h2>⚙ {atv_cfg_title}</h2>
+          <span class="muted" style="font-size:.74rem;">{atv_cfg_sub}</span>
+        </div>
+        <div class="stream-ctrl-grid">
+          <div>
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">{atv_host_lbl}</div>
+            <input id="atv-host-name" type="text" value="PrimeStation" />
+          </div>
+          <div>
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">{ls_enc_lbl}</div>
+            <select id="atv-encoder">
+              <option value="auto">Auto (GPU ★)</option>
+              <option value="nvenc">GPU — NVENC (NVIDIA)</option>
+              <option value="amf">GPU — AMF (AMD)</option>
+              <option value="qsv">GPU — QSV (Intel)</option>
+              <option value="cpu">CPU (Software)</option>
+            </select>
+          </div>
+          <div>
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">NVENC Preset</div>
+            <select id="atv-nv-preset">
+              <option value="p1">P1 (★ Zero Latency)</option>
+              <option value="p2">P2 (Fast)</option>
+              <option value="p3">P3</option>
+              <option value="p4">P4 (Balanced)</option>
+              <option value="p5">P5</option>
+              <option value="p6">P6 (Quality)</option>
+              <option value="p7">P7 (Max Quality)</option>
+            </select>
+          </div>
+          <div>
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">HEVC / H.265 &amp; HDR</div>
+            <select id="atv-hevc">
+              <option value="auto">Auto (★)</option>
+              <option value="hdr">HEVC + HDR10</option>
+              <option value="enabled">HEVC 8-bit</option>
+              <option value="disabled">H.264 Only</option>
+            </select>
+          </div>
+          <div>
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">AV1</div>
+            <select id="atv-av1">
+              <option value="auto">Auto (★)</option>
+              <option value="hdr">AV1 + HDR10</option>
+              <option value="enabled">AV1 8-bit</option>
+              <option value="disabled">Disabled</option>
+            </select>
+          </div>
+          <div>
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">{atv_gp_lbl}</div>
+            <select id="atv-gamepad">
+              <option value="x360">Xbox 360 / XInput (★ PrimeStation + Games)</option>
+              <option value="ds4">DualShock 4 (DS4)</option>
+              <option value="auto">Auto</option>
+            </select>
+          </div>
+          <div>
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">FEC (%): <strong id="atv-fec-lbl" style="color:#38bdf8;">20%</strong></div>
+            <input id="atv-fec" type="range" min="5" max="50" step="5" value="20" style="width:100%;accent-color:#38bdf8;" oninput="document.getElementById('atv-fec-lbl').textContent=this.value+'%'" />
+          </div>
+          <div>
+            <label class="chk-row" style="padding:9px 12px;">
+              <input type="checkbox" id="atv-autostart" />
+              <span style="font-size:.78rem;">🚀 {atv_autostart_lbl}</span>
+            </label>
+          </div>
+          <div>
+            <button class="btn primary" id="atv-apply-btn" style="width:100%;justify-content:center;padding:10px 14px;">✓ {ls_apply_lbl}</button>
+          </div>
+        </div>
+      </div>
+    </section>
   </main>
 </div>
 
@@ -1388,19 +1505,21 @@ document.getElementById("logout-btn")?.addEventListener("click", async () => {{
 function switchTab(name) {{
   if (activeTab === "stream" && name !== "stream") stopLiveStream(false);
   activeTab = name;
-  ["diag","library","stream","torrents","media"].forEach(k => {{
+  ["diag","library","stream","appletv","torrents","media"].forEach(k => {{
     document.getElementById("sec-" + k)?.classList.toggle("hidden", k !== name);
     document.getElementById("tab-" + k)?.classList.toggle("active", k === name);
   }});
   if (name === "diag") loadDiagnostics(true);
   if (name === "library") loadLibrary();
   if (name === "stream") loadStreamConfig();
+  if (name === "appletv") loadAppleTvStatus();
   if (name === "torrents") loadTorrents();
   if (name === "media") loadMedia();
 }}
 document.getElementById("tab-diag")?.addEventListener("click", () => switchTab("diag"));
 document.getElementById("tab-library")?.addEventListener("click", () => switchTab("library"));
 document.getElementById("tab-stream")?.addEventListener("click", () => switchTab("stream"));
+document.getElementById("tab-appletv")?.addEventListener("click", () => switchTab("appletv"));
 document.getElementById("tab-torrents")?.addEventListener("click", () => switchTab("torrents"));
 document.getElementById("tab-media")?.addEventListener("click", () => switchTab("media"));
 
@@ -4178,12 +4297,173 @@ window.addEventListener("gamepadconnected", () => {{
   if (activeTab === "stream") showToast(IS_HU ? "Távoli kontroller csatlakoztatva!" : "Remote gamepad connected!");
 }});
 
+// === APPLE TV / MOONLIGHT ZERO-LATENCY HOST CONTROLS ===
+function renderAppleTvStatus(st, cfg) {{
+  const dot = document.getElementById("atv-dot");
+  const pill = document.getElementById("atv-status-pill");
+  const ipPill = document.getElementById("atv-ip-pill");
+  const vigPill = document.getElementById("atv-vigem-pill");
+  const instBtn = document.getElementById("atv-install-btn");
+  const startBtn = document.getElementById("atv-start-btn");
+  const stopBtn = document.getElementById("atv-stop-btn");
+  const errBox = document.getElementById("atv-err-box");
+  const clientsBox = document.getElementById("atv-clients-list");
+
+  if (dot) {{
+    dot.style.background = st.running ? "#34d399" : st.installing ? "#fbbf24" : "#64748b";
+    dot.style.boxShadow = st.running ? "0 0 12px #34d399" : "none";
+  }}
+  if (pill) {{
+    pill.className = st.running ? "pill seed" : st.installing ? "pill pause" : "pill";
+    pill.textContent = st.running
+      ? (IS_HU ? `● Fut (${{st.activeEncoder || "GPU"}})` : `● Running (${{st.activeEncoder || "GPU"}})`)
+      : st.installing
+        ? (IS_HU ? "⬇ Telepítés folyamatban..." : "⬇ Installing...")
+        : st.installed
+          ? (IS_HU ? "○ Leállítva (Kész)" : "○ Stopped (Ready)")
+          : (IS_HU ? "○ Motor nincs telepítve" : "○ Engine Not Installed");
+  }}
+  if (ipPill && st.lanIp) {{
+    ipPill.style.display = "inline-flex";
+    ipPill.textContent = `LAN: ${{st.lanIp}}`;
+  }}
+  if (vigPill) {{
+    vigPill.style.display = "inline-flex";
+    vigPill.className = st.vigemInstalled ? "pill seed" : "pill pause";
+    vigPill.textContent = st.vigemInstalled
+      ? "🎮 ViGEmBus OK"
+      : (IS_HU ? "⚠️ ViGEmBus ajánlott (Beállítások → Driverek)" : "⚠️ ViGEmBus recommended (Settings → Drivers)");
+  }}
+  instBtn?.classList.toggle("hidden", st.installed || st.installing);
+  startBtn?.classList.toggle("hidden", st.running || st.installing);
+  stopBtn?.classList.toggle("hidden", !st.running);
+
+  if (errBox) {{
+    if (st.lastError) {{
+      errBox.textContent = "⚠️ " + st.lastError;
+      errBox.classList.add("show");
+    }} else {{
+      errBox.classList.remove("show");
+    }}
+  }}
+  if (clientsBox) {{
+    const list = st.pairedClients || [];
+    if (!list.length) {{
+      clientsBox.innerHTML = `<span class="muted">${{st.running ? (IS_HU ? "Még nincs párosított Apple TV — nyisd meg a Moonlight appot az Apple TV-n és írd be fent a 4 jegyű PIN-t!" : "No paired Apple TV yet — open Moonlight on Apple TV and enter the 4-digit PIN above!") : (IS_HU ? "Indítsd el a Hostot a párosított eszközök megjelenítéséhez." : "Start the host to view and pair Apple TV devices.")}}</span>`;
+    }} else {{
+      clientsBox.innerHTML = list.map(c => `<div class="pill seed" style="padding:6px 12px;gap:8px;"><span>📺 ${{esc(c.name)}}</span><button class="btn danger" style="padding:2px 8px;font-size:.68rem;" onclick="unpairAppleTv('${{esc(c.uuid)}}')">✕</button></div>`).join("");
+    }}
+  }}
+  if (cfg) {{
+    const setV = (id, v) => {{ const e = document.getElementById(id); if (e) e.value = v; }};
+    setV("atv-host-name", cfg.hostName || "PrimeStation");
+    setV("atv-encoder", cfg.encoder || "auto");
+    setV("atv-nv-preset", cfg.nvencPreset || "p1");
+    setV("atv-hevc", cfg.hevcMode || "auto");
+    setV("atv-av1", cfg.av1Mode || "auto");
+    setV("atv-gamepad", cfg.gamepadMode || "x360");
+    const fec = cfg.fecPercentage || 20;
+    setV("atv-fec", String(fec));
+    const fl = document.getElementById("atv-fec-lbl");
+    if (fl) fl.textContent = fec + "%";
+    const asEl = document.getElementById("atv-autostart");
+    if (asEl) asEl.checked = Boolean(cfg.autoStart);
+  }}
+}}
+
+async function loadAppleTvStatus() {{
+  try {{
+    const r = await fetch("/api/appletv/status");
+    if (!r.ok) return;
+    const j = await r.json();
+    renderAppleTvStatus(j.status || {{}}, j.settings || null);
+  }} catch {{}}
+}}
+
+async function unpairAppleTv(uuid) {{
+  const r = await fetch("/api/appletv/unpair", {{
+    method: "POST",
+    headers: {{ "Content-Type": "application/json" }},
+    body: JSON.stringify({{ uuid }}),
+  }});
+  const j = await r.json().catch(() => ({{}}));
+  if (r.ok && j.status) {{
+    renderAppleTvStatus(j.status, null);
+    showToast(IS_HU ? "Eszköz leválasztva" : "Device unpaired");
+  }} else showToast(j.error || "Unpair failed");
+}}
+
+document.getElementById("atv-refresh-btn")?.addEventListener("click", loadAppleTvStatus);
+document.getElementById("atv-install-btn")?.addEventListener("click", async () => {{
+  showToast(IS_HU ? "Apple TV motor letöltése és telepítése..." : "Downloading & installing Apple TV Host engine...");
+  const r = await fetch("/api/appletv/install", {{ method: "POST" }});
+  const j = await r.json().catch(() => ({{}}));
+  if (r.ok && j.status) {{
+    renderAppleTvStatus(j.status, null);
+    showToast(IS_HU ? "Apple TV motor telepítve!" : "Apple TV Host engine installed!");
+  }} else showToast(j.error || "Install failed");
+}});
+document.getElementById("atv-start-btn")?.addEventListener("click", async () => {{
+  showToast(IS_HU ? "Apple TV Host indítása..." : "Starting Apple TV Host...");
+  const r = await fetch("/api/appletv/start", {{ method: "POST" }});
+  const j = await r.json().catch(() => ({{}}));
+  if (r.ok && j.status) {{
+    renderAppleTvStatus(j.status, null);
+    showToast(IS_HU ? "Apple TV Host elindult! Nyisd meg a Moonlightot az Apple TV-n." : "Apple TV Host running! Open Moonlight on your Apple TV.");
+  }} else showToast(j.error || "Start failed");
+}});
+document.getElementById("atv-stop-btn")?.addEventListener("click", async () => {{
+  const r = await fetch("/api/appletv/stop", {{ method: "POST" }});
+  const j = await r.json().catch(() => ({{}}));
+  if (r.ok && j.status) {{
+    renderAppleTvStatus(j.status, null);
+    showToast(IS_HU ? "Apple TV Host leállítva" : "Apple TV Host stopped");
+  }}
+}});
+document.getElementById("atv-pair-btn")?.addEventListener("click", async () => {{
+  const pin = (document.getElementById("atv-pin-in")?.value || "").trim();
+  const name = (document.getElementById("atv-name-in")?.value || "Apple TV").trim();
+  const r = await fetch("/api/appletv/pair", {{
+    method: "POST",
+    headers: {{ "Content-Type": "application/json" }},
+    body: JSON.stringify({{ pin, name }}),
+  }});
+  const j = await r.json().catch(() => ({{}}));
+  if (r.ok && j.status) {{
+    document.getElementById("atv-pin-in").value = "";
+    renderAppleTvStatus(j.status, null);
+    showToast(IS_HU ? "Apple TV sikeresen párosítva!" : "Apple TV paired successfully!");
+  }} else showToast(j.error || (IS_HU ? "Hibás vagy lejárt 4 jegyű PIN" : "Invalid or expired 4-digit PIN"));
+}});
+document.getElementById("atv-apply-btn")?.addEventListener("click", async () => {{
+  const payload = {{
+    hostName: document.getElementById("atv-host-name")?.value || "PrimeStation",
+    encoder: document.getElementById("atv-encoder")?.value || "auto",
+    nvencPreset: document.getElementById("atv-nv-preset")?.value || "p1",
+    hevcMode: document.getElementById("atv-hevc")?.value || "auto",
+    av1Mode: document.getElementById("atv-av1")?.value || "auto",
+    gamepadMode: document.getElementById("atv-gamepad")?.value || "x360",
+    fecPercentage: Number(document.getElementById("atv-fec")?.value || 20),
+    autoStart: Boolean(document.getElementById("atv-autostart")?.checked),
+  }};
+  const r = await fetch("/api/appletv/config", {{
+    method: "POST",
+    headers: {{ "Content-Type": "application/json" }},
+    body: JSON.stringify(payload),
+  }});
+  const j = await r.json().catch(() => ({{}}));
+  if (r.ok) {{
+    renderAppleTvStatus(j.status || {{}}, j.settings || null);
+    showToast(IS_HU ? "Apple TV beállítások mentve!" : "Apple TV settings saved!");
+  }} else showToast(j.error || "Save failed");
+}});
+
 if (!document.getElementById("app-view").classList.contains("hidden")) {{
   try {{
     const savedTab = sessionStorage.getItem("ps_web_tab");
     if (savedTab) {{
       sessionStorage.removeItem("ps_web_tab");
-      if (["diag", "library", "stream", "torrents", "media"].includes(savedTab)) {{
+      if (["diag", "library", "stream", "appletv", "torrents", "media"].includes(savedTab)) {{
         switchTab(savedTab);
       }}
     }}
@@ -4313,6 +4593,22 @@ if (!document.getElementById("app-view").classList.contains("hidden")) {{
         ls_res_lbl = if is_hu { "Felbontás" } else { "Resolution" },
         ls_gp_en_lbl = if is_hu { "Távoli bevitel (Egér/Bill./Pad)" } else { "Remote Input (KBM & Gamepad)" },
         ls_apply_lbl = if is_hu { "Alkalmazás" } else { "Apply" },
+        atv_title_lbl = if is_hu { "Apple TV / Moonlight Zero-Latency Host" } else { "Apple TV / Moonlight Zero-Latency Host" },
+        atv_install_lbl = if is_hu { "Motor telepítése (Sunshine)" } else { "Install Engine (Sunshine)" },
+        atv_start_lbl = if is_hu { "Apple TV Host indítása" } else { "Start Apple TV Host" },
+        atv_stop_lbl = if is_hu { "Leállítás" } else { "Stop Host" },
+        atv_intro_lbl = if is_hu { "Valódi <10 ms késleltetésű 4K 60/120fps HDR streamelés Apple TV-re (ingyenes Moonlight app). Az Apple TV-re kötött DualSense / Xbox kontroller közvetlenül irányítja a PrimeStation felületét és minden játékot!" } else { "True <10 ms 4K 60/120fps HDR streaming to Apple TV (via the free official Moonlight app). DualSense / Xbox controllers paired to your Apple TV directly control PrimeStation and all PC games!" },
+        atv_pin_title = if is_hu { "Apple TV 4 jegyű PIN párosítás" } else { "Apple TV 4-Digit PIN Pairing" },
+        atv_pin_ph = "1234",
+        atv_dev_ph = if is_hu { "Eszköz neve (pl. Nappali Apple TV)" } else { "Device name (e.g. Living Room Apple TV)" },
+        atv_pair_btn = if is_hu { "Párosítás" } else { "Pair Apple TV" },
+        atv_pin_hint = if is_hu { "1. Nyisd meg az ingyenes Moonlight appot az Apple TV-n • 2. Kattints a PrimeStation gépre • 3. Írd be ide a TV-n megjelenő 4 számjegyet, majd válaszd a „PrimeStation (4K Console)”-t!" } else { "1. Open the free Moonlight app on Apple TV • 2. Select PrimeStation • 3. Enter the 4-digit PIN shown on your TV, then pick \"PrimeStation (4K Console)\"!" },
+        atv_paired_lbl = if is_hu { "Párosított Apple TV / Moonlight eszközök" } else { "Paired Apple TV / Moonlight Devices" },
+        atv_cfg_title = if is_hu { "Apple TV Host beállítások" } else { "Apple TV Host Settings" },
+        atv_cfg_sub = if is_hu { "Mentéskor automatikusan frissül a Sunshine konfiguráció és a játékkönyvtár." } else { "Automatically syncs Sunshine config and your PrimeStation game library." },
+        atv_host_lbl = if is_hu { "Host név (Apple TV listában)" } else { "Host Name (in Apple TV Moonlight)" },
+        atv_gp_lbl = if is_hu { "Virtuális kontroller (Apple TV → PC)" } else { "Virtual Controller (Apple TV → PC)" },
+        atv_autostart_lbl = if is_hu { "Automatikus indítás PrimeStationnel" } else { "Auto-start with PrimeStation" },
         lib_search_ph = if is_hu { "Játék vagy fejlesztő keresése..." } else { "Search game or developer..." },
         sort_recent = if is_hu { "Legutóbb játszott" } else { "Recently Played" },
         sort_title = if is_hu { "Név (A–Z)" } else { "Title (A–Z)" },

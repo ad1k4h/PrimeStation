@@ -249,6 +249,21 @@ export const api = {
   toggleSystemMicMute: () => invoke<boolean>("toggle_system_mic_mute_cmd"),
   getWebPortalStatus: () =>
     invoke<import("../types").WebPortalStatus>("get_web_portal_status_cmd"),
+  getAppleTvStreamStatus: () =>
+    invoke<import("../types").AppleTvStreamStatus>("get_appletv_stream_status_cmd"),
+  installAppleTvStreamEngine: () =>
+    invoke<string>("install_appletv_stream_engine_cmd"),
+  startAppleTvStream: () =>
+    invoke<import("../types").AppleTvStreamStatus>("start_appletv_stream_cmd"),
+  stopAppleTvStream: () =>
+    invoke<import("../types").AppleTvStreamStatus>("stop_appletv_stream_cmd"),
+  pairAppleTvPin: (pin: string, deviceName?: string) =>
+    invoke<import("../types").AppleTvStreamStatus>("pair_appletv_pin_cmd", {
+      pin,
+      deviceName: deviceName || "Apple TV",
+    }),
+  unpairAppleTvClient: (uuid: string) =>
+    invoke<import("../types").AppleTvStreamStatus>("unpair_appletv_client_cmd", { uuid }),
   setControllerSpeakerVolume: (volume: number, playTest = false) =>
     invoke<void>("set_controller_speaker_volume_cmd", { volume, playTest }),
   getDisplayModes: () => invoke<DisplaySettingsInfo>("get_display_modes_cmd"),

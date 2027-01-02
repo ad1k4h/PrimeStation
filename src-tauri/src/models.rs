@@ -1272,6 +1272,74 @@ impl Default for WebPortalSettings {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppleTvStreamSettings {
+    /// Enable managed Apple TV / Moonlight Zero-Latency Host (Sunshine engine)
+    pub enabled: bool,
+    /// Automatically start Apple TV Host when PrimeStation boots
+    pub auto_start: bool,
+    /// Host name shown inside the Apple TV Moonlight app (default: "PrimeStation")
+    pub host_name: String,
+    /// Video encoder: "auto" | "nvenc" | "amf" | "qsv" | "cpu"
+    pub encoder: String,
+    /// NVENC preset: "p1".."p7" (default: "p1" for ultra-low latency)
+    pub nvenc_preset: String,
+    /// HEVC / H.265 mode: "auto" | "disabled" | "enabled" | "hdr"
+    pub hevc_mode: String,
+    /// AV1 mode: "auto" | "disabled" | "enabled" | "hdr"
+    pub av1_mode: String,
+    /// Virtual controller presented to PrimeStation & games: "x360" | "ds4" | "auto"
+    pub gamepad_mode: String,
+    /// Forward Error Correction percentage (5..=80, default: 20)
+    pub fec_percentage: u32,
+    /// Enable UPnP port forwarding for remote play outside LAN (default: false)
+    pub upnp: bool,
+    /// Sunshine local web UI access: "pc" | "lan" (default: "pc")
+    pub web_ui_access: String,
+}
+
+impl Default for AppleTvStreamSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            auto_start: false,
+            host_name: "PrimeStation".to_string(),
+            encoder: "auto".to_string(),
+            nvenc_preset: "p1".to_string(),
+            hevc_mode: "auto".to_string(),
+            av1_mode: "auto".to_string(),
+            gamepad_mode: "x360".to_string(),
+            fec_percentage: 20,
+            upnp: false,
+            web_ui_access: "pc".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PairedAppleTvClient {
+    pub uuid: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AppleTvStreamStatus {
+    pub installed: bool,
+    pub installing: bool,
+    pub running: bool,
+    pub engine_version: String,
+    pub engine_path: String,
+    pub host_name: String,
+    pub lan_ip: String,
+    pub vigem_installed: bool,
+    pub active_encoder: String,
+    pub paired_clients: Vec<PairedAppleTvClient>,
+    pub last_error: Option<String>,
+}
+
 impl Default for TrueConsoleBootSettings {
     fn default() -> Self {
         Self {
@@ -1325,6 +1393,8 @@ pub struct AppSettings {
     pub discord_rpc: DiscordRpcSettings,
     pub true_console_boot: TrueConsoleBootSettings,
     pub web_portal: WebPortalSettings,
+    #[serde(default)]
+    pub apple_tv_stream: AppleTvStreamSettings,
     pub profiles: Vec<UserProfile>,
     pub active_profile_id: String,
     pub show_profile_picker_on_boot: bool,
@@ -1408,6 +1478,7 @@ impl Default for AppSettings {
             discord_rpc: DiscordRpcSettings::default(),
             true_console_boot: TrueConsoleBootSettings::default(),
             web_portal: WebPortalSettings::default(),
+            apple_tv_stream: AppleTvStreamSettings::default(),
             profiles: vec![default_user_profile()],
             active_profile_id: "default".to_string(),
             show_profile_picker_on_boot: true,

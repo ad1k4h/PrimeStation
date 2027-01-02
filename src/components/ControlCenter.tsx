@@ -34,6 +34,7 @@ import {
   Settings,
   Square,
   Trophy,
+  Tv,
   Volume2,
   VolumeX,
   Wifi,
@@ -66,6 +67,7 @@ type DockId =
   | "notifications"
   | "sound"
   | "controller"
+  | "appletv"
   | "settings"
   | "power";
 
@@ -101,6 +103,7 @@ export const ControlCenter: React.FC = () => {
   const updateSettings = usePrimeStore((s) => s.updateSettings);
   const setActiveScreen = usePrimeStore((s) => s.setActiveScreen);
   const openSettingsCategory = usePrimeStore((s) => s.openSettingsCategory);
+  const openVirtualKeyboard = usePrimeStore((s) => s.openVirtualKeyboard);
   const openBrowserWithUrl = usePrimeStore((s) => s.openBrowserWithUrl);
   const games = usePrimeStore((s) => s.games);
   const bookmarks = usePrimeStore((s) => s.bookmarks);
@@ -150,6 +153,85 @@ export const ControlCenter: React.FC = () => {
   const [powerConfirm, setPowerConfirm] = useState<PowerActionType | null>(null);
   const [appMenuTarget, setAppMenuTarget] = useState<RunningAppCard | null>(null);
   const [appMenuIdx, setAppMenuIdx] = useState(0);
+  const [atvStatus, setAtvStatus] = useState<import("../types").AppleTvStreamStatus | null>(null);
+  const [atvBusy, setAtvBusy] = useState(false);
+
+  const refreshAtvOverlay = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      setAtvStatus(await api.getAppleTvStreamStatus());
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const toggleAtvOverlay = useCallback(async () => {
+    if (atvBusy || !isTauriRuntime()) return;
+    ps5Audio.playSelect();
+    setAtvBusy(true);
+    try {
+      if (atvStatus?.running) {
+        const st = await api.stopAppleTvStream();
+        setAtvStatus(st);
+        pushToast({
+          title: settings.language === "hu" ? "Apple TV Host leállítva" : "Apple TV Host Stopped",
+          kind: "info",
+        });
+      } else {
+        const st = await api.startAppleTvStream();
+        setAtvStatus(st);
+        pushToast({
+          title: settings.language === "hu" ? "Apple TV Host elindult!" : "Apple TV Host Running!",
+          subtitle: st.lanIp ? `Moonlight • ${st.lanIp}` : undefined,
+          kind: "success",
+        });
+      }
+    } catch (e) {
+      pushToast({
+        title: settings.language === "hu" ? "Apple TV Host hiba" : "Apple TV Host Error",
+        subtitle: String(e),
+        kind: "warning",
+      });
+    } finally {
+      setAtvBusy(false);
+    }
+  }, [atvBusy, atvStatus, pushToast, settings.language]);
+
+  const pairAtvPinOverlay = useCallback(() => {
+    ps5Audio.playSelect();
+    openVirtualKeyboard({
+      title:
+        settings.language === "hu"
+          ? "Apple TV 4 jegyű Moonlight PIN"
+          : "Apple TV 4-Digit Moonlight PIN",
+      initialValue: "",
+      placeholder: "1234",
+      mode: "text",
+      onSubmit: async (pin) => {
+        setAtvBusy(true);
+        try {
+          const st = await api.pairAppleTvPin(pin, "Apple TV");
+          setAtvStatus(st);
+          pushToast({
+            title:
+              settings.language === "hu"
+                ? "Apple TV sikeresen párosítva!"
+                : "Apple TV Paired!",
+            kind: "success",
+          });
+        } catch (e) {
+          pushToast({
+            title:
+              settings.language === "hu" ? "PIN párosítás sikertelen" : "PIN Pairing Failed",
+            subtitle: String(e),
+            kind: "warning",
+          });
+        } finally {
+          setAtvBusy(false);
+        }
+      },
+    });
+  }, [openVirtualKeyboard, pushToast, settings.language]);
 
   const panelRef = useRef<HTMLDivElement | null>(null);
   const expandedPanelRef = useRef<HTMLDivElement | null>(null);
@@ -212,6 +294,7 @@ export const ControlCenter: React.FC = () => {
         setAppMenuTarget(null);
         void pollSystemAudio();
         void usePrimeStore.getState().pollTelemetry();
+        void refreshAtvOverlay();
       }
     } else {
       clearSpatialFocus(panelRef.current);
@@ -263,6 +346,12 @@ export const ControlCenter: React.FC = () => {
     { id: "notifications", label: t.controlCenter.notifications, icon: Bell, badge: notifications.length || undefined },
     { id: "sound", label: t.controlCenter.sound, icon: Volume2 },
     { id: "controller", label: t.controlCenter.controller, icon: Gamepad2 },
+    {
+      id: "appletv",
+      label: "Apple TV",
+      icon: Tv,
+      badge: atvStatus?.running ? 1 : undefined,
+    },
     { id: "settings", label: t.common.settings, icon: Settings },
     { id: "power", label: t.controlCenter.power, icon: Power },
   ];
@@ -1309,6 +1398,96 @@ export const ControlCenter: React.FC = () => {
                 </motion.div>
               )}
 
+              {expandedPanel === "appletv" && (
+                <motion.div
+                  ref={expandedPanelRef}
+                  key="appletv"
+                  initial={{ opacity: 0, y: 18, scale: 0.96 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 14, scale: 0.96 }}
+                  className="ps5-glass rounded-3xl p-5 space-y-4 shadow-2xl"
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Tv className="w-5 h-5 text-sky-400 shrink-0" />
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-white truncate">
+                          Apple TV / Moonlight Host
+                        </p>
+                        <p className="text-xs text-white/60 truncate">
+                          {atvStatus?.running
+                            ? `${atvStatus.hostName} • ${atvStatus.lanIp} • ${atvStatus.activeEncoder}`
+                            : settings.language === "hu"
+                              ? "Zéró késleltetésű 4K60/120 Apple TV stream + kontroller"
+                              : "Zero-latency 4K60/120 Apple TV stream + controller"}
+                        </p>
+                      </div>
+                    </div>
+                    <span
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0 ${
+                        atvStatus?.running
+                          ? "bg-emerald-500/25 text-emerald-200 border border-emerald-400/40"
+                          : "bg-white/10 text-white/65"
+                      }`}
+                    >
+                      {atvStatus?.running
+                        ? settings.language === "hu"
+                          ? "● FUT"
+                          : "● LIVE"
+                        : settings.language === "hu"
+                          ? "○ KI"
+                          : "○ OFF"}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <button
+                      disabled={atvBusy}
+                      onClick={() => void toggleAtvOverlay()}
+                      className={`py-3 px-4 rounded-2xl text-xs font-extrabold cursor-pointer transition disabled:opacity-50 ${
+                        atvStatus?.running
+                          ? "bg-rose-500/25 hover:bg-rose-500/40 border border-rose-400/45 text-rose-100"
+                          : "bg-emerald-400 hover:bg-emerald-300 text-slate-950"
+                      }`}
+                    >
+                      {atvBusy
+                        ? "..."
+                        : atvStatus?.running
+                          ? settings.language === "hu"
+                            ? "⏹ Apple TV Host leállítása"
+                            : "⏹ Stop Apple TV Host"
+                          : settings.language === "hu"
+                            ? "▶ Apple TV Host indítása"
+                            : "▶ Start Apple TV Host"}
+                    </button>
+
+                    <button
+                      disabled={atvBusy || !atvStatus?.running}
+                      onClick={pairAtvPinOverlay}
+                      className="py-3 px-4 rounded-2xl bg-sky-500/25 hover:bg-sky-500/35 border border-sky-400/45 text-sky-100 text-xs font-extrabold cursor-pointer transition disabled:opacity-40"
+                    >
+                      {settings.language === "hu"
+                        ? "🔗 4 jegyű Apple TV PIN"
+                        : "🔗 Pair 4-Digit Apple TV PIN"}
+                    </button>
+                  </div>
+
+                  <button
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      if (runningGame) unlockPrimeStationInGame();
+                      else setOpen(false);
+                      openSettingsCategory("web_portal");
+                    }}
+                    className="w-full py-2.5 rounded-2xl bg-white/10 hover:bg-white hover:text-slate-950 text-white text-xs font-bold cursor-pointer transition"
+                  >
+                    {settings.language === "hu"
+                      ? "⚙ Teljes Apple TV és Streaming beállítások"
+                      : "⚙ Full Apple TV & Streaming Settings"}
+                  </button>
+                </motion.div>
+              )}
+
               {expandedPanel === "power" && (
                 <motion.div
                   key="panel-power"
@@ -1669,6 +1848,30 @@ export const ControlCenter: React.FC = () => {
                         </button>
                       );
                     })()}
+
+                    <button
+                      disabled={atvBusy}
+                      onClick={() => void toggleAtvOverlay()}
+                      className={`h-9 px-3.5 rounded-2xl border text-xs font-semibold flex items-center gap-2 transition cursor-pointer disabled:opacity-50 ${
+                        atvStatus?.running
+                          ? "bg-sky-500/25 border-sky-400/55 text-sky-100 hover:bg-sky-500/35"
+                          : "bg-white/[0.07] border-white/15 text-white/80 hover:bg-white/16 hover:text-white"
+                      }`}
+                    >
+                      <Tv className="w-3.5 h-3.5 text-sky-300" />
+                      <span>Apple TV</span>
+                      <span className="px-1.5 py-0.5 rounded-md bg-black/35 text-[10px] text-white/80">
+                        {atvBusy
+                          ? "..."
+                          : atvStatus?.running
+                            ? settings.language === "hu"
+                              ? "BE"
+                              : "ON"
+                            : settings.language === "hu"
+                              ? "KI"
+                              : "OFF"}
+                      </span>
+                    </button>
 
                     <button
                       onClick={() => {

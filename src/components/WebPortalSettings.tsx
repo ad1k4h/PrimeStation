@@ -13,12 +13,14 @@ import {
   RefreshCw,
   ShieldCheck,
   Smartphone,
+  Tv,
   Wifi,
+  X,
 } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { api, isTauriRuntime } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
-import type { WebPortalStatus } from "../types";
+import type { AppleTvStreamStatus, WebPortalStatus } from "../types";
 
 const PORT_PRESETS = [
   { port: 8787, tagHu: "Ajánlott", tagEn: "Recommended" },
@@ -46,6 +48,146 @@ export const WebPortalSettings: React.FC = () => {
   const [status, setStatus] = useState<WebPortalStatus | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+
+  const atv = {
+    enabled: false,
+    autoStart: false,
+    hostName: "PrimeStation",
+    encoder: "auto",
+    nvencPreset: "p1",
+    hevcMode: "auto",
+    av1Mode: "auto",
+    gamepadMode: "x360",
+    fecPercentage: 20,
+    upnp: false,
+    webUiAccess: "pc",
+    ...(settings.appleTvStream ?? {}),
+  };
+  const [atvStatus, setAtvStatus] = useState<AppleTvStreamStatus | null>(null);
+  const [atvBusy, setAtvBusy] = useState(false);
+
+  const refreshAppleTvStatus = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const st = await api.getAppleTvStreamStatus();
+      setAtvStatus(st);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshAppleTvStatus();
+  }, [refreshAppleTvStatus]);
+
+  const handleInstallAppleTv = async () => {
+    if (atvBusy) return;
+    ps5Audio.playSelect();
+    setAtvBusy(true);
+    pushToast({
+      title: isHu ? "Apple TV motor telepítése..." : "Installing Apple TV Host Engine...",
+      subtitle: isHu
+        ? "LizardByte Sunshine letöltése a háttérben..."
+        : "Downloading portable Sunshine engine...",
+      kind: "info",
+    });
+    try {
+      const msg = await api.installAppleTvStreamEngine();
+      await refreshAppleTvStatus();
+      pushToast({
+        title: isHu ? "Apple TV motor telepítve!" : "Apple TV Host Installed!",
+        subtitle: msg,
+        kind: "success",
+      });
+    } catch (e) {
+      pushToast({
+        title: isHu ? "Telepítési hiba" : "Install Error",
+        subtitle: String(e),
+        kind: "warning",
+      });
+    } finally {
+      setAtvBusy(false);
+    }
+  };
+
+  const handleToggleAppleTvRunning = async () => {
+    if (atvBusy) return;
+    ps5Audio.playSelect();
+    setAtvBusy(true);
+    try {
+      if (atvStatus?.running) {
+        const st = await api.stopAppleTvStream();
+        setAtvStatus(st);
+        usePrimeStore.setState((prev) => ({
+          settings: {
+            ...prev.settings,
+            appleTvStream: { ...atv, enabled: false },
+          },
+        }));
+        pushToast({
+          title: isHu ? "Apple TV Host leállítva" : "Apple TV Host Stopped",
+          kind: "info",
+        });
+      } else {
+        const st = await api.startAppleTvStream();
+        setAtvStatus(st);
+        usePrimeStore.setState((prev) => ({
+          settings: {
+            ...prev.settings,
+            appleTvStream: { ...atv, enabled: true },
+          },
+        }));
+        pushToast({
+          title: isHu ? "Apple TV Host elindult!" : "Apple TV Host Running!",
+          subtitle: isHu
+            ? `Nyisd meg a Moonlight appot az Apple TV-n (${st.lanIp})`
+            : `Open Moonlight on your Apple TV (${st.lanIp})`,
+          kind: "success",
+        });
+      }
+    } catch (e) {
+      pushToast({
+        title: isHu ? "Apple TV Host hiba" : "Apple TV Host Error",
+        subtitle: String(e),
+        kind: "warning",
+      });
+      await refreshAppleTvStatus();
+    } finally {
+      setAtvBusy(false);
+    }
+  };
+
+  const handlePairAppleTvPin = () => {
+    ps5Audio.playSelect();
+    openVirtualKeyboard({
+      title: isHu ? "Apple TV 4 jegyű Moonlight PIN" : "Apple TV 4-Digit Moonlight PIN",
+      initialValue: "",
+      placeholder: "1234",
+      mode: "text",
+      onSubmit: async (pin) => {
+        setAtvBusy(true);
+        try {
+          const st = await api.pairAppleTvPin(pin, "Apple TV");
+          setAtvStatus(st);
+          pushToast({
+            title: isHu ? "Apple TV sikeresen párosítva!" : "Apple TV Paired!",
+            subtitle: isHu
+              ? "Most válaszd a „PrimeStation (4K Console)” opciót a Moonlightban!"
+              : 'Select "PrimeStation (4K Console)" in Moonlight on your Apple TV!',
+            kind: "success",
+          });
+        } catch (e) {
+          pushToast({
+            title: isHu ? "PIN párosítás sikertelen" : "PIN Pairing Failed",
+            subtitle: String(e),
+            kind: "warning",
+          });
+        } finally {
+          setAtvBusy(false);
+        }
+      },
+    });
+  };
 
   const refreshStatus = useCallback(async () => {
     if (!isTauriRuntime()) return;
@@ -1094,6 +1236,351 @@ export const WebPortalSettings: React.FC = () => {
             </button>
           </div>
         )}
+      </div>
+
+      {/* Apple TV / Moonlight Zero-Latency Streaming Host (Managed Sunshine Engine) */}
+      <div className="p-5 rounded-2xl bg-gradient-to-br from-sky-500/12 via-indigo-950/35 to-black/45 border border-sky-400/30 space-y-4">
+        <div className="flex items-start justify-between gap-4 flex-wrap">
+          <div className="space-y-1 min-w-0">
+            <h3 className="text-base font-extrabold text-white flex items-center gap-2 flex-wrap">
+              <Tv className="w-4 h-4 text-sky-400" />
+              <span>
+                {isHu
+                  ? "Apple TV / Moonlight Zero-Latency Streaming Host"
+                  : "Apple TV / Moonlight Zero-Latency Streaming Host"}
+              </span>
+              <span
+                className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                  atvStatus?.running
+                    ? "bg-emerald-500/20 text-emerald-200 border-emerald-400/40"
+                    : atvStatus?.installed
+                      ? "bg-white/10 text-white/70 border-white/15"
+                      : "bg-amber-500/20 text-amber-200 border-amber-400/40"
+                }`}
+              >
+                {atvStatus?.running
+                  ? isHu
+                    ? `● FUT • ${atvStatus.activeEncoder}`
+                    : `● RUNNING • ${atvStatus.activeEncoder}`
+                  : atvStatus?.installed
+                    ? isHu
+                      ? "○ Kész (Leállítva)"
+                      : "○ Ready (Stopped)"
+                    : isHu
+                      ? "Motor telepítése szükséges"
+                      : "Engine Install Needed"}
+              </span>
+              {atvStatus?.lanIp && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-sky-500/15 text-sky-200 border border-sky-400/30">
+                  {atvStatus.lanIp}
+                </span>
+              )}
+              {atvStatus && (
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                    atvStatus.vigemInstalled
+                      ? "bg-emerald-500/15 text-emerald-200 border-emerald-400/30"
+                      : "bg-amber-500/18 text-amber-200 border-amber-400/35"
+                  }`}
+                >
+                  {atvStatus.vigemInstalled
+                    ? "🎮 ViGEmBus OK"
+                    : isHu
+                      ? "⚠️ ViGEmBus hiányzik (Rendszer → Driverek)"
+                      : "⚠️ ViGEmBus missing (System → Drivers)"}
+                </span>
+              )}
+            </h3>
+            <p className="text-xs text-white/65 leading-relaxed max-w-2xl">
+              {isHu
+                ? "Valódi <10 ms késleltetésű 4K 60/120 FPS HDR streamelés Apple TV-re az ingyenes Moonlight app segítségével. Az Apple TV-re kötött DualSense / Xbox kontroller közvetlenül irányítja a PrimeStation felületét és minden játékot!"
+                : "True <10 ms 4K 60/120 FPS HDR streaming to Apple TV via the free official Moonlight app. DualSense / Xbox controllers paired to your Apple TV directly control PrimeStation and all PC games!"}
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
+            {!atvStatus?.installed && (
+              <button
+                disabled={atvBusy}
+                onClick={handleInstallAppleTv}
+                className="px-4 py-2 rounded-full bg-sky-400 hover:bg-sky-300 text-slate-950 text-xs font-extrabold cursor-pointer transition disabled:opacity-50"
+              >
+                {atvBusy
+                  ? isHu
+                    ? "Telepítés..."
+                    : "Installing..."
+                  : isHu
+                    ? "⬇ Motor telepítése (Sunshine)"
+                    : "⬇ Install Engine (Sunshine)"}
+              </button>
+            )}
+            <button
+              disabled={atvBusy}
+              onClick={handleToggleAppleTvRunning}
+              className={`px-4 py-2 rounded-full text-xs font-extrabold cursor-pointer transition disabled:opacity-50 ${
+                atvStatus?.running
+                  ? "bg-rose-500/25 hover:bg-rose-500/40 text-rose-100 border border-rose-400/45"
+                  : "bg-emerald-400 hover:bg-emerald-300 text-slate-950"
+              }`}
+            >
+              {atvBusy
+                ? "..."
+                : atvStatus?.running
+                  ? isHu
+                    ? "⏹ Leállítás"
+                    : "⏹ Stop Host"
+                  : isHu
+                    ? "▶ Apple TV Host indítása"
+                    : "▶ Start Apple TV Host"}
+            </button>
+            {atvStatus?.running && (
+              <button
+                disabled={atvBusy}
+                onClick={handlePairAppleTvPin}
+                className="px-4 py-2 rounded-full bg-white text-slate-950 hover:bg-sky-100 text-xs font-extrabold cursor-pointer transition"
+              >
+                {isHu ? "🔗 4 jegyű PIN párosítás" : "🔗 Pair 4-Digit PIN"}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {atvStatus?.lastError && (
+          <div className="px-3.5 py-2 rounded-xl bg-amber-500/15 border border-amber-400/35 text-xs text-amber-200 font-semibold">
+            ⚠️ {atvStatus.lastError}
+          </div>
+        )}
+
+        {/* Paired Apple TV Clients */}
+        {atvStatus?.running && (
+          <div className="p-3.5 rounded-2xl bg-black/30 border border-white/10 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-sky-300">
+                {isHu
+                  ? `Párosított Apple TV / Moonlight eszközök (${atvStatus.pairedClients.length})`
+                  : `Paired Apple TV / Moonlight Devices (${atvStatus.pairedClients.length})`}
+              </p>
+              <button
+                onClick={() => {
+                  ps5Audio.playSelect();
+                  void refreshAppleTvStatus();
+                }}
+                className="text-[11px] text-white/60 hover:text-white flex items-center gap-1 cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>{isHu ? "Frissítés" : "Refresh"}</span>
+              </button>
+            </div>
+            {atvStatus.pairedClients.length === 0 ? (
+              <p className="text-xs text-white/55">
+                {isHu
+                  ? "Nyisd meg az ingyenes Moonlight appot az Apple TV-n, kattints a PrimeStation gépre, majd használd fent a „4 jegyű PIN párosítás” gombot!"
+                  : 'Open the free Moonlight app on your Apple TV, click PrimeStation, and tap "Pair 4-Digit PIN" above!'}
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {atvStatus.pairedClients.map((c) => (
+                  <div
+                    key={c.uuid}
+                    className="px-3 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-400/35 text-xs font-bold text-emerald-100 flex items-center gap-2"
+                  >
+                    <span>📺 {c.name}</span>
+                    <button
+                      onClick={async () => {
+                        ps5Audio.playBack();
+                        try {
+                          const st = await api.unpairAppleTvClient(c.uuid);
+                          setAtvStatus(st);
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                      className="w-5 h-5 rounded-full bg-rose-500/30 hover:bg-rose-500 text-white flex items-center justify-center cursor-pointer transition"
+                      title={isHu ? "Leválasztás" : "Unpair"}
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Encoder, Preset, HDR, Controller & Auto-Start Tuning */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {/* Host Name */}
+          <button
+            onClick={() => {
+              ps5Audio.playSelect();
+              openVirtualKeyboard({
+                title: isHu ? "Apple TV Host neve" : "Apple TV Host Name",
+                initialValue: atv.hostName,
+                placeholder: "PrimeStation",
+                onSubmit: (val) => {
+                  const clean = val.trim() || "PrimeStation";
+                  void updateSettings({ appleTvStream: { ...atv, hostName: clean } });
+                },
+              });
+            }}
+            className="p-3.5 rounded-2xl bg-black/30 hover:bg-black/45 border border-white/10 text-left cursor-pointer transition"
+          >
+            <p className="text-[11px] font-bold text-white/60">
+              {isHu ? "Host név (Apple TV Moonlight listában)" : "Host Name (in Apple TV Moonlight)"}
+            </p>
+            <p className="text-sm font-bold text-white mt-0.5">{atv.hostName || "PrimeStation"}</p>
+          </button>
+
+          {/* Auto-Start Toggle */}
+          <button
+            onClick={() => {
+              ps5Audio.playSelect();
+              void updateSettings({
+                appleTvStream: { ...atv, autoStart: !atv.autoStart },
+              });
+            }}
+            className="p-3.5 rounded-2xl bg-black/30 hover:bg-black/45 border border-white/10 flex items-center justify-between gap-3 text-left cursor-pointer transition"
+          >
+            <div>
+              <p className="text-xs font-bold text-white">
+                {isHu ? "Automatikus indítás PrimeStationnel" : "Auto-Start with PrimeStation"}
+              </p>
+              <p className="text-[11px] text-white/55 mt-0.5">
+                {isHu
+                  ? "Az Apple TV azonnal lássa a PC-t rendszerindítás után."
+                  : "Apple TV sees your PC immediately on boot."}
+              </p>
+            </div>
+            <span
+              className={`w-11 h-6 rounded-full p-0.5 transition shrink-0 flex items-center ${
+                atv.autoStart ? "bg-sky-500 justify-end" : "bg-white/20 justify-start"
+              }`}
+            >
+              <span className="w-5 h-5 rounded-full bg-white shadow" />
+            </span>
+          </button>
+
+          {/* Encoder Engine */}
+          <div className="p-3.5 rounded-2xl bg-black/30 border border-white/10 space-y-1.5">
+            <p className="text-[11px] font-bold text-white/70">
+              {isHu ? "Kódoló motor (GPU / CPU)" : "Video Encoder (GPU / CPU)"}
+            </p>
+            <div className="flex gap-1.5 flex-wrap">
+              {(
+                [
+                  { id: "auto", label: "Auto ★" },
+                  { id: "nvenc", label: "NVENC" },
+                  { id: "amf", label: "AMF" },
+                  { id: "qsv", label: "QSV" },
+                  { id: "cpu", label: "CPU" },
+                ] as const
+              ).map((e) => (
+                <button
+                  key={e.id}
+                  onClick={() => {
+                    ps5Audio.playSelect();
+                    void updateSettings({ appleTvStream: { ...atv, encoder: e.id } });
+                  }}
+                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                    atv.encoder === e.id
+                      ? "bg-white text-slate-950"
+                      : "bg-white/10 text-white/80 hover:bg-white/20"
+                  }`}
+                >
+                  {e.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* NVENC Preset */}
+          <div className="p-3.5 rounded-2xl bg-black/30 border border-white/10 space-y-1.5">
+            <p className="text-[11px] font-bold text-white/70">
+              {isHu ? "NVENC profil (P1 = Legkisebb késleltetés)" : "NVENC Preset (P1 = Lowest Latency)"}
+            </p>
+            <div className="flex gap-1 flex-wrap">
+              {(["p1", "p2", "p3", "p4", "p5", "p6", "p7"] as const).map((p) => (
+                <button
+                  key={p}
+                  onClick={() => {
+                    ps5Audio.playSelect();
+                    void updateSettings({ appleTvStream: { ...atv, nvencPreset: p } });
+                  }}
+                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold uppercase cursor-pointer transition ${
+                    atv.nvencPreset === p
+                      ? "bg-white text-slate-950"
+                      : "bg-white/10 text-white/80 hover:bg-white/20"
+                  }`}
+                >
+                  {p === "p1" ? "P1 ★" : p}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* HEVC / HDR10 */}
+          <div className="p-3.5 rounded-2xl bg-black/30 border border-white/10 space-y-1.5">
+            <p className="text-[11px] font-bold text-white/70">HEVC / H.265 &amp; HDR10</p>
+            <div className="flex gap-1.5 flex-wrap">
+              {(
+                [
+                  { id: "auto", label: "Auto ★" },
+                  { id: "hdr", label: "HEVC + HDR10" },
+                  { id: "enabled", label: "HEVC 8-bit" },
+                  { id: "disabled", label: "H.264" },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  onClick={() => {
+                    ps5Audio.playSelect();
+                    void updateSettings({ appleTvStream: { ...atv, hevcMode: m.id } });
+                  }}
+                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                    atv.hevcMode === m.id
+                      ? "bg-white text-slate-950"
+                      : "bg-white/10 text-white/80 hover:bg-white/20"
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Virtual Controller Mode */}
+          <div className="p-3.5 rounded-2xl bg-black/30 border border-white/10 space-y-1.5">
+            <p className="text-[11px] font-bold text-white/70">
+              {isHu
+                ? "Apple TV kontroller emuláció (PC oldalon)"
+                : "Apple TV Controller Emulation (Host Side)"}
+            </p>
+            <div className="flex gap-1.5 flex-wrap">
+              {(
+                [
+                  { id: "x360", label: "Xbox 360 / XInput ★" },
+                  { id: "ds4", label: "DualShock 4" },
+                  { id: "auto", label: "Auto" },
+                ] as const
+              ).map((g) => (
+                <button
+                  key={g.id}
+                  onClick={() => {
+                    ps5Audio.playSelect();
+                    void updateSettings({ appleTvStream: { ...atv, gamepadMode: g.id } });
+                  }}
+                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                    atv.gamepadMode === g.id
+                      ? "bg-white text-slate-950"
+                      : "bg-white/10 text-white/80 hover:bg-white/20"
+                  }`}
+                >
+                  {g.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* 3-Step Quick Guide */}

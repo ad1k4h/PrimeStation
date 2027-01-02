@@ -481,6 +481,39 @@ export interface WebPortalStatus {
   error?: string | null;
 }
 
+export interface AppleTvStreamSettings {
+  enabled: boolean;
+  autoStart: boolean;
+  hostName: string;
+  encoder: "auto" | "nvenc" | "amf" | "qsv" | "cpu" | string;
+  nvencPreset: "p1" | "p2" | "p3" | "p4" | "p5" | "p6" | "p7" | string;
+  hevcMode: "auto" | "disabled" | "enabled" | "hdr" | string;
+  av1Mode: "auto" | "disabled" | "enabled" | "hdr" | string;
+  gamepadMode: "x360" | "ds4" | "auto" | string;
+  fecPercentage: number;
+  upnp: boolean;
+  webUiAccess: "pc" | "lan" | string;
+}
+
+export interface PairedAppleTvClient {
+  uuid: string;
+  name: string;
+}
+
+export interface AppleTvStreamStatus {
+  installed: boolean;
+  installing: boolean;
+  running: boolean;
+  engineVersion: string;
+  enginePath: string;
+  hostName: string;
+  lanIp: string;
+  vigemInstalled: boolean;
+  activeEncoder: string;
+  pairedClients: PairedAppleTvClient[];
+  lastError?: string | null;
+}
+
 export interface TrueConsoleBootSettings {
   enabled: boolean;
   autoLaunchExplorerOnExit: boolean;
@@ -773,6 +806,7 @@ export interface AppSettings {
   discordRpc?: DiscordRpcSettings;
   trueConsoleBoot?: TrueConsoleBootSettings;
   webPortal?: WebPortalSettings;
+  appleTvStream?: AppleTvStreamSettings;
   profiles?: UserProfile[];
   activeProfileId?: string;
   showProfilePickerOnBoot?: boolean;

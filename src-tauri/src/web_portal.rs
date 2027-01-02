@@ -2257,6 +2257,249 @@ async fn handle_connection(
         return Ok(());
     }
 
+    // --- APPLE TV / MOONLIGHT ZERO-LATENCY HOST (MANAGED SUNSHINE ENGINE) ---
+    if req.path == "/api/appletv/status" && req.method == "GET" {
+        let atv_cfg = state
+            .settings
+            .lock()
+            .map(|s| s.apple_tv_stream.clone())
+            .unwrap_or_default();
+        let st = state.apple_tv_stream.get_status(&atv_cfg).await;
+        return write_json(
+            &mut stream,
+            "200 OK",
+            serde_json::json!({ "status": st, "settings": atv_cfg }),
+        )
+        .await;
+    }
+
+    if req.path == "/api/appletv/install" && req.method == "POST" {
+        match state.apple_tv_stream.install_engine().await {
+            Ok(msg) => {
+                let atv_cfg = state
+                    .settings
+                    .lock()
+                    .map(|s| s.apple_tv_stream.clone())
+                    .unwrap_or_default();
+                let st = state.apple_tv_stream.get_status(&atv_cfg).await;
+                state.web_portal.push_activity(
+                    &client_ip,
+                    "success",
+                    if lang == "hu" { "Apple TV motor telepítve" } else { "Apple TV Engine Installed" },
+                    &client_ip,
+                );
+                return write_json(&mut stream, "200 OK", serde_json::json!({ "ok": true, "message": msg, "status": st })).await;
+            }
+            Err(e) => {
+                return write_json(&mut stream, "500 Internal Server Error", serde_json::json!({ "ok": false, "error": e })).await;
+            }
+        }
+    }
+
+    if req.path == "/api/appletv/start" && req.method == "POST" {
+        let (atv_cfg, games) = {
+            let Ok(mut s) = state.settings.lock() else {
+                return write_json(&mut stream, "500 Internal Server Error", serde_json::json!({ "error": "Lock error" })).await;
+            };
+            s.apple_tv_stream.enabled = true;
+            let _ = state.storage.save_settings(&s);
+            let gs = state.games.lock().map(|g| g.clone()).unwrap_or_default();
+            (s.apple_tv_stream.clone(), gs)
+        };
+        if crate::appletv_stream::AppleTvStreamManager::find_sunshine_binary().is_none() {
+            if let Err(e) = state.apple_tv_stream.install_engine().await {
+                return write_json(&mut stream, "500 Internal Server Error", serde_json::json!({ "ok": false, "error": e })).await;
+            }
+        }
+        let atv_arc = Arc::clone(&state.apple_tv_stream);
+        let cfg_c = atv_cfg.clone();
+        match tokio::task::spawn_blocking(move || atv_arc.start(&cfg_c, &games)).await {
+            Ok(Ok(_)) => {
+                let st = state.apple_tv_stream.get_status(&atv_cfg).await;
+                let sub = format!("{} • {}", st.host_name, client_ip);
+                state.web_portal.push_activity(
+                    &client_ip,
+                    "success",
+                    if lang == "hu" { "Apple TV Host elindítva" } else { "Apple TV Host Started" },
+                    &sub,
+                );
+                crate::notify_web_portal_event(
+                    &app,
+                    "Apple TV Host elindítva",
+                    "Apple TV Host Started",
+                    &sub,
+                    &sub,
+                    "success",
+                    "APPLE TV",
+                );
+                return write_json(&mut stream, "200 OK", serde_json::json!({ "ok": true, "status": st })).await;
+            }
+            Ok(Err(e)) => {
+                return write_json(&mut stream, "500 Internal Server Error", serde_json::json!({ "ok": false, "error": e })).await;
+            }
+            Err(e) => {
+                return write_json(&mut stream, "500 Internal Server Error", serde_json::json!({ "ok": false, "error": e.to_string() })).await;
+            }
+        }
+    }
+
+    if req.path == "/api/appletv/stop" && req.method == "POST" {
+        let atv_cfg = {
+            let Ok(mut s) = state.settings.lock() else {
+                return write_json(&mut stream, "500 Internal Server Error", serde_json::json!({ "error": "Lock error" })).await;
+            };
+            s.apple_tv_stream.enabled = false;
+            let _ = state.storage.save_settings(&s);
+            s.apple_tv_stream.clone()
+        };
+        state.apple_tv_stream.stop();
+        let st = state.apple_tv_stream.get_status(&atv_cfg).await;
+        state.web_portal.push_activity(
+            &client_ip,
+            "info",
+            if lang == "hu" { "Apple TV Host leállítva" } else { "Apple TV Host Stopped" },
+            &client_ip,
+        );
+        crate::notify_web_portal_event(
+            &app,
+            "Apple TV Host leállítva",
+            "Apple TV Host Stopped",
+            &client_ip,
+            &client_ip,
+            "info",
+            "APPLE TV",
+        );
+        return write_json(&mut stream, "200 OK", serde_json::json!({ "ok": true, "status": st })).await;
+    }
+
+    if req.path == "/api/appletv/pair" && req.method == "POST" {
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(&req.body) else {
+            return write_json(&mut stream, "400 Bad Request", serde_json::json!({ "error": "Bad JSON" })).await;
+        };
+        let pin = v["pin"].as_str().unwrap_or("");
+        let name = v["name"].as_str().unwrap_or("Apple TV");
+        match state.apple_tv_stream.pair_pin(pin, name).await {
+            Ok(paired_name) => {
+                let atv_cfg = state
+                    .settings
+                    .lock()
+                    .map(|s| s.apple_tv_stream.clone())
+                    .unwrap_or_default();
+                let st = state.apple_tv_stream.get_status(&atv_cfg).await;
+                let sub = format!("{} • {}", paired_name, client_ip);
+                state.web_portal.push_activity(
+                    &client_ip,
+                    "success",
+                    if lang == "hu" { "Apple TV párosítva" } else { "Apple TV Paired" },
+                    &sub,
+                );
+                crate::notify_web_portal_event(
+                    &app,
+                    "Apple TV párosítva!",
+                    "Apple TV Paired!",
+                    &sub,
+                    &sub,
+                    "success",
+                    "APPLE TV",
+                );
+                return write_json(&mut stream, "200 OK", serde_json::json!({ "ok": true, "status": st })).await;
+            }
+            Err(e) => {
+                return write_json(&mut stream, "400 Bad Request", serde_json::json!({ "ok": false, "error": e })).await;
+            }
+        }
+    }
+
+    if req.path == "/api/appletv/unpair" && req.method == "POST" {
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(&req.body) else {
+            return write_json(&mut stream, "400 Bad Request", serde_json::json!({ "error": "Bad JSON" })).await;
+        };
+        let uuid = v["uuid"].as_str().unwrap_or("");
+        if uuid.is_empty() {
+            return write_json(&mut stream, "400 Bad Request", serde_json::json!({ "error": "Missing uuid" })).await;
+        }
+        match state.apple_tv_stream.unpair_client(uuid).await {
+            Ok(()) => {
+                let atv_cfg = state
+                    .settings
+                    .lock()
+                    .map(|s| s.apple_tv_stream.clone())
+                    .unwrap_or_default();
+                let st = state.apple_tv_stream.get_status(&atv_cfg).await;
+                return write_json(&mut stream, "200 OK", serde_json::json!({ "ok": true, "status": st })).await;
+            }
+            Err(e) => {
+                return write_json(&mut stream, "400 Bad Request", serde_json::json!({ "ok": false, "error": e })).await;
+            }
+        }
+    }
+
+    if req.path == "/api/appletv/config" && req.method == "POST" {
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(&req.body) else {
+            return write_json(&mut stream, "400 Bad Request", serde_json::json!({ "error": "Bad JSON" })).await;
+        };
+        let (updated, games) = {
+            let Ok(mut s) = state.settings.lock() else {
+                return write_json(&mut stream, "500 Internal Server Error", serde_json::json!({ "error": "Lock error" })).await;
+            };
+            if let Some(h) = v["hostName"].as_str() {
+                let t = h.trim();
+                if !t.is_empty() {
+                    s.apple_tv_stream.host_name = t.chars().take(48).collect();
+                }
+            }
+            if let Some(e) = v["encoder"].as_str() {
+                if matches!(e, "auto" | "nvenc" | "amf" | "qsv" | "cpu") {
+                    s.apple_tv_stream.encoder = e.to_string();
+                }
+            }
+            if let Some(p) = v["nvencPreset"].as_str() {
+                if matches!(p, "p1" | "p2" | "p3" | "p4" | "p5" | "p6" | "p7") {
+                    s.apple_tv_stream.nvenc_preset = p.to_string();
+                }
+            }
+            if let Some(h) = v["hevcMode"].as_str() {
+                if matches!(h, "auto" | "disabled" | "enabled" | "hdr") {
+                    s.apple_tv_stream.hevc_mode = h.to_string();
+                }
+            }
+            if let Some(a) = v["av1Mode"].as_str() {
+                if matches!(a, "auto" | "disabled" | "enabled" | "hdr") {
+                    s.apple_tv_stream.av1_mode = a.to_string();
+                }
+            }
+            if let Some(g) = v["gamepadMode"].as_str() {
+                if matches!(g, "x360" | "ds4" | "auto") {
+                    s.apple_tv_stream.gamepad_mode = g.to_string();
+                }
+            }
+            if let Some(f) = v["fecPercentage"].as_u64() {
+                s.apple_tv_stream.fec_percentage = (f as u32).clamp(5, 80);
+            }
+            if let Some(a) = v["autoStart"].as_bool() {
+                s.apple_tv_stream.auto_start = a;
+            }
+            if let Some(u) = v["upnp"].as_bool() {
+                s.apple_tv_stream.upnp = u;
+            }
+            let _ = state.storage.save_settings(&s);
+            let gs = state.games.lock().map(|g| g.clone()).unwrap_or_default();
+            (s.apple_tv_stream.clone(), gs)
+        };
+        if state.apple_tv_stream.is_running() {
+            let atv_arc = Arc::clone(&state.apple_tv_stream);
+            let cfg_c = updated.clone();
+            let _ = tokio::task::spawn_blocking(move || atv_arc.start(&cfg_c, &games)).await;
+        }
+        let st = state.apple_tv_stream.get_status(&updated).await;
+        return write_json(
+            &mut stream,
+            "200 OK",
+            serde_json::json!({ "ok": true, "status": st, "settings": updated }),
+        )
+        .await;
+    }
+
     write_response(&mut stream, "404 Not Found", "text/plain", &[], b"Not Found").await
 }
 

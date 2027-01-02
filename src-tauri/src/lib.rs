@@ -1,3 +1,4 @@
+mod appletv_stream;
 mod artwork;
 mod browser;
 mod cache;
@@ -44,7 +45,8 @@ use crate::discord_rpc::DiscordRpcManager;
 use crate::dualsense::{parse_hex_rgb, DualSenseCommand, DualSenseManager};
 use crate::launcher::LauncherState;
 use crate::models::{
-    AppSettings, BluetoothState, BrowserBookmark, CapturedMediaItem, ControllerStatus,
+    AppSettings, AppleTvStreamStatus, BluetoothState, BrowserBookmark, CapturedMediaItem,
+    ControllerStatus,
     DisplayModeSnapshot, DisplaySettingsInfo, DriverUpdateItem, ExcludedGame, FsEntry, Game,
     GameSaveLocationInfo, GameTrophyProgress, GameUninstallInfo, GameUninstallResult,
     HardwareProfileHistory, HardwareTelemetry, HowLongToBeatInfo, IsoMountInfo, MetadataCandidate,
@@ -80,6 +82,7 @@ pub struct AppState {
     pub discord_rpc: Arc<DiscordRpcManager>,
     pub web_portal: Arc<web_portal::WebPortalManager>,
     pub live_stream: Arc<live_stream::LiveStreamManager>,
+    pub apple_tv_stream: Arc<appletv_stream::AppleTvStreamManager>,
 }
 
 #[tauri::command]
@@ -182,10 +185,10 @@ async fn save_settings(
         );
     }
 
-    let prev_cap = state
+    let (prev_cap, prev_atv) = state
         .settings
         .lock()
-        .map(|s| s.capture.clone())
+        .map(|s| (s.capture.clone(), s.apple_tv_stream.clone()))
         .unwrap_or_default();
 
     // Keep Local Vault override in sync immediately whenever settings are saved!
@@ -205,6 +208,17 @@ async fn save_settings(
         .apply_settings(app.clone(), settings.web_portal.clone());
     if !settings.web_portal.enabled || !settings.web_portal.allow_live_stream {
         state.live_stream.stop_stream();
+    }
+    if !settings.apple_tv_stream.enabled {
+        state.apple_tv_stream.stop();
+    } else if state.apple_tv_stream.is_running() && prev_atv != settings.apple_tv_stream {
+        // Re-sync sunshine.conf & apps.json and restart seamlessly ONLY when Apple TV Host settings changed!
+        let atv_cfg = settings.apple_tv_stream.clone();
+        let games_snap = state.games.lock().map(|g| g.clone()).unwrap_or_default();
+        let atv_arc = Arc::clone(&state.apple_tv_stream);
+        std::thread::spawn(move || {
+            let _ = atv_arc.start(&atv_cfg, &games_snap);
+        });
     }
     if state.launcher.get_running().is_none() {
         let game_cnt = state.games.lock().map(|g| g.len()).unwrap_or(0);
@@ -991,6 +1005,8 @@ fn exit_app(app: AppHandle, state: State<AppState>) {
         rumble_passthrough: false,
         game_title: String::new(),
     });
+    state.apple_tv_stream.stop();
+    state.live_stream.stop_stream();
     // Guaranteed unstoppable exit (<= 300ms): close embedded browser, drop Always-on-Top,
     // dismiss any hidden game error dialogs, shut down torrent daemon non-blockingly, and guarantee process exit!
     state.capture.stop_replay_buffer();
@@ -1994,6 +2010,8 @@ pub(crate) fn stop_running_game_inner(app: &AppHandle, state: &AppState) -> Resu
         rumble_passthrough: false,
         game_title: String::new(),
     });
+    state.apple_tv_stream.stop();
+    state.live_stream.stop_stream();
     state.telemetry.set_paused(false);
     state.network.set_paused(false);
     let (resume_tx, tx_cfg) = state
@@ -2829,6 +2847,91 @@ fn get_web_portal_status_cmd(state: State<AppState>) -> web_portal::WebPortalSta
         .map(|s| s.web_portal.clone())
         .unwrap_or_default();
     state.web_portal.status(&cfg)
+}
+
+#[tauri::command]
+async fn get_appletv_stream_status_cmd(
+    state: State<'_, AppState>,
+) -> Result<AppleTvStreamStatus, String> {
+    let cfg = state
+        .settings
+        .lock()
+        .map(|s| s.apple_tv_stream.clone())
+        .unwrap_or_default();
+    Ok(state.apple_tv_stream.get_status(&cfg).await)
+}
+
+#[tauri::command]
+async fn install_appletv_stream_engine_cmd(
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    state.apple_tv_stream.install_engine().await
+}
+
+#[tauri::command]
+async fn start_appletv_stream_cmd(
+    state: State<'_, AppState>,
+) -> Result<AppleTvStreamStatus, String> {
+    let (cfg, games) = {
+        let mut s = state.settings.lock().map_err(|e| e.to_string())?;
+        s.apple_tv_stream.enabled = true;
+        let _ = state.storage.save_settings(&s);
+        let gs = state.games.lock().map(|g| g.clone()).unwrap_or_default();
+        (s.apple_tv_stream.clone(), gs)
+    };
+    if appletv_stream::AppleTvStreamManager::find_sunshine_binary().is_none() {
+        state.apple_tv_stream.install_engine().await?;
+    }
+    let atv = Arc::clone(&state.apple_tv_stream);
+    let cfg_c = cfg.clone();
+    tokio::task::spawn_blocking(move || atv.start(&cfg_c, &games))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(state.apple_tv_stream.get_status(&cfg).await)
+}
+
+#[tauri::command]
+async fn stop_appletv_stream_cmd(
+    state: State<'_, AppState>,
+) -> Result<AppleTvStreamStatus, String> {
+    let cfg = {
+        let mut s = state.settings.lock().map_err(|e| e.to_string())?;
+        s.apple_tv_stream.enabled = false;
+        let _ = state.storage.save_settings(&s);
+        s.apple_tv_stream.clone()
+    };
+    state.apple_tv_stream.stop();
+    Ok(state.apple_tv_stream.get_status(&cfg).await)
+}
+
+#[tauri::command]
+async fn pair_appletv_pin_cmd(
+    state: State<'_, AppState>,
+    pin: String,
+    device_name: Option<String>,
+) -> Result<AppleTvStreamStatus, String> {
+    let name = device_name.unwrap_or_else(|| "Apple TV".to_string());
+    state.apple_tv_stream.pair_pin(&pin, &name).await?;
+    let cfg = state
+        .settings
+        .lock()
+        .map(|s| s.apple_tv_stream.clone())
+        .unwrap_or_default();
+    Ok(state.apple_tv_stream.get_status(&cfg).await)
+}
+
+#[tauri::command]
+async fn unpair_appletv_client_cmd(
+    state: State<'_, AppState>,
+    uuid: String,
+) -> Result<AppleTvStreamStatus, String> {
+    state.apple_tv_stream.unpair_client(&uuid).await?;
+    let cfg = state
+        .settings
+        .lock()
+        .map(|s| s.apple_tv_stream.clone())
+        .unwrap_or_default();
+    Ok(state.apple_tv_stream.get_status(&cfg).await)
 }
 
 #[tauri::command]
@@ -5510,15 +5613,33 @@ pub fn run() {
             let vault_records_list = storage.load_vault_records();
             let capture_mgr = Arc::new(CaptureManager::new());
             // DVR starts cleanly when a game window enters gameplay (never recording idle menus!)
-            let (init_discord_cfg, init_uname, init_portal_cfg) = settings_arc
+            let (init_discord_cfg, init_uname, init_portal_cfg, init_atv_cfg) = settings_arc
                 .lock()
-                .map(|s| (s.discord_rpc.clone(), s.user_name.clone(), s.web_portal.clone()))
+                .map(|s| {
+                    (
+                        s.discord_rpc.clone(),
+                        s.user_name.clone(),
+                        s.web_portal.clone(),
+                        s.apple_tv_stream.clone(),
+                    )
+                })
                 .unwrap_or_default();
             let discord_mgr = Arc::new(DiscordRpcManager::new(init_discord_cfg));
             let web_portal_mgr = Arc::new(web_portal::WebPortalManager::new());
             let live_stream_mgr = Arc::new(live_stream::LiveStreamManager::new());
+            let apple_tv_mgr = Arc::new(appletv_stream::AppleTvStreamManager::new(
+                storage.base_dir.clone(),
+            ));
             if init_portal_cfg.enabled {
                 web_portal_mgr.apply_settings(app.handle().clone(), init_portal_cfg);
+            }
+            if init_atv_cfg.enabled && init_atv_cfg.auto_start {
+                let atv_boot = Arc::clone(&apple_tv_mgr);
+                let games_boot = games_arc.lock().map(|g| g.clone()).unwrap_or_default();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    let _ = atv_boot.start(&init_atv_cfg, &games_boot);
+                });
             }
             {
                 let rpc = Arc::clone(&discord_mgr);
@@ -5559,6 +5680,7 @@ pub fn run() {
                 discord_rpc: discord_mgr,
                 web_portal: web_portal_mgr,
                 live_stream: live_stream_mgr,
+                apple_tv_stream: apple_tv_mgr,
             });
 
             // Start lightweight Console Z-Order Guardian so stray OS/background windows cannot
@@ -5809,6 +5931,12 @@ pub fn run() {
             set_default_audio_output_cmd,
             toggle_system_mic_mute_cmd,
             get_web_portal_status_cmd,
+            get_appletv_stream_status_cmd,
+            install_appletv_stream_engine_cmd,
+            start_appletv_stream_cmd,
+            stop_appletv_stream_cmd,
+            pair_appletv_pin_cmd,
+            unpair_appletv_client_cmd,
             set_controller_speaker_volume_cmd,
             get_display_modes_cmd,
             apply_display_mode_cmd,

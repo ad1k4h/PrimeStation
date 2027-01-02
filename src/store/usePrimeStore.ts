@@ -268,6 +268,19 @@ const DEFAULT_SETTINGS: AppSettings = {
     streamAllowGamepad: true,
     streamShowCursor: false,
   },
+  appleTvStream: {
+    enabled: false,
+    autoStart: false,
+    hostName: "PrimeStation",
+    encoder: "auto",
+    nvencPreset: "p1",
+    hevcMode: "auto",
+    av1Mode: "auto",
+    gamepadMode: "x360",
+    fecPercentage: 20,
+    upnp: false,
+    webUiAccess: "pc",
+  },
   profiles: [
     {
       id: "default",

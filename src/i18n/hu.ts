@@ -391,7 +391,7 @@ export const hu: TranslationDict = {
       dualsense: "Vezérlők és Bevitel",
       audio: "Hang és Kimenetek",
       transmission: "PrimeTorrent Hálózat",
-      web_portal: "Web Portal és Távoli Elérés",
+      web_portal: "Web Portal, Stream és Apple TV",
       console_extras: "Felvétel, Trófeák, Profilok és Vault",
       system: "Rendszer, Frissítés és Támogatás",
     },

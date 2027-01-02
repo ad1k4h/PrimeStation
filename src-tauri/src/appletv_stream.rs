@@ -1,0 +1,860 @@
+//! Managed Apple TV / Moonlight Zero-Latency Streaming Host (powered by LizardByte Sunshine).
+//!
+//! Why Moonlight/Sunshine for Apple TV instead of raw AirPlay?
+//! - Native tvOS AirPlay is strictly one-way (Apple TV never sends Bluetooth controller inputs back)
+//!   and uses ~120–250ms buffering + proprietary FairPlay DRM.
+//! - With the free official Moonlight app on Apple TV + this managed Sunshine host inside PrimeStation:
+//!   * <5–10 ms LAN glass-to-glass latency, 4K 60/120fps, HDR10, H.264 / HEVC / AV1, Stereo / 5.1 / 7.1
+//!   * DualSense / Xbox controllers paired DIRECTLY to the Apple TV control BOTH PrimeStation UI
+//!     (via ViGEmBus -> XInputGetStateEx at 500 Hz, including Home/Guide long-press Overlay!)
+//!     AND every PC game natively with rumble!
+//!   * 1-click install, zero manual browser setup, 4-digit PIN pairing directly from PrimeStation
+//!     Settings, In-Game Overlay, and Web Companion!
+
+use crate::models::{AppleTvStreamSettings, AppleTvStreamStatus, Game, PairedAppleTvClient};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
+use uuid::Uuid;
+
+const SUNSHINE_API_USER: &str = "primestation";
+const SUNSHINE_API_BASE: &str = "https://127.0.0.1:47990";
+
+pub struct AppleTvStreamManager {
+    base_dir: PathBuf,
+    child: Mutex<Option<Child>>,
+    installing: AtomicBool,
+    last_error: Mutex<Option<String>>,
+    active_encoder: Mutex<String>,
+}
+
+impl AppleTvStreamManager {
+    pub fn new(base_dir: PathBuf) -> Self {
+        let cfg_dir = base_dir.join("appletv_host");
+        let _ = fs::create_dir_all(&cfg_dir);
+        Self {
+            base_dir,
+            child: Mutex::new(None),
+            installing: AtomicBool::new(false),
+            last_error: Mutex::new(None),
+            active_encoder: Mutex::new("auto".to_string()),
+        }
+    }
+
+    pub fn config_dir(&self) -> PathBuf {
+        let d = self.base_dir.join("appletv_host");
+        let _ = fs::create_dir_all(&d);
+        d
+    }
+
+    pub fn sunshine_install_dir() -> PathBuf {
+        crate::capture::get_tools_dir().join("sunshine")
+    }
+
+    /// Finds either PrimeStation's isolated portable `sunshine.exe` or an existing Windows install.
+    pub fn find_sunshine_binary() -> Option<PathBuf> {
+        let managed = Self::sunshine_install_dir();
+        for rel in ["sunshine.exe", "Sunshine/sunshine.exe", "bin/sunshine.exe", "sunshine"] {
+            let p = managed.join(rel);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            for env_key in ["ProgramFiles", "ProgramFiles(x86)"] {
+                if let Ok(base) = std::env::var(env_key) {
+                    let p = PathBuf::from(base).join("Sunshine").join("sunshine.exe");
+                    if p.is_file() {
+                        return Some(p);
+                    }
+                }
+            }
+            if let Ok(out) = Command::new("where").arg("sunshine.exe").output() {
+                if out.status.success() {
+                    if let Some(first) = String::from_utf8_lossy(&out.stdout).lines().next() {
+                        let p = PathBuf::from(first.trim());
+                        if p.is_file() {
+                            return Some(p);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub fn installed_version() -> String {
+        let vf = Self::sunshine_install_dir().join("version.txt");
+        if let Ok(s) = fs::read_to_string(&vf) {
+            let t = s.trim();
+            if !t.is_empty() {
+                return t.to_string();
+            }
+        }
+        if Self::find_sunshine_binary().is_some() {
+            "Installed".to_string()
+        } else {
+            String::new()
+        }
+    }
+
+    pub fn is_installing(&self) -> bool {
+        self.installing.load(Ordering::SeqCst)
+    }
+
+    pub fn is_running(&self) -> bool {
+        if let Ok(mut g) = self.child.lock() {
+            if let Some(ch) = g.as_mut() {
+                match ch.try_wait() {
+                    Ok(None) => return true,
+                    Ok(Some(_)) | Err(_) => {
+                        *g = None;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn set_last_error(&self, err: Option<String>) {
+        if let Ok(mut g) = self.last_error.lock() {
+            *g = err;
+        }
+    }
+
+    fn ensure_api_secret(&self) -> String {
+        let p = self.config_dir().join("api_secret.txt");
+        if let Ok(raw) = fs::read_to_string(&p) {
+            let t = raw.trim().to_string();
+            if t.len() >= 12 {
+                return t;
+            }
+        }
+        let secret = format!("ps{}", Uuid::new_v4().simple());
+        let _ = fs::write(&p, &secret);
+        secret
+    }
+
+    fn build_local_api_client() -> Result<reqwest::Client, String> {
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        reqwest::Client::builder()
+            .danger_accept_invalid_certs(true)
+            .timeout(Duration::from_secs(6))
+            .connect_timeout(Duration::from_secs(3))
+            .http1_only()
+            .build()
+            .map_err(|e| format!("Local Sunshine API client error: {e}"))
+    }
+
+    /// Writes isolated `sunshine.conf` and `apps.json` (PrimeStation Console + Game Library).
+    pub fn sync_config_files(
+        &self,
+        settings: &AppleTvStreamSettings,
+        games: &[Game],
+    ) -> Result<PathBuf, String> {
+        let cfg_dir = self.config_dir();
+        let conf_path = cfg_dir.join("sunshine.conf");
+        let apps_path = cfg_dir.join("apps.json");
+
+        let conf_body = render_sunshine_conf(settings, &cfg_dir);
+        fs::write(&conf_path, conf_body).map_err(|e| format!("Failed to write sunshine.conf: {e}"))?;
+
+        let apps_json = build_sunshine_apps_json(games);
+        fs::write(&apps_path, apps_json).map_err(|e| format!("Failed to write apps.json: {e}"))?;
+
+        Ok(conf_path)
+    }
+
+    /// Starts the managed Apple TV / Moonlight Host (Sunshine engine) in the background.
+    pub fn start(
+        &self,
+        settings: &AppleTvStreamSettings,
+        games: &[Game],
+    ) -> Result<String, String> {
+        self.stop();
+        self.set_last_error(None);
+
+        let bin = Self::find_sunshine_binary().ok_or_else(|| "SUNSHINE_MISSING".to_string())?;
+        let conf_path = self.sync_config_files(settings, games)?;
+        let cfg_dir = self.config_dir();
+        let creds_path = cfg_dir.join("credentials.json");
+        let secret = self.ensure_api_secret();
+
+        // Initialize internal API credentials cleanly on first run so PIN pairing works with 0 manual setup!
+        if !creds_path.is_file() {
+            let mut cred_cmd = Command::new(&bin);
+            cred_cmd.args([
+                conf_path.to_string_lossy().as_ref(),
+                "--creds",
+                SUNSHINE_API_USER,
+                &secret,
+            ]);
+            if let Some(parent) = bin.parent() {
+                cred_cmd.current_dir(parent);
+            }
+            cred_cmd
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                cred_cmd.creation_flags(0x0800_0000);
+            }
+            let _ = cred_cmd.status();
+        }
+
+        ensure_sunshine_firewall_rules(&bin);
+
+        let log_path = cfg_dir.join("sunshine_proc.log");
+        let mut cmd = Command::new(&bin);
+        cmd.arg(conf_path.to_string_lossy().as_ref());
+        if let Some(parent) = bin.parent() {
+            cmd.current_dir(parent);
+        }
+        cmd.stdin(Stdio::null());
+        if let Ok(f) = fs::File::create(&log_path) {
+            if let Ok(f2) = f.try_clone() {
+                cmd.stdout(Stdio::from(f)).stderr(Stdio::from(f2));
+            } else {
+                cmd.stdout(Stdio::null()).stderr(Stdio::from(f));
+            }
+        } else {
+            cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            // CREATE_NO_WINDOW | ABOVE_NORMAL_PRIORITY_CLASS for smooth zero-stutter 60/120fps Apple TV pacing!
+            cmd.creation_flags(0x0800_0000 | 0x0000_8000);
+        }
+
+        let mut child = cmd.spawn().map_err(|e| {
+            let msg = format!("Failed to launch Apple TV Host engine: {e}");
+            self.set_last_error(Some(msg.clone()));
+            msg
+        })?;
+
+        // Give Sunshine 700ms to bind ports & verify it didn't exit immediately (e.g. port conflict)
+        std::thread::sleep(Duration::from_millis(700));
+        if let Ok(Some(st)) = child.try_wait() {
+            let tail = fs::read_to_string(&log_path)
+                .ok()
+                .and_then(|s| {
+                    s.lines()
+                        .rev()
+                        .find(|l| !l.trim().is_empty())
+                        .map(|l| l.trim().to_string())
+                })
+                .unwrap_or_else(|| format!("exited with {st}"));
+            let msg = format!("Apple TV Host stopped unexpectedly ({tail})");
+            self.set_last_error(Some(msg.clone()));
+            crate::logger::warn("appletv", &msg);
+            return Err(msg);
+        }
+
+        if let Ok(mut g) = self.child.lock() {
+            *g = Some(child);
+        }
+        let enc_label = match settings.encoder.as_str() {
+            "nvenc" => format!("NVENC ({})", settings.nvenc_preset.to_uppercase()),
+            "amf" | "amdvce" => "AMD AMF".to_string(),
+            "qsv" | "quicksync" => "Intel QSV".to_string(),
+            "software" | "cpu" => "CPU Software".to_string(),
+            _ => "Auto (GPU)".to_string(),
+        };
+        if let Ok(mut e) = self.active_encoder.lock() {
+            *e = enc_label.clone();
+        }
+        crate::logger::info(
+            "appletv",
+            &format!(
+                "Apple TV / Moonlight Host RUNNING as '{}' ({}, gamepad={})",
+                settings.host_name, enc_label, settings.gamepad_mode
+            ),
+        );
+        Ok(enc_label)
+    }
+
+    /// Stops the managed Apple TV Host process tree immediately -> 0% idle load!
+    pub fn stop(&self) {
+        if let Ok(mut g) = self.child.lock() {
+            if let Some(mut ch) = g.take() {
+                kill_process_tree(&mut ch);
+                crate::logger::info("appletv", "Apple TV / Moonlight Host stopped cleanly");
+            }
+        }
+    }
+
+    /// Downloads & installs the official portable LizardByte/Sunshine Windows x64 engine into `<tools>/sunshine/`.
+    pub async fn install_engine(&self) -> Result<String, String> {
+        if let Some(existing) = Self::find_sunshine_binary() {
+            return Ok(format!("Apple TV Host engine already installed ({})", existing.display()));
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            return Err(
+                "Automatic Apple TV Host (Sunshine) installer is supported on Windows x64.".into(),
+            );
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            if self
+                .installing
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                return Err("Apple TV Host engine installation is already in progress.".into());
+            }
+            struct ResetFlag<'a>(&'a AtomicBool);
+            impl Drop for ResetFlag<'_> {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::SeqCst);
+                }
+            }
+            let _guard = ResetFlag(&self.installing);
+
+            #[allow(deprecated)]
+            let _ = rustls::crypto::ring::default_provider().install_default();
+
+            let client = reqwest::Client::builder()
+                .timeout(Duration::from_secs(240))
+                .connect_timeout(Duration::from_secs(15))
+                .user_agent(format!("PrimeStation/{}", env!("CARGO_PKG_VERSION")))
+                .build()
+                .map_err(|e| e.to_string())?;
+
+            // Discover latest portable Windows AMD64 zip from GitHub Releases API (with direct fallback!)
+            let mut download_urls: Vec<String> = Vec::new();
+            let mut detected_tag = "latest".to_string();
+
+            for api_url in [
+                "https://api.github.com/repos/LizardByte/Sunshine/releases/latest",
+                "https://api.github.com/repos/SunshineStream/Sunshine/releases/latest",
+            ] {
+                if let Ok(resp) = client.get(api_url).send().await {
+                    if resp.status().is_success() {
+                        if let Ok(json) = resp.json::<serde_json::Value>().await {
+                            if let Some(tag) = json["tag_name"].as_str() {
+                                detected_tag = tag.to_string();
+                            }
+                            if let Some(assets) = json["assets"].as_array() {
+                                for a in assets {
+                                    let name = a["name"].as_str().unwrap_or("").to_lowercase();
+                                    let url = a["browser_download_url"].as_str().unwrap_or("");
+                                    if name.ends_with(".zip")
+                                        && name.contains("win")
+                                        && !name.contains("arm64")
+                                        && (name.contains("amd64")
+                                            || name.contains("portable")
+                                            || name.contains("lite"))
+                                        && !url.is_empty()
+                                    {
+                                        download_urls.push(url.to_string());
+                                    }
+                                }
+                            }
+                            if !download_urls.is_empty() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Direct stable fallback URLs
+            for fallback in [
+                "https://github.com/LizardByte/Sunshine/releases/latest/download/Sunshine-Windows-AMD64-lite.zip",
+                "https://github.com/SunshineStream/Sunshine/releases/latest/download/Sunshine-Windows-AMD64-lite.zip",
+                "https://github.com/LizardByte/Sunshine/releases/latest/download/sunshine-windows-portable.zip",
+            ] {
+                if !download_urls.iter().any(|u| u == fallback) {
+                    download_urls.push(fallback.to_string());
+                }
+            }
+
+            let install_dir = Self::sunshine_install_dir();
+            fs::create_dir_all(&install_dir).map_err(|e| e.to_string())?;
+            let zip_path = std::env::temp_dir().join(format!("ps_sunshine_{}.zip", Uuid::new_v4()));
+            let ext_dir = std::env::temp_dir().join(format!("ps_sunshine_ext_{}", Uuid::new_v4()));
+
+            let mut downloaded = false;
+            let mut last_err = String::new();
+            for url in &download_urls {
+                crate::logger::info("appletv", &format!("Downloading Sunshine engine from {url}"));
+                match client.get(url).send().await {
+                    Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                        Ok(bytes) if bytes.len() > 2_000_000 => {
+                            fs::write(&zip_path, &bytes).map_err(|e| e.to_string())?;
+                            downloaded = true;
+                            break;
+                        }
+                        Ok(b) => {
+                            last_err = format!("Archive too small ({} bytes)", b.len());
+                        }
+                        Err(e) => last_err = e.to_string(),
+                    },
+                    Ok(resp) => last_err = format!("HTTP {}", resp.status().as_u16()),
+                    Err(e) => last_err = e.to_string(),
+                }
+            }
+
+            if !downloaded {
+                let msg = format!("Failed to download Apple TV Host engine: {last_err}");
+                self.set_last_error(Some(msg.clone()));
+                return Err(msg);
+            }
+
+            let zip_s = zip_path.to_string_lossy().replace('\'', "''");
+            let ext_s = ext_dir.to_string_lossy().replace('\'', "''");
+            let dst_s = install_dir.to_string_lossy().replace('\'', "''");
+            let ps = format!(
+                "$ErrorActionPreference='Stop'; \
+                Expand-Archive -Path '{}' -DestinationPath '{}' -Force; \
+                $exe = Get-ChildItem -Path '{}' -Recurse -Filter 'sunshine.exe' | Select-Object -First 1; \
+                if (-not $exe) {{ throw 'sunshine.exe not found inside archive' }}; \
+                $srcRoot = $exe.Directory.FullName; \
+                if (Test-Path '{}') {{ Get-ChildItem -Path '{}' -Force | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue }}; \
+                New-Item -ItemType Directory -Path '{}' -Force | Out-Null; \
+                Copy-Item -Path (Join-Path $srcRoot '*') -Destination '{}' -Recurse -Force",
+                zip_s, ext_s, ext_s, dst_s, dst_s, dst_s, dst_s
+            );
+
+            let status = tokio::task::spawn_blocking(move || {
+                use std::os::windows::process::CommandExt;
+                Command::new("powershell")
+                    .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+                    .creation_flags(0x0800_0000)
+                    .status()
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+
+            let _ = fs::remove_file(&zip_path);
+            let _ = fs::remove_dir_all(&ext_dir);
+
+            if !status.success() || Self::find_sunshine_binary().is_none() {
+                let msg = "Failed to extract sunshine.exe from archive".to_string();
+                self.set_last_error(Some(msg.clone()));
+                return Err(msg);
+            }
+
+            let _ = fs::write(install_dir.join("version.txt"), &detected_tag);
+            self.set_last_error(None);
+            crate::logger::info(
+                "appletv",
+                &format!("Apple TV Host engine ({detected_tag}) installed at {}", install_dir.display()),
+            );
+            Ok(format!("Apple TV Host ({detected_tag}) installed!"))
+        }
+    }
+
+    /// Submits the 4-digit PIN displayed on the Apple TV Moonlight app directly to Sunshine's local API!
+    pub async fn pair_pin(&self, pin: &str, device_name: &str) -> Result<String, String> {
+        let clean_pin = validate_pairing_pin(pin)?;
+        if !self.is_running() {
+            return Err("Apple TV Host is not running — enable it first.".to_string());
+        }
+        let clean_name = if device_name.trim().is_empty() {
+            "Apple TV".to_string()
+        } else {
+            device_name.trim().chars().take(48).collect()
+        };
+
+        let client = Self::build_local_api_client()?;
+        let secret = self.ensure_api_secret();
+        let resp = client
+            .post(format!("{SUNSHINE_API_BASE}/api/pin"))
+            .basic_auth(SUNSHINE_API_USER, Some(&secret))
+            .json(&serde_json::json!({
+                "pin": clean_pin,
+                "name": clean_name,
+            }))
+            .send()
+            .await
+            .map_err(|e| format!("Could not reach Apple TV Host API: {e}"))?;
+
+        if !resp.status().is_success() {
+            let code = resp.status().as_u16();
+            let txt = resp.text().await.unwrap_or_default();
+            return Err(format!("PIN pairing rejected (HTTP {code}): {txt}"));
+        }
+
+        let body: serde_json::Value = resp.json().await.unwrap_or_default();
+        if body["status"].as_bool() == Some(false) {
+            return Err(
+                "PIN pairing failed — make sure the 4-digit PIN dialog is currently open on your Apple TV!"
+                    .to_string(),
+            );
+        }
+        crate::logger::info("appletv", &format!("Paired Apple TV / Moonlight client '{clean_name}'"));
+        Ok(clean_name)
+    }
+
+    /// Fetches all currently paired Apple TV / Moonlight clients from Sunshine's local API.
+    pub async fn list_paired_clients(&self) -> Vec<PairedAppleTvClient> {
+        if !self.is_running() {
+            return Vec::new();
+        }
+        let Ok(client) = Self::build_local_api_client() else {
+            return Vec::new();
+        };
+        let secret = self.ensure_api_secret();
+        let Ok(resp) = client
+            .get(format!("{SUNSHINE_API_BASE}/api/clients/list"))
+            .basic_auth(SUNSHINE_API_USER, Some(&secret))
+            .send()
+            .await
+        else {
+            return Vec::new();
+        };
+        if !resp.status().is_success() {
+            return Vec::new();
+        }
+        let Ok(json) = resp.json::<serde_json::Value>().await else {
+            return Vec::new();
+        };
+        json["named_certs"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|c| {
+                        let uuid = c["uuid"].as_str()?.to_string();
+                        let name = c["name"].as_str().unwrap_or("Apple TV").to_string();
+                        Some(PairedAppleTvClient { uuid, name })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Unpairs a single Apple TV / Moonlight client by UUID.
+    pub async fn unpair_client(&self, uuid: &str) -> Result<(), String> {
+        if !self.is_running() {
+            return Err("Apple TV Host is not running.".to_string());
+        }
+        let client = Self::build_local_api_client()?;
+        let secret = self.ensure_api_secret();
+        let resp = client
+            .post(format!("{SUNSHINE_API_BASE}/api/clients/unpair"))
+            .basic_auth(SUNSHINE_API_USER, Some(&secret))
+            .json(&serde_json::json!({ "uuid": uuid }))
+            .send()
+            .await
+            .map_err(|e| format!("Unpair request failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("Unpair failed (HTTP {})", resp.status().as_u16()));
+        }
+        crate::logger::info("appletv", &format!("Unpaired Apple TV / Moonlight client {uuid}"));
+        Ok(())
+    }
+
+    /// Builds a complete live status snapshot for Settings, Overlay, and Web Companion.
+    pub async fn get_status(&self, settings: &AppleTvStreamSettings) -> AppleTvStreamStatus {
+        let bin = Self::find_sunshine_binary();
+        let installed = bin.is_some();
+        let running = self.is_running();
+        let paired_clients = if running {
+            self.list_paired_clients().await
+        } else {
+            Vec::new()
+        };
+        let lan_ip = crate::web_portal::detect_lan_ip();
+        let vigem_installed = tokio::task::spawn_blocking(crate::translator::is_vigembus_installed)
+            .await
+            .unwrap_or(false);
+        let active_encoder = self
+            .active_encoder
+            .lock()
+            .map(|e| e.clone())
+            .unwrap_or_else(|_| settings.encoder.clone());
+        let last_error = self.last_error.lock().ok().and_then(|e| e.clone());
+
+        AppleTvStreamStatus {
+            installed,
+            installing: self.is_installing(),
+            running,
+            engine_version: Self::installed_version(),
+            engine_path: bin.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+            host_name: if settings.host_name.trim().is_empty() {
+                "PrimeStation".to_string()
+            } else {
+                settings.host_name.clone()
+            },
+            lan_ip,
+            vigem_installed,
+            active_encoder,
+            paired_clients,
+            last_error,
+        }
+    }
+}
+
+impl Drop for AppleTvStreamManager {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+pub fn validate_pairing_pin(raw: &str) -> Result<String, String> {
+    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.len() != 4 {
+        return Err("PIN must be exactly 4 digits (e.g. 1234).".to_string());
+    }
+    Ok(digits)
+}
+
+fn norm_conf_path(p: &Path) -> String {
+    p.to_string_lossy().replace('\\', "/")
+}
+
+/// Renders a clean, valid LizardByte/Sunshine `sunshine.conf` tailored for zero-latency Apple TV play!
+pub fn render_sunshine_conf(settings: &AppleTvStreamSettings, cfg_dir: &Path) -> String {
+    let host_name = if settings.host_name.trim().is_empty() {
+        "PrimeStation".to_string()
+    } else {
+        settings.host_name.trim().replace(['\r', '\n'], "")
+    };
+
+    let hevc_num = match settings.hevc_mode.as_str() {
+        "disabled" => 1,
+        "enabled" => 2,
+        "hdr" => 3,
+        _ => 0,
+    };
+    let av1_num = match settings.av1_mode.as_str() {
+        "disabled" => 1,
+        "enabled" => 2,
+        "hdr" => 3,
+        _ => 0,
+    };
+    let nv_preset_num: u32 = match settings.nvenc_preset.to_lowercase().as_str() {
+        "p1" | "1" => 1,
+        "p2" | "2" => 2,
+        "p3" | "3" => 3,
+        "p4" | "4" => 4,
+        "p5" | "5" => 5,
+        "p6" | "6" => 6,
+        "p7" | "7" => 7,
+        _ => 1,
+    };
+    let gamepad_val = match settings.gamepad_mode.as_str() {
+        "auto" => "auto",
+        "ds4" => "ds4",
+        _ => "x360",
+    };
+    let web_ui_allowed = if settings.web_ui_access == "lan" {
+        "lan"
+    } else {
+        "pc"
+    };
+    let upnp_val = if settings.upnp { "enabled" } else { "disabled" };
+    let fec = settings.fec_percentage.clamp(5, 80);
+
+    let mut lines = vec![
+        "# Auto-managed by PrimeStation — Apple TV / Moonlight Zero-Latency Host".to_string(),
+        format!("sunshine_name = {}", host_name),
+        format!("origin_web_ui_allowed = {}", web_ui_allowed),
+        "port = 47989".to_string(),
+        format!("file_apps = {}", norm_conf_path(&cfg_dir.join("apps.json"))),
+        format!(
+            "credentials_file = {}",
+            norm_conf_path(&cfg_dir.join("credentials.json"))
+        ),
+        format!(
+            "file_state = {}",
+            norm_conf_path(&cfg_dir.join("sunshine_state.json"))
+        ),
+        format!("pkey = {}", norm_conf_path(&cfg_dir.join("cert.key"))),
+        format!("cert = {}", norm_conf_path(&cfg_dir.join("cert.pem"))),
+        format!("log_path = {}", norm_conf_path(&cfg_dir.join("sunshine.log"))),
+        format!("nvenc_preset = {}", nv_preset_num),
+        "nvenc_twopass = quarter_res".to_string(),
+        "nvenc_spatial_aq = disabled".to_string(),
+        "qsv_preset = veryfast".to_string(),
+        "amd_quality = speed".to_string(),
+        format!("hevc_mode = {}", hevc_num),
+        format!("av1_mode = {}", av1_num),
+        format!("gamepad = {}", gamepad_val),
+        format!("fec_percentage = {}", fec),
+        format!("upnp = {}", upnp_val),
+        "min_log_level = warning".to_string(),
+    ];
+
+    match settings.encoder.to_lowercase().as_str() {
+        "nvenc" => lines.push("encoder = nvenc".to_string()),
+        "amf" | "amdvce" => lines.push("encoder = amdvce".to_string()),
+        "qsv" | "quicksync" => lines.push("encoder = quicksync".to_string()),
+        "cpu" | "software" => lines.push("encoder = software".to_string()),
+        _ => {}
+    }
+
+    lines.join("\n") + "\n"
+}
+
+/// Generates `apps.json` exposing PrimeStation's live 4K Console UI first, plus Desktop & Games!
+pub fn build_sunshine_apps_json(games: &[Game]) -> String {
+    let mut apps: Vec<serde_json::Value> = vec![
+        serde_json::json!({
+            "name": "PrimeStation (4K Console)",
+            "image-path": "desktop.png",
+            "auto-detach": true
+        }),
+        serde_json::json!({
+            "name": "Windows Desktop",
+            "image-path": "desktop.png",
+            "auto-detach": true
+        }),
+    ];
+
+    for g in games
+        .iter()
+        .filter(|x| !x.hidden && x.executable_path.as_deref().map(|p| !p.trim().is_empty()).unwrap_or(false))
+        .take(40)
+    {
+        let exe = g.executable_path.as_deref().unwrap_or("");
+        let mut entry = serde_json::json!({
+            "name": g.title,
+            "detached": [exe],
+            "auto-detach": true
+        });
+        if let Some(ref wd) = g.install_dir {
+            if !wd.trim().is_empty() {
+                entry["working-dir"] = serde_json::Value::String(wd.clone());
+            }
+        }
+        if let Some(ref cov) = g.cover_path {
+            if cov.to_lowercase().ends_with(".png") && Path::new(cov).is_file() {
+                entry["image-path"] = serde_json::Value::String(cov.clone());
+            }
+        }
+        apps.push(entry);
+    }
+
+    serde_json::to_string_pretty(&serde_json::json!({
+        "env": {},
+        "apps": apps
+    }))
+    .unwrap_or_else(|_| r#"{"env":{},"apps":[{"name":"PrimeStation (4K Console)","image-path":"desktop.png"}]}"#.to_string())
+}
+
+fn kill_process_tree(child: &mut Child) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let pid = child.id();
+        let _ = Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x0800_0000)
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(target_os = "windows")]
+fn ensure_sunshine_firewall_rules(bin_path: &Path) {
+    use std::os::windows::process::CommandExt;
+    let exe_str = bin_path.to_string_lossy().to_string();
+    std::thread::spawn(move || {
+        for (rule, proto, ports) in [
+            ("PrimeStation Apple TV Host (TCP)", "TCP", "47984,47989,48010"),
+            (
+                "PrimeStation Apple TV Host (UDP)",
+                "UDP",
+                "47998,47999,48000,48002,48010,5353",
+            ),
+        ] {
+            let exists = Command::new("netsh")
+                .args(["advfirewall", "firewall", "show", "rule", &format!("name={rule}")])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(0x0800_0000)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if !exists {
+                let _ = Command::new("netsh")
+                    .args([
+                        "advfirewall",
+                        "firewall",
+                        "add",
+                        "rule",
+                        &format!("name={rule}"),
+                        "dir=in",
+                        "action=allow",
+                        &format!("protocol={proto}"),
+                        &format!("localport={ports}"),
+                        &format!("program={exe_str}"),
+                    ])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .creation_flags(0x0800_0000)
+                    .status();
+            }
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+fn ensure_sunshine_firewall_rules(_bin_path: &Path) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_4_digit_pairing_pin() {
+        assert_eq!(validate_pairing_pin("1234").unwrap(), "1234");
+        assert_eq!(validate_pairing_pin(" 98-76 ").unwrap(), "9876");
+        assert!(validate_pairing_pin("123").is_err());
+        assert!(validate_pairing_pin("12345").is_err());
+        assert!(validate_pairing_pin("abcd").is_err());
+    }
+
+    #[test]
+    fn renders_valid_sunshine_conf_for_nvenc_and_hdr() {
+        let mut s = AppleTvStreamSettings::default();
+        s.host_name = "LivingRoom PrimeStation".to_string();
+        s.encoder = "nvenc".to_string();
+        s.nvenc_preset = "p2".to_string();
+        s.hevc_mode = "hdr".to_string();
+        s.av1_mode = "disabled".to_string();
+        s.gamepad_mode = "x360".to_string();
+        s.fec_percentage = 25;
+
+        let conf = render_sunshine_conf(&s, Path::new("C:\\Users\\Test\\appletv_host"));
+        assert!(conf.contains("sunshine_name = LivingRoom PrimeStation"));
+        assert!(conf.contains("encoder = nvenc"));
+        assert!(conf.contains("nvenc_preset = 2"));
+        assert!(conf.contains("hevc_mode = 3"));
+        assert!(conf.contains("av1_mode = 1"));
+        assert!(conf.contains("gamepad = x360"));
+        assert!(conf.contains("fec_percentage = 25"));
+        assert!(conf.contains("C:/Users/Test/appletv_host/apps.json"));
+    }
+
+    #[test]
+    fn builds_apps_json_with_primestation_console_first() {
+        let json_str = build_sunshine_apps_json(&[]);
+        let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
+        let apps = parsed["apps"].as_array().unwrap();
+        assert!(apps.len() >= 2);
+        assert_eq!(apps[0]["name"], "PrimeStation (4K Console)");
+        assert_eq!(apps[1]["name"], "Windows Desktop");
+    }
+}
