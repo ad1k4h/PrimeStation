@@ -284,9 +284,6 @@ export const DonateModal: React.FC = () => {
                   >
                     <BrandIcon idOrUrl="revolut" className="w-5 h-5 shrink-0 text-white" />
                     <span>{t.donate.revolutLabel}</span>
-                    <span className="text-[11px] font-mono text-white/70 hidden sm:inline">
-                      {REVOLUT_REVTAG}
-                    </span>
                   </button>
                 </div>
 

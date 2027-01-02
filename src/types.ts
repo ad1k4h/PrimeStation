@@ -192,6 +192,20 @@ export interface SavedGameBackupEntry {
   coverPath?: string | null;
 }
 
+export interface SystemBackupEntry {
+  id: string;
+  title: string;
+  profileId: string;
+  storageKind: "local" | "vault" | string;
+  backend: string;
+  updatedAt: string;
+  sizeBytes: number;
+  fileCount: number;
+  backupPath: string;
+  includedFiles: string[];
+  contentHash?: string | null;
+}
+
 export interface ProfileSyncProgressEvent {
   active: boolean;
   phase: "logout" | "backup" | "restore" | "vault_check" | "done" | string;

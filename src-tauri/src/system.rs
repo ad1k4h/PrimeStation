@@ -1135,6 +1135,65 @@ pub struct TelemetryMonitor {
     base_lifetime_uptime: u64,
 }
 
+const RECENT_TELEMETRY_WINDOW_MS: u64 = 5 * 60 * 1000;
+const RECENT_TELEMETRY_MAX_POINTS: usize = 300;
+const RECENT_TELEMETRY_FILE: &str = "telemetry_recent_5m.json";
+
+fn load_recent_telemetry_history(
+    base_dir: &std::path::Path,
+    now_ms: u64,
+) -> VecDeque<TelemetryHistoryPoint> {
+    let path = base_dir.join(RECENT_TELEMETRY_FILE);
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return VecDeque::with_capacity(256);
+    };
+    let Ok(mut pts) = serde_json::from_str::<Vec<TelemetryHistoryPoint>>(&raw) else {
+        return VecDeque::with_capacity(256);
+    };
+    pts.retain(|p| {
+        p.timestamp_ms <= now_ms.saturating_add(5_000)
+            && now_ms.saturating_sub(p.timestamp_ms) <= RECENT_TELEMETRY_WINDOW_MS
+    });
+    pts.sort_by_key(|p| p.timestamp_ms);
+    if pts.len() > RECENT_TELEMETRY_MAX_POINTS {
+        let drop_n = pts.len() - RECENT_TELEMETRY_MAX_POINTS;
+        pts.drain(0..drop_n);
+    }
+    let mut deque = VecDeque::with_capacity(pts.len().max(256));
+    deque.extend(pts);
+    deque
+}
+
+fn save_recent_telemetry_history(
+    base_dir: &std::path::Path,
+    buf: &VecDeque<TelemetryHistoryPoint>,
+    now_ms: u64,
+) {
+    let recent: Vec<&TelemetryHistoryPoint> = buf
+        .iter()
+        .filter(|p| {
+            p.timestamp_ms <= now_ms.saturating_add(5_000)
+                && now_ms.saturating_sub(p.timestamp_ms) <= RECENT_TELEMETRY_WINDOW_MS
+        })
+        .collect();
+    let tail: &[&TelemetryHistoryPoint] = if recent.len() > RECENT_TELEMETRY_MAX_POINTS {
+        &recent[recent.len() - RECENT_TELEMETRY_MAX_POINTS..]
+    } else {
+        &recent[..]
+    };
+    if let Ok(json) = serde_json::to_vec(tail) {
+        let _ = std::fs::create_dir_all(base_dir);
+        let final_path = base_dir.join(RECENT_TELEMETRY_FILE);
+        let tmp_path = base_dir.join(format!("{}.tmp", RECENT_TELEMETRY_FILE));
+        if std::fs::write(&tmp_path, json).is_ok() {
+            if std::fs::rename(&tmp_path, &final_path).is_err() {
+                let _ = std::fs::copy(&tmp_path, &final_path);
+                let _ = std::fs::remove_file(&tmp_path);
+            }
+        }
+    }
+}
+
 impl TelemetryMonitor {
     pub fn new(
         base_dir: PathBuf,
@@ -1142,7 +1201,8 @@ impl TelemetryMonitor {
         initial_lifetime_playtime_mins: u64,
     ) -> Self {
         let cached = Arc::new(Mutex::new(HardwareTelemetry::default()));
-        let history = Arc::new(Mutex::new(VecDeque::with_capacity(256)));
+        let initial_history = load_recent_telemetry_history(&base_dir, now_unix_ms());
+        let history = Arc::new(Mutex::new(initial_history));
         let paused = Arc::new(AtomicBool::new(false));
         let diagnostic_hud_active = Arc::new(AtomicBool::new(false));
         let diagnostic_refresh_ms = Arc::new(AtomicU32::new(500));
@@ -1151,6 +1211,7 @@ impl TelemetryMonitor {
         let lifetime_uptime_seconds = Arc::new(AtomicU64::new(initial_lifetime_uptime_secs));
         let lifetime_playtime_minutes = Arc::new(AtomicU64::new(initial_lifetime_playtime_mins));
         let session_start = Instant::now();
+        let dir_for_recent_hist = base_dir.clone();
 
         // Lightweight persistent lifetime-uptime accumulator (flushes stats.json once per 60s!)
         {
@@ -1227,6 +1288,7 @@ impl TelemetryMonitor {
                 let mut last_gpu_sample: Option<DynamicGpuSample> = None;
                 let mut last_gpu_poll = Instant::now() - Duration::from_secs(60);
                 let mut last_history_push = Instant::now() - Duration::from_secs(60);
+                let mut last_history_flush = Instant::now();
                 let mut last_proc_poll = Instant::now() - Duration::from_secs(60);
                 let mut cached_top_cpu: Option<ProcessUsageItem> = None;
                 let mut cached_top_gpu: Option<ProcessUsageItem> = None;
@@ -1680,6 +1742,7 @@ impl TelemetryMonitor {
                             ram_percent: snap.ram_percent,
                             cpu_clock_mhz: snap.cpu_boost_clock_mhz.or(snap.cpu_clock_mhz),
                             gpu_clock_mhz: snap.gpu_clock_mhz,
+                            gpu_mem_clock_mhz: snap.gpu_mem_clock_mhz,
                             gpu_vram_used_mb: snap.gpu_vram_used_mb,
                             gpu_power_w: snap.gpu_power_w,
                             gpu_fan_rpm: snap.gpu_fan_rpm,
@@ -1688,6 +1751,14 @@ impl TelemetryMonitor {
                         };
                         if let Ok(mut hlock) = history_bg.lock() {
                             push_telemetry_history_point(&mut hlock, point);
+                            if last_history_flush.elapsed() >= Duration::from_secs(15) {
+                                last_history_flush = Instant::now();
+                                save_recent_telemetry_history(
+                                    &dir_for_recent_hist,
+                                    &hlock,
+                                    now_unix_ms(),
+                                );
+                            }
                         }
                     }
 
@@ -1779,6 +1850,12 @@ impl TelemetryMonitor {
             .saturating_add(self.session_start.elapsed().as_secs());
         snap.lifetime_playtime_minutes = self.lifetime_playtime_minutes.load(Ordering::Relaxed);
         snap
+    }
+
+    pub fn persist_recent_history_now(&self, base_dir: &std::path::Path) {
+        if let Ok(h) = self.history.lock() {
+            save_recent_telemetry_history(base_dir, &h, now_unix_ms());
+        }
     }
 
     pub fn history_snapshot(&self) -> Vec<TelemetryHistoryPoint> {
@@ -2908,6 +2985,7 @@ mod tests {
                     ram_percent: 58.0,
                     cpu_clock_mhz: Some(4450),
                     gpu_clock_mhz: Some(2520),
+                    gpu_mem_clock_mhz: Some(9501),
                     gpu_vram_used_mb: Some(6144),
                     gpu_power_w: Some(220.0),
                     gpu_fan_rpm: Some(1580),
@@ -2921,6 +2999,41 @@ mod tests {
         assert!(newest - oldest <= TELEMETRY_HISTORY_WINDOW_MS);
         assert!(buf.len() <= TELEMETRY_HISTORY_MAX_POINTS);
         assert!(buf.len() >= 595 && buf.len() <= 605);
+    }
+
+    #[test]
+    fn persists_and_prunes_recent_5m_telemetry_history() {
+        let dir = std::env::temp_dir().join(format!(
+            "primestation_tel_5m_{}",
+            now_unix_ms()
+        ));
+        let now = 2_000_000_000u64;
+        let mut buf = VecDeque::new();
+        for offset_ms in [400_000u64, 120_000u64, 5_000u64] {
+            buf.push_back(TelemetryHistoryPoint {
+                timestamp_ms: now - offset_ms,
+                cpu_temp_c: Some(55.0),
+                gpu_temp_c: Some(61.0),
+                cpu_usage_percent: 24.0,
+                gpu_usage_percent: Some(68.0),
+                ram_percent: 44.0,
+                cpu_clock_mhz: Some(4300),
+                gpu_clock_mhz: Some(1920),
+                gpu_mem_clock_mhz: Some(9501),
+                gpu_vram_used_mb: Some(6400),
+                gpu_power_w: Some(250.0),
+                gpu_fan_rpm: Some(1500),
+                cpu_fan_rpm: Some(1100),
+                gpu_fan_percent: Some(55),
+            });
+        }
+        save_recent_telemetry_history(&dir, &buf, now);
+        let loaded = load_recent_telemetry_history(&dir, now);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].timestamp_ms, now - 120_000);
+        assert_eq!(loaded[1].timestamp_ms, now - 5_000);
+        assert_eq!(loaded[1].gpu_mem_clock_mhz, Some(9501));
     }
 
     #[test]

@@ -3318,6 +3318,192 @@ pub async fn list_saved_game_backups(
     .unwrap_or_default()
 }
 
+/// Lists PrimeStation configuration, profile, library & trophy system backups stored in the
+/// unified Local Vault folder AND on the remote Save Vault (SMB / Google Drive / FTP records).
+pub async fn list_system_backups(
+    app_data_dir: &Path,
+    settings: &SaveVaultSettings,
+    profile_id: &str,
+    records: &[SaveBackupRecord],
+) -> Vec<crate::models::SystemBackupEntry> {
+    let dir_c = app_data_dir.to_path_buf();
+    let prof_c = profile_id.to_string();
+    let settings_c = settings.clone();
+    let records_c = records.to_vec();
+
+    tokio::task::spawn_blocking(move || {
+        let mut out: Vec<crate::models::SystemBackupEntry> = Vec::new();
+        let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+        let inspect_config_file =
+            |path: &Path, fallback_prof: &str, storage_kind: &str, backend: &str|
+             -> Option<crate::models::SystemBackupEntry> {
+                let meta = fs::metadata(path).ok()?;
+                if !meta.is_file() || meta.len() == 0 {
+                    return None;
+                }
+                let raw = fs::read_to_string(path).ok();
+                let parsed = raw
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+                let prof = parsed
+                    .as_ref()
+                    .and_then(|v| v["profileId"].as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(fallback_prof)
+                    .to_string();
+                let updated_at = parsed
+                    .as_ref()
+                    .and_then(|v| v["updatedAt"].as_str().map(String::from))
+                    .or_else(|| meta.modified().ok().map(system_time_to_rfc3339))
+                    .unwrap_or_else(|| Utc::now().to_rfc3339());
+                let content_hash = parsed
+                    .as_ref()
+                    .and_then(|v| v["contentHash"].as_str().map(String::from));
+                let mut included_files: Vec<String> = parsed
+                    .as_ref()
+                    .and_then(|v| v["files"].as_object())
+                    .map(|m| m.keys().cloned().collect())
+                    .unwrap_or_default();
+                included_files.sort();
+                let file_count = included_files.len().max(1);
+                let id = format!("sys_{}_{}_{}", storage_kind, backend, sanitize_slug(&prof));
+                let title = if storage_kind == "vault" {
+                    format!("PrimeStation Konfig & Profil ({})", prof)
+                } else {
+                    format!("PrimeStation Helyi Backup ({})", prof)
+                };
+                Some(crate::models::SystemBackupEntry {
+                    id,
+                    title,
+                    profile_id: prof,
+                    storage_kind: storage_kind.to_string(),
+                    backend: backend.to_string(),
+                    updated_at,
+                    size_bytes: meta.len(),
+                    file_count,
+                    backup_path: path.to_string_lossy().to_string(),
+                    included_files,
+                    content_hash,
+                })
+            };
+
+        // 1. Unified Local Vault config backups (active profile + all local profile folders)
+        let active_local = profile_pool_root(&dir_c, &prof_c)
+            .join("config")
+            .join("primestation_state.json");
+        if let Some(entry) = inspect_config_file(&active_local, &prof_c, "local", "local_vault") {
+            if seen_ids.insert(entry.id.clone()) {
+                out.push(entry);
+            }
+        }
+        let local_profiles_root = resolve_local_vault_root(&dir_c);
+        if let Ok(rd) = fs::read_dir(&local_profiles_root) {
+            for ent in rd.flatten() {
+                let pdir = ent.path();
+                if !pdir.is_dir() {
+                    continue;
+                }
+                let pname = ent.file_name().to_string_lossy().to_string();
+                if pname.starts_with('_') {
+                    continue;
+                }
+                let cfg_path = pdir.join("config").join("primestation_state.json");
+                if let Some(entry) = inspect_config_file(&cfg_path, &pname, "local", "local_vault") {
+                    if seen_ids.insert(entry.id.clone()) {
+                        out.push(entry);
+                    }
+                }
+            }
+        }
+
+        // 2. Remote Save Vault config backups (SMB / Google Drive Desktop mounted paths)
+        if settings_c.enabled {
+            let vault_root: Option<(PathBuf, &str)> = match settings_c.backend.as_str() {
+                "google_drive" => {
+                    let sd = settings_c.gdrive_local_sync_dir.trim();
+                    (!sd.is_empty()).then(|| (PathBuf::from(sd), "google_drive"))
+                }
+                "smb" => ensure_smb_mounted(&settings_c, false)
+                    .ok()
+                    .map(|p| (p, "smb")),
+                _ => None,
+            };
+            if let Some((vroot, bk)) = vault_root {
+                let sub = canonical_config_subpath(&prof_c);
+                let direct_cfg = vroot.join(&sub);
+                if let Some(entry) = inspect_config_file(&direct_cfg, &prof_c, "vault", bk) {
+                    if seen_ids.insert(entry.id.clone()) {
+                        out.push(entry);
+                    }
+                }
+                let cfg_root = vroot.join("config");
+                if let Ok(rd) = fs::read_dir(&cfg_root) {
+                    for ent in rd.flatten() {
+                        let p = ent.path();
+                        if p.is_dir() {
+                            let pname = ent.file_name().to_string_lossy().to_string();
+                            let cand = p.join("primestation_state.json");
+                            if let Some(entry) = inspect_config_file(&cand, &pname, "vault", bk) {
+                                if seen_ids.insert(entry.id.clone()) {
+                                    out.push(entry);
+                                }
+                            }
+                        } else if p.is_file()
+                            && ent.file_name().to_string_lossy().ends_with(".json")
+                        {
+                            if let Some(entry) = inspect_config_file(&p, &prof_c, "vault", bk) {
+                                if seen_ids.insert(entry.id.clone()) {
+                                    out.push(entry);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Fallback to recent remote config_bundle records (FTP / Google Drive OAuth API)
+        for rec in &records_c {
+            if rec.kind != "config_bundle" || rec.backend == "local_vault" {
+                continue;
+            }
+            let id = format!(
+                "sys_vault_{}_{}",
+                rec.backend,
+                sanitize_slug(&rec.profile_id)
+            );
+            if seen_ids.insert(id.clone()) {
+                out.push(crate::models::SystemBackupEntry {
+                    id,
+                    title: format!("PrimeStation Vault Backup ({})", rec.profile_id),
+                    profile_id: rec.profile_id.clone(),
+                    storage_kind: "vault".to_string(),
+                    backend: rec.backend.clone(),
+                    updated_at: rec.created_at.clone(),
+                    size_bytes: rec.size_bytes,
+                    file_count: 6,
+                    backup_path: rec.remote_path.clone(),
+                    included_files: vec![
+                        "settings.json".into(),
+                        "games.json".into(),
+                        "bookmarks.json".into(),
+                        "stats.json".into(),
+                        "trophies.json".into(),
+                        "captured_media.json".into(),
+                    ],
+                    content_hash: rec.detail.clone(),
+                });
+            }
+        }
+
+        out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        out
+    })
+    .await
+    .unwrap_or_default()
+}
+
 /// Restores a game's saves from the target profile's local Data Pool into the game's live save
 /// directory! Resolves `custom_save_dir` -> `meta.json.sourceDir` -> `discover_game_save_dir` so
 /// files ALWAYS return to the exact leaf subfolder even after the folder was emptied!

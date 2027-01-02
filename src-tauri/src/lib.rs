@@ -993,6 +993,7 @@ pub(crate) fn persist_critical_state_and_saves_sync(state: &AppState) {
         let _ = state.storage.save_captured_media(&cm);
     }
     state.telemetry.persist_lifetime_stats_now(&base_dir);
+    state.telemetry.persist_recent_history_now(&base_dir);
     // ONLY copy game saves if the user explicitly opted into Game Save Sync!
     if save_sync_enabled {
         save_vault::backup_active_profile_local_sync(&base_dir, &games_snapshot, &active_profile_folder);
@@ -4897,6 +4898,29 @@ async fn list_saved_game_backups_cmd(
 }
 
 #[tauri::command]
+async fn list_system_backups_cmd(
+    state: State<'_, AppState>,
+) -> Result<Vec<models::SystemBackupEntry>, String> {
+    let (vault_cfg, profile_id) = state
+        .settings
+        .lock()
+        .map(|s| {
+            (
+                s.save_vault.clone(),
+                save_vault::profile_folder_name(&s, &s.active_profile_id),
+            )
+        })
+        .unwrap_or_default();
+    let records = state
+        .vault_records
+        .lock()
+        .map(|r| r.clone())
+        .unwrap_or_default();
+    let base_dir = state.storage.base_dir.clone();
+    Ok(save_vault::list_system_backups(&base_dir, &vault_cfg, &profile_id, &records).await)
+}
+
+#[tauri::command]
 async fn backup_active_profile_on_logout_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -6034,6 +6058,7 @@ pub fn run() {
             restore_game_saves_vault_cmd,
             get_game_save_status_cmd,
             list_saved_game_backups_cmd,
+            list_system_backups_cmd,
             restore_profile_pool_save_cmd,
             restore_safety_save_cmd,
             set_game_custom_save_dir_cmd,

@@ -585,8 +585,17 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
   canvas#ls-diag-cv {{ width:100%; height:112px; display:block; border-radius:10px; background:rgba(2,6,16,.55); }}
   .stream-ctrl-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; align-items:end; }}
   .gp-touch-bar {{ display:flex; gap:8px; flex-wrap:wrap; align-items:center; justify-content:space-between; padding-top:10px; border-top:1px solid rgba(148,197,255,.12); }}
-  .m-card {{ background:rgba(6,11,24,.82); border:1px solid var(--border); border-radius:20px; overflow:hidden; display:flex; flex-direction:column; transition:transform .22s cubic-bezier(.22,1,.36,1),border-color .22s,box-shadow .22s; }}
+  .m-card {{ background:rgba(6,11,24,.82); border:1px solid var(--border); border-radius:20px; overflow:hidden; display:flex; flex-direction:column; transition:transform .22s cubic-bezier(.22,1,.36,1),border-color .22s,box-shadow .22s; position:relative; }}
   .m-card:hover {{ border-color:rgba(56,189,248,.52); transform:translateY(-3px); box-shadow:0 20px 44px rgba(0,0,0,.62); }}
+  .m-card.selected {{ border-color:#38bdf8; box-shadow:0 0 0 2px rgba(56,189,248,.65), 0 18px 40px rgba(14,165,233,.28); }}
+  .m-check {{ position:absolute; top:10px; left:10px; z-index:4; width:28px; height:28px; border-radius:999px; border:2px solid rgba(255,255,255,.78); background:rgba(2,6,18,.78); color:#fff; display:flex; align-items:center; justify-content:center; font-size:.82rem; font-weight:900; cursor:pointer; backdrop-filter:blur(8px); transition:all .16s; opacity:.78; }}
+  .m-card:hover .m-check, .m-card.selected .m-check, .m-select-mode .m-check {{ opacity:1; }}
+  .m-card.selected .m-check {{ background:linear-gradient(135deg,#38bdf8,#0ea5e9); border-color:#bae6fd; color:#020617; transform:scale(1.08); }}
+  .m-card .badge {{ left:46px; }}
+  .save-card {{ background:rgba(6,11,24,.86); border:1px solid var(--border); border-radius:20px; padding:16px 18px; display:flex; flex-direction:column; gap:10px; transition:border-color .2s; }}
+  .save-card:hover {{ border-color:rgba(56,189,248,.48); }}
+  .save-chips {{ display:flex; flex-wrap:wrap; gap:6px; }}
+  .save-chip {{ padding:3px 8px; border-radius:7px; background:rgba(255,255,255,.06); border:1px solid rgba(148,197,255,.14); font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:.69rem; color:#cbd5e1; max-width:210px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
   .m-thumb {{ aspect-ratio:16/9; background:radial-gradient(circle at 50% 45%,#162544,#070d1c); position:relative; cursor:pointer; display:flex; align-items:center; justify-content:center; overflow:hidden; }}
   .m-thumb img {{ width:100%; height:100%; object-fit:cover; transition:transform .35s cubic-bezier(.22,1,.36,1); }}
   .m-card:hover .m-thumb img {{ transform:scale(1.04); }}
@@ -955,18 +964,26 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
       <div id="t-list"></div>
     </section>
 
-    <!-- TAB 4: MEDIA GALLERY (LOCAL + SAVE VAULT — HUGE RESPONSIVE CARDS) -->
+    <!-- TAB 4: MEDIA GALLERY (LOCAL + SAVE VAULT + SAVES & BACKUPS) -->
     <section id="sec-media" class="hidden">
-      <div class="row" style="margin-bottom:16px;">
+      <div class="row" style="margin-bottom:14px;">
         <button class="btn active" data-mf="all">{f_all}</button>
         <button class="btn" data-mf="screenshot">{f_shot}</button>
         <button class="btn" data-mf="video">{f_vid}</button>
         <button class="btn" data-mf="local">💾 {f_local}</button>
         <button class="btn" data-mf="vault">☁ Vault</button>
+        <button class="btn" data-mf="saves">🎮 {f_saves}</button>
+        <button class="btn" data-mf="backups">🗄 {f_backups}</button>
         <select id="game-filter" style="width:auto;min-width:170px;padding:8px 12px;border-radius:999px;">
           <option value="all">{all_games_lbl}</option>
         </select>
-        <div class="seg" style="margin-left:auto;">
+        <div class="row" id="media-sel-bar" style="gap:6px;">
+          <button class="btn" id="media-sel-toggle">☑ {sel_mode_lbl}</button>
+          <button class="btn hidden" id="media-sel-all">{sel_all_lbl}</button>
+          <button class="btn hidden" id="media-sel-clear">{cancel_lbl}</button>
+          <button class="btn danger hidden" id="media-del-selected">🗑 {del_lbl} (0)</button>
+        </div>
+        <div class="seg" id="media-size-seg" style="margin-left:auto;">
           <button class="btn" data-msize="m">M</button>
           <button class="btn active" data-msize="l">L</button>
           <button class="btn" data-msize="xl">XL</button>
@@ -1750,10 +1767,15 @@ function evalBakedHermite(pA, pB, key, x) {{
 
 function seedRtHistory(history, vramTotMb) {{
   if (rtSeeded || !Array.isArray(history) || !history.length) return;
-  rtSeeded = true;
   const wallNow = Date.now();
   const perfNow = performance.now();
-  history.slice(-RT_CAP).forEach(p => {{
+  const fresh = history.filter(p => {{
+    const ts = p.timestampMs || 0;
+    return ts > 0 && wallNow - ts <= 5 * 60 * 1000 && ts <= wallNow + 5000;
+  }});
+  if (!fresh.length) return;
+  rtSeeded = true;
+  fresh.slice(-RT_CAP).forEach(p => {{
     const ageMs = Math.max(0, wallNow - (p.timestampMs || wallNow));
     const vramPct = vramTotMb && p.gpuVramUsedMb != null ? Math.min(100, (p.gpuVramUsedMb / vramTotMb) * 100) : null;
     rtBuf.push({{
@@ -1770,7 +1792,7 @@ function seedRtHistory(history, vramTotMb) {{
       cpuBoostMhz: p.cpuClockMhz ?? null,
       cpuAvgMhz: p.cpuClockMhz ?? null,
       gpuMhz: p.gpuClockMhz ?? null,
-      gpuMemMhz: null,
+      gpuMemMhz: p.gpuMemClockMhz ?? null,
       fps: null,
       low1: null,
       low01: null,
@@ -1779,6 +1801,7 @@ function seedRtHistory(history, vramTotMb) {{
   }});
   rtBuf.sort((a, b) => a.t - b.t);
   for (let i = 1; i < rtBuf.length - 1; i++) bakeImmutableTangentsAt(i);
+  updateRtLegends();
 }}
 
 function pushRtSample(tel, fps) {{
@@ -2915,15 +2938,104 @@ dz?.addEventListener("dragover", e => {{ e.preventDefault(); dz.classList.add("d
 dz?.addEventListener("dragleave", () => dz.classList.remove("drag"));
 dz?.addEventListener("drop", e => {{ e.preventDefault(); dz.classList.remove("drag"); if (e.dataTransfer?.files?.[0]) uploadTorrentFile(e.dataTransfer.files[0]); }});
 
-// === MEDIA GALLERY (LOCAL + SAVE VAULT) ===
+// === MEDIA GALLERY (LOCAL + SAVE VAULT + MULTI-SELECT + SAVES & BACKUPS) ===
+let mediaSelectMode = false;
+const selectedMediaIds = new Set();
+let savesPayload = null;
+let savesLoading = false;
+
+function updateMediaSelectBar() {{
+  const isSavesOrBackups = mediaFilter === "saves" || mediaFilter === "backups";
+  document.getElementById("media-sel-bar")?.classList.toggle("hidden", isSavesOrBackups);
+  document.getElementById("media-size-seg")?.classList.toggle("hidden", isSavesOrBackups);
+  document.getElementById("game-filter")?.classList.toggle("hidden", mediaFilter === "backups");
+  const grid = document.getElementById("m-grid");
+  grid?.classList.toggle("m-select-mode", mediaSelectMode || selectedMediaIds.size > 0);
+
+  const tog = document.getElementById("media-sel-toggle");
+  const allBtn = document.getElementById("media-sel-all");
+  const clrBtn = document.getElementById("media-sel-clear");
+  const delBtn = document.getElementById("media-del-selected");
+  const cnt = selectedMediaIds.size;
+
+  if (tog) {{
+    tog.classList.toggle("active", mediaSelectMode);
+    tog.textContent = mediaSelectMode
+      ? (IS_HU ? "☑ Kijelölés aktív" : "☑ Selecting")
+      : (IS_HU ? "☑ Kijelölés" : "☑ Select");
+  }}
+  if (allBtn) allBtn.classList.toggle("hidden", !(mediaSelectMode || cnt > 0));
+  if (clrBtn) clrBtn.classList.toggle("hidden", cnt === 0);
+  if (delBtn) {{
+    delBtn.classList.toggle("hidden", cnt === 0);
+    delBtn.textContent = IS_HU ? `🗑 Kijelöltek törlése (${{cnt}})` : `🗑 Delete Selected (${{cnt}})`;
+  }}
+}}
+
+function toggleMediaSelection(id, ev) {{
+  if (ev) ev.stopPropagation();
+  if (selectedMediaIds.has(id)) selectedMediaIds.delete(id);
+  else selectedMediaIds.add(id);
+  updateMediaSelectBar();
+  const card = document.querySelector(`.m-card[data-mid="${{CSS.escape(id)}}"]`);
+  if (card) {{
+    const on = selectedMediaIds.has(id);
+    card.classList.toggle("selected", on);
+    const chk = card.querySelector(".m-check");
+    if (chk) chk.textContent = on ? "✓" : "";
+  }}
+}}
+
+function onMediaCardClick(idx, id) {{
+  if (mediaSelectMode || selectedMediaIds.size > 0) {{
+    toggleMediaSelection(id);
+  }} else {{
+    openPreviewIdx(idx);
+  }}
+}}
+
+async function loadSavesAndBackups() {{
+  if (!ALLOW_M) return;
+  savesLoading = true;
+  try {{
+    const r = await fetch("/api/saves");
+    if (r.status === 401) {{ location.reload(); return; }}
+    if (r.ok) savesPayload = await r.json();
+  }} catch {{}}
+  savesLoading = false;
+  if (mediaFilter === "saves" || mediaFilter === "backups") renderMedia();
+}}
+
+async function triggerRemoteConfigBackup() {{
+  showToast(IS_HU ? "Rendszer backup készítése..." : "Creating system backup...");
+  try {{
+    const r = await fetch("/api/saves/backup-config", {{ method: "POST" }});
+    if (r.ok) {{
+      showToast(IS_HU ? "PrimeStation backup elkészült!" : "PrimeStation backup created!");
+      await loadSavesAndBackups();
+    }} else {{
+      const j = await r.json().catch(() => ({{}}));
+      showToast(j.error || (IS_HU ? "Backup hiba" : "Backup failed"));
+    }}
+  }} catch {{}}
+}}
+
 async function loadMedia() {{
   if (!ALLOW_M) return;
+  if (mediaFilter === "saves" || mediaFilter === "backups") {{
+    await loadSavesAndBackups();
+    return;
+  }}
   const grid = document.getElementById("m-grid");
   if (grid && !mediaItems.length) grid.innerHTML = `<div class="glass muted" style="grid-column:1/-1;text-align:center;">${{IS_HU ? "Betöltés (helyi + Save Vault)..." : "Loading (local + Save Vault)..."}}</div>`;
   try {{
     const r = await fetch("/api/media");
     if (r.status === 401) {{ location.reload(); return; }}
     mediaItems = await r.json();
+    const validIds = new Set(mediaItems.map(m => m.id));
+    for (const id of [...selectedMediaIds]) {{
+      if (!validIds.has(id)) selectedMediaIds.delete(id);
+    }}
     const sel = document.getElementById("game-filter");
     if (sel) {{
       const games = [...new Set(mediaItems.map(m => m.gameTitle || "PrimeStation"))].sort();
@@ -2937,8 +3049,168 @@ async function loadMedia() {{
   }} catch {{}}
 }}
 document.getElementById("game-filter")?.addEventListener("change", e => {{ gameFilter = e.target.value; renderMedia(); }});
+document.getElementById("media-sel-toggle")?.addEventListener("click", () => {{
+  mediaSelectMode = !mediaSelectMode;
+  if (!mediaSelectMode) selectedMediaIds.clear();
+  updateMediaSelectBar();
+  renderMedia();
+}});
+document.getElementById("media-sel-all")?.addEventListener("click", () => {{
+  const list = window.__filteredMedia || [];
+  const allSelected = list.length > 0 && list.every(m => selectedMediaIds.has(m.id));
+  if (allSelected) list.forEach(m => selectedMediaIds.delete(m.id));
+  else list.forEach(m => selectedMediaIds.add(m.id));
+  updateMediaSelectBar();
+  renderMedia();
+}});
+document.getElementById("media-sel-clear")?.addEventListener("click", () => {{
+  selectedMediaIds.clear();
+  mediaSelectMode = false;
+  updateMediaSelectBar();
+  renderMedia();
+}});
+document.getElementById("media-del-selected")?.addEventListener("click", () => {{
+  const ids = [...selectedMediaIds];
+  if (!ids.length) return;
+  const anyVault = mediaItems.some(m => selectedMediaIds.has(m.id) && m.hasVault);
+  openConfirm({{
+    title: IS_HU ? `${{ids.length}} média elem végleges törlése` : `Delete ${{ids.length}} Media Items Permanently`,
+    desc: anyVault
+      ? (IS_HU ? `Biztosan törlöd a kijelölt ${{ids.length}} képet/videót? A helyi fájlok ÉS a Save Vault példányok is véglegesen törlődnek.` : `Permanently delete ${{ids.length}} selected items? Both local files AND Save Vault copies will be removed.`)
+      : (IS_HU ? `Biztosan törlöd a kijelölt ${{ids.length}} képet/videót?` : `Permanently delete ${{ids.length}} selected items?`),
+    showCheck: false,
+    onConfirm: async () => {{
+      const r = await fetch("/api/media/delete-batch", {{
+        method: "POST",
+        headers: {{ "Content-Type": "application/json" }},
+        body: JSON.stringify({{ ids }}),
+      }});
+      if (r.ok) {{
+        const j = await r.json().catch(() => ({{}}));
+        selectedMediaIds.clear();
+        mediaSelectMode = false;
+        showToast(IS_HU ? `${{j.deleted || ids.length}} elem sikeresen törölve!` : `${{j.deleted || ids.length}} item(s) deleted!`);
+        await loadMedia();
+      }} else {{
+        showToast(IS_HU ? "Csoportos törlés sikertelen." : "Batch delete failed.");
+      }}
+    }}
+  }});
+}});
+
+function renderSavesView(grid) {{
+  updateMediaSelectBar();
+  if (savesLoading && !savesPayload) {{
+    grid.innerHTML = `<div class="glass muted" style="grid-column:1/-1;text-align:center;">${{IS_HU ? "Játékmentések beolvasása..." : "Scanning game saves..."}}</div>`;
+    return;
+  }}
+  const p = savesPayload || {{ gameSaves: [], profileId: "Player", saveSyncEnabled: false, vaultEnabled: false }};
+  const list = (p.gameSaves || []).filter(s => gameFilter === "all" || (s.gameTitle || "") === gameFilter);
+  const header = `<div class="glass" style="grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+    <div>
+      <strong style="font-size:.98rem;">🎮 ${{IS_HU ? "Játékmentések" : "Game Saves"}} (${{list.length}})</strong>
+      <div class="muted" style="margin-top:3px;">${{IS_HU
+        ? `Aktív profil: <b>${{esc(p.profileId)}}</b> • Automatikus profil-szinkron: <b>${{p.saveSyncEnabled ? "Bekapcsolva" : "Kikapcsolva"}}</b> • Save Vault: <b>${{p.vaultEnabled ? (p.vaultBackend || "Aktív").toUpperCase() : "Helyi Vault"}}</b>`
+        : `Active Profile: <b>${{esc(p.profileId)}}</b> • Auto Profile Sync: <b>${{p.saveSyncEnabled ? "Enabled" : "Disabled"}}</b> • Save Vault: <b>${{p.vaultEnabled ? (p.vaultBackend || "Active").toUpperCase() : "Local Vault"}}</b>`}}</div>
+    </div>
+    <span class="pill ${{p.saveSyncEnabled ? "seed" : "pause"}}">${{p.saveSyncEnabled ? (IS_HU ? "● Profilváltáskor backupol" : "● Backs up on profile switch") : (IS_HU ? "○ Csak kézi mentés" : "○ Manual backup only")}}</span>
+  </div>`;
+  if (!list.length) {{
+    grid.innerHTML = header + `<div class="glass muted" style="grid-column:1/-1;text-align:center;padding:28px;">${{IS_HU ? "Még nincs mentett játékmentés ehhez a profilhoz." : "No saved game backups found for this profile yet."}}</div>`;
+    return;
+  }}
+  grid.innerHTML = header + list.map(s => {{
+    const isVault = s.storageKind === "vault";
+    const badge = isVault
+      ? `<span class="badge-vault">☁ Vault (${{esc((s.backend || "NAS").toUpperCase())}})</span>`
+      : `<span class="badge-local">💾 ${{IS_HU ? "Helyi Profil" : "Local Profile"}}</span>`;
+    const chips = (s.sampleFiles || []).slice(0, 6).map(fn => `<span class="save-chip">${{esc(fn)}}</span>`).join("");
+    const more = s.fileCount > (s.sampleFiles || []).length ? `<span class="save-chip">+${{s.fileCount - (s.sampleFiles || []).length}}</span>` : "";
+    return `<div class="save-card">
+      <div class="row" style="justify-content:space-between;align-items:flex-start;gap:10px;">
+        <div style="min-width:0;flex:1;">
+          <div style="font-weight:900;font-size:.98rem;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${{esc(s.gameTitle)}}</div>
+          <div class="muted" style="margin-top:2px;">👤 ${{esc(s.profileId)}} • ${{s.fileCount}} ${{IS_HU ? "fájl" : "files"}} • ${{fmtSize(s.sizeBytes)}} • ${{new Date(s.updatedAt).toLocaleString()}}</div>
+        </div>
+        ${{badge}}
+      </div>
+      ${{s.sourceDir ? `<div class="muted" style="font-family:ui-monospace,monospace;font-size:.71rem;word-break:break-all;opacity:.72;">📁 ${{esc(s.sourceDir)}}</div>` : ""}}
+      ${{chips ? `<div class="save-chips">${{chips}}${{more}}</div>` : ""}}
+    </div>`;
+  }}).join("");
+}}
+
+function renderBackupsView(grid) {{
+  updateMediaSelectBar();
+  if (savesLoading && !savesPayload) {{
+    grid.innerHTML = `<div class="glass muted" style="grid-column:1/-1;text-align:center;">${{IS_HU ? "Backupok betöltése..." : "Loading backups..."}}</div>`;
+    return;
+  }}
+  const p = savesPayload || {{ systemBackups: [], safetyBackups: [], profileId: "Player", vaultEnabled: false }};
+  const sysList = p.systemBackups || [];
+  const safList = p.safetyBackups || [];
+
+  const header = `<div class="glass" style="grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+    <div>
+      <strong style="font-size:.98rem;">🗄 ${{IS_HU ? "PrimeStation Rendszer- és Biztonsági Backupok" : "PrimeStation System & Safety Backups"}} (${{sysList.length + safList.length}})</strong>
+      <div class="muted" style="margin-top:3px;">${{IS_HU
+        ? "Beállítások, könyvtár, trófeák, profilok és visszaállítás előtti _safety biztonsági pillanatképek külön áttekintve."
+        : "PrimeStation settings, library, trophies, profiles, and pre-restore _safety snapshots shown separately."}}</div>
+    </div>
+    <button class="btn sky" onclick="triggerRemoteConfigBackup()">☁ ${{IS_HU ? "Konfig Backup most" : "Backup Config Now"}}</button>
+  </div>`;
+
+  let html = header;
+  html += `<div style="grid-column:1/-1;font-size:.78rem;font-weight:900;letter-spacing:.1em;text-transform:uppercase;color:#93c5fd;margin-top:4px;">⚙ ${{IS_HU ? "Rendszer & Konfiguráció Backupok" : "System & Configuration Backups"}} (${{sysList.length}})</div>`;
+  if (!sysList.length) {{
+    html += `<div class="glass muted" style="grid-column:1/-1;text-align:center;padding:18px;">${{IS_HU ? "Még nincs PrimeStation rendszer backup. Kattints a fenti gombra az azonnali mentéshez!" : "No PrimeStation system backups yet. Click Backup Config Now above!"}}</div>`;
+  }} else {{
+    html += sysList.map(b => {{
+      const isVault = b.storageKind === "vault";
+      const badge = isVault
+        ? `<span class="badge-vault">☁ Vault (${{esc((b.backend || "NAS").toUpperCase())}})</span>`
+        : `<span class="badge-local">💾 ${{IS_HU ? "Helyi Vault" : "Local Vault"}}</span>`;
+      const chips = (b.includedFiles || []).map(fn => `<span class="save-chip">${{esc(fn)}}</span>`).join("");
+      return `<div class="save-card">
+        <div class="row" style="justify-content:space-between;align-items:flex-start;gap:10px;">
+          <div style="min-width:0;flex:1;">
+            <div style="font-weight:900;font-size:.96rem;color:#fff;">${{esc(b.title)}}</div>
+            <div class="muted" style="margin-top:2px;">👤 ${{esc(b.profileId)}} • ${{b.fileCount}} ${{IS_HU ? "fájl" : "files"}} • ${{fmtSize(b.sizeBytes)}} • ${{new Date(b.updatedAt).toLocaleString()}}</div>
+          </div>
+          ${{badge}}
+        </div>
+        <div class="muted" style="font-family:ui-monospace,monospace;font-size:.7rem;word-break:break-all;opacity:.7;">📁 ${{esc(b.backupPath)}}</div>
+        ${{chips ? `<div class="save-chips">${{chips}}</div>` : ""}}
+      </div>`;
+    }}).join("");
+  }}
+
+  html += `<div style="grid-column:1/-1;font-size:.78rem;font-weight:900;letter-spacing:.1em;text-transform:uppercase;color:#fcd34d;margin-top:8px;">🛡 ${{IS_HU ? "Automatikus Biztonsági Pillanatképek (_safety)" : "Automatic Safety Snapshots (_safety)"}} (${{safList.length}})</div>`;
+  if (!safList.length) {{
+    html += `<div class="glass muted" style="grid-column:1/-1;text-align:center;padding:18px;">${{IS_HU ? "Nincs _safety biztonsági pillanatkép (automatikusan készül minden mentés-visszaállítás előtt)." : "No _safety snapshots yet (created automatically before any game save restore)."}}</div>`;
+  }} else {{
+    html += safList.map(s => {{
+      const chips = (s.sampleFiles || []).slice(0, 6).map(fn => `<span class="save-chip">${{esc(fn)}}</span>`).join("");
+      return `<div class="save-card">
+        <div class="row" style="justify-content:space-between;align-items:flex-start;gap:10px;">
+          <div style="min-width:0;flex:1;">
+            <div style="font-weight:900;font-size:.96rem;color:#fff;">${{esc(s.gameTitle)}}</div>
+            <div class="muted" style="margin-top:2px;">${{s.fileCount}} ${{IS_HU ? "fájl" : "files"}} • ${{fmtSize(s.sizeBytes)}} • ${{new Date(s.updatedAt).toLocaleString()}}</div>
+          </div>
+          <span class="badge-wait">🛡 _safety</span>
+        </div>
+        ${{chips ? `<div class="save-chips">${{chips}}</div>` : ""}}
+      </div>`;
+    }}).join("");
+  }}
+  grid.innerHTML = html;
+}}
+
 function renderMedia() {{
   const grid = document.getElementById("m-grid");
+  if (mediaFilter === "saves") {{ renderSavesView(grid); return; }}
+  if (mediaFilter === "backups") {{ renderBackupsView(grid); return; }}
+  updateMediaSelectBar();
   const filtered = mediaItems.filter(m => {{
     if (mediaFilter === "screenshot" && m.kind !== "screenshot") return false;
     if (mediaFilter === "video" && m.kind !== "video") return false;
@@ -2955,12 +3227,15 @@ function renderMedia() {{
   grid.innerHTML = filtered.map((m, idx) => {{
     const isVid = m.kind === "video";
     const idEnc = encodeURIComponent(m.id);
+    const idJs = JSON.stringify(m.id).replace(/"/g, "&quot;");
+    const isSel = selectedMediaIds.has(m.id);
     const badges = [];
     if (m.hasVault) badges.push(`<span class="badge-vault">☁ Vault</span>`);
     if (m.pendingUpload) badges.push(`<span class="badge-wait">⏳ ${{IS_HU ? "Feltöltésre vár" : "Pending"}}</span>`);
     else if (m.hasLocal) badges.push(`<span class="badge-local">💾 ${{IS_HU ? "Helyi" : "Local"}}</span>`);
-    return `<div class="m-card">
-      <div class="m-thumb" onclick="openPreviewIdx(${{idx}})">
+    return `<div class="m-card${{isSel ? " selected" : ""}}" data-mid="${{esc(m.id)}}">
+      <div class="m-thumb" onclick="onMediaCardClick(${{idx}}, ${{idJs}})">
+        <button type="button" class="m-check" title="${{IS_HU ? "Kijelölés" : "Select"}}" onclick="toggleMediaSelection(${{idJs}}, event)">${{isSel ? "✓" : ""}}</button>
         <img src="/api/media/${{idEnc}}/thumb" onerror="this.style.display='none'" loading="lazy" />
         ${{isVid ? `<div class="m-play-orb">▶</div>` : ""}}
         <span class="badge">${{isVid ? "🎬 " + (m.durationSecs || 30) + "s" : "📷 " + (m.width && m.height ? m.width + "×" + m.height : "IMG")}}</span>
@@ -3216,6 +3491,9 @@ document.querySelectorAll("[data-mf]").forEach(btn => {{
   btn.addEventListener("click", () => {{
     mediaFilter = btn.getAttribute("data-mf");
     document.querySelectorAll("[data-mf]").forEach(b => b.classList.toggle("active", b === btn));
+    if ((mediaFilter === "saves" || mediaFilter === "backups") && !savesPayload) {{
+      loadSavesAndBackups();
+    }}
     renderMedia();
   }});
 }});
@@ -4891,6 +5169,10 @@ if (!document.getElementById("app-view").classList.contains("hidden")) {{
         f_shot = if is_hu { "Screenshotok" } else { "Screenshots" },
         f_vid = if is_hu { "Videók" } else { "Videos" },
         f_local = if is_hu { "Helyi" } else { "Local" },
+        f_saves = if is_hu { "Mentések" } else { "Game Saves" },
+        f_backups = if is_hu { "Backupok" } else { "Backups" },
+        sel_mode_lbl = if is_hu { "Kijelölés" } else { "Select" },
+        sel_all_lbl = if is_hu { "Összes" } else { "Select All" },
         all_games_lbl = if is_hu { "Összes játék" } else { "All Games" },
         refresh_lbl = if is_hu { "Frissítés" } else { "Refresh" },
         dl_lbl = if is_hu { "Letöltés" } else { "Download" },

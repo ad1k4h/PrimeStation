@@ -6537,7 +6537,6 @@ export const SettingsScreen: React.FC = () => {
                   >
                     <BrandIcon idOrUrl="revolut" className="w-5 h-5 text-white" />
                     <span>{t.donate.revolutLabel}</span>
-                    <span className="text-[11px] font-mono text-white/70">@ad1k4h</span>
                   </button>
                 </div>
               </div>

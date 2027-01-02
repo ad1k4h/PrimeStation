@@ -1590,6 +1590,169 @@ async fn handle_connection(
         return write_json(&mut stream, "200 OK", serde_json::Value::Array(items)).await;
     }
 
+    // --- MULTI-SELECT BATCH MEDIA DELETE (Local + Save Vault) ---
+    if req.path == "/api/media/delete-batch" && req.method == "POST" {
+        if !portal_cfg.allow_media {
+            return write_json(&mut stream, "403 Forbidden", serde_json::json!({ "error": "Disabled" })).await;
+        }
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(&req.body) else {
+            return write_json(&mut stream, "400 Bad Request", serde_json::json!({ "error": "Bad JSON" })).await;
+        };
+        let ids: std::collections::HashSet<String> = v["ids"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if ids.is_empty() {
+            return write_json(&mut stream, "200 OK", serde_json::json!({ "ok": true, "deleted": 0 })).await;
+        }
+        let removed_items: Vec<crate::models::CapturedMediaItem> = {
+            let mut removed = Vec::new();
+            if let Ok(mut lock) = state.captured_media.lock() {
+                let mut kept = Vec::with_capacity(lock.len());
+                for item in lock.drain(..) {
+                    if ids.contains(&item.id) {
+                        removed.push(item);
+                    } else {
+                        kept.push(item);
+                    }
+                }
+                *lock = kept;
+                let _ = state.storage.save_captured_media(&lock);
+            }
+            removed
+        };
+        let deleted_count = removed_items.len();
+        for removed in &removed_items {
+            if let Some(ref lp) = removed.local_path {
+                let _ = fs::remove_file(lp);
+            }
+            if let Some(ref tp) = removed.thumb_path {
+                let _ = fs::remove_file(tp);
+            }
+            let cached = state
+                .storage
+                .base_dir
+                .join("cache")
+                .join("vault_media")
+                .join(format!(
+                    "{}_{}",
+                    &removed.id[..8.min(removed.id.len())],
+                    removed.file_name
+                ));
+            if cached.exists() {
+                let _ = fs::remove_file(cached);
+            }
+            if removed.remote_ref.is_some() {
+                let _ = crate::save_vault::delete_media_file(&vault_cfg, removed).await;
+            }
+        }
+        if deleted_count > 0 {
+            let sub_hu = format!("{} média elem törölve • {}", deleted_count, client_ip);
+            let sub_en = format!("{} media item(s) deleted • {}", deleted_count, client_ip);
+            state.web_portal.push_activity(
+                &client_ip,
+                "warning",
+                if lang == "hu" { "Média csoportos törlése" } else { "Batch Media Deleted" },
+                if lang == "hu" { &sub_hu } else { &sub_en },
+            );
+            crate::notify_web_portal_event(
+                &app,
+                "Média törölve távolról",
+                "Media Deleted Remotely",
+                &sub_hu,
+                &sub_en,
+                "warning",
+                "WEB PORTAL",
+            );
+        }
+        return write_json(
+            &mut stream,
+            "200 OK",
+            serde_json::json!({ "ok": true, "deleted": deleted_count }),
+        )
+        .await;
+    }
+
+    // --- GAME SAVES & SYSTEM BACKUPS API (Separate Game Saves vs Config/Safety Backups!) ---
+    if req.path == "/api/saves" && req.method == "GET" {
+        if !portal_cfg.allow_media {
+            return write_json(&mut stream, "403 Forbidden", serde_json::json!({ "error": "Disabled" })).await;
+        }
+        let games = state.games.lock().map(|g| g.clone()).unwrap_or_default();
+        let records = state.vault_records.lock().map(|r| r.clone()).unwrap_or_default();
+        let base_dir = state.storage.base_dir.clone();
+        let all_saves =
+            crate::save_vault::list_saved_game_backups(&base_dir, &vault_cfg, &games, &profile_id)
+                .await;
+        let system_backups =
+            crate::save_vault::list_system_backups(&base_dir, &vault_cfg, &profile_id, &records)
+                .await;
+        let (safety_backups, game_saves): (Vec<_>, Vec<_>) = all_saves
+            .into_iter()
+            .partition(|e| e.storage_kind == "safety");
+        return write_json(
+            &mut stream,
+            "200 OK",
+            serde_json::json!({
+                "profileId": profile_id,
+                "saveSyncEnabled": vault_cfg.game_save_sync_enabled,
+                "vaultEnabled": vault_cfg.enabled,
+                "vaultBackend": vault_cfg.backend,
+                "gameSaves": game_saves,
+                "systemBackups": system_backups,
+                "safetyBackups": safety_backups,
+            }),
+        )
+        .await;
+    }
+
+    if req.path == "/api/saves/backup-config" && req.method == "POST" {
+        if !portal_cfg.allow_media {
+            return write_json(&mut stream, "403 Forbidden", serde_json::json!({ "error": "Disabled" })).await;
+        }
+        let base_dir = state.storage.base_dir.clone();
+        match crate::save_vault::backup_primestation_bundle(
+            Some(&app),
+            &vault_cfg,
+            &base_dir,
+            &profile_id,
+        )
+        .await
+        {
+            Ok(rec) => {
+                if let Ok(mut lock) = state.vault_records.lock() {
+                    lock.insert(0, rec.clone());
+                    lock.truncate(80);
+                    let _ = state.storage.save_vault_records(&lock);
+                }
+                let sub = format!("{} ({}) • {}", profile_id, rec.backend, client_ip);
+                state.web_portal.push_activity(
+                    &client_ip,
+                    "success",
+                    if lang == "hu" { "PrimeStation Backup készült" } else { "PrimeStation Backup Created" },
+                    &sub,
+                );
+                crate::notify_web_portal_event(
+                    &app,
+                    "Rendszer Backup elkészült",
+                    "System Backup Completed",
+                    &sub,
+                    &sub,
+                    "success",
+                    "SAVE VAULT",
+                );
+                return write_json(&mut stream, "200 OK", serde_json::json!({ "ok": true, "record": rec })).await;
+            }
+            Err(e) => {
+                return write_json(&mut stream, "500 Internal Server Error", serde_json::json!({ "error": e })).await;
+            }
+        }
+    }
+
     if let Some(rest) = req.path.strip_prefix("/api/media/") {
         if !portal_cfg.allow_media {
             return write_response(&mut stream, "403 Forbidden", "text/plain", &[], b"Disabled").await;

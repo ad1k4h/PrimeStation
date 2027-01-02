@@ -843,6 +843,25 @@ pub struct SavedGameBackupEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SystemBackupEntry {
+    pub id: String,
+    pub title: String,
+    pub profile_id: String,
+    /// "local" | "vault"
+    pub storage_kind: String,
+    pub backend: String,
+    pub updated_at: String,
+    pub size_bytes: u64,
+    pub file_count: usize,
+    pub backup_path: String,
+    #[serde(default)]
+    pub included_files: Vec<String>,
+    #[serde(default)]
+    pub content_hash: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProfileSyncProgressEvent {
     pub active: bool,
     /// "logout" | "backup" | "restore" | "vault_check" | "done"
@@ -1843,6 +1862,8 @@ pub struct TelemetryHistoryPoint {
     pub cpu_clock_mhz: Option<u32>,
     #[serde(default)]
     pub gpu_clock_mhz: Option<u32>,
+    #[serde(default)]
+    pub gpu_mem_clock_mhz: Option<u32>,
     #[serde(default)]
     pub gpu_vram_used_mb: Option<u64>,
     #[serde(default)]

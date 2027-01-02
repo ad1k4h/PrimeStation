@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Cloud,
+  Database,
   Film,
   FolderOpen,
   HardDrive,
@@ -26,7 +27,7 @@ import {
 } from "../input/spatialNav";
 import { api, isTauriRuntime, resolveAssetUrl } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
-import type { CapturedMediaItem, SavedGameBackupEntry } from "../types";
+import type { CapturedMediaItem, SavedGameBackupEntry, SystemBackupEntry } from "../types";
 import { BottomHintBar } from "./BottomHintBar";
 import { formatBitrate } from "./TopBar";
 
@@ -54,9 +55,12 @@ export const MediaGalleryScreen: React.FC = () => {
 
   const isHu = settings.language === "hu";
   const [selectedGameId, setSelectedGameId] = useState<string>("all");
-  const [kindFilter, setKindFilter] = useState<"all" | "screenshot" | "video" | "saves">("all");
+  const [kindFilter, setKindFilter] = useState<"all" | "screenshot" | "video" | "saves" | "backups">("all");
   const [savedBackups, setSavedBackups] = useState<SavedGameBackupEntry[]>([]);
+  const [systemBackups, setSystemBackups] = useState<SystemBackupEntry[]>([]);
   const [savesLoading, setSavesLoading] = useState(false);
+  const [backingUpConfig, setBackingUpConfig] = useState(false);
+  const [restoringConfig, setRestoringConfig] = useState(false);
   const [restoringSaveId, setRestoringSaveId] = useState<string | null>(null);
   const [confirmRestoreEntry, setConfirmRestoreEntry] = useState<SavedGameBackupEntry | null>(null);
   const [viewerItem, setViewerItem] = useState<CapturedMediaItem | null>(null);
@@ -68,14 +72,67 @@ export const MediaGalleryScreen: React.FC = () => {
     if (!isTauriRuntime()) return;
     setSavesLoading(true);
     try {
-      const list = await api.listSavedGameBackups();
+      const [list, sysList] = await Promise.all([
+        api.listSavedGameBackups(),
+        api.listSystemBackups(),
+      ]);
       setSavedBackups(list);
+      setSystemBackups(sysList);
     } catch {
       setSavedBackups([]);
+      setSystemBackups([]);
     } finally {
       setSavesLoading(false);
     }
   }, []);
+
+  const triggerConfigBackupNow = useCallback(async () => {
+    if (!isTauriRuntime() || backingUpConfig) return;
+    ps5Audio.playSelect();
+    setBackingUpConfig(true);
+    try {
+      const rec = await api.backupPrimeStationVault();
+      pushToast({
+        title: isHu ? "PrimeStation Backup elkészült!" : "PrimeStation Backup Created!",
+        subtitle: rec.gameTitle || rec.backend,
+        kind: "success",
+      });
+      await loadSavedBackups();
+    } catch (e) {
+      pushToast({
+        title: isHu ? "Backup hiba" : "Backup Failed",
+        subtitle: String(e),
+        kind: "warning",
+      });
+    } finally {
+      setBackingUpConfig(false);
+    }
+  }, [backingUpConfig, isHu, pushToast, loadSavedBackups]);
+
+  const triggerConfigRestoreNow = useCallback(async () => {
+    if (!isTauriRuntime() || restoringConfig) return;
+    ps5Audio.playSelect();
+    setRestoringConfig(true);
+    try {
+      const restored = await api.restorePrimeStationVault();
+      usePrimeStore.setState({ settings: restored });
+      pushToast({
+        title: isHu ? "PrimeStation Konfig visszaállítva!" : "PrimeStation Config Restored!",
+        subtitle: isHu
+          ? "Beállítások, könyvtár és trófeák frissítve."
+          : "Settings, library, and trophies refreshed.",
+        kind: "success",
+      });
+    } catch (e) {
+      pushToast({
+        title: isHu ? "Konfig visszaállítási hiba" : "Config Restore Failed",
+        subtitle: String(e),
+        kind: "warning",
+      });
+    } finally {
+      setRestoringConfig(false);
+    }
+  }, [restoringConfig, isHu, pushToast]);
 
   useEffect(() => {
     void loadCapturedMedia(null);
@@ -146,17 +203,34 @@ export const MediaGalleryScreen: React.FC = () => {
     return Array.from(map.values()).sort((a, b) => b.count - a.count);
   }, [capturedMedia]);
 
+  const gameSavesOnly = useMemo(
+    () => savedBackups.filter((s) => s.storageKind !== "safety"),
+    [savedBackups],
+  );
+
+  const safetySnapshotsOnly = useMemo(
+    () => savedBackups.filter((s) => s.storageKind === "safety"),
+    [savedBackups],
+  );
+
   const filteredSaves = useMemo(
     () =>
-      savedBackups.filter((s) => selectedGameId === "all" || s.gameId === selectedGameId),
-    [savedBackups, selectedGameId],
+      gameSavesOnly.filter((s) => selectedGameId === "all" || s.gameId === selectedGameId),
+    [gameSavesOnly, selectedGameId],
   );
 
   const filtered = useMemo(
     () =>
       capturedMedia.filter((m) => {
         if (selectedGameId !== "all" && m.gameId !== selectedGameId) return false;
-        if (kindFilter !== "all" && kindFilter !== "saves" && m.kind !== kindFilter) return false;
+        if (
+          kindFilter !== "all" &&
+          kindFilter !== "saves" &&
+          kindFilter !== "backups" &&
+          m.kind !== kindFilter
+        ) {
+          return false;
+        }
         return true;
       }),
     [capturedMedia, selectedGameId, kindFilter],
@@ -323,9 +397,17 @@ export const MediaGalleryScreen: React.FC = () => {
               PrimeStation • {isHu ? "Média" : "Media"}
             </p>
             <h1 className="text-2xl xl:text-3xl font-bold text-white">
-              {isHu
-                ? `Saját Médiatár (${filtered.length})`
-                : `Media Gallery (${filtered.length})`}
+              {kindFilter === "saves"
+                ? isHu
+                  ? `Játékmentések (${filteredSaves.length})`
+                  : `Game Saves (${filteredSaves.length})`
+                : kindFilter === "backups"
+                  ? isHu
+                    ? `Rendszer- és Biztonsági Backupok (${systemBackups.length + safetySnapshotsOnly.length})`
+                    : `System & Safety Backups (${systemBackups.length + safetySnapshotsOnly.length})`
+                  : isHu
+                    ? `Saját Médiatár (${filtered.length})`
+                    : `Media Gallery (${filtered.length})`}
             </h1>
           </div>
         </div>
@@ -339,8 +421,13 @@ export const MediaGalleryScreen: React.FC = () => {
               { id: "video", hu: "Replay Videók", en: "Replay Clips" },
               {
                 id: "saves",
-                hu: `Mentések (${savedBackups.length})`,
-                en: `Game Saves (${savedBackups.length})`,
+                hu: `Mentések (${gameSavesOnly.length})`,
+                en: `Game Saves (${gameSavesOnly.length})`,
+              },
+              {
+                id: "backups",
+                hu: `Backupok (${systemBackups.length + safetySnapshotsOnly.length})`,
+                en: `Backups (${systemBackups.length + safetySnapshotsOnly.length})`,
               },
             ] as const
           ).map((f) => (
@@ -349,7 +436,7 @@ export const MediaGalleryScreen: React.FC = () => {
               onClick={() => {
                 ps5Audio.playTab();
                 setKindFilter(f.id);
-                if (f.id === "saves") void loadSavedBackups();
+                if (f.id === "saves" || f.id === "backups") void loadSavedBackups();
               }}
               className={`px-4 py-2 rounded-full text-xs font-bold transition cursor-pointer ${
                 kindFilter === f.id
@@ -363,39 +450,41 @@ export const MediaGalleryScreen: React.FC = () => {
         </div>
       </div>
 
-      {/* Per-Game Filter Strip */}
-      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1 px-1 shrink-0">
-        <button
-          data-default-focus="true"
-          onClick={() => {
-            ps5Audio.playTab();
-            setSelectedGameId("all");
-          }}
-          className={`px-4 py-2 rounded-full text-xs font-bold shrink-0 transition cursor-pointer ${
-            selectedGameId === "all"
-              ? "bg-sky-400 text-slate-950"
-              : "bg-white/10 text-white/80 hover:bg-white/20"
-          }`}
-        >
-          {isHu ? `Összes játék (${capturedMedia.length})` : `All Games (${capturedMedia.length})`}
-        </button>
-        {gameChips.map((g) => (
+      {/* Per-Game Filter Strip (hidden on System Backups tab) */}
+      {kindFilter !== "backups" && (
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1 px-1 shrink-0">
           <button
-            key={g.id}
+            data-default-focus="true"
             onClick={() => {
               ps5Audio.playTab();
-              setSelectedGameId(g.id);
+              setSelectedGameId("all");
             }}
-            className={`px-4 py-2 rounded-full text-xs font-semibold shrink-0 transition cursor-pointer ${
-              selectedGameId === g.id
-                ? "bg-sky-400 text-slate-950 font-bold"
+            className={`px-4 py-2 rounded-full text-xs font-bold shrink-0 transition cursor-pointer ${
+              selectedGameId === "all"
+                ? "bg-sky-400 text-slate-950"
                 : "bg-white/10 text-white/80 hover:bg-white/20"
             }`}
           >
-            {g.title} ({g.count})
+            {isHu ? `Összes játék (${capturedMedia.length})` : `All Games (${capturedMedia.length})`}
           </button>
-        ))}
-      </div>
+          {gameChips.map((g) => (
+            <button
+              key={g.id}
+              onClick={() => {
+                ps5Audio.playTab();
+                setSelectedGameId(g.id);
+              }}
+              className={`px-4 py-2 rounded-full text-xs font-semibold shrink-0 transition cursor-pointer ${
+                selectedGameId === g.id
+                  ? "bg-sky-400 text-slate-950 font-bold"
+                  : "bg-white/10 text-white/80 hover:bg-white/20"
+              }`}
+            >
+              {g.title} ({g.count})
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Non-blocking Save Vault Preloader / Local Fallback Indicator */}
       {(capturedMediaLoading || vaultMediaOnline === false) && (
@@ -421,9 +510,212 @@ export const MediaGalleryScreen: React.FC = () => {
         </div>
       )}
 
-      {/* Main Grid (Media OR Saved Game Backups) */}
+      {/* Main Grid (Media OR Game Saves OR System & Safety Backups) */}
       <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar px-2 py-2">
-        {kindFilter === "saves" ? (
+        {kindFilter === "backups" ? (
+          <div className="space-y-6 pb-4">
+            <div className="rounded-2xl bg-gradient-to-r from-sky-500/15 via-indigo-500/10 to-black/40 border border-sky-400/30 p-4 flex items-center justify-between gap-4 flex-wrap">
+              <div>
+                <h2 className="text-base font-bold text-white flex items-center gap-2">
+                  <Database className="w-4 h-4 text-sky-300" />
+                  <span>
+                    {isHu
+                      ? "PrimeStation Rendszer- és Biztonsági Backupok"
+                      : "PrimeStation System & Safety Backups"}
+                  </span>
+                </h2>
+                <p className="text-xs text-white/65 mt-0.5">
+                  {isHu
+                    ? "Külön áttekintve: PrimeStation beállítások, könyvtár, trófeák, profilok és automatikus visszaállítás előtti _safety mentések."
+                    : "Shown separately: PrimeStation config, library, trophies, profiles, and automatic pre-restore _safety snapshots."}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  disabled={backingUpConfig}
+                  onClick={() => void triggerConfigBackupNow()}
+                  className="h-9 px-4 rounded-xl bg-sky-400 hover:bg-sky-300 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition disabled:opacity-50"
+                >
+                  <Cloud className="w-3.5 h-3.5" />
+                  <span>
+                    {backingUpConfig
+                      ? isHu
+                        ? "Mentés..."
+                        : "Backing up..."
+                      : isHu
+                        ? "Konfig Backup most"
+                        : "Backup Config Now"}
+                  </span>
+                </button>
+                <button
+                  disabled={restoringConfig || systemBackups.length === 0}
+                  onClick={() => void triggerConfigRestoreNow()}
+                  className="h-9 px-4 rounded-xl bg-white/10 hover:bg-white hover:text-slate-950 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition disabled:opacity-40"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>
+                    {restoringConfig
+                      ? isHu
+                        ? "Visszaállítás..."
+                        : "Restoring..."
+                      : isHu
+                        ? "Konfig visszaállítása"
+                        : "Restore Config"}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {/* Section 1: PrimeStation Config / Profile System Backups */}
+            <div className="space-y-3">
+              <p className="text-xs uppercase tracking-[0.18em] font-bold text-sky-300">
+                {isHu
+                  ? `Rendszer & Konfiguráció Backupok (${systemBackups.length})`
+                  : `System & Configuration Backups (${systemBackups.length})`}
+              </p>
+              {systemBackups.length === 0 ? (
+                <div className="rounded-2xl bg-black/40 border border-white/10 p-6 text-center text-sm text-white/60">
+                  {isHu
+                    ? "Még nincs mentett PrimeStation konfiguráció backup. Használd a fenti „Konfig Backup most” gombot!"
+                    : "No PrimeStation configuration backups yet. Use the Backup Config Now button above!"}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4">
+                  {systemBackups.map((b) => {
+                    const isVault = b.storageKind === "vault";
+                    const sizeText =
+                      b.sizeBytes >= 1024 * 1024
+                        ? `${(b.sizeBytes / (1024 * 1024)).toFixed(1)} MB`
+                        : `${Math.max(1, Math.round(b.sizeBytes / 1024))} KB`;
+                    return (
+                      <div
+                        key={b.id}
+                        className="rounded-2xl bg-black/50 border border-white/12 hover:border-sky-400/45 p-4 flex flex-col gap-3 transition"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <h3 className="text-sm font-bold text-white truncate">{b.title}</h3>
+                            <p className="text-[11px] text-white/60 mt-0.5">
+                              {b.profileId} • {b.fileCount} {isHu ? "fájl" : "files"} • {sizeText} •{" "}
+                              {new Date(b.updatedAt).toLocaleString()}
+                            </p>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0 flex items-center gap-1 ${
+                              isVault
+                                ? "bg-sky-500/20 text-sky-200 border-sky-400/40"
+                                : "bg-emerald-500/20 text-emerald-200 border-emerald-400/40"
+                            }`}
+                          >
+                            {isVault ? <Cloud className="w-3 h-3" /> : <HardDrive className="w-3 h-3" />}
+                            <span>{isVault ? `Vault (${b.backend.toUpperCase()})` : isHu ? "Helyi Vault" : "Local Vault"}</span>
+                          </span>
+                        </div>
+                        <p className="text-[10px] font-mono text-white/45 truncate" title={b.backupPath}>
+                          {b.backupPath}
+                        </p>
+                        {b.includedFiles.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {b.includedFiles.map((fn) => (
+                              <span
+                                key={fn}
+                                className="px-2 py-0.5 rounded-md bg-white/[0.06] border border-white/10 text-[10px] font-mono text-white/75"
+                              >
+                                {fn}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        <div className="flex items-center gap-2 pt-1 mt-auto">
+                          <button
+                            onClick={() => {
+                              ps5Audio.playSelect();
+                              if (isTauriRuntime()) void api.revealPath(b.backupPath);
+                            }}
+                            className="flex-1 h-9 px-3 rounded-xl bg-white/10 hover:bg-white hover:text-slate-950 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition"
+                          >
+                            <FolderOpen className="w-3.5 h-3.5" />
+                            <span>{isHu ? "Mappa megnyitása" : "Open Folder"}</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Section 2: Automatic _safety Snapshots */}
+            <div className="space-y-3">
+              <p className="text-xs uppercase tracking-[0.18em] font-bold text-amber-300">
+                {isHu
+                  ? `Automatikus Biztonsági Pillanatképek (_safety) (${safetySnapshotsOnly.length})`
+                  : `Automatic Safety Snapshots (_safety) (${safetySnapshotsOnly.length})`}
+              </p>
+              {safetySnapshotsOnly.length === 0 ? (
+                <div className="rounded-2xl bg-black/40 border border-white/10 p-6 text-center text-sm text-white/55">
+                  {isHu
+                    ? "Még nincs _safety pillanatkép — minden játékmentés-visszaállítás előtt automatikusan készül ide biztonsági másolat."
+                    : "No _safety snapshots yet — automatically created before every game save restore."}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4">
+                  {safetySnapshotsOnly.map((entry) => {
+                    const sizeText =
+                      entry.sizeBytes >= 1024 * 1024
+                        ? `${(entry.sizeBytes / (1024 * 1024)).toFixed(1)} MB`
+                        : `${Math.max(1, Math.round(entry.sizeBytes / 1024))} KB`;
+                    return (
+                      <div
+                        key={entry.id}
+                        className="rounded-2xl bg-black/50 border border-amber-400/25 hover:border-amber-400/55 p-4 flex flex-col gap-3 transition"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <h3 className="text-sm font-bold text-white truncate">
+                              {entry.gameTitle}
+                            </h3>
+                            <p className="text-[11px] text-white/60 mt-0.5">
+                              {entry.fileCount} {isHu ? "fájl" : "files"} • {sizeText} •{" "}
+                              {new Date(entry.updatedAt).toLocaleString()}
+                            </p>
+                          </div>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold border bg-amber-500/20 text-amber-200 border-amber-400/40 shrink-0 flex items-center gap-1">
+                            <Shield className="w-3 h-3" />
+                            <span>_safety</span>
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 pt-1 mt-auto">
+                          <button
+                            onClick={() => {
+                              ps5Audio.playSelect();
+                              if (isTauriRuntime()) void api.revealPath(entry.backupPath);
+                            }}
+                            className="flex-1 h-9 px-3 rounded-xl bg-white/10 hover:bg-white hover:text-slate-950 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition"
+                          >
+                            <FolderOpen className="w-3.5 h-3.5" />
+                            <span>{isHu ? "Mappa megnyitása" : "Open Folder"}</span>
+                          </button>
+                          <button
+                            disabled={restoringSaveId === entry.id}
+                            onClick={() => {
+                              ps5Audio.playSelect();
+                              setConfirmRestoreEntry(entry);
+                            }}
+                            className="flex-1 h-9 px-3 rounded-xl bg-amber-500/20 hover:bg-amber-400 text-amber-100 hover:text-slate-950 border border-amber-400/40 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition disabled:opacity-50"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>{isHu ? "Visszaállítás" : "Restore"}</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : kindFilter === "saves" ? (
           savesLoading && filteredSaves.length === 0 ? (
             <div className="h-full ps5-glass rounded-3xl p-10 flex flex-col items-center justify-center text-center gap-3">
               <Loader2 className="w-12 h-12 text-sky-400 animate-spin" />
