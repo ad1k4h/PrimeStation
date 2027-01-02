@@ -1230,7 +1230,7 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
         </div>
       </div>
 
-      <!-- Apple TV Zero-Latency Encoder & Controller Settings -->
+      <!-- Apple TV / Sunshine Pro Configuration -->
       <div class="glass">
         <div class="sec-label">
           <h2>⚙ {atv_cfg_title}</h2>
@@ -1242,8 +1242,16 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
             <input id="atv-host-name" type="text" value="PrimeStation" />
           </div>
           <div>
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">{atv_cap_lbl}</div>
+            <select id="atv-capture">
+              <option value="auto">Auto (★)</option>
+              <option value="ddx">DXGI Desktop Duplication</option>
+              <option value="wgc">Windows Graphics Capture (WGC)</option>
+            </select>
+          </div>
+          <div>
             <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">{ls_enc_lbl}</div>
-            <select id="atv-encoder">
+            <select id="atv-encoder" onchange="syncAtvEncoderFields()">
               <option value="auto">Auto (GPU ★)</option>
               <option value="nvenc">GPU — NVENC (NVIDIA)</option>
               <option value="amf">GPU — AMF (AMD)</option>
@@ -1251,7 +1259,9 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
               <option value="cpu">CPU (Software)</option>
             </select>
           </div>
-          <div>
+
+          <!-- NVENC specific -->
+          <div class="atv-enc-nv">
             <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">NVENC Preset</div>
             <select id="atv-nv-preset">
               <option value="p1">P1 (★ Zero Latency)</option>
@@ -1263,6 +1273,63 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
               <option value="p7">P7 (Max Quality)</option>
             </select>
           </div>
+          <div class="atv-enc-nv">
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">NVENC Two-Pass</div>
+            <select id="atv-nv-twopass">
+              <option value="disabled">Disabled (Min Latency)</option>
+              <option value="quarter_res">Quarter Res (★)</option>
+              <option value="full_res">Full Res (Quality)</option>
+            </select>
+          </div>
+
+          <!-- AMD specific -->
+          <div class="atv-enc-amd hidden">
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">AMD Quality</div>
+            <select id="atv-amd-q">
+              <option value="speed">Speed (★)</option>
+              <option value="balanced">Balanced</option>
+              <option value="quality">Quality</option>
+            </select>
+          </div>
+          <div class="atv-enc-amd hidden">
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">AMD Rate Control</div>
+            <select id="atv-amd-rc">
+              <option value="vbr_latency">VBR Latency (★)</option>
+              <option value="cbr">CBR</option>
+              <option value="vbr_peak">VBR Peak</option>
+              <option value="auto">Auto</option>
+            </select>
+          </div>
+
+          <!-- Intel QSV specific -->
+          <div class="atv-enc-qsv hidden">
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">Intel QSV Preset</div>
+            <select id="atv-qsv-preset">
+              <option value="veryfast">Veryfast (★)</option>
+              <option value="faster">Faster</option>
+              <option value="fast">Fast</option>
+              <option value="medium">Medium</option>
+              <option value="slow">Slow</option>
+            </select>
+          </div>
+
+          <!-- CPU specific -->
+          <div class="atv-enc-cpu hidden">
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">CPU Preset</div>
+            <select id="atv-sw-preset">
+              <option value="ultrafast">Ultrafast</option>
+              <option value="superfast">Superfast (★)</option>
+              <option value="veryfast">Veryfast</option>
+              <option value="faster">Faster</option>
+              <option value="fast">Fast</option>
+              <option value="medium">Medium</option>
+            </select>
+          </div>
+          <div class="atv-enc-cpu hidden">
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">{ls_threads_lbl}</div>
+            <input id="atv-threads" type="number" min="1" max="16" value="2" />
+          </div>
+
           <div>
             <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">HEVC / H.265 &amp; HDR</div>
             <select id="atv-hevc">
@@ -1282,6 +1349,22 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
             </select>
           </div>
           <div>
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">{atv_br_lbl}</div>
+            <select id="atv-max-br">
+              <option value="0">Unlimited (Client ★)</option>
+              <option value="30">30 Mbps</option>
+              <option value="50">50 Mbps</option>
+              <option value="80">80 Mbps</option>
+              <option value="100">100 Mbps</option>
+              <option value="150">150 Mbps</option>
+              <option value="200">200 Mbps</option>
+            </select>
+          </div>
+          <div>
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">QP (18–36): <strong id="atv-qp-lbl" style="color:#38bdf8;">28</strong></div>
+            <input id="atv-qp" type="range" min="18" max="36" step="1" value="28" style="width:100%;accent-color:#38bdf8;" oninput="document.getElementById('atv-qp-lbl').textContent=this.value" />
+          </div>
+          <div>
             <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">{atv_gp_lbl}</div>
             <select id="atv-gamepad">
               <option value="x360">Xbox 360 / XInput (★ PrimeStation + Games)</option>
@@ -1290,18 +1373,47 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
             </select>
           </div>
           <div>
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">{atv_enc_mode_lbl}</div>
+            <select id="atv-lan-enc">
+              <option value="0">Disabled (★ Max Speed)</option>
+              <option value="1">Opportunistic</option>
+              <option value="2">Mandatory</option>
+            </select>
+          </div>
+          <div>
             <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">FEC (%): <strong id="atv-fec-lbl" style="color:#38bdf8;">20%</strong></div>
             <input id="atv-fec" type="range" min="5" max="50" step="5" value="20" style="width:100%;accent-color:#38bdf8;" oninput="document.getElementById('atv-fec-lbl').textContent=this.value+'%'" />
           </div>
           <div>
-            <label class="chk-row" style="padding:9px 12px;">
-              <input type="checkbox" id="atv-autostart" />
-              <span style="font-size:.78rem;">🚀 {atv_autostart_lbl}</span>
-            </label>
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">Sunshine Port / Web UI</div>
+            <div class="row" style="gap:6px;">
+              <input id="atv-port" type="number" min="1029" max="65514" value="47989" style="width:96px;" />
+              <select id="atv-webui" style="flex:1;">
+                <option value="pc">PC Only</option>
+                <option value="lan">LAN</option>
+              </select>
+            </div>
           </div>
           <div>
-            <button class="btn primary" id="atv-apply-btn" style="width:100%;justify-content:center;padding:10px 14px;">✓ {ls_apply_lbl}</button>
+            <div class="muted" style="font-size:.72rem;font-weight:700;margin-bottom:5px;">Ping Timeout (ms)</div>
+            <input id="atv-ping-to" type="number" min="3000" max="60000" step="1000" value="10000" />
           </div>
+        </div>
+
+        <div class="row" style="gap:8px;margin-top:12px;">
+          <label class="chk-row" style="padding:8px 12px;"><input type="checkbox" id="atv-autostart" /><span style="font-size:.77rem;">🚀 {atv_autostart_lbl}</span></label>
+          <label class="chk-row" style="padding:8px 12px;"><input type="checkbox" id="atv-stream-audio" checked /><span style="font-size:.77rem;">🔊 {atv_audio_lbl}</span></label>
+          <label class="chk-row" style="padding:8px 12px;"><input type="checkbox" id="atv-ext-audio" /><span style="font-size:.77rem;">🔉 {atv_ext_audio_lbl}</span></label>
+          <label class="chk-row" style="padding:8px 12px;"><input type="checkbox" id="atv-dd-match" /><span style="font-size:.77rem;">🖥 {atv_dd_lbl}</span></label>
+          <label class="chk-row" style="padding:8px 12px;"><input type="checkbox" id="atv-back-home" checked /><span style="font-size:.77rem;">🎮 {atv_back_home_lbl}</span></label>
+          <label class="chk-row atv-enc-nv" style="padding:8px 12px;"><input type="checkbox" id="atv-nv-aq" /><span style="font-size:.77rem;">NVENC Spatial AQ</span></label>
+          <label class="chk-row atv-enc-nv" style="padding:8px 12px;"><input type="checkbox" id="atv-nv-hags" checked /><span style="font-size:.77rem;">NVENC HAGS RT</span></label>
+          <label class="chk-row" style="padding:8px 12px;"><input type="checkbox" id="atv-upnp" /><span style="font-size:.77rem;">UPnP</span></label>
+        </div>
+
+        <div class="row" style="gap:10px;margin-top:14px;">
+          <button class="btn primary" id="atv-apply-btn" style="flex:1;justify-content:center;padding:11px 16px;">✓ {ls_apply_lbl} (Sunshine)</button>
+          <a id="atv-sunshine-ui-link" class="btn hidden" target="_blank" rel="noopener noreferrer" href="#">🌐 Sunshine Web UI</a>
         </div>
       </div>
     </section>
@@ -4370,19 +4482,59 @@ function renderAppleTvStatus(st, cfg) {{
   }}
   if (cfg) {{
     const setV = (id, v) => {{ const e = document.getElementById(id); if (e) e.value = v; }};
+    const setC = (id, v) => {{ const e = document.getElementById(id); if (e) e.checked = Boolean(v); }};
     setV("atv-host-name", cfg.hostName || "PrimeStation");
+    setV("atv-capture", cfg.captureMethod || "auto");
     setV("atv-encoder", cfg.encoder || "auto");
     setV("atv-nv-preset", cfg.nvencPreset || "p1");
+    setV("atv-nv-twopass", cfg.nvencTwopass || "quarter_res");
+    setV("atv-amd-q", cfg.amdQuality || "speed");
+    setV("atv-amd-rc", cfg.amdRc || "vbr_latency");
+    setV("atv-qsv-preset", cfg.qsvPreset || "veryfast");
+    setV("atv-sw-preset", cfg.swPreset || "superfast");
+    setV("atv-threads", String(cfg.minThreads || 2));
     setV("atv-hevc", cfg.hevcMode || "auto");
     setV("atv-av1", cfg.av1Mode || "auto");
+    setV("atv-max-br", String(cfg.maxBitrateMbps || 0));
+    const qp = cfg.qp || 28;
+    setV("atv-qp", String(qp));
+    const ql = document.getElementById("atv-qp-lbl");
+    if (ql) ql.textContent = String(qp);
     setV("atv-gamepad", cfg.gamepadMode || "x360");
+    setV("atv-lan-enc", String(cfg.lanEncryptionMode ?? 0));
     const fec = cfg.fecPercentage || 20;
     setV("atv-fec", String(fec));
     const fl = document.getElementById("atv-fec-lbl");
     if (fl) fl.textContent = fec + "%";
-    const asEl = document.getElementById("atv-autostart");
-    if (asEl) asEl.checked = Boolean(cfg.autoStart);
+    setV("atv-port", String(cfg.port || 47989));
+    setV("atv-webui", cfg.webUiAccess || "pc");
+    setV("atv-ping-to", String(cfg.pingTimeoutMs || 10000));
+    setC("atv-autostart", cfg.autoStart);
+    setC("atv-stream-audio", cfg.streamAudio !== false);
+    setC("atv-ext-audio", cfg.externalAudio);
+    setC("atv-dd-match", cfg.ddMatchDisplay);
+    setC("atv-back-home", (cfg.backButtonTimeoutMs ?? 2000) > 0);
+    setC("atv-nv-aq", cfg.nvencSpatialAq);
+    setC("atv-nv-hags", cfg.nvencRealtimeHags !== false);
+    setC("atv-upnp", cfg.upnp);
+    syncAtvEncoderFields();
+    const uiLink = document.getElementById("atv-sunshine-ui-link");
+    if (uiLink && st.running && st.lanIp && cfg.webUiAccess === "lan") {{
+      uiLink.href = `https://${{st.lanIp}}:${{(cfg.port || 47989) + 1}}`;
+      uiLink.classList.remove("hidden");
+    }} else if (uiLink) {{
+      uiLink.classList.add("hidden");
+    }}
   }}
+}}
+
+function syncAtvEncoderFields() {{
+  const enc = document.getElementById("atv-encoder")?.value || "auto";
+  const show = (cls, on) => document.querySelectorAll("." + cls).forEach(el => el.classList.toggle("hidden", !on));
+  show("atv-enc-nv", enc === "auto" || enc === "nvenc");
+  show("atv-enc-amd", enc === "amf");
+  show("atv-enc-qsv", enc === "qsv");
+  show("atv-enc-cpu", enc === "cpu");
 }}
 
 async function loadAppleTvStatus() {{
@@ -4452,13 +4604,33 @@ document.getElementById("atv-pair-btn")?.addEventListener("click", async () => {
 document.getElementById("atv-apply-btn")?.addEventListener("click", async () => {{
   const payload = {{
     hostName: document.getElementById("atv-host-name")?.value || "PrimeStation",
+    captureMethod: document.getElementById("atv-capture")?.value || "auto",
     encoder: document.getElementById("atv-encoder")?.value || "auto",
     nvencPreset: document.getElementById("atv-nv-preset")?.value || "p1",
+    nvencTwopass: document.getElementById("atv-nv-twopass")?.value || "quarter_res",
+    nvencSpatialAq: Boolean(document.getElementById("atv-nv-aq")?.checked),
+    nvencRealtimeHags: Boolean(document.getElementById("atv-nv-hags")?.checked),
+    amdQuality: document.getElementById("atv-amd-q")?.value || "speed",
+    amdRc: document.getElementById("atv-amd-rc")?.value || "vbr_latency",
+    qsvPreset: document.getElementById("atv-qsv-preset")?.value || "veryfast",
+    swPreset: document.getElementById("atv-sw-preset")?.value || "superfast",
+    minThreads: Number(document.getElementById("atv-threads")?.value || 2),
+    qp: Number(document.getElementById("atv-qp")?.value || 28),
+    maxBitrateMbps: Number(document.getElementById("atv-max-br")?.value || 0),
     hevcMode: document.getElementById("atv-hevc")?.value || "auto",
     av1Mode: document.getElementById("atv-av1")?.value || "auto",
+    streamAudio: Boolean(document.getElementById("atv-stream-audio")?.checked),
+    externalAudio: Boolean(document.getElementById("atv-ext-audio")?.checked),
+    ddMatchDisplay: Boolean(document.getElementById("atv-dd-match")?.checked),
     gamepadMode: document.getElementById("atv-gamepad")?.value || "x360",
+    backButtonTimeoutMs: document.getElementById("atv-back-home")?.checked ? 2000 : -1,
     fecPercentage: Number(document.getElementById("atv-fec")?.value || 20),
+    lanEncryptionMode: Number(document.getElementById("atv-lan-enc")?.value || 0),
+    port: Number(document.getElementById("atv-port")?.value || 47989),
+    webUiAccess: document.getElementById("atv-webui")?.value || "pc",
+    pingTimeoutMs: Number(document.getElementById("atv-ping-to")?.value || 10000),
     autoStart: Boolean(document.getElementById("atv-autostart")?.checked),
+    upnp: Boolean(document.getElementById("atv-upnp")?.checked),
   }};
   const r = await fetch("/api/appletv/config", {{
     method: "POST",
@@ -4468,7 +4640,7 @@ document.getElementById("atv-apply-btn")?.addEventListener("click", async () => 
   const j = await r.json().catch(() => ({{}}));
   if (r.ok) {{
     renderAppleTvStatus(j.status || {{}}, j.settings || null);
-    showToast(IS_HU ? "Apple TV beállítások mentve!" : "Apple TV settings saved!");
+    showToast(IS_HU ? "Sunshine / Apple TV beállítások mentve és alkalmazva!" : "Sunshine / Apple TV settings saved & applied!");
   }} else showToast(j.error || "Save failed");
 }});
 
@@ -4621,8 +4793,15 @@ if (!document.getElementById("app-view").classList.contains("hidden")) {{
         atv_cfg_title = if is_hu { "Apple TV Host beállítások" } else { "Apple TV Host Settings" },
         atv_cfg_sub = if is_hu { "Mentéskor automatikusan frissül a Sunshine konfiguráció és a játékkönyvtár." } else { "Automatically syncs Sunshine config and your PrimeStation game library." },
         atv_host_lbl = if is_hu { "Host név (Apple TV listában)" } else { "Host Name (in Apple TV Moonlight)" },
+        atv_cap_lbl = if is_hu { "Képrögzítési motor (Capture)" } else { "Screen Capture Backend" },
+        atv_br_lbl = if is_hu { "Max. bitráta korlát" } else { "Max Bitrate Cap" },
+        atv_enc_mode_lbl = if is_hu { "LAN titkosítás" } else { "LAN Encryption" },
         atv_gp_lbl = if is_hu { "Virtuális kontroller (Apple TV → PC)" } else { "Virtual Controller (Apple TV → PC)" },
         atv_autostart_lbl = if is_hu { "Automatikus indítás PrimeStationnel" } else { "Auto-start with PrimeStation" },
+        atv_audio_lbl = if is_hu { "Hang átvitele Apple TV-re" } else { "Stream Audio to Apple TV" },
+        atv_ext_audio_lbl = if is_hu { "PC hangszóró is szóljon" } else { "Keep PC Speakers On" },
+        atv_dd_lbl = if is_hu { "Auto TV felbontás / Hz / HDR igazítás" } else { "Auto Match TV Res / Hz / HDR" },
+        atv_back_home_lbl = if is_hu { "Select 2mp = Home/Overlay" } else { "Hold Select 2s = Home/Overlay" },
         lib_search_ph = if is_hu { "Játék vagy fejlesztő keresése..." } else { "Search game or developer..." },
         sort_recent = if is_hu { "Legutóbb játszott" } else { "Recently Played" },
         sort_title = if is_hu { "Név (A–Z)" } else { "Title (A–Z)" },

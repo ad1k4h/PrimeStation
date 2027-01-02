@@ -20,7 +20,7 @@ export const BootSplash: React.FC<BootSplashProps> = ({ onFinish }) => {
   const finishedRef = useRef(false);
   onFinishRef.current = onFinish;
 
-  const appVersion = systemInfo?.appVersion || "1.2.2";
+  const appVersion = systemInfo?.appVersion || "1.2.3";
   const buildNumber = systemInfo?.buildNumber ?? 0;
   const buildSha =
     systemInfo?.buildSha && systemInfo.buildSha !== "local" ? systemInfo.buildSha : "";

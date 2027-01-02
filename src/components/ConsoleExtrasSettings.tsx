@@ -1317,28 +1317,29 @@ export const ConsoleExtrasSettings: React.FC = () => {
           </div>
         )}
 
-        {/* Local Media Folder Selector (Screenshot & DVR + Automatic Save Vault Offline Fallback) */}
+        {/* Unified Local Vault Folder Selector (Saves, Screenshots, DVR & Remote Vault Offline Substitute) */}
         <div className="p-3.5 rounded-2xl bg-black/25 border border-white/10 flex items-center justify-between gap-3 flex-wrap">
           <div className="min-w-0 flex-1 space-y-0.5">
             <p className="text-xs font-semibold text-white/85 flex items-center gap-1.5">
               <HardDrive className="w-3.5 h-3.5 text-sky-400 shrink-0" />
               <span>
                 {isHu
-                  ? "Helyi média mappa (Screenshot, DVR & Vault tartalék)"
-                  : "Local Media Folder (Screenshots, DVR & Vault Fallback)"}
+                  ? "Helyi Vault mappa (Mentések, Screenshot, DVR & Távoli Vault tartalék)"
+                  : "Local Vault Folder (Saves, Screenshots, DVR & Remote Vault Fallback)"}
               </span>
             </p>
             <p className="text-[11px] font-mono text-sky-200/85 truncate">
-              {cap.mediaDir && cap.mediaDir.trim().length > 0
-                ? cap.mediaDir
-                : isHu
-                  ? "Alapértelmezett (%LOCALAPPDATA%\\PrimeStation\\media)"
-                  : "Default (%LOCALAPPDATA%\\PrimeStation\\media)"}
+              {vault.localVaultDir && vault.localVaultDir.trim().length > 0
+                ? vault.localVaultDir
+                : vaultHealth?.localVaultDir ||
+                  (isHu
+                    ? "Alapértelmezett (%LOCALAPPDATA%\\PrimeStation\\profiles)"
+                    : "Default (%LOCALAPPDATA%\\PrimeStation\\profiles)")}
             </p>
             <p className="text-[11px] text-white/50">
               {isHu
-                ? "Ide mentődnek a felvételek és képek, és automatikusan erre támaszkodunk, ha a Save Vault tárhely nem elérhető."
-                : "Screenshots and DVR clips are saved here, and this folder automatically serves as local fallback whenever Save Vault is unreachable."}
+                ? "Ide mentődnek a játékmentések, konfigurációk, képernyőképek és DVR felvételek is. Ha a távoli Save Vault nem elérhető, ez a mappa helyettesíti automatikusan. A tallózóban új mappát is létrehozhatsz (R1)."
+                : "Game saves, config backups, screenshots, and DVR clips are all saved here. Whenever the remote Save Vault is unreachable, this folder automatically substitutes for it. You can also create a new folder in the browser (R1)."}
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -1347,14 +1348,39 @@ export const ConsoleExtrasSettings: React.FC = () => {
                 ps5Audio.playSelect();
                 openFileBrowser({
                   title: isHu
-                    ? "Helyi média mappa kiválasztása"
-                    : "Choose Local Media Folder",
+                    ? "Helyi Vault mappa kiválasztása"
+                    : "Choose Local Vault Folder",
                   mode: "folder",
-                  initialPath: cap.mediaDir || undefined,
-                  onSelect: (dir) => {
-                    void updateSettings({
-                      capture: { ...cap, mediaDir: dir },
-                    });
+                  initialPath: vault.localVaultDir || undefined,
+                  onSelect: async (dir) => {
+                    try {
+                      const res = isTauriRuntime()
+                        ? await api.setLocalVaultDir(dir, true)
+                        : { path: dir, migratedFiles: 0 };
+                      await updateSettings({
+                        saveVault: { ...vault, localVaultDir: dir },
+                        capture: { ...cap, mediaDir: "" },
+                      });
+                      if (isTauriRuntime()) {
+                        void api.getVaultConnectionHealth().then(setVaultHealth).catch(() => {});
+                      }
+                      pushToast({
+                        title: isHu ? "Helyi Vault mappa beállítva" : "Local Vault Folder Updated",
+                        subtitle:
+                          res.migratedFiles > 0
+                            ? isHu
+                              ? `${res.path} (${res.migratedFiles} fájl átmásolva)`
+                              : `${res.path} (${res.migratedFiles} file(s) migrated)`
+                            : res.path,
+                        kind: "success",
+                      });
+                    } catch (e) {
+                      pushToast({
+                        title: isHu ? "Helyi Vault hiba" : "Local Vault Error",
+                        subtitle: String(e),
+                        kind: "warning",
+                      });
+                    }
                   },
                 });
               }}
@@ -1362,12 +1388,21 @@ export const ConsoleExtrasSettings: React.FC = () => {
             >
               {isHu ? "Mappa tallózása" : "Browse Folder"}
             </button>
-            {cap.mediaDir && cap.mediaDir.trim().length > 0 && (
+            {vault.localVaultDir && vault.localVaultDir.trim().length > 0 && (
               <button
-                onClick={() => {
+                onClick={async () => {
                   ps5Audio.playSelect();
-                  void updateSettings({
+                  if (isTauriRuntime()) {
+                    await api.setLocalVaultDir("", true).catch(() => {});
+                    void api.getVaultConnectionHealth().then(setVaultHealth).catch(() => {});
+                  }
+                  await updateSettings({
+                    saveVault: { ...vault, localVaultDir: "" },
                     capture: { ...cap, mediaDir: "" },
+                  });
+                  pushToast({
+                    title: isHu ? "Alapértelmezett helyi Vault visszaállítva" : "Default Local Vault Restored",
+                    kind: "info",
                   });
                 }}
                 className="h-9 px-3.5 rounded-full bg-white/8 hover:bg-rose-500/30 text-white/75 hover:text-rose-200 text-xs font-semibold cursor-pointer transition"
@@ -1638,8 +1673,8 @@ export const ConsoleExtrasSettings: React.FC = () => {
             </p>
             <p className="text-[11px] text-white/50">
               {isHu
-                ? "Áthelyezéskor a meglévő helyi profil-mentések és biztonsági másolatok automatikusan átmásolódnak az új mappába."
-                : "When moved, existing local profile backups and safety copies are automatically migrated to the new folder."}
+                ? "Ide mentődnek a játékmentések, konfigurációk, képernyőképek és DVR felvételek — ha a távoli Vault nem elérhető, ez helyettesíti automatikusan. A tallózóban új mappa is létrehozható (R1)."
+                : "Game saves, config backups, screenshots, and DVR clips are stored here — automatically substituting for the remote Vault when offline. You can create new folders right inside the browser (R1)."}
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">

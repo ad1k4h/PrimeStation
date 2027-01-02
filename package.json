@@ -1,7 +1,7 @@
 {
   "name": "primestation",
   "private": true,
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "PrimeStation — Native PlayStation 5 Console Experience for Windows PC",
   "type": "module",
   "scripts": {

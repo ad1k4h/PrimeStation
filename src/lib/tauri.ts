@@ -308,6 +308,8 @@ export const api = {
       path: path || null,
       extensionFilter: extensionFilter || null,
     }),
+  createDirectory: (parentPath: string, folderName: string) =>
+    invoke<string>("create_directory_cmd", { parentPath, folderName }),
   revealPath: (path: string) => invoke<void>("reveal_path_cmd", { path }),
   openExternalUrl: (url: string) => invoke<void>("open_external_url_cmd", { url }),
 

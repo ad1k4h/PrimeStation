@@ -15,18 +15,18 @@ use crate::models::{AppleTvStreamSettings, AppleTvStreamStatus, Game, PairedAppl
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 use uuid::Uuid;
 
 const SUNSHINE_API_USER: &str = "primestation";
-const SUNSHINE_API_BASE: &str = "https://127.0.0.1:47990";
 
 pub struct AppleTvStreamManager {
     base_dir: PathBuf,
     child: Mutex<Option<Child>>,
     installing: AtomicBool,
+    active_api_port: AtomicU16,
     last_error: Mutex<Option<String>>,
     active_encoder: Mutex<String>,
 }
@@ -39,9 +39,15 @@ impl AppleTvStreamManager {
             base_dir,
             child: Mutex::new(None),
             installing: AtomicBool::new(false),
+            active_api_port: AtomicU16::new(47990),
             last_error: Mutex::new(None),
             active_encoder: Mutex::new("auto".to_string()),
         }
+    }
+
+    fn api_base_url(&self) -> String {
+        let port = self.active_api_port.load(Ordering::SeqCst);
+        format!("https://127.0.0.1:{}", if port > 1024 { port } else { 47990 })
     }
 
     pub fn config_dir(&self) -> PathBuf {
@@ -180,6 +186,8 @@ impl AppleTvStreamManager {
         self.set_last_error(None);
 
         let bin = Self::find_sunshine_binary().ok_or_else(|| "SUNSHINE_MISSING".to_string())?;
+        let base_port = settings.port.clamp(1029, 65514);
+        self.active_api_port.store(base_port.saturating_add(1), Ordering::SeqCst);
         let conf_path = self.sync_config_files(settings, games)?;
         let cfg_dir = self.config_dir();
         let creds_path = cfg_dir.join("credentials.json");
@@ -480,6 +488,7 @@ impl AppleTvStreamManager {
         // POST /api/pin stays open up to Sunshine's ping_timeout (10s+) during handshake
         let client = Self::build_local_api_client(25)?;
         let secret = self.ensure_api_secret();
+        let api_base = self.api_base_url();
 
         // Step 1: Query pending pairing requests via `GET /api/pin` (retry briefly in case
         // Moonlight's pairing request just hit the LAN).
@@ -487,7 +496,7 @@ impl AppleTvStreamManager {
         let mut pending: Vec<PendingPairing> = Vec::new();
         for attempt in 0..4 {
             let resp = client
-                .get(format!("{SUNSHINE_API_BASE}/api/pin"))
+                .get(format!("{api_base}/api/pin"))
                 .basic_auth(SUNSHINE_API_USER, Some(&secret))
                 .send()
                 .await
@@ -513,7 +522,7 @@ impl AppleTvStreamManager {
         // Legacy Sunshine fallback (pre-pairing_id API)
         if legacy_mode {
             let resp = client
-                .post(format!("{SUNSHINE_API_BASE}/api/pin"))
+                .post(format!("{api_base}/api/pin"))
                 .basic_auth(SUNSHINE_API_USER, Some(&secret))
                 .json(&serde_json::json!({
                     "pin": clean_pin,
@@ -558,7 +567,7 @@ impl AppleTvStreamManager {
             };
 
             let resp = client
-                .post(format!("{SUNSHINE_API_BASE}/api/pin"))
+                .post(format!("{api_base}/api/pin"))
                 .basic_auth(SUNSHINE_API_USER, Some(&secret))
                 .json(&serde_json::json!({
                     "pairing_id": p.id,
@@ -620,8 +629,9 @@ impl AppleTvStreamManager {
             return Vec::new();
         };
         let secret = self.ensure_api_secret();
+        let api_base = self.api_base_url();
         let Ok(resp) = client
-            .get(format!("{SUNSHINE_API_BASE}/api/clients/list"))
+            .get(format!("{api_base}/api/clients/list"))
             .basic_auth(SUNSHINE_API_USER, Some(&secret))
             .send()
             .await
@@ -655,8 +665,9 @@ impl AppleTvStreamManager {
         }
         let client = Self::build_local_api_client(8)?;
         let secret = self.ensure_api_secret();
+        let api_base = self.api_base_url();
         let resp = client
-            .post(format!("{SUNSHINE_API_BASE}/api/clients/unpair"))
+            .post(format!("{api_base}/api/clients/unpair"))
             .basic_auth(SUNSHINE_API_USER, Some(&secret))
             .json(&serde_json::json!({ "uuid": uuid }))
             .send()
@@ -777,6 +788,7 @@ pub fn render_sunshine_conf(settings: &AppleTvStreamSettings, cfg_dir: &Path) ->
         settings.host_name.trim().replace(['\r', '\n'], "")
     };
 
+    let base_port = settings.port.clamp(1029, 65514);
     let hevc_num = match settings.hevc_mode.as_str() {
         "disabled" => 1,
         "enabled" => 2,
@@ -799,6 +811,37 @@ pub fn render_sunshine_conf(settings: &AppleTvStreamSettings, cfg_dir: &Path) ->
         "p7" | "7" => 7,
         _ => 1,
     };
+    let nv_twopass = match settings.nvenc_twopass.as_str() {
+        "disabled" => "disabled",
+        "full_res" => "full_res",
+        _ => "quarter_res",
+    };
+    let amd_quality = match settings.amd_quality.as_str() {
+        "balanced" => "balanced",
+        "quality" => "quality",
+        _ => "speed",
+    };
+    let amd_rc = match settings.amd_rc.as_str() {
+        "auto" => "auto",
+        "cbr" => "cbr",
+        "vbr_peak" => "vbr_peak",
+        _ => "vbr_latency",
+    };
+    let qsv_preset = match settings.qsv_preset.as_str() {
+        "faster" => "faster",
+        "fast" => "fast",
+        "medium" => "medium",
+        "slow" => "slow",
+        _ => "veryfast",
+    };
+    let sw_preset = match settings.sw_preset.as_str() {
+        "ultrafast" => "ultrafast",
+        "veryfast" => "veryfast",
+        "faster" => "faster",
+        "fast" => "fast",
+        "medium" => "medium",
+        _ => "superfast",
+    };
     let gamepad_val = match settings.gamepad_mode.as_str() {
         "auto" => "auto",
         "ds4" => "ds4",
@@ -809,14 +852,24 @@ pub fn render_sunshine_conf(settings: &AppleTvStreamSettings, cfg_dir: &Path) ->
     } else {
         "pc"
     };
-    let upnp_val = if settings.upnp { "enabled" } else { "disabled" };
+    let bool_str = |b: bool| if b { "enabled" } else { "disabled" };
     let fec = settings.fec_percentage.clamp(5, 80);
+    let qp = settings.qp.clamp(18, 36);
+    let min_threads = settings.min_threads.clamp(1, 16);
+    let max_bitrate_kbps = settings.max_bitrate_mbps.min(500) * 1000;
+    let lan_enc = settings.lan_encryption_mode.min(2);
+    let ping_timeout = settings.ping_timeout_ms.clamp(3000, 60000);
+    let back_timeout = if settings.back_button_timeout_ms < 0 {
+        -1
+    } else {
+        settings.back_button_timeout_ms.clamp(250, 10000)
+    };
 
     let mut lines = vec![
         "# Auto-managed by PrimeStation — Apple TV / Moonlight Zero-Latency Host".to_string(),
         format!("sunshine_name = {}", host_name),
         format!("origin_web_ui_allowed = {}", web_ui_allowed),
-        "port = 47989".to_string(),
+        format!("port = {}", base_port),
         format!("file_apps = {}", norm_conf_path(&cfg_dir.join("apps.json"))),
         format!(
             "credentials_file = {}",
@@ -829,18 +882,51 @@ pub fn render_sunshine_conf(settings: &AppleTvStreamSettings, cfg_dir: &Path) ->
         format!("pkey = {}", norm_conf_path(&cfg_dir.join("cert.key"))),
         format!("cert = {}", norm_conf_path(&cfg_dir.join("cert.pem"))),
         format!("log_path = {}", norm_conf_path(&cfg_dir.join("sunshine.log"))),
+        format!("qp = {}", qp),
+        format!("min_threads = {}", min_threads),
+        format!("max_bitrate = {}", max_bitrate_kbps),
         format!("nvenc_preset = {}", nv_preset_num),
-        "nvenc_twopass = quarter_res".to_string(),
-        "nvenc_spatial_aq = disabled".to_string(),
-        "qsv_preset = veryfast".to_string(),
-        "amd_quality = speed".to_string(),
+        format!("nvenc_twopass = {}", nv_twopass),
+        format!("nvenc_spatial_aq = {}", bool_str(settings.nvenc_spatial_aq)),
+        format!("nvenc_realtime_hags = {}", bool_str(settings.nvenc_realtime_hags)),
+        format!(
+            "nvenc_latency_over_power = {}",
+            bool_str(settings.nvenc_latency_over_power)
+        ),
+        format!("qsv_preset = {}", qsv_preset),
+        format!("amd_quality = {}", amd_quality),
+        format!("amd_rc = {}", amd_rc),
+        format!("sw_preset = {}", sw_preset),
         format!("hevc_mode = {}", hevc_num),
         format!("av1_mode = {}", av1_num),
+        format!("stream_audio = {}", bool_str(settings.stream_audio)),
+        format!("external_audio = {}", bool_str(settings.external_audio)),
         format!("gamepad = {}", gamepad_val),
+        format!(
+            "ds4_back_as_touchpad_click = {}",
+            bool_str(settings.ds4_back_as_touchpad_click)
+        ),
+        format!("back_button_timeout = {}", back_timeout),
         format!("fec_percentage = {}", fec),
-        format!("upnp = {}", upnp_val),
+        format!("lan_encryption_mode = {}", lan_enc),
+        format!("ping_timeout = {}", ping_timeout),
+        format!("upnp = {}", bool_str(settings.upnp)),
         "min_log_level = warning".to_string(),
     ];
+
+    if settings.dd_match_display {
+        lines.push("dd_configuration_option = ensure_active".to_string());
+        lines.push("dd_resolution_option = auto".to_string());
+        lines.push("dd_refresh_rate_option = auto".to_string());
+        lines.push("dd_hdr_option = auto".to_string());
+        lines.push("dd_config_revert_on_disconnect = enabled".to_string());
+    }
+
+    match settings.capture_method.to_lowercase().as_str() {
+        "ddx" => lines.push("capture = ddx".to_string()),
+        "wgc" => lines.push("capture = wgc".to_string()),
+        _ => {}
+    }
 
     match settings.encoder.to_lowercase().as_str() {
         "nvenc" => lines.push("encoder = nvenc".to_string()),

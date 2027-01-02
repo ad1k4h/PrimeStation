@@ -61,7 +61,7 @@ fn trim_len(s: &str, max: usize) -> String {
 
 fn collect_query_params(app: &AppHandle, event: &str) -> Option<Vec<(&'static str, String)>> {
     let state = app.try_state::<AppState>()?;
-    let (enabled, raw_id, lang, ui_scale, vault_on, portal_on, dvr_on, trophies_on, oled_on) =
+    let (enabled, raw_id, lang, ui_scale, vault_on, portal_on, dvr_on, trophies_on, oled_on, appletv_on) =
         state.settings.lock().ok().map(|s| {
             (
                 s.usage_analytics_enabled,
@@ -73,6 +73,7 @@ fn collect_query_params(app: &AppHandle, event: &str) -> Option<Vec<(&'static st
                 s.capture.instant_replay_enabled,
                 s.trophies.enabled,
                 s.oled_protection.enabled,
+                s.apple_tv_stream.enabled,
             )
         })?;
 
@@ -150,6 +151,7 @@ fn collect_query_params(app: &AppHandle, event: &str) -> Option<Vec<(&'static st
     if dvr_on { feats.push("d"); }
     if trophies_on { feats.push("t"); }
     if oled_on { feats.push("o"); }
+    if appletv_on { feats.push("a"); }
 
     Some(vec![
         ("id", trim_len(&install_id, 64)),

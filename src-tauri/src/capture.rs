@@ -2393,10 +2393,10 @@ impl Drop for CaptureManager {
 }
 
 pub fn resolve_media_root(settings: &CaptureSettings, default_media_dir: &Path) -> PathBuf {
-    if !settings.media_dir.trim().is_empty() {
-        PathBuf::from(settings.media_dir.trim())
-    } else {
+    if crate::save_vault::has_local_vault_dir_override() || settings.media_dir.trim().is_empty() {
         default_media_dir.to_path_buf()
+    } else {
+        PathBuf::from(settings.media_dir.trim())
     }
 }
 

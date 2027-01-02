@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { ArrowUp, Check, FileCode2, Folder, HardDrive } from "lucide-react";
+import { ArrowUp, Check, FileCode2, Folder, FolderPlus, HardDrive } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
 import { controllerBus, useConsoleInput } from "../input/controllerEngine";
@@ -12,8 +12,11 @@ import { PSButtonGlyph } from "./PS5Icons";
 export const FileBrowserModal: React.FC = () => {
   const req = usePrimeStore((s) => s.fileBrowser);
   const close = usePrimeStore((s) => s.closeFileBrowser);
+  const openVirtualKeyboard = usePrimeStore((s) => s.openVirtualKeyboard);
+  const pushToast = usePrimeStore((s) => s.pushToast);
   const settings = usePrimeStore((s) => s.settings);
   const t = getTranslations(settings.language);
+  const isHu = settings.language === "hu";
 
   const [currentPath, setCurrentPath] = useState("");
   const [entries, setEntries] = useState<FsEntry[]>([]);
@@ -111,6 +114,37 @@ export const FileBrowserModal: React.FC = () => {
     cb(currentPath);
   }, [req, currentPath, close]);
 
+  const promptCreateFolder = useCallback(() => {
+    if (!req || req.mode !== "folder" || !currentPath || !isTauriRuntime()) return;
+    ps5Audio.playSelect();
+    openVirtualKeyboard({
+      title: isHu ? "Új mappa létrehozása" : "Create New Folder",
+      initialValue: "",
+      placeholder: isHu ? "pl. PrimeStationVault" : "e.g. PrimeStationVault",
+      onSubmit: async (rawName) => {
+        const clean = rawName.trim();
+        if (!clean) return;
+        try {
+          const createdPath = await api.createDirectory(currentPath, clean);
+          ps5Audio.playSelect();
+          pushToast({
+            title: isHu ? "Új mappa létrehozva" : "Folder Created",
+            subtitle: createdPath,
+            kind: "success",
+          });
+          await loadDir(createdPath);
+        } catch (e) {
+          ps5Audio.playBack();
+          pushToast({
+            title: isHu ? "Mappa létrehozási hiba" : "Could Not Create Folder",
+            subtitle: String(e),
+            kind: "warning",
+          });
+        }
+      },
+    });
+  }, [req, currentPath, isHu, openVirtualKeyboard, pushToast, loadDir]);
+
   useConsoleInput(
     90,
     Boolean(req),
@@ -125,6 +159,10 @@ export const FileBrowserModal: React.FC = () => {
         if (action === "square") {
           ps5Audio.playBack();
           goUp();
+          return true;
+        }
+        if (action === "r1" && req.mode === "folder" && currentPath) {
+          promptCreateFolder();
           return true;
         }
         if (action === "triangle" && req.mode === "folder") {
@@ -142,7 +180,7 @@ export const FileBrowserModal: React.FC = () => {
         }
         return true;
       },
-      [req, entries, selectedIdx, close, goUp, selectCurrentFolder, confirmEntry],
+      [req, currentPath, entries, selectedIdx, close, goUp, promptCreateFolder, selectCurrentFolder, confirmEntry],
     ),
   );
 
@@ -181,6 +219,16 @@ export const FileBrowserModal: React.FC = () => {
                   <ArrowUp className="w-3.5 h-3.5" />
                   <span>{t.fileBrowser.upOneLevel}</span>
                 </button>
+                {req.mode === "folder" && currentPath && (
+                  <button
+                    onClick={promptCreateFolder}
+                    className="h-10 px-4 rounded-full bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/40 text-sky-100 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition"
+                  >
+                    <PSButtonGlyph button="r1" />
+                    <FolderPlus className="w-3.5 h-3.5" />
+                    <span>{isHu ? "Új mappa" : "New Folder"}</span>
+                  </button>
+                )}
                 {req.mode === "folder" && currentPath && (
                   <button
                     onClick={selectCurrentFolder}

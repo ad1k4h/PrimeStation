@@ -12,7 +12,7 @@ Discord: [discord.gg/g3F4bQ6pRJ](https://discord.gg/g3F4bQ6pRJ)
 - **In-game overlay & performance telemetry:** Long-press the Home/Guide button during gameplay to pull up a blurred overlay over the paused game, switch or close running apps, or control system power. Includes an in-game-only Diagnostic HUD (FPS, 1% / 0.1% lows, frametime, CPU/GPU temps, clocks, VRAM), per-game FPS & GPU benchmark history, DLSS/FSR/XeSS/API detection, and automatic hardware-upgrade comparisons.
 - **Screenshots, Instant Replay DVR (with Audio) & Media Gallery:** Capture screenshots in native, 1080p, or 1440p (PNG, JPG with quality slider, or BMP) and record smooth 30–60s hardware-encoded Instant Replays with native Windows WASAPI Loopback system audio, Zero-Copy GPU capture, and granular per-encoder controls (NVENC `p1`–`p7` + `ULL`/`LL`/`HQ`, AMF, QSV, x264/x265 presets/tunes/threads, CBR/VBR/CQP, 1s/2s GOP, and RAM or SSD ring cache). Clips play directly in PrimeStation's built-in controller video player.
 - **Local Trophies & Multi-User Profiles:** Tracks local/storefront achievements (Bronze, Silver, Gold, Platinum) with shimmering in-game trophy notifications, optional auto-replay clip on trophy unlock, a dedicated Trophy List modal, a Dashboard Trophy widget, and a Media-tab shortcut. Supports multiple living-room user profiles with 16 custom console avatars, personal accent colors, and per-profile controller LED & speaker settings.
-- **Save Vault (Local Pool + Samba / FTP / Google Drive):** Choose a custom drive or folder for your Local Vault data pool during first-run setup or anytime in Settings (with automatic non-destructive migration). Supports single-slot remote sync for PrimeStation config, profiles, trophies, optional raw file-level game saves, and captured media—showing exact itemized diffs (`PrimeStation Config` vs. specific `Game Save`), automatically uploading whenever local data is newer, tracking live Vault connection health (`Connected` / `Syncing` / `Reconnecting` / `Offline`) in both the Top Bar and Web Companion, and falling back locally if the network drops.
+- **Unified Local Vault & Remote Save Vault (Samba / FTP / Google Drive):** Choose or create a dedicated **Local Vault Folder** on any drive during first-run setup or anytime in Settings (with in-browser folder creation via `R1` and automatic non-destructive migration). Game saves, PrimeStation config backups, screenshots, and Instant Replay clips all live cleanly in this unified Local Vault, which automatically serves as a full local substitute whenever the remote Save Vault is offline—and syncs back when connectivity returns, with itemized diffs (`PrimeStation Config` vs. specific `Game Save`) and live connection health in both the Top Bar and Web Companion.
 - **LAN Web Companion Portal, WebRTC Streaming & Apple TV 4K (Moonlight):** Built-in bilingual (EN/HU) password-protected local web companion (`admin` / `primestation` by default, configurable port & credentials) accessible from any PC, laptop, tablet, or phone—with live telemetry, remote PC controls, media & torrent management, native WebRTC UDP live screen streaming, and a built-in **Apple TV 4K Moonlight Host** for `<10ms` 4K HDR10 TV streaming with Bluetooth controller passthrough.
 - **Living-room PC controls & built-in tools:** Hardware monitor (NVIDIA, AMD Radeon, Intel, Ryzen sensors), process manager, storage overview, Wi-Fi and native Bluetooth pairing, display resolution & refresh rate switching, quick overlay audio output switcher, DualSense physical Mic Mute LED sync, OLED burn-in screensaver, native Discord Rich Presence, embedded PrimeBrowser with virtual keyboard & saved logins, native trailer/video player, and PrimeTorrent with ISO mounting.
 - **Bilingual, guided & auto-updating:** English and Hungarian, interactive First-Run Setup Wizard with EULA, and silent background updates directly from GitHub Releases with no token required.
@@ -37,11 +37,29 @@ Stream PrimeStation's full 4K console interface and all your PC games to an **Ap
 - **Built-in Managed Host:** PrimeStation manages an isolated Sunshine streaming host automatically—one click downloads the portable engine, configures Windows Firewall ports, and exposes `PrimeStation (4K Console)` alongside your Desktop.
 - **4-Digit PIN Pairing Everywhere:** Toggle the Apple TV host and enter the 4-digit Moonlight PIN directly from PrimeStation Settings, the In-Game Overlay, or the Web Companion's dedicated **Apple TV** tab.
 - **Full Bluetooth Controller Passthrough:** Pair a DualSense, DualShock 4, or Xbox controller directly to your Apple TV over Bluetooth and control PrimeStation's menus and every PC game natively (works with ViGEmBus XInput passthrough).
-- **4K 60/120fps HDR10:** Uses NVENC / AMF / QSV hardware encoding with configurable encoder, FPS, HEVC/AV1, HDR10, bitrate, and audio routing—and also works with Moonlight on iOS, iPadOS, macOS, and Android.
+- **4K 60/120fps HDR10 & Full Sunshine Tuning:** Configure Sunshine directly from both PrimeStation Settings and the Web Companion—capture backend (DXGI / WGC), encoder (NVENC P1–P7, Two-Pass, Spatial AQ, HAGS RT; AMD AMF quality/RC; Intel QSV; CPU threads), HEVC/AV1 HDR10, max bitrate, QP, FEC, LAN encryption, audio routing, automatic TV resolution/Hz/HDR matching, Back/Select-to-Home Guide emulation, UPnP, port, and Sunshine Web UI access. Also works with Moonlight on iOS, iPadOS, macOS, and Android.
+
+## PrimeStation vs. Steam Big Picture vs. Playnite
+
+| Capability | PrimeStation | Steam Big Picture | Playnite |
+|---|---|---|---|
+| Native Rust backend & ~0% CPU/GPU in-game hibernation | Built-in | Heavy Chromium client | Partial (.NET WPF) |
+| Native DualSense, DualShock 4 & Xbox Wireless Adapter (battery, speaker, LEDs) | Built-in | Steam Input only | Plugins needed |
+| Live ETW FPS, 1% / 0.1% Lows, DLSS/FSR/XeSS & Hardware Upgrade % Gain | Built-in | Basic FPS only | None |
+| Blurred Live-Game Overlay + Auto-Pause (works across all games) | Built-in | Steam only | None |
+| Built-in Apple TV 4K Streaming via Moonlight (Managed Sunshine + full config) | Built-in | Steam Link only | None |
+| Zero-Delay Browser WebRTC UDP Streaming & Remote Play (`<1ms` KBM/Gamepad) | Built-in | None | None |
+| Bilingual LAN Web Companion Dashboard (60fps telemetry, remote launch & power) | Built-in | None | None |
+| 4K Screenshots + Zero-Copy GPU Instant Replay DVR with WASAPI Audio | Built-in | Steam only | None |
+| Unified Local Vault + Samba / FTP / Google Drive Sync & Offline Fallback | Built-in | Steam Cloud only | Plugins needed |
+| Multi-User Profiles, Local Trophies & HowLongToBeat | Built-in | Limited / Steam only | Plugins needed |
+| Native 4K 60–240Hz Switcher, Bluetooth Pairing, Audio Switcher & OLED Care | Built-in | Limited | None |
+| Built-in Controller Browser, PrimeTorrent + ISO Mount & Crash/DLL Catcher | Built-in | Basic browser only | None |
+| 100% Free, Open Source (MIT), Zero Account Required | Built-in | Account required | Yes (MIT) |
 
 ## Installation (Windows x64)
 
-1. Download the latest `PrimeStation_1.2.2_x64-setup.exe` from [GitHub Releases](https://github.com/ad1k4h/PrimeStation/releases/latest) or [primestation.ad1k4h.com](https://primestation.ad1k4h.com).
+1. Download the latest `PrimeStation_1.2.3_x64-setup.exe` from [GitHub Releases](https://github.com/ad1k4h/PrimeStation/releases/latest) or [primestation.ad1k4h.com](https://primestation.ad1k4h.com).
 2. Run the installer and launch PrimeStation.
 3. Future updates are detected and installed automatically inside the app.
 

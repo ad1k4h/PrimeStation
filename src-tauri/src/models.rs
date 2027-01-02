@@ -1281,18 +1281,58 @@ pub struct AppleTvStreamSettings {
     pub auto_start: bool,
     /// Host name shown inside the Apple TV Moonlight app (default: "PrimeStation")
     pub host_name: String,
+    /// Base Sunshine port (default: 47989; web UI runs on port + 1 = 47990)
+    pub port: u16,
+    /// Capture backend: "auto" | "ddx" (DXGI Desktop Duplication) | "wgc" (Windows Graphics Capture)
+    pub capture_method: String,
     /// Video encoder: "auto" | "nvenc" | "amf" | "qsv" | "cpu"
     pub encoder: String,
     /// NVENC preset: "p1".."p7" (default: "p1" for ultra-low latency)
     pub nvenc_preset: String,
+    /// NVENC two-pass mode: "disabled" | "quarter_res" | "full_res"
+    pub nvenc_twopass: String,
+    /// NVENC spatial adaptive quantization
+    pub nvenc_spatial_aq: bool,
+    /// NVENC real-time scheduling with Windows HAGS
+    pub nvenc_realtime_hags: bool,
+    /// NVENC prefer lowest frame latency over GPU power saving
+    pub nvenc_latency_over_power: bool,
+    /// AMD AMF quality: "speed" | "balanced" | "quality"
+    pub amd_quality: String,
+    /// AMD AMF rate control: "auto" | "cbr" | "vbr_latency" | "vbr_peak"
+    pub amd_rc: String,
+    /// Intel QSV preset: "veryfast" | "faster" | "fast" | "medium" | "slow"
+    pub qsv_preset: String,
+    /// CPU software preset: "ultrafast" | "superfast" | "veryfast" | "faster" | "fast" | "medium"
+    pub sw_preset: String,
+    /// Minimum CPU encoding threads (1..=16)
+    pub min_threads: u32,
+    /// Quantization parameter (18..=36, lower = sharper, default: 28)
+    pub qp: u32,
+    /// Max bitrate cap in Mbps (0 = unlimited / client controls bitrate)
+    pub max_bitrate_mbps: u32,
     /// HEVC / H.265 mode: "auto" | "disabled" | "enabled" | "hdr"
     pub hevc_mode: String,
     /// AV1 mode: "auto" | "disabled" | "enabled" | "hdr"
     pub av1_mode: String,
+    /// Stream Windows audio to Apple TV / Moonlight client
+    pub stream_audio: bool,
+    /// Keep audio playing on PC speakers while streaming (false = mute PC speakers during stream)
+    pub external_audio: bool,
+    /// Auto-match PC display resolution, refresh rate & HDR to Apple TV client and revert on disconnect
+    pub dd_match_display: bool,
     /// Virtual controller presented to PrimeStation & games: "x360" | "ds4" | "auto"
     pub gamepad_mode: String,
+    /// Map Back/Select button to DS4 touchpad click when using DS4 emulation
+    pub ds4_back_as_touchpad_click: bool,
+    /// Hold Back/Select (ms) to emulate Guide/Home button for PrimeStation Overlay (-1 = disabled, default: 2000)
+    pub back_button_timeout_ms: i32,
     /// Forward Error Correction percentage (5..=80, default: 20)
     pub fec_percentage: u32,
+    /// LAN stream encryption: 0 = Disabled (max speed), 1 = Opportunistic, 2 = Mandatory
+    pub lan_encryption_mode: u32,
+    /// Disconnect grace timeout in ms (3000..=60000, default: 10000)
+    pub ping_timeout_ms: u32,
     /// Enable UPnP port forwarding for remote play outside LAN (default: false)
     pub upnp: bool,
     /// Sunshine local web UI access: "pc" | "lan" (default: "pc")
@@ -1305,12 +1345,32 @@ impl Default for AppleTvStreamSettings {
             enabled: false,
             auto_start: false,
             host_name: "PrimeStation".to_string(),
+            port: 47989,
+            capture_method: "auto".to_string(),
             encoder: "auto".to_string(),
             nvenc_preset: "p1".to_string(),
+            nvenc_twopass: "quarter_res".to_string(),
+            nvenc_spatial_aq: false,
+            nvenc_realtime_hags: true,
+            nvenc_latency_over_power: true,
+            amd_quality: "speed".to_string(),
+            amd_rc: "vbr_latency".to_string(),
+            qsv_preset: "veryfast".to_string(),
+            sw_preset: "superfast".to_string(),
+            min_threads: 2,
+            qp: 28,
+            max_bitrate_mbps: 0,
             hevc_mode: "auto".to_string(),
             av1_mode: "auto".to_string(),
+            stream_audio: true,
+            external_audio: false,
+            dd_match_display: false,
             gamepad_mode: "x360".to_string(),
+            ds4_back_as_touchpad_click: true,
+            back_button_timeout_ms: 2000,
             fec_percentage: 20,
+            lan_encryption_mode: 0,
+            ping_timeout_ms: 10000,
             upnp: false,
             web_ui_access: "pc".to_string(),
         }

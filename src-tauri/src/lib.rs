@@ -3329,6 +3329,35 @@ async fn list_directory_cmd(
 }
 
 #[tauri::command]
+async fn create_directory_cmd(
+    parent_path: String,
+    folder_name: String,
+) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        let parent = parent_path.trim();
+        let name = folder_name.trim();
+        if parent.is_empty() {
+            return Err("Select a drive or parent folder first.".to_string());
+        }
+        if name.is_empty()
+            || name == "."
+            || name == ".."
+            || name.contains('/')
+            || name.contains('\\')
+            || name.chars().any(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+        {
+            return Err("Invalid folder name — avoid / \\ : * ? \" < > |".to_string());
+        }
+        let target = std::path::PathBuf::from(parent).join(name);
+        std::fs::create_dir_all(&target)
+            .map_err(|e| format!("Failed to create folder '{}': {e}", target.display()))?;
+        Ok(target.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn reveal_path_cmd(app: AppHandle, state: State<AppState>, path: String) -> Result<(), String> {
     state.launcher.set_external_handoff(true);
     launcher::set_primestation_topmost(&app, false, false);
@@ -4570,22 +4599,40 @@ async fn set_local_vault_dir_cmd(
     new_dir: String,
     migrate_existing: Option<bool>,
 ) -> Result<serde_json::Value, String> {
-    let old_dir = state
+    let (old_dir, legacy_media_dir, profile_folder) = state
         .settings
         .lock()
-        .map(|s| s.save_vault.local_vault_dir.clone())
+        .map(|s| {
+            (
+                s.save_vault.local_vault_dir.clone(),
+                s.capture.media_dir.clone(),
+                save_vault::profile_folder_name(&s, &s.active_profile_id),
+            )
+        })
         .unwrap_or_default();
     let base_dir = state.storage.base_dir.clone();
     let migrate = migrate_existing.unwrap_or(true);
     let new_dir_c = new_dir.clone();
     let (resolved_path, migrated_files) = tokio::task::spawn_blocking(move || {
-        save_vault::migrate_local_vault_dir(&base_dir, &old_dir, &new_dir_c, migrate)
+        save_vault::migrate_local_vault_dir(
+            &base_dir,
+            &old_dir,
+            &new_dir_c,
+            migrate,
+            if legacy_media_dir.trim().is_empty() {
+                None
+            } else {
+                Some(legacy_media_dir.as_str())
+            },
+            &profile_folder,
+        )
     })
     .await
     .map_err(|e| e.to_string())??;
 
     if let Ok(mut s) = state.settings.lock() {
         s.save_vault.local_vault_dir = new_dir.trim().to_string();
+        s.capture.media_dir.clear();
         let _ = state.storage.save_settings(&s);
     }
     Ok(serde_json::json!({
@@ -5184,6 +5231,7 @@ pub fn run() {
             true_console_boot::restore_windows_explorer_shell();
             overlay_hud::init();
             let mut settings = storage.load_settings();
+            save_vault::set_local_vault_base_dir(&storage.base_dir);
             save_vault::set_local_vault_dir_override(&settings.save_vault.local_vault_dir);
             let mut games = storage.load_games();
             let bookmarks = storage.load_bookmarks();
@@ -5954,6 +6002,7 @@ pub fn run() {
             open_log_folder_cmd,
             log_frontend_event_cmd,
             list_directory_cmd,
+            create_directory_cmd,
             reveal_path_cmd,
             open_external_url_cmd,
             get_capture_status_cmd,

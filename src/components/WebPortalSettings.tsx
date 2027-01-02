@@ -53,12 +53,32 @@ export const WebPortalSettings: React.FC = () => {
     enabled: false,
     autoStart: false,
     hostName: "PrimeStation",
+    port: 47989,
+    captureMethod: "auto",
     encoder: "auto",
     nvencPreset: "p1",
+    nvencTwopass: "quarter_res",
+    nvencSpatialAq: false,
+    nvencRealtimeHags: true,
+    nvencLatencyOverPower: true,
+    amdQuality: "speed",
+    amdRc: "vbr_latency",
+    qsvPreset: "veryfast",
+    swPreset: "superfast",
+    minThreads: 2,
+    qp: 28,
+    maxBitrateMbps: 0,
     hevcMode: "auto",
     av1Mode: "auto",
+    streamAudio: true,
+    externalAudio: false,
+    ddMatchDisplay: false,
     gamepadMode: "x360",
+    ds4BackAsTouchpadClick: true,
+    backButtonTimeoutMs: 2000,
     fecPercentage: 20,
+    lanEncryptionMode: 0,
+    pingTimeoutMs: 10000,
     upnp: false,
     webUiAccess: "pc",
     ...(settings.appleTvStream ?? {}),
@@ -1493,30 +1513,236 @@ export const WebPortalSettings: React.FC = () => {
             </div>
           </div>
 
-          {/* NVENC Preset */}
+          {/* Capture Method (DXGI vs WGC) */}
           <div className="p-3.5 rounded-2xl bg-black/30 border border-white/10 space-y-1.5">
             <p className="text-[11px] font-bold text-white/70">
-              {isHu ? "NVENC profil (P1 = Legkisebb késleltetés)" : "NVENC Preset (P1 = Lowest Latency)"}
+              {isHu ? "Képrögzítési motor (Sunshine Capture)" : "Screen Capture Backend"}
             </p>
-            <div className="flex gap-1 flex-wrap">
-              {(["p1", "p2", "p3", "p4", "p5", "p6", "p7"] as const).map((p) => (
+            <div className="flex gap-1.5 flex-wrap">
+              {(
+                [
+                  { id: "auto", label: "Auto ★" },
+                  { id: "ddx", label: "DXGI (Leggyorsabb)" },
+                  { id: "wgc", label: "WGC (HDR / Modern)" },
+                ] as const
+              ).map((c) => (
                 <button
-                  key={p}
+                  key={c.id}
                   onClick={() => {
                     ps5Audio.playSelect();
-                    void updateSettings({ appleTvStream: { ...atv, nvencPreset: p } });
+                    void updateSettings({ appleTvStream: { ...atv, captureMethod: c.id } });
                   }}
-                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold uppercase cursor-pointer transition ${
-                    atv.nvencPreset === p
+                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                    (atv.captureMethod || "auto") === c.id
                       ? "bg-white text-slate-950"
                       : "bg-white/10 text-white/80 hover:bg-white/20"
                   }`}
                 >
-                  {p === "p1" ? "P1 ★" : p}
+                  {c.label}
                 </button>
               ))}
             </div>
           </div>
+
+          {/* Dynamic Per-Encoder Tuning */}
+          {(atv.encoder === "auto" || atv.encoder === "nvenc") && (
+            <>
+              <div className="p-3.5 rounded-2xl bg-black/30 border border-white/10 space-y-1.5">
+                <p className="text-[11px] font-bold text-white/70">
+                  {isHu ? "NVENC profil (P1 = Legkisebb késleltetés)" : "NVENC Preset (P1 = Lowest Latency)"}
+                </p>
+                <div className="flex gap-1 flex-wrap">
+                  {(["p1", "p2", "p3", "p4", "p5", "p6", "p7"] as const).map((p) => (
+                    <button
+                      key={p}
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        void updateSettings({ appleTvStream: { ...atv, nvencPreset: p } });
+                      }}
+                      className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold uppercase cursor-pointer transition ${
+                        atv.nvencPreset === p
+                          ? "bg-white text-slate-950"
+                          : "bg-white/10 text-white/80 hover:bg-white/20"
+                      }`}
+                    >
+                      {p === "p1" ? "P1 ★" : p}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-2xl bg-black/30 border border-white/10 space-y-1.5">
+                <p className="text-[11px] font-bold text-white/70">
+                  {isHu ? "NVENC Two-Pass & Finomhangolás" : "NVENC Two-Pass & Tuning"}
+                </p>
+                <div className="flex gap-1.5 flex-wrap">
+                  {(
+                    [
+                      { id: "disabled", label: isHu ? "Ki (0 ms)" : "Off (0 ms)" },
+                      { id: "quarter_res", label: "Quarter ★" },
+                      { id: "full_res", label: "Full Res" },
+                    ] as const
+                  ).map((tp) => (
+                    <button
+                      key={tp.id}
+                      onClick={() => {
+                        ps5Audio.playSelect();
+                        void updateSettings({ appleTvStream: { ...atv, nvencTwopass: tp.id } });
+                      }}
+                      className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                        (atv.nvencTwopass || "quarter_res") === tp.id
+                          ? "bg-white text-slate-950"
+                          : "bg-white/10 text-white/80 hover:bg-white/20"
+                      }`}
+                    >
+                      {tp.label}
+                    </button>
+                  ))}
+                  <button
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      void updateSettings({
+                        appleTvStream: { ...atv, nvencSpatialAq: !atv.nvencSpatialAq },
+                      });
+                    }}
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                      atv.nvencSpatialAq
+                        ? "bg-sky-400 text-slate-950"
+                        : "bg-white/10 text-white/75 hover:bg-white/20"
+                    }`}
+                  >
+                    Spatial AQ: {atv.nvencSpatialAq ? "ON" : "OFF"}
+                  </button>
+                  <button
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      void updateSettings({
+                        appleTvStream: {
+                          ...atv,
+                          nvencRealtimeHags: !(atv.nvencRealtimeHags ?? true),
+                        },
+                      });
+                    }}
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                      (atv.nvencRealtimeHags ?? true)
+                        ? "bg-emerald-400 text-slate-950"
+                        : "bg-white/10 text-white/75 hover:bg-white/20"
+                    }`}
+                  >
+                    HAGS RT: {(atv.nvencRealtimeHags ?? true) ? "ON" : "OFF"}
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+
+          {atv.encoder === "amf" && (
+            <div className="p-3.5 rounded-2xl bg-black/30 border border-white/10 space-y-2 md:col-span-2">
+              <p className="text-[11px] font-bold text-white/70">AMD AMF Quality &amp; Rate Control</p>
+              <div className="flex gap-1.5 flex-wrap">
+                {(["speed", "balanced", "quality"] as const).map((q) => (
+                  <button
+                    key={q}
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      void updateSettings({ appleTvStream: { ...atv, amdQuality: q } });
+                    }}
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold capitalize cursor-pointer transition ${
+                      (atv.amdQuality || "speed") === q
+                        ? "bg-white text-slate-950"
+                        : "bg-white/10 text-white/80 hover:bg-white/20"
+                    }`}
+                  >
+                    {q}
+                  </button>
+                ))}
+                <span className="w-px bg-white/15 mx-1" />
+                {(["auto", "vbr_latency", "cbr", "vbr_peak"] as const).map((rc) => (
+                  <button
+                    key={rc}
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      void updateSettings({ appleTvStream: { ...atv, amdRc: rc } });
+                    }}
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold uppercase cursor-pointer transition ${
+                      (atv.amdRc || "vbr_latency") === rc
+                        ? "bg-sky-400 text-slate-950"
+                        : "bg-white/10 text-white/80 hover:bg-white/20"
+                    }`}
+                  >
+                    {rc}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {atv.encoder === "qsv" && (
+            <div className="p-3.5 rounded-2xl bg-black/30 border border-white/10 space-y-1.5 md:col-span-2">
+              <p className="text-[11px] font-bold text-white/70">Intel QSV Preset</p>
+              <div className="flex gap-1.5 flex-wrap">
+                {(["veryfast", "faster", "fast", "medium", "slow"] as const).map((q) => (
+                  <button
+                    key={q}
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      void updateSettings({ appleTvStream: { ...atv, qsvPreset: q } });
+                    }}
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                      (atv.qsvPreset || "veryfast") === q
+                        ? "bg-white text-slate-950"
+                        : "bg-white/10 text-white/80 hover:bg-white/20"
+                    }`}
+                  >
+                    {q}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {atv.encoder === "cpu" && (
+            <div className="p-3.5 rounded-2xl bg-black/30 border border-white/10 space-y-2 md:col-span-2">
+              <p className="text-[11px] font-bold text-white/70">
+                {isHu ? "CPU Szoftveres profil és szálak" : "CPU Software Preset & Threads"}
+              </p>
+              <div className="flex gap-1.5 flex-wrap items-center">
+                {(["ultrafast", "superfast", "veryfast", "faster", "fast", "medium"] as const).map((sp) => (
+                  <button
+                    key={sp}
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      void updateSettings({ appleTvStream: { ...atv, swPreset: sp } });
+                    }}
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                      (atv.swPreset || "superfast") === sp
+                        ? "bg-white text-slate-950"
+                        : "bg-white/10 text-white/80 hover:bg-white/20"
+                    }`}
+                  >
+                    {sp}
+                  </button>
+                ))}
+                <span className="w-px h-5 bg-white/15 mx-1" />
+                {([2, 4, 6, 8, 12] as const).map((th) => (
+                  <button
+                    key={th}
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      void updateSettings({ appleTvStream: { ...atv, minThreads: th } });
+                    }}
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                      (atv.minThreads ?? 2) === th
+                        ? "bg-sky-400 text-slate-950"
+                        : "bg-white/10 text-white/80 hover:bg-white/20"
+                    }`}
+                  >
+                    {th}T
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* HEVC / HDR10 */}
           <div className="p-3.5 rounded-2xl bg-black/30 border border-white/10 space-y-1.5">
@@ -1548,17 +1774,122 @@ export const WebPortalSettings: React.FC = () => {
             </div>
           </div>
 
+          {/* AV1 */}
+          <div className="p-3.5 rounded-2xl bg-black/30 border border-white/10 space-y-1.5">
+            <p className="text-[11px] font-bold text-white/70">AV1 Codec</p>
+            <div className="flex gap-1.5 flex-wrap">
+              {(
+                [
+                  { id: "auto", label: "Auto ★" },
+                  { id: "hdr", label: "AV1 + HDR10" },
+                  { id: "enabled", label: "AV1 8-bit" },
+                  { id: "disabled", label: isHu ? "Tiltva" : "Disabled" },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  onClick={() => {
+                    ps5Audio.playSelect();
+                    void updateSettings({ appleTvStream: { ...atv, av1Mode: m.id } });
+                  }}
+                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                    atv.av1Mode === m.id
+                      ? "bg-white text-slate-950"
+                      : "bg-white/10 text-white/80 hover:bg-white/20"
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Max Bitrate & QP Quality */}
+          <div className="p-3.5 rounded-2xl bg-black/30 border border-white/10 space-y-1.5">
+            <p className="text-[11px] font-bold text-white/70">
+              {isHu
+                ? "Max. bitráta korlát (0 = Moonlight kliens dönti el)"
+                : "Max Bitrate Cap (0 = Moonlight Client Controls)"}
+            </p>
+            <div className="flex gap-1.5 flex-wrap">
+              {([0, 30, 50, 80, 100, 150, 200] as const).map((mb) => (
+                <button
+                  key={mb}
+                  onClick={() => {
+                    ps5Audio.playSelect();
+                    void updateSettings({ appleTvStream: { ...atv, maxBitrateMbps: mb } });
+                  }}
+                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                    (atv.maxBitrateMbps ?? 0) === mb
+                      ? "bg-white text-slate-950"
+                      : "bg-white/10 text-white/80 hover:bg-white/20"
+                  }`}
+                >
+                  {mb === 0 ? (isHu ? "Korlátlan ★" : "Unlimited ★") : `${mb} Mbps`}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* FEC & LAN Encryption */}
+          <div className="p-3.5 rounded-2xl bg-black/30 border border-white/10 space-y-2">
+            <p className="text-[11px] font-bold text-white/70">
+              {isHu ? "FEC hibajavítás & LAN titkosítás" : "FEC Error Recovery & LAN Encryption"}
+            </p>
+            <div className="flex gap-1.5 flex-wrap items-center">
+              {([10, 20, 30, 40] as const).map((f) => (
+                <button
+                  key={f}
+                  onClick={() => {
+                    ps5Audio.playSelect();
+                    void updateSettings({ appleTvStream: { ...atv, fecPercentage: f } });
+                  }}
+                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                    (atv.fecPercentage ?? 20) === f
+                      ? "bg-white text-slate-950"
+                      : "bg-white/10 text-white/80 hover:bg-white/20"
+                  }`}
+                >
+                  FEC {f}%
+                </button>
+              ))}
+              <span className="w-px h-5 bg-white/15 mx-1" />
+              {(
+                [
+                  { id: 0, label: isHu ? "Titkosítás Ki ★" : "Enc Off ★" },
+                  { id: 1, label: "Auto" },
+                  { id: 2, label: isHu ? "Kötelező" : "Strict" },
+                ] as const
+              ).map((e) => (
+                <button
+                  key={e.id}
+                  onClick={() => {
+                    ps5Audio.playSelect();
+                    void updateSettings({ appleTvStream: { ...atv, lanEncryptionMode: e.id } });
+                  }}
+                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                    (atv.lanEncryptionMode ?? 0) === e.id
+                      ? "bg-sky-400 text-slate-950"
+                      : "bg-white/10 text-white/80 hover:bg-white/20"
+                  }`}
+                >
+                  {e.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {/* Virtual Controller Mode */}
           <div className="p-3.5 rounded-2xl bg-black/30 border border-white/10 space-y-1.5">
             <p className="text-[11px] font-bold text-white/70">
               {isHu
-                ? "Apple TV kontroller emuláció (PC oldalon)"
-                : "Apple TV Controller Emulation (Host Side)"}
+                ? "Apple TV kontroller emuláció & Guide gomb"
+                : "Apple TV Controller Emulation & Guide Button"}
             </p>
-            <div className="flex gap-1.5 flex-wrap">
+            <div className="flex gap-1.5 flex-wrap items-center">
               {(
                 [
-                  { id: "x360", label: "Xbox 360 / XInput ★" },
+                  { id: "x360", label: "Xbox 360 ★" },
                   { id: "ds4", label: "DualShock 4" },
                   { id: "auto", label: "Auto" },
                 ] as const
@@ -1578,6 +1909,105 @@ export const WebPortalSettings: React.FC = () => {
                   {g.label}
                 </button>
               ))}
+              <button
+                onClick={() => {
+                  ps5Audio.playSelect();
+                  const next = (atv.backButtonTimeoutMs ?? 2000) > 0 ? -1 : 2000;
+                  void updateSettings({ appleTvStream: { ...atv, backButtonTimeoutMs: next } });
+                }}
+                className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                  (atv.backButtonTimeoutMs ?? 2000) > 0
+                    ? "bg-emerald-400 text-slate-950"
+                    : "bg-white/10 text-white/75 hover:bg-white/20"
+                }`}
+              >
+                {isHu ? "Select 2mp = Home" : "Hold Select = Home"}:{" "}
+                {(atv.backButtonTimeoutMs ?? 2000) > 0 ? "ON" : "OFF"}
+              </button>
+            </div>
+          </div>
+
+          {/* Audio, Display Auto-Match, UPnP & Sunshine Web UI */}
+          <div className="p-3.5 rounded-2xl bg-black/30 border border-white/10 space-y-2">
+            <p className="text-[11px] font-bold text-white/70">
+              {isHu ? "Hang, Kijelző-igazítás & Hálózat (Sunshine)" : "Audio, Display Sync & Network (Sunshine)"}
+            </p>
+            <div className="flex gap-1.5 flex-wrap">
+              <button
+                onClick={() => {
+                  ps5Audio.playSelect();
+                  void updateSettings({
+                    appleTvStream: { ...atv, streamAudio: !(atv.streamAudio ?? true) },
+                  });
+                }}
+                className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                  (atv.streamAudio ?? true)
+                    ? "bg-emerald-400 text-slate-950"
+                    : "bg-white/10 text-white/75 hover:bg-white/20"
+                }`}
+              >
+                🔊 {isHu ? "Hang átvitele" : "Stream Audio"}: {(atv.streamAudio ?? true) ? "ON" : "OFF"}
+              </button>
+              <button
+                onClick={() => {
+                  ps5Audio.playSelect();
+                  void updateSettings({
+                    appleTvStream: { ...atv, externalAudio: !atv.externalAudio },
+                  });
+                }}
+                className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                  atv.externalAudio
+                    ? "bg-sky-400 text-slate-950"
+                    : "bg-white/10 text-white/75 hover:bg-white/20"
+                }`}
+              >
+                {isHu ? "PC hangszóró is szóljon" : "Keep PC Audio"}: {atv.externalAudio ? "ON" : "OFF"}
+              </button>
+              <button
+                onClick={() => {
+                  ps5Audio.playSelect();
+                  void updateSettings({
+                    appleTvStream: { ...atv, ddMatchDisplay: !atv.ddMatchDisplay },
+                  });
+                }}
+                className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                  atv.ddMatchDisplay
+                    ? "bg-sky-400 text-slate-950"
+                    : "bg-white/10 text-white/75 hover:bg-white/20"
+                }`}
+              >
+                🖥 {isHu ? "Auto TV felbontás/Hz/HDR" : "Auto Match TV Res/Hz/HDR"}:{" "}
+                {atv.ddMatchDisplay ? "ON" : "OFF"}
+              </button>
+              <button
+                onClick={() => {
+                  ps5Audio.playSelect();
+                  void updateSettings({ appleTvStream: { ...atv, upnp: !atv.upnp } });
+                }}
+                className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                  atv.upnp ? "bg-sky-400 text-slate-950" : "bg-white/10 text-white/75 hover:bg-white/20"
+                }`}
+              >
+                UPnP: {atv.upnp ? "ON" : "OFF"}
+              </button>
+              <button
+                onClick={() => {
+                  ps5Audio.playSelect();
+                  void updateSettings({
+                    appleTvStream: {
+                      ...atv,
+                      webUiAccess: atv.webUiAccess === "lan" ? "pc" : "lan",
+                    },
+                  });
+                }}
+                className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                  atv.webUiAccess === "lan"
+                    ? "bg-amber-400 text-slate-950"
+                    : "bg-white/10 text-white/75 hover:bg-white/20"
+                }`}
+              >
+                Sunshine Web UI: {atv.webUiAccess === "lan" ? "LAN" : "PC Only"}
+              </button>
             </div>
           </div>
         </div>

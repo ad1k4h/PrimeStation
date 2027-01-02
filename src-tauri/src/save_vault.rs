@@ -27,6 +27,7 @@ static VAULT_OFFLINE_NOTIFIED: AtomicBool = AtomicBool::new(false);
 /// Optional custom local Vault / Profile Data Pool root directory (another drive or folder chosen
 /// during first-time setup or later in Settings!). Empty -> `<AppData>/profiles`.
 static LOCAL_VAULT_DIR_OVERRIDE: Lazy<Mutex<String>> = Lazy::new(|| Mutex::new(String::new()));
+static DEFAULT_APP_DATA_DIR: Lazy<Mutex<Option<PathBuf>>> = Lazy::new(|| Mutex::new(None));
 
 /// Live real-time Vault connectivity & transfer state shared across PrimeStation UI and Web Companion!
 static VAULT_HEALTH: Lazy<Mutex<VaultConnectionHealth>> = Lazy::new(|| {
@@ -36,6 +37,39 @@ static VAULT_HEALTH: Lazy<Mutex<VaultConnectionHealth>> = Lazy::new(|| {
         ..Default::default()
     })
 });
+
+pub fn set_local_vault_base_dir(dir: &Path) {
+    if let Ok(mut g) = DEFAULT_APP_DATA_DIR.lock() {
+        *g = Some(dir.to_path_buf());
+    }
+}
+
+pub fn has_local_vault_dir_override() -> bool {
+    LOCAL_VAULT_DIR_OVERRIDE
+        .lock()
+        .ok()
+        .map(|g| !g.trim().is_empty())
+        .unwrap_or(false)
+}
+
+fn resolve_any_local_vault_root(app_data_dir: Option<&Path>) -> Option<PathBuf> {
+    let custom = LOCAL_VAULT_DIR_OVERRIDE
+        .lock()
+        .ok()
+        .map(|g| g.trim().to_string())
+        .unwrap_or_default();
+    if !custom.is_empty() {
+        return Some(PathBuf::from(custom));
+    }
+    if let Some(d) = app_data_dir {
+        return Some(d.join("profiles"));
+    }
+    DEFAULT_APP_DATA_DIR
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .map(|d| d.join("profiles"))
+}
 
 pub fn set_local_vault_dir_override(dir: &str) {
     let trimmed = dir.trim().to_string();
@@ -59,13 +93,15 @@ pub fn resolve_local_vault_root(app_data_dir: &Path) -> PathBuf {
     app_data_dir.join("profiles")
 }
 
-/// Copies existing local Vault data pool files non-destructively into a newly chosen drive/folder
-/// and activates the new override immediately!
+/// Copies existing local Vault data pool files (and any legacy custom media folder)
+/// non-destructively into a newly chosen drive/folder and activates the new override immediately!
 pub fn migrate_local_vault_dir(
     app_data_dir: &Path,
     old_dir: &str,
     new_dir: &str,
     migrate_existing: bool,
+    legacy_media_dir: Option<&str>,
+    active_profile_folder: &str,
 ) -> Result<(String, usize), String> {
     let old_root = if old_dir.trim().is_empty() {
         app_data_dir.join("profiles")
@@ -105,6 +141,39 @@ pub fn migrate_local_vault_dir(
             }
             if fs::copy(entry.path(), &dst).is_ok() {
                 copied += 1;
+            }
+        }
+    }
+
+    // Also migrate legacy custom `capture.media_dir` into the unified Local Vault media pool!
+    if migrate_existing {
+        if let Some(lmd) = legacy_media_dir.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            let legacy_root = PathBuf::from(lmd);
+            let prof_slug = sanitize_slug(if active_profile_folder.trim().is_empty() {
+                "default"
+            } else {
+                active_profile_folder
+            });
+            let dst_media_root = new_root.join(prof_slug).join("media");
+            if legacy_root.is_dir() && legacy_root != dst_media_root && legacy_root != new_root {
+                for entry in WalkDir::new(&legacy_root).into_iter().flatten() {
+                    if !entry.file_type().is_file() {
+                        continue;
+                    }
+                    let Ok(rel) = entry.path().strip_prefix(&legacy_root) else {
+                        continue;
+                    };
+                    let dst = dst_media_root.join(rel);
+                    if dst.exists() {
+                        continue;
+                    }
+                    if let Some(parent) = dst.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    if fs::copy(entry.path(), &dst).is_ok() {
+                        copied += 1;
+                    }
+                }
             }
         }
     }
@@ -1182,45 +1251,134 @@ pub async fn backup_primestation_bundle(
     let size_bytes = payload.len() as u64;
     let sub_path = canonical_config_subpath(profile_id);
 
-    let remote_path = upload_raw_bytes(
+    // Always mirror PrimeStation config backup into the unified Local Vault folder
+    // so it acts as an instant, reliable local substitute whenever remote Vault is offline!
+    let local_cfg_path = profile_pool_root(app_data_dir, profile_id)
+        .join("config")
+        .join("primestation_state.json");
+    if let Some(parent) = local_cfg_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(&local_cfg_path, &payload);
+    let local_cfg_str = local_cfg_path.to_string_lossy().to_string();
+
+    if !settings.enabled {
+        return Ok(SaveBackupRecord {
+            id: Uuid::new_v4().to_string(),
+            kind: "config_bundle".to_string(),
+            game_id: None,
+            game_title: Some("PrimeStation Sync (Local Vault)".to_string()),
+            profile_id: profile_id.to_string(),
+            created_at: now_iso,
+            backend: "local_vault".to_string(),
+            remote_path: local_cfg_str,
+            size_bytes,
+            status: "local_fallback".to_string(),
+            detail: Some(hash),
+        });
+    }
+
+    match upload_raw_bytes(
         app,
         settings,
         &sub_path,
         "PrimeStation Sync",
         payload,
     )
-    .await?;
-    Ok(SaveBackupRecord {
-        id: Uuid::new_v4().to_string(),
-        kind: "config_bundle".to_string(),
-        game_id: None,
-        game_title: Some("PrimeStation Sync".to_string()),
-        profile_id: profile_id.to_string(),
-        created_at: now_iso,
-        backend: settings.backend.clone(),
-        remote_path,
-        size_bytes,
-        status: "ok".to_string(),
-        detail: Some(hash),
-    })
+    .await
+    {
+        Ok(remote_path) => Ok(SaveBackupRecord {
+            id: Uuid::new_v4().to_string(),
+            kind: "config_bundle".to_string(),
+            game_id: None,
+            game_title: Some("PrimeStation Sync".to_string()),
+            profile_id: profile_id.to_string(),
+            created_at: now_iso,
+            backend: settings.backend.clone(),
+            remote_path,
+            size_bytes,
+            status: "ok".to_string(),
+            detail: Some(hash),
+        }),
+        Err(err) => {
+            crate::logger::warn(
+                "save_vault",
+                &format!(
+                    "Remote Vault unreachable during config backup ({err}) — saved cleanly to Local Vault fallback: {local_cfg_str}"
+                ),
+            );
+            Ok(SaveBackupRecord {
+                id: Uuid::new_v4().to_string(),
+                kind: "config_bundle".to_string(),
+                game_id: None,
+                game_title: Some("PrimeStation Sync (Local Vault Fallback)".to_string()),
+                profile_id: profile_id.to_string(),
+                created_at: now_iso,
+                backend: "local_vault".to_string(),
+                remote_path: local_cfg_str,
+                size_bytes,
+                status: "local_fallback".to_string(),
+                detail: Some(hash),
+            })
+        }
+    }
 }
 
-/// Downloads & restores PrimeStation's canonical bundle from Save Vault onto the local PC!
+/// Downloads & restores PrimeStation's canonical bundle from Save Vault onto the local PC,
+/// seamlessly falling back to the unified Local Vault folder if the remote Vault is offline!
 pub async fn restore_primestation_bundle(
     app: Option<&AppHandle>,
     settings: &SaveVaultSettings,
     app_data_dir: &Path,
     profile_folder: &str,
 ) -> Result<String, String> {
+    let local_cfg_path = profile_pool_root(app_data_dir, profile_folder)
+        .join("config")
+        .join("primestation_state.json");
     let sub_path = canonical_config_subpath(profile_folder);
-    let raw = match download_raw_bytes(app, settings, &sub_path, "PrimeStation Sync").await {
-        Ok(b) => b,
-        Err(_) if !profile_folder.eq_ignore_ascii_case("default") => {
-            // Transparent fallback for pre-migration `config/default/primestation_state.json`
-            let legacy = canonical_config_subpath("default");
-            download_raw_bytes(app, settings, &legacy, "PrimeStation Sync").await?
+    let raw = if !settings.enabled {
+        fs::read(&local_cfg_path).map_err(|e| {
+            format!(
+                "No Local Vault config backup found at '{}': {e}",
+                local_cfg_path.display()
+            )
+        })?
+    } else {
+        match download_raw_bytes(app, settings, &sub_path, "PrimeStation Sync").await {
+            Ok(b) => b,
+            Err(remote_err) => {
+                if !profile_folder.eq_ignore_ascii_case("default") {
+                    let legacy = canonical_config_subpath("default");
+                    if let Ok(b) =
+                        download_raw_bytes(app, settings, &legacy, "PrimeStation Sync").await
+                    {
+                        b
+                    } else if let Ok(local_b) = fs::read(&local_cfg_path) {
+                        crate::logger::warn(
+                            "save_vault",
+                            &format!(
+                                "Remote Vault unreachable ({remote_err}) — restoring config from Local Vault fallback '{}'",
+                                local_cfg_path.display()
+                            ),
+                        );
+                        local_b
+                    } else {
+                        return Err(remote_err);
+                    }
+                } else if let Ok(local_b) = fs::read(&local_cfg_path) {
+                    crate::logger::warn(
+                        "save_vault",
+                        &format!(
+                            "Remote Vault unreachable ({remote_err}) — restoring config from Local Vault fallback '{}'",
+                            local_cfg_path.display()
+                        ),
+                    );
+                    local_b
+                } else {
+                    return Err(remote_err);
+                }
+            }
         }
-        Err(e) => return Err(e),
     };
     let val: serde_json::Value = serde_json::from_slice(&raw)
         .map_err(|e| format!("Invalid Vault sync file: {e}"))?;
@@ -1273,28 +1431,48 @@ pub async fn backup_game_saves(
     let base_sub = canonical_game_save_folder_subpath(profile_folder, &game.title);
     let mut total_bytes: u64 = 0;
     let mut manifest_files: Vec<serde_json::Value> = Vec::with_capacity(entries.len());
-    let mut uploaded_count: usize = 0;
+    let mut mirrored_count: usize = 0;
 
-    // Copy each real save file 1:1 directly under `saves/<profile_name>/<GameSlug>/<rel>`!
+    // 1. ALWAYS mirror real 1:1 save files into the unified Local Vault folder first!
+    //    If the remote Vault is offline or disabled, this Local Vault copy serves as the active Vault!
+    let local_game_dir = resolve_any_local_vault_root(None).map(|root| {
+        root.join(sanitize_slug(if profile_folder.trim().is_empty() {
+            "default"
+        } else {
+            profile_folder
+        }))
+        .join("saves")
+        .join(sanitize_slug(&game.title))
+    });
+    if let Some(ref lgd) = local_game_dir {
+        let _ = fs::create_dir_all(lgd);
+    }
+
+    let mut prepared_files: Vec<(String, Vec<u8>)> = Vec::with_capacity(entries.len());
     for (rel, path, _) in &entries {
         if rel.contains("..") {
             continue;
         }
         let Ok(bytes) = fs::read(path) else { continue };
         let flen = bytes.len() as u64;
-        let file_sub = format!("{}/{}", base_sub, rel);
-        upload_raw_bytes(app, settings, &file_sub, &format!("{} / {}", game.title, rel), bytes)
-            .await?;
+        if let Some(ref lgd) = local_game_dir {
+            let local_dst = lgd.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+            if let Some(parent) = local_dst.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::write(&local_dst, &bytes);
+        }
         total_bytes += flen;
-        uploaded_count += 1;
+        mirrored_count += 1;
         manifest_files.push(serde_json::json!({
             "rel": rel,
             "size": flen,
         }));
+        prepared_files.push((rel.clone(), bytes));
     }
 
-    if uploaded_count == 0 {
-        return Err(format!("No save files could be uploaded for '{}'", game.title));
+    if mirrored_count == 0 {
+        return Err(format!("No save files could be read for '{}'", game.title));
     }
 
     let now_iso = Utc::now().to_rfc3339();
@@ -1310,28 +1488,99 @@ pub async fn backup_game_saves(
         "updatedAt": save_mtime_iso,
         "uploadedAt": now_iso,
         "contentHash": hash,
-        "fileCount": uploaded_count,
+        "fileCount": mirrored_count,
         "sizeBytes": total_bytes,
         "files": manifest_files,
     }))
     .map_err(|e| e.to_string())?;
 
-    let manifest_sub = canonical_game_save_manifest_subpath(profile_folder, &game.title);
-    let remote_path = upload_raw_bytes(app, settings, &manifest_sub, &game.title, manifest_bytes).await?;
+    if let Some(ref lgd) = local_game_dir {
+        let _ = fs::write(lgd.join("_primestation_save.json"), &manifest_bytes);
+    }
 
-    Ok(SaveBackupRecord {
-        id: Uuid::new_v4().to_string(),
-        kind: "game_save".to_string(),
-        game_id: Some(game.id.clone()),
-        game_title: Some(game.title.clone()),
-        profile_id: profile_folder.to_string(),
-        created_at: now_iso,
-        backend: settings.backend.clone(),
-        remote_path,
-        size_bytes: total_bytes,
-        status: "ok".to_string(),
-        detail: Some(save_dir.to_string_lossy().to_string()),
-    })
+    let local_fallback_path = local_game_dir
+        .as_ref()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| save_dir.to_string_lossy().to_string());
+
+    if !settings.enabled {
+        return Ok(SaveBackupRecord {
+            id: Uuid::new_v4().to_string(),
+            kind: "game_save".to_string(),
+            game_id: Some(game.id.clone()),
+            game_title: Some(game.title.clone()),
+            profile_id: profile_folder.to_string(),
+            created_at: now_iso,
+            backend: "local_vault".to_string(),
+            remote_path: local_fallback_path,
+            size_bytes: total_bytes,
+            status: "local_fallback".to_string(),
+            detail: Some(save_dir.to_string_lossy().to_string()),
+        });
+    }
+
+    // 2. Mirror real 1:1 files to the configured Remote Save Vault (falling back cleanly to Local Vault on network loss!)
+    let mut remote_err: Option<String> = None;
+    for (rel, bytes) in prepared_files {
+        let file_sub = format!("{}/{}", base_sub, rel);
+        if let Err(e) = upload_raw_bytes(
+            app,
+            settings,
+            &file_sub,
+            &format!("{} / {}", game.title, rel),
+            bytes,
+        )
+        .await
+        {
+            remote_err = Some(e);
+            break;
+        }
+    }
+
+    let manifest_sub = canonical_game_save_manifest_subpath(profile_folder, &game.title);
+    let remote_res = if let Some(err) = remote_err {
+        Err(err)
+    } else {
+        upload_raw_bytes(app, settings, &manifest_sub, &game.title, manifest_bytes).await
+    };
+
+    match remote_res {
+        Ok(remote_path) => Ok(SaveBackupRecord {
+            id: Uuid::new_v4().to_string(),
+            kind: "game_save".to_string(),
+            game_id: Some(game.id.clone()),
+            game_title: Some(game.title.clone()),
+            profile_id: profile_folder.to_string(),
+            created_at: now_iso,
+            backend: settings.backend.clone(),
+            remote_path,
+            size_bytes: total_bytes,
+            status: "ok".to_string(),
+            detail: Some(save_dir.to_string_lossy().to_string()),
+        }),
+        Err(err) => {
+            crate::logger::warn(
+                "save_vault",
+                &format!(
+                    "Remote Vault unreachable for '{}' ({err}) — saved 1:1 into Local Vault fallback: {local_fallback_path}",
+                    game.title
+                ),
+            );
+            Ok(SaveBackupRecord {
+                id: Uuid::new_v4().to_string(),
+                kind: "game_save".to_string(),
+                game_id: Some(game.id.clone()),
+                game_title: Some(game.title.clone()),
+                profile_id: profile_folder.to_string(),
+                created_at: now_iso,
+                backend: "local_vault".to_string(),
+                remote_path: local_fallback_path,
+                size_bytes: total_bytes,
+                status: "local_fallback".to_string(),
+                detail: Some(save_dir.to_string_lossy().to_string()),
+            })
+        }
+    }
 }
 
 fn copy_real_save_dir_1to1(src: &Path, dst: &Path) -> Result<usize, String> {
@@ -1502,6 +1751,63 @@ pub async fn restore_game_saves(
     let base_sub = canonical_game_save_folder_subpath(profile_folder, &game.title);
     let manifest_sub = canonical_game_save_manifest_subpath(profile_folder, &game.title);
 
+    // Helper: restore directly from the unified Local Vault folder if remote Vault is disabled or offline!
+    let try_local_vault_restore = || -> Result<Option<String>, String> {
+        let Some(root) = resolve_any_local_vault_root(app_data_dir) else {
+            return Ok(None);
+        };
+        let prof_slug = sanitize_slug(if profile_folder.trim().is_empty() {
+            "default"
+        } else {
+            profile_folder
+        });
+        let by_title = root.join(&prof_slug).join("saves").join(sanitize_slug(&game.title));
+        let by_id = root.join(&prof_slug).join("saves").join(sanitize_slug(&game.id));
+        let src = if by_title.is_dir() && count_save_files_quick(&by_title) > 0 {
+            by_title
+        } else if by_id.is_dir() && count_save_files_quick(&by_id) > 0 {
+            by_id
+        } else {
+            return Ok(None);
+        };
+        let recorded_source = fs::read_to_string(src.join("_primestation_save.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|v| v["sourceDir"].as_str().map(|s| s.trim().to_string()))
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let Some(target_dir) = resolve_restore_target_dir(game, recorded_source.as_deref()) else {
+            return Ok(None);
+        };
+        if let Some(adir) = app_data_dir {
+            if target_dir.is_dir() && count_save_files_quick(&target_dir) > 0 {
+                let _ = write_safety_snapshot(adir, game, &target_dir);
+            }
+        }
+        let copied = copy_real_save_dir_1to1(&src, &target_dir)?;
+        if copied == 0 {
+            return Ok(None);
+        }
+        crate::logger::info(
+            "save_vault",
+            &format!(
+                "Restored {} real file(s) for '{}' from Local Vault fallback '{}' -> '{}'",
+                copied,
+                game.title,
+                src.display(),
+                target_dir.display()
+            ),
+        );
+        Ok(Some(target_dir.to_string_lossy().to_string()))
+    };
+
+    if !settings.enabled {
+        if let Some(restored) = try_local_vault_restore()? {
+            return Ok(restored);
+        }
+        return Err(format!("No Local Vault save backup found for '{}'", game.title));
+    }
+
     // 1. Direct 1:1 filesystem copy for SMB / Google Drive Desktop (fastest & works even without manifest!)
     if matches!(settings.backend.as_str(), "smb" | "google_drive") {
         let s_clone = settings.clone();
@@ -1565,16 +1871,22 @@ pub async fn restore_game_saves(
             );
             Ok(Some(target_dir.to_string_lossy().to_string()))
         })
-        .await
-        .map_err(|e| e.to_string())??;
-
-        if let Some(restored) = direct_res {
+        .await;
+        if let Ok(Ok(Some(restored))) = direct_res {
             return Ok(restored);
         }
     }
 
-    // 2. Manifest-driven 1:1 file download (FTP or fallback)
-    let manifest_raw = download_raw_bytes(app, settings, &manifest_sub, &game.title).await?;
+    // 2. Manifest-driven 1:1 file download (FTP or fallback -> Local Vault if remote is offline!)
+    let manifest_raw = match download_raw_bytes(app, settings, &manifest_sub, &game.title).await {
+        Ok(b) => b,
+        Err(remote_err) => {
+            if let Ok(Some(restored)) = try_local_vault_restore() {
+                return Ok(restored);
+            }
+            return Err(remote_err);
+        }
+    };
     let val: serde_json::Value =
         serde_json::from_slice(&manifest_raw).map_err(|e| format!("Invalid save manifest: {e}"))?;
     let arr = val["files"]

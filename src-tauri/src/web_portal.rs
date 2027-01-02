@@ -2448,6 +2448,14 @@ async fn handle_connection(
                     s.apple_tv_stream.host_name = t.chars().take(48).collect();
                 }
             }
+            if let Some(p) = v["port"].as_u64() {
+                s.apple_tv_stream.port = (p as u16).clamp(1029, 65514);
+            }
+            if let Some(c) = v["captureMethod"].as_str() {
+                if matches!(c, "auto" | "ddx" | "wgc") {
+                    s.apple_tv_stream.capture_method = c.to_string();
+                }
+            }
             if let Some(e) = v["encoder"].as_str() {
                 if matches!(e, "auto" | "nvenc" | "amf" | "qsv" | "cpu") {
                     s.apple_tv_stream.encoder = e.to_string();
@@ -2457,6 +2465,49 @@ async fn handle_connection(
                 if matches!(p, "p1" | "p2" | "p3" | "p4" | "p5" | "p6" | "p7") {
                     s.apple_tv_stream.nvenc_preset = p.to_string();
                 }
+            }
+            if let Some(tp) = v["nvencTwopass"].as_str() {
+                if matches!(tp, "disabled" | "quarter_res" | "full_res") {
+                    s.apple_tv_stream.nvenc_twopass = tp.to_string();
+                }
+            }
+            if let Some(b) = v["nvencSpatialAq"].as_bool() {
+                s.apple_tv_stream.nvenc_spatial_aq = b;
+            }
+            if let Some(b) = v["nvencRealtimeHags"].as_bool() {
+                s.apple_tv_stream.nvenc_realtime_hags = b;
+            }
+            if let Some(b) = v["nvencLatencyOverPower"].as_bool() {
+                s.apple_tv_stream.nvenc_latency_over_power = b;
+            }
+            if let Some(q) = v["amdQuality"].as_str() {
+                if matches!(q, "speed" | "balanced" | "quality") {
+                    s.apple_tv_stream.amd_quality = q.to_string();
+                }
+            }
+            if let Some(rc) = v["amdRc"].as_str() {
+                if matches!(rc, "auto" | "cbr" | "vbr_latency" | "vbr_peak") {
+                    s.apple_tv_stream.amd_rc = rc.to_string();
+                }
+            }
+            if let Some(q) = v["qsvPreset"].as_str() {
+                if matches!(q, "veryfast" | "faster" | "fast" | "medium" | "slow") {
+                    s.apple_tv_stream.qsv_preset = q.to_string();
+                }
+            }
+            if let Some(sp) = v["swPreset"].as_str() {
+                if matches!(sp, "ultrafast" | "superfast" | "veryfast" | "faster" | "fast" | "medium") {
+                    s.apple_tv_stream.sw_preset = sp.to_string();
+                }
+            }
+            if let Some(t) = v["minThreads"].as_u64() {
+                s.apple_tv_stream.min_threads = (t as u32).clamp(1, 16);
+            }
+            if let Some(q) = v["qp"].as_u64() {
+                s.apple_tv_stream.qp = (q as u32).clamp(18, 36);
+            }
+            if let Some(mb) = v["maxBitrateMbps"].as_u64() {
+                s.apple_tv_stream.max_bitrate_mbps = (mb as u32).min(500);
             }
             if let Some(h) = v["hevcMode"].as_str() {
                 if matches!(h, "auto" | "disabled" | "enabled" | "hdr") {
@@ -2468,19 +2519,49 @@ async fn handle_connection(
                     s.apple_tv_stream.av1_mode = a.to_string();
                 }
             }
+            if let Some(b) = v["streamAudio"].as_bool() {
+                s.apple_tv_stream.stream_audio = b;
+            }
+            if let Some(b) = v["externalAudio"].as_bool() {
+                s.apple_tv_stream.external_audio = b;
+            }
+            if let Some(b) = v["ddMatchDisplay"].as_bool() {
+                s.apple_tv_stream.dd_match_display = b;
+            }
             if let Some(g) = v["gamepadMode"].as_str() {
                 if matches!(g, "x360" | "ds4" | "auto") {
                     s.apple_tv_stream.gamepad_mode = g.to_string();
                 }
             }
+            if let Some(b) = v["ds4BackAsTouchpadClick"].as_bool() {
+                s.apple_tv_stream.ds4_back_as_touchpad_click = b;
+            }
+            if let Some(ms) = v["backButtonTimeoutMs"].as_i64() {
+                s.apple_tv_stream.back_button_timeout_ms = if ms < 0 {
+                    -1
+                } else {
+                    (ms as i32).clamp(250, 10000)
+                };
+            }
             if let Some(f) = v["fecPercentage"].as_u64() {
                 s.apple_tv_stream.fec_percentage = (f as u32).clamp(5, 80);
+            }
+            if let Some(enc) = v["lanEncryptionMode"].as_u64() {
+                s.apple_tv_stream.lan_encryption_mode = (enc as u32).min(2);
+            }
+            if let Some(pt) = v["pingTimeoutMs"].as_u64() {
+                s.apple_tv_stream.ping_timeout_ms = (pt as u32).clamp(3000, 60000);
             }
             if let Some(a) = v["autoStart"].as_bool() {
                 s.apple_tv_stream.auto_start = a;
             }
             if let Some(u) = v["upnp"].as_bool() {
                 s.apple_tv_stream.upnp = u;
+            }
+            if let Some(w) = v["webUiAccess"].as_str() {
+                if matches!(w, "pc" | "lan") {
+                    s.apple_tv_stream.web_ui_access = w.to_string();
+                }
             }
             let _ = state.storage.save_settings(&s);
             let gs = state.games.lock().map(|g| g.clone()).unwrap_or_default();
