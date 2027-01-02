@@ -56,6 +56,7 @@ import { api, isTauriRuntime, resolveAssetUrl } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import { BrandIcon } from "./BrandIcons";
 import { DualSenseIcon, PSButtonGlyph, XboxControllerIcon } from "./PS5Icons";
+import { RemoteControllerBadge } from "./RemoteControllerBadge";
 import { ControllerBatteryBadge, formatSpeed } from "./TopBar";
 
 type DockId =
@@ -1213,24 +1214,33 @@ export const ControlCenter: React.FC = () => {
                         )}
                       </div>
                       <div>
-                        <p className="text-base font-semibold text-white">
-                          {controller.connected
-                            ? controller.name
-                            : t.controlCenter.controllerDisconnected}
-                        </p>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <p className="text-base font-semibold text-white">
+                            {controller.connected
+                              ? controller.name
+                              : t.controlCenter.controllerDisconnected}
+                          </p>
+                          {controller.connected && controller.remoteSource && (
+                            <RemoteControllerBadge remoteSource={controller.remoteSource} />
+                          )}
+                        </div>
                         <p className="text-xs text-white/60">
                           {controller.connected
-                            ? `${
-                                controller.connectionType === "wireless_adapter"
-                                  ? "XBOX ADAPTER"
-                                  : controller.connectionType.toUpperCase()
-                              } • ${t.controlCenter.battery} ${controller.batteryPercent}%`
+                            ? controller.remoteSource === "appletv"
+                              ? "Apple TV • Moonlight"
+                              : controller.remoteSource === "web"
+                                ? "Web Companion"
+                                : `${
+                                    controller.connectionType === "wireless_adapter"
+                                      ? "XBOX ADAPTER"
+                                      : controller.connectionType.toUpperCase()
+                                  } • ${t.controlCenter.battery} ${controller.batteryPercent}%`
                             : t.controlCenter.gamepadFallbackHint}
                         </p>
                       </div>
                     </div>
 
-                    {controller.connected && (
+                    {controller.connected && !controller.remoteSource && (
                       <div className="px-3 py-1.5 rounded-full bg-white/10">
                         <ControllerBatteryBadge
                           percent={controller.batteryPercent}
@@ -1258,8 +1268,11 @@ export const ControlCenter: React.FC = () => {
                             />
                             <span className="font-bold text-white/70">P{idx + 1}</span>
                             <span className="text-white font-semibold truncate">{ctrl.name}</span>
+                            {ctrl.remoteSource && (
+                              <RemoteControllerBadge remoteSource={ctrl.remoteSource} compact />
+                            )}
                           </div>
-                          {ctrl.batteryPercent != null && (
+                          {!ctrl.remoteSource && ctrl.batteryPercent != null && (
                             <ControllerBatteryBadge
                               percent={ctrl.batteryPercent}
                               charging={ctrl.charging}

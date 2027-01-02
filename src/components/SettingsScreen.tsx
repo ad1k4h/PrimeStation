@@ -44,6 +44,7 @@ import {
 } from "lucide-react";
 import { ps5Audio } from "../audio/ps5Audio";
 import { EULA_CONTENT } from "../data/eula";
+import { RemoteControllerBadge } from "./RemoteControllerBadge";
 import { getTranslations } from "../i18n";
 import {
   controllerBus,
@@ -4670,6 +4671,7 @@ export const SettingsScreen: React.FC = () => {
                             controllerType: controller.controllerType,
                             isDualsense: controller.isDualsense,
                             connectionType: controller.connectionType,
+                            remoteSource: controller.remoteSource ?? null,
                             batteryPercent:
                               controller.batteryState === "unknown"
                                 ? null
@@ -4700,18 +4702,22 @@ export const SettingsScreen: React.FC = () => {
                           </span>
                         </div>
                         <div className="flex items-center gap-3 text-xs text-white/80 shrink-0">
-                          <span
-                            className={`uppercase font-mono px-2 py-0.5 rounded text-[10px] ${
-                              ctrl.controllerType === "xbox"
-                                ? "bg-emerald-500/20 text-emerald-200 border border-emerald-400/35"
-                                : "bg-white/10"
-                            }`}
-                          >
-                            {ctrl.connectionType === "wireless_adapter"
-                              ? "XBOX ADAPTER"
-                              : ctrl.connectionType}
-                          </span>
-                          {ctrl.batteryPercent != null && (
+                          {ctrl.remoteSource ? (
+                            <RemoteControllerBadge remoteSource={ctrl.remoteSource} />
+                          ) : (
+                            <span
+                              className={`uppercase font-mono px-2 py-0.5 rounded text-[10px] ${
+                                ctrl.controllerType === "xbox"
+                                  ? "bg-emerald-500/20 text-emerald-200 border border-emerald-400/35"
+                                  : "bg-white/10"
+                              }`}
+                            >
+                              {ctrl.connectionType === "wireless_adapter"
+                                ? "XBOX ADAPTER"
+                                : ctrl.connectionType}
+                            </span>
+                          )}
+                          {!ctrl.remoteSource && ctrl.batteryPercent != null && (
                             <ControllerBatteryBadge
                               percent={ctrl.batteryPercent}
                               charging={ctrl.charging}

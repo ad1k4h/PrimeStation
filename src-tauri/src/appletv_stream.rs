@@ -13,14 +13,64 @@
 
 use crate::models::{AppleTvStreamSettings, AppleTvStreamStatus, Game, PairedAppleTvClient};
 use std::fs;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 use uuid::Uuid;
 
 const SUNSHINE_API_USER: &str = "primestation";
+
+static APPLETV_HOST_RUNNING: AtomicBool = AtomicBool::new(false);
+static APPLETV_SESSION_ACTIVE: AtomicBool = AtomicBool::new(false);
+static APPLETV_POLL_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Returns true while the managed Apple TV / Moonlight Sunshine host process is running.
+pub fn is_appletv_host_running() -> bool {
+    APPLETV_HOST_RUNNING.load(Ordering::Relaxed)
+}
+
+/// Returns true while an Apple TV / Moonlight client is actively streaming (`SUNSHINE_SERVER_BUSY`).
+pub fn is_appletv_session_active() -> bool {
+    APPLETV_SESSION_ACTIVE.load(Ordering::Relaxed)
+}
+
+/// Lightweight loopback HTTP check against Sunshine's `/serverinfo` (no TLS, <1ms on localhost).
+fn probe_sunshine_session_busy(base_port: u16) -> bool {
+    let addr: SocketAddr = ([127, 0, 0, 1], base_port).into();
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(350)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(450)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(350)));
+    let req = format!(
+        "GET /serverinfo HTTP/1.1\r\nHost: 127.0.0.1:{base_port}\r\nConnection: close\r\n\r\n"
+    );
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = Vec::with_capacity(2048);
+    let _ = stream.take(8192).read_to_end(&mut buf);
+    let body = String::from_utf8_lossy(&buf);
+    parse_serverinfo_busy(&body)
+}
+
+fn parse_serverinfo_busy(xml: &str) -> bool {
+    if xml.contains("SUNSHINE_SERVER_BUSY") {
+        return true;
+    }
+    if let Some(start) = xml.find("<currentgame>") {
+        let rest = &xml[start + "<currentgame>".len()..];
+        if let Some(end) = rest.find("</currentgame>") {
+            let val = rest[..end].trim();
+            return !val.is_empty() && val != "0";
+        }
+    }
+    false
+}
 
 pub struct AppleTvStreamManager {
     base_dir: PathBuf,
@@ -270,6 +320,20 @@ impl AppleTvStreamManager {
         if let Ok(mut g) = self.child.lock() {
             *g = Some(child);
         }
+        APPLETV_HOST_RUNNING.store(true, Ordering::SeqCst);
+        let gen = APPLETV_POLL_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        std::thread::spawn(move || {
+            while APPLETV_HOST_RUNNING.load(Ordering::Relaxed)
+                && APPLETV_POLL_GEN.load(Ordering::Relaxed) == gen
+            {
+                let busy = probe_sunshine_session_busy(base_port);
+                APPLETV_SESSION_ACTIVE.store(busy, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(1200));
+            }
+            if APPLETV_POLL_GEN.load(Ordering::Relaxed) == gen {
+                APPLETV_SESSION_ACTIVE.store(false, Ordering::SeqCst);
+            }
+        });
         let enc_label = match settings.encoder.as_str() {
             "nvenc" => format!("NVENC ({})", settings.nvenc_preset.to_uppercase()),
             "amf" | "amdvce" => "AMD AMF".to_string(),
@@ -292,6 +356,9 @@ impl AppleTvStreamManager {
 
     /// Stops the managed Apple TV Host process tree immediately -> 0% idle load!
     pub fn stop(&self) {
+        APPLETV_HOST_RUNNING.store(false, Ordering::SeqCst);
+        APPLETV_SESSION_ACTIVE.store(false, Ordering::SeqCst);
+        APPLETV_POLL_GEN.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut g) = self.child.lock() {
             if let Some(mut ch) = g.take() {
                 kill_process_tree(&mut ch);
@@ -939,50 +1006,23 @@ pub fn render_sunshine_conf(settings: &AppleTvStreamSettings, cfg_dir: &Path) ->
     lines.join("\n") + "\n"
 }
 
-/// Generates `apps.json` exposing PrimeStation's live 4K Console UI first, plus Desktop & Games!
-pub fn build_sunshine_apps_json(games: &[Game]) -> String {
-    let mut apps: Vec<serde_json::Value> = vec![
-        serde_json::json!({
-            "name": "PrimeStation (4K Console)",
-            "image-path": "desktop.png",
-            "auto-detach": true
-        }),
-        serde_json::json!({
-            "name": "Windows Desktop",
-            "image-path": "desktop.png",
-            "auto-detach": true
-        }),
-    ];
-
-    for g in games
-        .iter()
-        .filter(|x| !x.hidden && x.executable_path.as_deref().map(|p| !p.trim().is_empty()).unwrap_or(false))
-        .take(40)
-    {
-        let exe = g.executable_path.as_deref().unwrap_or("");
-        let mut entry = serde_json::json!({
-            "name": g.title,
-            "detached": [exe],
-            "auto-detach": true
-        });
-        if let Some(ref wd) = g.install_dir {
-            if !wd.trim().is_empty() {
-                entry["working-dir"] = serde_json::Value::String(wd.clone());
-            }
-        }
-        if let Some(ref cov) = g.cover_path {
-            if cov.to_lowercase().ends_with(".png") && Path::new(cov).is_file() {
-                entry["image-path"] = serde_json::Value::String(cov.clone());
-            }
-        }
-        apps.push(entry);
-    }
-
+/// Generates `apps.json` with a SINGLE direct Desktop entry ("PrimeStation") so Moonlight on
+/// Apple TV drops straight into PrimeStation's fullscreen 4K Console UI with zero redundant game list!
+pub fn build_sunshine_apps_json(_games: &[Game]) -> String {
     serde_json::to_string_pretty(&serde_json::json!({
         "env": {},
-        "apps": apps
+        "apps": [
+            {
+                "name": "PrimeStation",
+                "image-path": "desktop.png",
+                "auto-detach": true
+            }
+        ]
     }))
-    .unwrap_or_else(|_| r#"{"env":{},"apps":[{"name":"PrimeStation (4K Console)","image-path":"desktop.png"}]}"#.to_string())
+    .unwrap_or_else(|_| {
+        r#"{"env":{},"apps":[{"name":"PrimeStation","image-path":"desktop.png","auto-detach":true}]}"#
+            .to_string()
+    })
 }
 
 fn kill_process_tree(child: &mut Child) {
@@ -1087,13 +1127,14 @@ mod tests {
     }
 
     #[test]
-    fn builds_apps_json_with_primestation_console_first() {
+    fn builds_apps_json_with_single_primestation_desktop_entry() {
         let json_str = build_sunshine_apps_json(&[]);
         let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
         let apps = parsed["apps"].as_array().unwrap();
-        assert!(apps.len() >= 2);
-        assert_eq!(apps[0]["name"], "PrimeStation (4K Console)");
-        assert_eq!(apps[1]["name"], "Windows Desktop");
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0]["name"], "PrimeStation");
+        assert!(parse_serverinfo_busy("<root><state>SUNSHINE_SERVER_BUSY</state><currentgame>123</currentgame></root>"));
+        assert!(!parse_serverinfo_busy("<root><state>SUNSHINE_SERVER_FREE</state><currentgame>0</currentgame></root>"));
     }
 
     #[test]

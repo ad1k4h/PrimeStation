@@ -1729,6 +1729,7 @@ struct ControllerSlot {
     charging: bool,
     battery_state: String,
     last_raw_bat_byte: u8,
+    remote_source: Option<String>,
 }
 
 fn discover_new_sony_controllers(
@@ -1890,15 +1891,43 @@ fn discover_new_sony_controllers(
             charging: init_chg,
             battery_state: init_state,
             last_raw_bat_byte: 0xFF,
+            remote_source: if !is_bt
+                && kind == ControllerKind::DualShock4
+                && crate::appletv_stream::is_appletv_session_active()
+            {
+                Some("appletv".to_string())
+            } else {
+                None
+            },
         });
     }
 
     newly_opened
 }
 
+fn classify_wired_remote_source(
+    conn_type: &str,
+    existing_has_web: bool,
+    web_active: bool,
+    appletv_active: bool,
+) -> Option<String> {
+    if conn_type != "usb" {
+        return None;
+    }
+    if web_active && !existing_has_web {
+        return Some("web".to_string());
+    }
+    if appletv_active {
+        return Some("appletv".to_string());
+    }
+    None
+}
+
 struct XInputSlot {
     xinput_index: u32,
+    connected_at: Instant,
     connection_type: String, // "usb" | "wireless_adapter" | "bluetooth"
+    remote_source: Option<String>, // "appletv" | "web" | None
     battery_percent: Option<u8>,
     charging: bool,
     battery_state: String,
@@ -1938,6 +1967,7 @@ impl XInputSlot {
     fn new(
         xinput_index: u32,
         conn_type: &str,
+        remote_source: Option<String>,
         bat_pct: Option<u8>,
         charging: bool,
         bat_state: &str,
@@ -1945,7 +1975,9 @@ impl XInputSlot {
         let now = Instant::now();
         Self {
             xinput_index,
+            connected_at: now,
             connection_type: conn_type.to_string(),
+            remote_source,
             battery_percent: bat_pct,
             charging,
             battery_state: bat_state.to_string(),
@@ -1981,10 +2013,16 @@ impl XInputSlot {
     }
 
     fn display_name(&self) -> String {
-        if self.connection_type == "usb" {
-            "Xbox Controller (USB)".to_string()
-        } else {
-            "Xbox Wireless Controller".to_string()
+        match self.remote_source.as_deref() {
+            Some("appletv") => "Apple TV Controller".to_string(),
+            Some("web") => "Web Controller".to_string(),
+            _ => {
+                if self.connection_type == "usb" {
+                    "Xbox Controller (USB)".to_string()
+                } else {
+                    "Xbox Wireless Controller".to_string()
+                }
+            }
         }
     }
 }
@@ -2011,6 +2049,7 @@ fn publish_controller_status(
             controller_type: slot.kind.type_str().to_string(),
             is_dualsense: slot.kind.is_dualsense(),
             connection_type: if slot.is_bt { "bluetooth" } else { "usb" }.to_string(),
+            remote_source: slot.remote_source.clone(),
             battery_percent: if slot.battery_state == "unknown" {
                 None
             } else {
@@ -2031,6 +2070,7 @@ fn publish_controller_status(
             controller_type: "xbox".to_string(),
             is_dualsense: false,
             connection_type: xs.connection_type.clone(),
+            remote_source: xs.remote_source.clone(),
             battery_percent: xs.battery_percent,
             charging: xs.charging,
             battery_state: xs.battery_state.clone(),
@@ -2061,6 +2101,7 @@ fn publish_controller_status(
             // Signals to frontend controllerBus that native Rust controller engine owns connected pads!
             is_dualsense: true,
             connection_type: p.connection_type.clone(),
+            remote_source: p.remote_source.clone(),
             battery_percent: p.battery_percent.unwrap_or(0),
             charging: p.charging,
             battery_state: p.battery_state.clone(),
@@ -2908,12 +2949,29 @@ fn run_controller_loop(
                             } else {
                                 ("wireless_adapter", None, false, "unknown")
                             };
-                        let slot = XInputSlot::new(xi as u32, conn_type, bat_pct, chg, bat_state);
+                        let has_web_slot = xinput_slots
+                            .iter()
+                            .flatten()
+                            .any(|x| x.remote_source.as_deref() == Some("web"));
+                        let remote_src = classify_wired_remote_source(
+                            conn_type,
+                            has_web_slot,
+                            crate::live_stream::is_web_remote_gamepad_plugged(),
+                            crate::appletv_stream::is_appletv_session_active(),
+                        );
+                        let slot = XInputSlot::new(
+                            xi as u32,
+                            conn_type,
+                            remote_src.clone(),
+                            bat_pct,
+                            chg,
+                            bat_state,
+                        );
                         crate::logger::info(
                             "xbox",
                             &format!(
-                                "Xbox controller connected on XInput #{} ({}, battery={:?}%)",
-                                xi, conn_type, bat_pct
+                                "Xbox controller connected on XInput #{} ({}, remote={:?}, battery={:?}%)",
+                                xi, conn_type, remote_src, bat_pct
                             ),
                         );
                         xinput_slots[xi] = Some(slot);
@@ -4079,9 +4137,32 @@ fn run_controller_loop(
                 xs.rumble_applied = desired_rumble;
             }
 
-            // Refresh real-time Xbox battery telemetry every 1.5s (microsecond XInput call!)
+            // Refresh real-time Xbox battery telemetry & late-bound remote source every 1.5s
             if xs.last_battery_poll.elapsed() >= Duration::from_millis(1500) {
                 xs.last_battery_poll = Instant::now();
+                // Sync remote source tag cleanly (handles 1.2s /serverinfo poll lag on Apple TV connect
+                // and clears tag cleanly if the remote host stops)
+                let web_plugged = crate::live_stream::is_web_remote_gamepad_plugged();
+                let atv_active = crate::appletv_stream::is_appletv_session_active();
+                let atv_running = crate::appletv_stream::is_appletv_host_running();
+                if xs.remote_source.is_none()
+                    && xs.connection_type == "usb"
+                    && xs.connected_at.elapsed() <= Duration::from_secs(10)
+                {
+                    if web_plugged {
+                        xs.remote_source = Some("web".to_string());
+                        status_dirty = true;
+                    } else if atv_active {
+                        xs.remote_source = Some("appletv".to_string());
+                        status_dirty = true;
+                    }
+                } else if xs.remote_source.as_deref() == Some("web") && !web_plugged {
+                    xs.remote_source = None;
+                    status_dirty = true;
+                } else if xs.remote_source.as_deref() == Some("appletv") && !atv_running {
+                    xs.remote_source = None;
+                    status_dirty = true;
+                }
                 if let Some(bi) = win32_xinput::get_battery(xi as u32) {
                     let (conn_type, bat_pct, chg, bat_state) = decode_xinput_battery(
                         bi.battery_type,

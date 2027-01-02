@@ -24,6 +24,7 @@ import { api, isTauriRuntime, safeListen } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
 import type { VaultConnectionHealth } from "../types";
 import { DualSenseIcon, PSButtonGlyph, XboxControllerIcon } from "./PS5Icons";
+import { RemoteControllerBadge } from "./RemoteControllerBadge";
 import { ProfileAvatar } from "./ProfileAvatar";
 
 interface TopBarProps {
@@ -511,6 +512,9 @@ export const TopBar: React.FC<TopBarProps> = ({ topBarRef }) => {
             <XboxControllerIcon className="w-5 h-4 shrink-0 text-emerald-400" />
           ) : (
             <DualSenseIcon className="w-5 h-4 shrink-0" />
+          )}
+          {controller.connected && controller.remoteSource && (
+            <RemoteControllerBadge remoteSource={controller.remoteSource} compact />
           )}
           {controller.connected &&
             controller.connectedControllers &&

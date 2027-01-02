@@ -1559,6 +1559,9 @@ pub struct ConnectedControllerInfo {
     pub controller_type: String, // "dualsense" | "dualsense_edge" | "dualshock4" | "xbox" | "gamepad"
     pub is_dualsense: bool,
     pub connection_type: String, // "usb" | "bluetooth" | "wireless_adapter" | "gamepad"
+    /// Remote origin if this controller is connected remotely: `"appletv"` | `"web"` | `None` (local).
+    #[serde(default)]
+    pub remote_source: Option<String>,
     pub battery_percent: Option<u8>,
     pub charging: bool,
     pub battery_state: String, // "charging" | "full" | "discharging" | "unknown"
@@ -1577,6 +1580,9 @@ pub struct ControllerStatus {
     pub controller_type: String, // "dualsense" | "dualsense_edge" | "dualshock4" | "xbox" | "gamepad" | "none"
     pub is_dualsense: bool,
     pub connection_type: String, // "usb" | "bluetooth" | "wireless_adapter" | "gamepad" | "none"
+    /// Remote origin of the active primary controller: `"appletv"` | `"web"` | `None` (local).
+    #[serde(default)]
+    pub remote_source: Option<String>,
     pub battery_percent: u8,
     pub charging: bool,
     pub battery_state: String, // "charging" | "full" | "discharging" | "unknown"
@@ -1602,6 +1608,7 @@ impl Default for ControllerStatus {
             controller_type: "none".to_string(),
             is_dualsense: false,
             connection_type: "none".to_string(),
+            remote_source: None,
             battery_percent: 0,
             charging: false,
             battery_state: "unknown".to_string(),

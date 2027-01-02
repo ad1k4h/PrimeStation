@@ -33,6 +33,7 @@ import {
 import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
 import { getSmartGreeting } from "../lib/greetings";
+import { RemoteControllerBadge } from "./RemoteControllerBadge";
 import { sortGamesByMostRecentlyLaunched } from "../lib/sortGames";
 import { api, isTauriRuntime, resolveAssetUrl } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
@@ -362,6 +363,7 @@ export const DashboardHub: React.FC<{
                 controllerType: controller.controllerType,
                 isDualsense: controller.isDualsense,
                 connectionType: controller.connectionType,
+                remoteSource: controller.remoteSource ?? null,
                 batteryPercent:
                   controller.batteryState === "unknown" ? null : controller.batteryPercent,
                 charging: controller.charging,
@@ -1266,19 +1268,31 @@ export const DashboardHub: React.FC<{
                                   {ctrl.name}
                                 </p>
                               </div>
-                              <span
-                                className={`px-1.5 py-0.5 rounded-full text-[8px] font-bold uppercase shrink-0 ${
-                                  isXboxCtrl
-                                    ? "bg-emerald-500/20 text-emerald-200 border border-emerald-400/35"
-                                    : "bg-white/10 text-sky-200"
-                                }`}
-                              >
-                                {connLabel}
-                              </span>
+                              {ctrl.remoteSource ? (
+                                <RemoteControllerBadge remoteSource={ctrl.remoteSource} compact />
+                              ) : (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded-full text-[8px] font-bold uppercase shrink-0 ${
+                                    isXboxCtrl
+                                      ? "bg-emerald-500/20 text-emerald-200 border border-emerald-400/35"
+                                      : "bg-white/10 text-sky-200"
+                                  }`}
+                                >
+                                  {connLabel}
+                                </span>
+                              )}
                             </div>
 
                             <div className="flex items-center justify-between gap-2">
-                              {ctrl.batteryPercent != null ? (
+                              {ctrl.remoteSource ? (
+                                <span className="text-[10px] text-white/65 font-medium">
+                                  {ctrl.remoteSource === "appletv"
+                                    ? "Moonlight"
+                                    : ctrl.remoteSource === "web"
+                                      ? "Web Companion"
+                                      : ctrl.remoteSource}
+                                </span>
+                              ) : ctrl.batteryPercent != null ? (
                                 <ControllerBatteryBadge
                                   percent={ctrl.batteryPercent}
                                   charging={ctrl.charging}
@@ -1288,7 +1302,11 @@ export const DashboardHub: React.FC<{
                                 <span className="text-[10px] text-white/50">Gamepad</span>
                               )}
                               <span className="text-[10px] font-medium flex items-center gap-1 shrink-0">
-                                {ctrl.charging ? (
+                                {ctrl.remoteSource ? (
+                                  <span className="text-sky-300 font-semibold">
+                                    {settings.language === "hu" ? "Távoli" : "Remote"}
+                                  </span>
+                                ) : ctrl.charging ? (
                                   <>
                                     <Zap className="w-2.5 h-2.5 text-emerald-400" />
                                     <span className="text-emerald-300">

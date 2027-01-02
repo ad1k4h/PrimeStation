@@ -843,6 +843,7 @@ export interface ConnectedControllerInfo {
   controllerType: "dualsense" | "dualsense_edge" | "dualshock4" | "xbox" | "gamepad" | string;
   isDualsense: boolean;
   connectionType: string;
+  remoteSource?: "appletv" | "web" | string | null;
   batteryPercent: number | null;
   charging: boolean;
   batteryState: "charging" | "full" | "discharging" | "unknown" | string;
@@ -875,6 +876,7 @@ export interface ControllerStatus {
   controllerType: "dualsense" | "dualsense_edge" | "dualshock4" | "xbox" | "gamepad" | "none" | string;
   isDualsense: boolean;
   connectionType: string;
+  remoteSource?: "appletv" | "web" | string | null;
   batteryPercent: number;
   charging: boolean;
   batteryState: "charging" | "full" | "discharging" | "unknown" | string;

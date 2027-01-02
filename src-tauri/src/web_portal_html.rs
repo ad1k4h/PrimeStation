@@ -2566,11 +2566,11 @@ async function loadDiagnostics(forceFull = false) {{
             <div class="row" style="gap:8px;min-width:0;">
               <span style="width:9px;height:9px;border-radius:999px;background:${{esc(c.lightbarColor || "#38bdf8")}};box-shadow:0 0 8px ${{esc(c.lightbarColor || "#38bdf8")}};"></span>
               <div style="min-width:0;">
-                <div style="font-weight:700;font-size:.8rem;">P${{c.slot}} • ${{esc(c.name)}}</div>
-                <div class="muted" style="font-size:.69rem;">${{esc(c.connectionType.toUpperCase())}}</div>
+                <div style="font-weight:700;font-size:.8rem;display:flex;align-items:center;gap:6px;flex-wrap:wrap;"><span>P${{c.slot}} • ${{esc(c.name)}}</span>${{c.remoteSource === "appletv" ? `<span class="pill" style="background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.32);color:#fff;padding:2px 7px;font-size:.66rem;"> Apple TV</span>` : c.remoteSource === "web" ? `<span class="pill dl" style="padding:2px 7px;font-size:.66rem;">🌐 Web</span>` : ""}}</div>
+                <div class="muted" style="font-size:.69rem;">${{c.remoteSource === "appletv" ? "APPLE TV • MOONLIGHT" : c.remoteSource === "web" ? "WEB COMPANION" : esc(c.connectionType.toUpperCase())}}</div>
               </div>
             </div>
-            <span class="pill ${{c.charging ? "seed" : "dl"}}">${{c.charging ? "⚡ " : ""}}${{c.batteryPercent != null ? c.batteryPercent + "%" : "—"}}</span>
+            ${{c.remoteSource ? `<span class="pill dl">${{IS_HU ? "Távoli" : "Remote"}}</span>` : `<span class="pill ${{c.charging ? "seed" : "dl"}}">${{c.charging ? "⚡ " : ""}}${{c.batteryPercent != null ? c.batteryPercent + "%" : "—"}}</span>`}}
           </div>`).join("") : `<div class="muted" style="font-size:.78rem;">${{IS_HU ? "Nincs aktív kontroller." : "No controller connected."}}</div>`}}
         </div>
 
@@ -4788,10 +4788,10 @@ if (!document.getElementById("app-view").classList.contains("hidden")) {{
         atv_pin_ph = "1234",
         atv_dev_ph = if is_hu { "Eszköz neve (pl. Nappali Apple TV)" } else { "Device name (e.g. Living Room Apple TV)" },
         atv_pair_btn = if is_hu { "Párosítás" } else { "Pair Apple TV" },
-        atv_pin_hint = if is_hu { "1. Nyisd meg az ingyenes Moonlight appot az Apple TV-n • 2. Kattints a PrimeStation gépre • 3. Írd be ide a TV-n megjelenő 4 számjegyet, majd válaszd a „PrimeStation (4K Console)”-t!" } else { "1. Open the free Moonlight app on Apple TV • 2. Select PrimeStation • 3. Enter the 4-digit PIN shown on your TV, then pick \"PrimeStation (4K Console)\"!" },
+        atv_pin_hint = if is_hu { "1. Nyisd meg az ingyenes Moonlight appot az Apple TV-n • 2. Kattints a PrimeStation gépre • 3. Írd be ide a TV-n megjelenő 4 számjegyet, majd indítsd a „PrimeStation”-t!" } else { "1. Open the free Moonlight app on Apple TV • 2. Select PrimeStation • 3. Enter the 4-digit PIN shown on your TV, then launch \"PrimeStation\"!" },
         atv_paired_lbl = if is_hu { "Párosított Apple TV / Moonlight eszközök" } else { "Paired Apple TV / Moonlight Devices" },
         atv_cfg_title = if is_hu { "Apple TV Host beállítások" } else { "Apple TV Host Settings" },
-        atv_cfg_sub = if is_hu { "Mentéskor automatikusan frissül a Sunshine konfiguráció és a játékkönyvtár." } else { "Automatically syncs Sunshine config and your PrimeStation game library." },
+        atv_cfg_sub = if is_hu { "Mentéskor automatikusan frissül a Sunshine konfiguráció (közvetlen PrimeStation Desktop indítással)." } else { "Automatically syncs Sunshine config (direct PrimeStation Desktop entry)." },
         atv_host_lbl = if is_hu { "Host név (Apple TV listában)" } else { "Host Name (in Apple TV Moonlight)" },
         atv_cap_lbl = if is_hu { "Képrögzítési motor (Capture)" } else { "Screen Capture Backend" },
         atv_br_lbl = if is_hu { "Max. bitráta korlát" } else { "Max Bitrate Cap" },

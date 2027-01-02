@@ -101,6 +101,12 @@ struct HeldInputState {
     buttons: HashSet<u8>,
 }
 
+static WEB_REMOTE_VIGEM_PLUGGED: AtomicBool = AtomicBool::new(false);
+
+pub fn is_web_remote_gamepad_plugged() -> bool {
+    WEB_REMOTE_VIGEM_PLUGGED.load(Ordering::Relaxed)
+}
+
 #[cfg(target_os = "windows")]
 struct RemoteVigemHolder {
     target: vigem_client::Xbox360Wired<vigem_client::Client>,
@@ -110,6 +116,7 @@ struct RemoteVigemHolder {
 #[cfg(target_os = "windows")]
 impl Drop for RemoteVigemHolder {
     fn drop(&mut self) {
+        WEB_REMOTE_VIGEM_PLUGGED.store(false, Ordering::SeqCst);
         let _ = self.target.update(&vigem_client::XGamepad::default());
         let _ = self.target.unplug();
     }
@@ -938,6 +945,7 @@ impl LiveStreamManager {
                         "live_stream",
                         "Plugged in remote Web Companion virtual Xbox 360 controller",
                     );
+                    WEB_REMOTE_VIGEM_PLUGGED.store(true, Ordering::SeqCst);
                     *lock = Some(RemoteVigemHolder {
                         target,
                         last_packet: Instant::now(),

@@ -331,6 +331,7 @@ const DEFAULT_CONTROLLER: ControllerStatus = {
   controllerType: "none",
   isDualsense: false,
   connectionType: "none",
+  remoteSource: null,
   batteryPercent: 0,
   charging: false,
   batteryState: "unknown",
