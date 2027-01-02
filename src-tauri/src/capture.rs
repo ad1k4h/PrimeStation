@@ -354,7 +354,7 @@ fn spawn_ffmpeg_dvr_process(
     settings: &CaptureSettings,
     start_number: u64,
 ) -> Result<Child, String> {
-    let seg_secs = 2u32;
+    let seg_secs = settings.replay_keyframe_sec.clamp(1, 2);
     let (scale_opt, fps, mbps) =
         parse_replay_profile(&settings.replay_quality, settings.replay_bitrate_mbps);
     let (mon_w, mon_h) = detect_primary_monitor_dims();
@@ -386,7 +386,9 @@ fn spawn_ffmpeg_dvr_process(
     #[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
     let is_hw = is_nvenc || is_amf || is_qsv;
     let preset_mode = settings.replay_preset.as_str();
+    let tune_mode = settings.replay_tune.as_str();
     let rc_mode = settings.replay_rate_control.as_str();
+    let cpu_threads = settings.replay_cpu_threads.min(16);
 
     let seg_pattern = seg_dir.join("seg_%08d.ts");
     let mut cmd = Command::new(ffmpeg);
@@ -485,35 +487,44 @@ fn spawn_ffmpeg_dvr_process(
     cmd.args(["-c:v", encoder, "-g", &gop_str, "-keyint_min", &gop_str]);
 
     if is_nvenc {
-        // OBS ZERO-STUTTER NVENC ASIC PROFILE:
-        // Default `fast` = `p2` (ultra-fast dedicated NVENC ASIC, zero game stutter!),
-        // `balanced` = `p4`, `quality` = `p6` — always with `-tune ll -bf 0 -spatial-aq 0`!
+        // Granular NVENC ASIC controls (matches Live Stream tuning: p1..p7 + ull/ll/hq + CBR/VBR/CQP!)
         let nv_preset = match preset_mode {
-            "quality" => "p6",
-            "balanced" => "p4",
+            "p1" => "p1",
+            "p2" | "fast" => "p2",
+            "p3" => "p3",
+            "p4" | "balanced" => "p4",
+            "p5" => "p5",
+            "p6" | "quality" => "p6",
+            "p7" => "p7",
             _ => "p2",
         };
-        cmd.args([
-            "-preset",
-            nv_preset,
-            "-tune",
-            "ll",
-            "-zerolatency",
-            "1",
-            "-bf",
-            "0",
-            "-spatial-aq",
-            "0",
-            "-temporal-aq",
-            "0",
-            "-rc-lookahead",
-            "0",
-            "-no-scenecut",
-            "1",
-        ]);
+        let nv_tune = match tune_mode {
+            "ull" => "ull",
+            "hq" => "hq",
+            _ => "ll",
+        };
+        cmd.args(["-preset", nv_preset, "-tune", nv_tune, "-bf", "0", "-no-scenecut", "1"]);
+        if nv_tune == "hq" {
+            cmd.args(["-spatial-aq", "1", "-rc-lookahead", "8"]);
+        } else {
+            cmd.args([
+                "-zerolatency",
+                "1",
+                "-spatial-aq",
+                "0",
+                "-temporal-aq",
+                "0",
+                "-rc-lookahead",
+                "0",
+            ]);
+        }
         match rc_mode {
             "cqp" => {
-                let qp = if preset_mode == "quality" { "19" } else { "22" };
+                let qp = match nv_preset {
+                    "p6" | "p7" => "19",
+                    "p4" | "p5" => "21",
+                    _ => "23",
+                };
                 cmd.args(["-rc", "constqp", "-qp", qp]);
             }
             "vbr" => {
@@ -544,8 +555,14 @@ fn spawn_ffmpeg_dvr_process(
         }
     } else if is_amf {
         let amf_q = match preset_mode {
-            "quality" => "balanced",
+            "quality" => "quality",
+            "balanced" => "balanced",
             _ => "speed",
+        };
+        let amf_usage = match tune_mode {
+            "lowlatency" => "lowlatency",
+            "transcoding" => "transcoding",
+            _ => "ultralowlatency",
         };
         let amf_rc = match rc_mode {
             "cqp" => "cqp",
@@ -554,7 +571,7 @@ fn spawn_ffmpeg_dvr_process(
         };
         cmd.args([
             "-usage",
-            "ultralowlatency",
+            amf_usage,
             "-quality",
             amf_q,
             "-rc",
@@ -570,16 +587,16 @@ fn spawn_ffmpeg_dvr_process(
         ]);
     } else if is_qsv {
         let qsv_p = match preset_mode {
-            "quality" => "faster",
+            "medium" | "quality" => "medium",
+            "fast" => "fast",
+            "faster" | "balanced" => "faster",
             _ => "veryfast",
         };
+        cmd.args(["-preset", qsv_p, "-async_depth", "1", "-bf", "0"]);
+        if tune_mode != "normal" {
+            cmd.args(["-low_power", "1"]);
+        }
         cmd.args([
-            "-preset",
-            qsv_p,
-            "-low_power",
-            "1",
-            "-bf",
-            "0",
             "-b:v",
             &bitrate_arg,
             "-maxrate",
@@ -588,18 +605,48 @@ fn spawn_ffmpeg_dvr_process(
             &bufsize_arg,
         ]);
     } else {
-        // Explicit CPU encoder: cap threads to 4 + ultrafast zerolatency so it NEVER starves the game!
         let cpu_p = match preset_mode {
-            "quality" => "veryfast",
+            "superfast" => "superfast",
+            "veryfast" | "balanced" => "veryfast",
+            "faster" => "faster",
+            "fast" | "quality" => "fast",
+            "medium" => "medium",
             _ => "ultrafast",
         };
-        cmd.args(["-preset", cpu_p, "-threads", "4", "-sc_threshold", "0"]);
+        cmd.args(["-preset", cpu_p, "-sc_threshold", "0"]);
+        if cpu_threads > 0 {
+            cmd.args(["-threads", &cpu_threads.to_string()]);
+        }
         if encoder == "libx264" {
-            cmd.args(["-tune", "zerolatency"]);
+            match tune_mode {
+                "fastdecode" => { cmd.args(["-tune", "fastdecode"]); }
+                "film" => { cmd.args(["-tune", "film"]); }
+                "animation" => { cmd.args(["-tune", "animation"]); }
+                "none" => {}
+                _ => {
+                    cmd.args([
+                        "-tune",
+                        "zerolatency",
+                        "-x264-params",
+                        "sliced-threads=1:rc-lookahead=0:sync-lookahead=0",
+                    ]);
+                }
+            }
+        } else if encoder == "libx265" {
+            match tune_mode {
+                "fastdecode" => { cmd.args(["-tune", "fastdecode"]); }
+                "none" => {}
+                _ => { cmd.args(["-tune", "zerolatency"]); }
+            }
         }
         match rc_mode {
             "cqp" => {
-                cmd.args(["-crf", "23"]);
+                let crf = match cpu_p {
+                    "medium" | "fast" => "20",
+                    "faster" | "veryfast" => "22",
+                    _ => "24",
+                };
+                cmd.args(["-crf", crf]);
             }
             _ => {
                 cmd.args([

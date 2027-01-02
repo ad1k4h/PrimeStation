@@ -2005,6 +2005,20 @@ async function launchGameRemote(gameId, title) {{
     showToast(j.error || (IS_HU ? "Indítási hiba" : "Launch failed"));
   }}
 }}
+async function reconnectVaultRemote() {{
+  showToast(IS_HU ? "Save Vault kapcsolat ellenőrzése..." : "Checking Save Vault connection...");
+  try {{
+    const r = await fetch("/api/vault/reconnect", {{ method: "POST" }});
+    const j = await r.json().catch(() => ({{}}));
+    if (j.ok) {{
+      showToast(j.message || (IS_HU ? "Save Vault aktív és csatlakoztatva!" : "Save Vault connected!"));
+    }} else {{
+      showToast(j.error || (IS_HU ? "Save Vault jelenleg nem elérhető — újrapróbálkozás..." : "Save Vault unreachable — retrying..."));
+    }}
+    loadDiagnostics(true);
+  }} catch {{}}
+}}
+
 function askPower(action, label) {{
   openConfirm({{
     title: `PC — ${{label}}`,
@@ -2277,7 +2291,36 @@ async function loadDiagnostics(forceFull = false) {{
         </div>
 
         <div>
-          <div class="sec-label" style="margin-bottom:8px;"><h2>💾 ${{IS_HU ? "Meghajtók & Vault" : "Storage & Vault"}}</h2><span class="pill ${{!vault.enabled ? "" : vault.online ? "seed" : "pause"}}">Vault: ${{!vault.enabled ? "OFF" : vault.online ? "ON" : "LOCAL"}}</span></div>
+          ${{(() => {{
+            const vState = !vault.enabled ? "disabled" : (vault.state || (vault.online ? "connected" : "reconnecting"));
+            const vPillCls = vState === "connected" ? "seed" : vState === "syncing" ? "dl" : vState === "reconnecting" ? "pause" : vState === "offline" ? "hot" : "";
+            const vPillTxt = vState === "disabled"
+              ? (IS_HU ? "KIKAPCSOLVA" : "OFF")
+              : vState === "connected"
+                ? (IS_HU ? "● AKTÍV" : "● ACTIVE")
+                : vState === "syncing"
+                  ? (IS_HU ? `↻ SZINKRON${{vault.activeTransferPercent ? " " + vault.activeTransferPercent + "%" : ""}}` : `↻ SYNCING${{vault.activeTransferPercent ? " " + vault.activeTransferPercent + "%" : ""}}`)
+                  : vState === "reconnecting"
+                    ? (IS_HU ? `↻ ÚJRAPRÓBÁLKOZÁS${{vault.retryAttempt ? " #" + vault.retryAttempt : ""}}` : `↻ RETRYING${{vault.retryAttempt ? " #" + vault.retryAttempt : ""}}`)
+                    : (IS_HU ? "● MEGSZAKADT" : "● OFFLINE");
+            const vSubLine = !vault.enabled
+              ? (vault.localVaultDir ? `${{IS_HU ? "Helyi tárhely:" : "Local pool:"}} ${{vault.localVaultDir}}` : (IS_HU ? "Csak helyi adattár aktív" : "Local pool only"))
+              : vState === "syncing" && vault.activeTransferLabel
+                ? `${{vault.activeTransferDirection === "download" ? "↓" : "↑"}} ${{vault.activeTransferLabel}}`
+                : vState === "reconnecting" || vState === "offline"
+                  ? `${{IS_HU ? "Kapcsolat megszakadt — helyi tartalék aktív" : "Connection lost — local fallback active"}}${{vault.nextRetrySecs ? ` (${{IS_HU ? "következő próba:" : "next retry:"}} ${{vault.nextRetrySecs}}s)` : ""}}${{vault.lastError ? " • " + vault.lastError : ""}}`
+                  : `${{String(vault.backend || "smb").toUpperCase()}}${{vault.target ? " • " + vault.target : ""}}${{vault.pendingMediaCount ? ` • ${{vault.pendingMediaCount}} ${{IS_HU ? "feltöltésre vár" : "pending"}}` : ""}}`;
+            return `<div class="sec-label" style="margin-bottom:8px;">
+              <h2>💾 ${{IS_HU ? "Meghajtók & Vault" : "Storage & Vault"}}</h2>
+              <div class="row" style="gap:6px;">
+                <span class="pill ${{vPillCls}}">${{vPillTxt}}</span>
+                ${{vault.enabled ? `<button class="btn" style="padding:3px 8px;font-size:.69rem;" onclick="reconnectVaultRemote()" title="${{IS_HU ? "Vault újracsatlakozás" : "Reconnect Vault"}}">↻</button>` : ""}}
+              </div>
+            </div>
+            <div style="padding:8px 10px;border-radius:12px;background:rgba(3,7,18,.52);border:1px solid ${{vState === "connected" ? "rgba(52,211,153,.28)" : vState === "reconnecting" || vState === "offline" ? "rgba(251,191,36,.34)" : "rgba(255,255,255,.07)"}};margin-bottom:9px;font-size:.71rem;color:${{vState === "reconnecting" || vState === "offline" ? "#fde68a" : "#cbd5e1"}};line-height:1.4;word-break:break-word;">
+              ${{esc(vSubLine)}}
+            </div>`;
+          }})()}}
           ${{drives.slice(0, 4).map(dr => {{
             const used = Math.max(0, dr.totalGb - dr.availableGb);
             const pct = dr.totalGb ? Math.round((used / dr.totalGb) * 100) : 0;

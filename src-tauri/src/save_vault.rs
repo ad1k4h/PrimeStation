@@ -1,9 +1,10 @@
 use crate::models::{
     AppSettings, CapturedMediaItem, Game, GameSaveLocationInfo, GameVaultSyncStatus,
     ProfileSyncProgressEvent, SaveBackupRecord, SaveVaultSettings, SavedGameBackupEntry,
-    VaultSyncStatus, VaultTransferProgress,
+    VaultConnectionHealth, VaultDiffItem, VaultSyncStatus, VaultTransferProgress,
 };
 use chrono::Utc;
+use once_cell::sync::Lazy;
 use reqwest::Client;
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
@@ -12,6 +13,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 use tauri::{AppHandle, Emitter};
 use uuid::Uuid;
@@ -22,15 +24,242 @@ use walkdir::WalkDir;
 /// resets the latch the moment connectivity returns!
 static VAULT_OFFLINE_NOTIFIED: AtomicBool = AtomicBool::new(false);
 
+/// Optional custom local Vault / Profile Data Pool root directory (another drive or folder chosen
+/// during first-time setup or later in Settings!). Empty -> `<AppData>/profiles`.
+static LOCAL_VAULT_DIR_OVERRIDE: Lazy<Mutex<String>> = Lazy::new(|| Mutex::new(String::new()));
+
+/// Live real-time Vault connectivity & transfer state shared across PrimeStation UI and Web Companion!
+static VAULT_HEALTH: Lazy<Mutex<VaultConnectionHealth>> = Lazy::new(|| {
+    Mutex::new(VaultConnectionHealth {
+        state: "disabled".to_string(),
+        backend: "smb".to_string(),
+        ..Default::default()
+    })
+});
+
+pub fn set_local_vault_dir_override(dir: &str) {
+    let trimmed = dir.trim().to_string();
+    if let Ok(mut g) = LOCAL_VAULT_DIR_OVERRIDE.lock() {
+        *g = trimmed.clone();
+    }
+    if let Ok(mut h) = VAULT_HEALTH.lock() {
+        h.local_vault_dir = trimmed;
+    }
+}
+
+pub fn resolve_local_vault_root(app_data_dir: &Path) -> PathBuf {
+    let custom = LOCAL_VAULT_DIR_OVERRIDE
+        .lock()
+        .ok()
+        .map(|g| g.trim().to_string())
+        .unwrap_or_default();
+    if !custom.is_empty() {
+        return PathBuf::from(custom);
+    }
+    app_data_dir.join("profiles")
+}
+
+/// Copies existing local Vault data pool files non-destructively into a newly chosen drive/folder
+/// and activates the new override immediately!
+pub fn migrate_local_vault_dir(
+    app_data_dir: &Path,
+    old_dir: &str,
+    new_dir: &str,
+    migrate_existing: bool,
+) -> Result<(String, usize), String> {
+    let old_root = if old_dir.trim().is_empty() {
+        app_data_dir.join("profiles")
+    } else {
+        PathBuf::from(old_dir.trim())
+    };
+    let new_trimmed = new_dir.trim();
+    let new_root = if new_trimmed.is_empty() {
+        app_data_dir.join("profiles")
+    } else {
+        PathBuf::from(new_trimmed)
+    };
+
+    fs::create_dir_all(&new_root)
+        .map_err(|e| format!("Cannot create local Vault directory '{}': {e}", new_root.display()))?;
+    // Verify writability
+    let probe = new_root.join(".primestation_write_test");
+    fs::write(&probe, b"ok")
+        .map_err(|e| format!("Local Vault directory '{}' is not writable: {e}", new_root.display()))?;
+    let _ = fs::remove_file(&probe);
+
+    let mut copied = 0usize;
+    if migrate_existing && old_root.exists() && old_root != new_root {
+        for entry in WalkDir::new(&old_root).into_iter().flatten() {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let Ok(rel) = entry.path().strip_prefix(&old_root) else {
+                continue;
+            };
+            let dst = new_root.join(rel);
+            if dst.exists() {
+                continue;
+            }
+            if let Some(parent) = dst.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            if fs::copy(entry.path(), &dst).is_ok() {
+                copied += 1;
+            }
+        }
+    }
+
+    set_local_vault_dir_override(new_trimmed);
+    crate::logger::info(
+        "save_vault",
+        &format!(
+            "Local Vault root set to '{}' (migrated {} file(s))",
+            new_root.display(),
+            copied
+        ),
+    );
+    Ok((new_root.to_string_lossy().to_string(), copied))
+}
+
+fn format_vault_target(settings: &SaveVaultSettings) -> String {
+    match settings.backend.as_str() {
+        "ftp" => {
+            let h = settings.ftp_host.trim();
+            if h.is_empty() {
+                String::new()
+            } else {
+                format!("ftp://{}:{}{}", h, settings.ftp_port, settings.ftp_remote_dir)
+            }
+        }
+        "google_drive" => {
+            if !settings.gdrive_account_email.trim().is_empty() {
+                settings.gdrive_account_email.trim().to_string()
+            } else {
+                settings.gdrive_local_sync_dir.trim().to_string()
+            }
+        }
+        _ => settings.smb_path.trim().to_string(),
+    }
+}
+
+pub fn get_connection_health(
+    settings: &SaveVaultSettings,
+    app_data_dir: &Path,
+) -> VaultConnectionHealth {
+    let local_dir = resolve_local_vault_root(app_data_dir)
+        .to_string_lossy()
+        .to_string();
+    let target = format_vault_target(settings);
+    if !settings.enabled {
+        return VaultConnectionHealth {
+            state: "disabled".to_string(),
+            backend: settings.backend.clone(),
+            target,
+            local_vault_dir: local_dir,
+            ..Default::default()
+        };
+    }
+    let mut h = VAULT_HEALTH
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    h.backend = settings.backend.clone();
+    h.target = target;
+    h.local_vault_dir = local_dir;
+    if h.state.is_empty() || h.state == "disabled" {
+        h.state = if is_vault_offline() {
+            "reconnecting".to_string()
+        } else {
+            "connected".to_string()
+        };
+    }
+    h
+}
+
+pub fn record_vault_health_connected(app: Option<&AppHandle>, settings: &SaveVaultSettings) {
+    let now = Utc::now().to_rfc3339();
+    let snapshot = if let Ok(mut h) = VAULT_HEALTH.lock() {
+        h.state = if h.active_transfer_label.is_some() {
+            "syncing".to_string()
+        } else {
+            "connected".to_string()
+        };
+        h.backend = settings.backend.clone();
+        h.target = format_vault_target(settings);
+        h.last_checked_at = Some(now.clone());
+        h.last_connected_at = Some(now);
+        h.last_error = None;
+        h.retry_attempt = 0;
+        h.next_retry_secs = 0;
+        Some(h.clone())
+    } else {
+        None
+    };
+    if let (Some(handle), Some(snap)) = (app, snapshot) {
+        let _ = handle.emit("vault-health-changed", snap);
+    }
+}
+
+pub fn record_vault_health_reconnecting(
+    app: Option<&AppHandle>,
+    settings: &SaveVaultSettings,
+    reason: &str,
+    retry_attempt: u32,
+    next_retry_secs: u32,
+) {
+    let now = Utc::now().to_rfc3339();
+    let snapshot = if let Ok(mut h) = VAULT_HEALTH.lock() {
+        h.state = if next_retry_secs > 0 {
+            "reconnecting".to_string()
+        } else {
+            "offline".to_string()
+        };
+        h.backend = settings.backend.clone();
+        h.target = format_vault_target(settings);
+        h.last_checked_at = Some(now);
+        h.last_error = Some(reason.chars().take(180).collect());
+        h.retry_attempt = retry_attempt;
+        h.next_retry_secs = next_retry_secs;
+        h.active_transfer_label = None;
+        h.active_transfer_direction = None;
+        Some(h.clone())
+    } else {
+        None
+    };
+    if let (Some(handle), Some(snap)) = (app, snapshot) {
+        let _ = handle.emit("vault-health-changed", snap);
+    }
+}
+
 pub fn is_vault_offline() -> bool {
     VAULT_OFFLINE_NOTIFIED.load(Ordering::SeqCst)
 }
 
 pub fn mark_vault_online() {
     VAULT_OFFLINE_NOTIFIED.store(false, Ordering::SeqCst);
+    if let Ok(mut h) = VAULT_HEALTH.lock() {
+        if h.state == "offline" || h.state == "reconnecting" {
+            h.state = "connected".to_string();
+        }
+        h.last_error = None;
+        h.retry_attempt = 0;
+        h.next_retry_secs = 0;
+        h.last_connected_at = Some(Utc::now().to_rfc3339());
+    }
 }
 
 pub fn notify_vault_offline_once(app: Option<&AppHandle>, backend: &str, reason: &str) {
+    if let Ok(mut h) = VAULT_HEALTH.lock() {
+        h.state = "reconnecting".to_string();
+        h.backend = backend.to_string();
+        h.last_checked_at = Some(Utc::now().to_rfc3339());
+        h.last_error = Some(reason.chars().take(180).collect());
+        h.retry_attempt = h.retry_attempt.saturating_add(1).max(1);
+        h.next_retry_secs = 15;
+        if let Some(handle) = app {
+            let _ = handle.emit("vault-health-changed", h.clone());
+        }
+    }
     if VAULT_OFFLINE_NOTIFIED.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -227,7 +456,6 @@ fn emit_transfer(
     bytes_total: u64,
     bits_per_sec: u64,
 ) {
-    let Some(handle) = app else { return };
     let percent = if bytes_total > 0 {
         ((bytes_done.saturating_mul(100)) / bytes_total).min(100) as u8
     } else if !active {
@@ -235,6 +463,28 @@ fn emit_transfer(
     } else {
         0
     };
+    if let Ok(mut h) = VAULT_HEALTH.lock() {
+        if active {
+            h.state = "syncing".to_string();
+            h.active_transfer_label = Some(label.to_string());
+            h.active_transfer_direction = Some(direction.to_string());
+            h.active_transfer_percent = percent;
+            h.active_transfer_bps = bits_per_sec;
+        } else {
+            if h.state == "syncing" {
+                h.state = if is_vault_offline() {
+                    "reconnecting".to_string()
+                } else {
+                    "connected".to_string()
+                };
+            }
+            h.active_transfer_label = None;
+            h.active_transfer_direction = None;
+            h.active_transfer_percent = 0;
+            h.active_transfer_bps = 0;
+        }
+    }
+    let Some(handle) = app else { return };
     let _ = handle.emit(
         "vault-transfer-progress",
         VaultTransferProgress {
@@ -285,9 +535,13 @@ pub async fn test_connection(settings: &SaveVaultSettings, is_hu: bool) -> Resul
     match res {
         Ok(()) => {
             mark_vault_online();
+            record_vault_health_connected(None, settings);
             Ok(friendly_test_ok(is_hu))
         }
-        Err(reason) => Err(friendly_test_err(&reason, is_hu)),
+        Err(reason) => {
+            record_vault_health_reconnecting(None, settings, &reason, 1, 15);
+            Err(friendly_test_err(&reason, is_hu))
+        }
     }
 }
 
@@ -1369,15 +1623,19 @@ pub async fn restore_game_saves(
     Ok(target_dir.to_string_lossy().to_string())
 }
 
-/// Checks single-slot sync state between local files and Save Vault, detecting whether local or
-/// Vault is newer so the user can choose to Upload Local or Download from Vault!
+/// Checks single-slot sync state between local files and Save Vault, pinpointing EXACTLY which
+/// items differ (PrimeStation Config files vs specific Game Saves) AND automatically uploading
+/// any item where local data is strictly newer than the Vault!
+/// Only surfaces manual conflict decisions when the Vault is newer than Local.
 pub async fn check_sync_status(
+    app: Option<&AppHandle>,
     settings: &SaveVaultSettings,
     app_data_dir: &Path,
     games: &[Game],
     profile_id: &str,
 ) -> VaultSyncStatus {
     if !settings.enabled {
+        let health = get_connection_health(settings, app_data_dir);
         return VaultSyncStatus {
             state: "disabled".into(),
             backend: settings.backend.clone(),
@@ -1385,6 +1643,9 @@ pub async fn check_sync_status(
             vault_updated_at: None,
             detail: None,
             game_conflicts: Vec::new(),
+            diff_items: Vec::new(),
+            auto_uploaded_count: 0,
+            health: Some(health),
         };
     }
 
@@ -1419,6 +1680,8 @@ pub async fn check_sync_status(
 
     // Quick connectivity check
     if let Err(reason) = test_connection(settings, false).await {
+        notify_vault_offline_once(app, &settings.backend, &reason);
+        let health = get_connection_health(settings, app_data_dir);
         return VaultSyncStatus {
             state: "unreachable".into(),
             backend: settings.backend.clone(),
@@ -1426,52 +1689,118 @@ pub async fn check_sync_status(
             vault_updated_at: None,
             detail: Some(reason),
             game_conflicts: Vec::new(),
+            diff_items: Vec::new(),
+            auto_uploaded_count: 0,
+            health: Some(health),
         };
     }
+    record_vault_health_connected(app, settings);
 
     let sub_path = canonical_config_subpath(profile_id);
-    let (state, vault_ts) = match download_raw_bytes(None, settings, &sub_path, "Sync Check").await {
-        Ok(raw) => {
-            if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&raw) {
-                // Recompute canonical config hash directly from the Vault's `files` object (ignoring
-                // volatile `stats.json`) so both newly uploaded AND legacy bundles match accurately!
-                let v_hash = val["files"]
-                    .as_object()
-                    .map(compute_config_hash)
-                    .unwrap_or_else(|| val["contentHash"].as_str().unwrap_or("").to_string());
-                let v_ts = val["updatedAt"]
-                    .as_str()
-                    .or_else(|| val["createdAt"].as_str())
-                    .map(|s| s.to_string());
-                if !v_hash.is_empty() && v_hash == local_hash {
-                    ("synced".to_string(), v_ts)
-                } else {
-                    // Compare timestamps (with 15s skew tolerance)
-                    let l_dt = local_ts
-                        .as_deref()
-                        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
-                    let v_dt = v_ts
-                        .as_deref()
-                        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
-                    match (l_dt, v_dt) {
-                        (Some(l), Some(v)) if l.timestamp() > v.timestamp() + 15 => {
-                            ("local_newer".to_string(), v_ts)
+    let mut diff_items: Vec<VaultDiffItem> = Vec::new();
+    let mut auto_uploaded_count: usize = 0;
+
+    let (mut state, mut vault_ts, changed_config_files) =
+        match download_raw_bytes(None, settings, &sub_path, "Sync Check").await {
+            Ok(raw) => {
+                if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&raw) {
+                    let remote_files = val["files"].as_object();
+                    let v_hash = remote_files
+                        .map(compute_config_hash)
+                        .unwrap_or_else(|| val["contentHash"].as_str().unwrap_or("").to_string());
+                    let v_ts = val["updatedAt"]
+                        .as_str()
+                        .or_else(|| val["createdAt"].as_str())
+                        .map(|s| s.to_string());
+
+                    // Identify the exact PrimeStation config files that differ (ignoring volatile stats.json)
+                    let mut changed: Vec<String> = Vec::new();
+                    if let Some(rf) = remote_files {
+                        for key in [
+                            "settings.json",
+                            "games.json",
+                            "bookmarks.json",
+                            "trophies.json",
+                            "captured_media.json",
+                        ] {
+                            let l_v = local_bundle.get(key).and_then(|x| x.as_str()).unwrap_or("");
+                            let r_v = rf.get(key).and_then(|x| x.as_str()).unwrap_or("");
+                            if l_v != r_v {
+                                changed.push(key.to_string());
+                            }
                         }
-                        (Some(l), Some(v)) if v.timestamp() > l.timestamp() + 15 => {
-                            ("vault_newer".to_string(), v_ts)
-                        }
-                        _ => ("local_newer".to_string(), v_ts),
                     }
+
+                    if !v_hash.is_empty() && v_hash == local_hash {
+                        ("synced".to_string(), v_ts, Vec::new())
+                    } else {
+                        let l_dt = local_ts
+                            .as_deref()
+                            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
+                        let v_dt = v_ts
+                            .as_deref()
+                            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
+                        let dir = match (l_dt, v_dt) {
+                            (Some(l), Some(v)) if v.timestamp() > l.timestamp() + 15 => "vault_newer",
+                            _ => "local_newer",
+                        };
+                        (dir.to_string(), v_ts, changed)
+                    }
+                } else {
+                    ("not_synced".to_string(), None, vec!["settings.json".to_string()])
                 }
-            } else {
-                ("not_synced".to_string(), None)
+            }
+            Err(_) => ("not_synced".to_string(), None, vec!["settings.json".to_string()]),
+        };
+
+    // AUTO-UPLOAD WHEN LOCAL CONFIG IS NEWER (or not yet on Vault)!
+    if (state == "local_newer" || state == "not_synced") && settings.backup_settings_and_trophies {
+        match backup_primestation_bundle(app, settings, app_data_dir, profile_id).await {
+            Ok(rec) => {
+                auto_uploaded_count += 1;
+                diff_items.push(VaultDiffItem {
+                    kind: "config".to_string(),
+                    id: "primestation_config".to_string(),
+                    label: "PrimeStation Config".to_string(),
+                    changed_files: changed_config_files,
+                    direction: state.clone(),
+                    local_updated_at: local_ts.clone(),
+                    vault_updated_at: Some(rec.created_at.clone()),
+                    auto_uploaded: true,
+                });
+                state = "synced".to_string();
+                vault_ts = Some(rec.created_at);
+            }
+            Err(e) => {
+                crate::logger::warn("save_vault", &format!("Auto-upload config failed: {}", e));
+                diff_items.push(VaultDiffItem {
+                    kind: "config".to_string(),
+                    id: "primestation_config".to_string(),
+                    label: "PrimeStation Config".to_string(),
+                    changed_files: changed_config_files,
+                    direction: state.clone(),
+                    local_updated_at: local_ts.clone(),
+                    vault_updated_at: vault_ts.clone(),
+                    auto_uploaded: false,
+                });
             }
         }
-        Err(_) => ("not_synced".to_string(), None),
-    };
+    } else if state != "synced" {
+        diff_items.push(VaultDiffItem {
+            kind: "config".to_string(),
+            id: "primestation_config".to_string(),
+            label: "PrimeStation Config".to_string(),
+            changed_files: changed_config_files,
+            direction: state.clone(),
+            local_updated_at: local_ts.clone(),
+            vault_updated_at: vault_ts.clone(),
+            auto_uploaded: false,
+        });
+    }
 
     // Check per-game saves (only when the user opted into `game_save_sync_enabled`!) using fast
     // raw file-level `_primestation_save.json` manifest lookup.
+    // Whenever a local game save is newer than the Vault (or missing on Vault), auto-upload it immediately!
     let mut game_conflicts: Vec<GameVaultSyncStatus> = Vec::new();
     if settings.game_save_sync_enabled {
         for g in games.iter().filter(|x| !x.hidden).take(48) {
@@ -1486,7 +1815,8 @@ pub async fn check_sync_status(
                 .await
                 .ok()
                 .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok());
-            if let Some(val) = vault_json {
+
+            let (g_state, v_ts) = if let Some(val) = vault_json {
                 let v_hash = val["contentHash"]
                     .as_str()
                     .filter(|s| !s.is_empty())
@@ -1509,31 +1839,63 @@ pub async fn check_sync_status(
                 let v_dt = v_ts
                     .as_deref()
                     .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
-                let g_state = match (l_dt, v_dt) {
+                let dir = match (l_dt, v_dt) {
                     (Some(l), Some(v)) if v.timestamp() > l.timestamp() + 15 => "vault_newer",
                     _ => "local_newer",
                 };
-                game_conflicts.push(GameVaultSyncStatus {
-                    game_id: g.id.clone(),
-                    game_title: g.title.clone(),
-                    state: g_state.to_string(),
-                    local_updated_at: l_ts,
-                    vault_updated_at: v_ts,
-                    save_dir: Some(save_dir.to_string_lossy().to_string()),
-                });
+                (dir.to_string(), v_ts)
             } else {
-                game_conflicts.push(GameVaultSyncStatus {
-                    game_id: g.id.clone(),
-                    game_title: g.title.clone(),
-                    state: "not_synced".to_string(),
-                    local_updated_at: l_ts,
-                    vault_updated_at: None,
-                    save_dir: Some(save_dir.to_string_lossy().to_string()),
-                });
+                ("not_synced".to_string(), None)
+            };
+
+            let save_dir_str = save_dir.to_string_lossy().to_string();
+            if g_state == "local_newer" || g_state == "not_synced" {
+                match backup_game_saves(app, settings, g, profile_id).await {
+                    Ok(rec) => {
+                        auto_uploaded_count += 1;
+                        diff_items.push(VaultDiffItem {
+                            kind: "game_save".to_string(),
+                            id: g.id.clone(),
+                            label: g.title.clone(),
+                            changed_files: vec![save_dir_str],
+                            direction: g_state,
+                            local_updated_at: l_ts,
+                            vault_updated_at: Some(rec.created_at),
+                            auto_uploaded: true,
+                        });
+                        continue;
+                    }
+                    Err(e) => {
+                        crate::logger::warn(
+                            "save_vault",
+                            &format!("Auto-upload game save '{}' failed: {}", g.title, e),
+                        );
+                    }
+                }
             }
+
+            diff_items.push(VaultDiffItem {
+                kind: "game_save".to_string(),
+                id: g.id.clone(),
+                label: g.title.clone(),
+                changed_files: vec![save_dir_str.clone()],
+                direction: g_state.clone(),
+                local_updated_at: l_ts.clone(),
+                vault_updated_at: v_ts.clone(),
+                auto_uploaded: false,
+            });
+            game_conflicts.push(GameVaultSyncStatus {
+                game_id: g.id.clone(),
+                game_title: g.title.clone(),
+                state: g_state,
+                local_updated_at: l_ts,
+                vault_updated_at: v_ts,
+                save_dir: Some(save_dir_str),
+            });
         }
     }
 
+    let health = get_connection_health(settings, app_data_dir);
     VaultSyncStatus {
         state,
         backend: settings.backend.clone(),
@@ -1541,6 +1903,9 @@ pub async fn check_sync_status(
         vault_updated_at: vault_ts,
         detail: None,
         game_conflicts,
+        diff_items,
+        auto_uploaded_count,
+        health: Some(health),
     }
 }
 
@@ -1989,13 +2354,11 @@ pub fn discover_game_save_dir(game: &Game) -> Option<PathBuf> {
 // =========================================================================
 
 pub fn profile_pool_root(app_data_dir: &Path, profile_id: &str) -> PathBuf {
-    app_data_dir
-        .join("profiles")
-        .join(sanitize_slug(if profile_id.trim().is_empty() {
-            "default"
-        } else {
-            profile_id
-        }))
+    resolve_local_vault_root(app_data_dir).join(sanitize_slug(if profile_id.trim().is_empty() {
+        "default"
+    } else {
+        profile_id
+    }))
 }
 
 pub fn profile_media_dir(app_data_dir: &Path, profile_id: &str) -> PathBuf {
@@ -2039,8 +2402,7 @@ fn read_pool_meta(pool_dir: &Path) -> Option<serde_json::Value> {
 }
 
 fn safety_game_dir(app_data_dir: &Path, game_id: &str) -> PathBuf {
-    app_data_dir
-        .join("profiles")
+    resolve_local_vault_root(app_data_dir)
         .join("_safety")
         .join(sanitize_slug(game_id))
 }
@@ -2981,7 +3343,7 @@ pub async fn activate_profile_saves_and_check_vault(
         );
         if let Ok(status) = tokio::time::timeout(
             Duration::from_secs(12),
-            check_sync_status(vault_cfg, app_data_dir, &relevant, profile_id),
+            check_sync_status(app, vault_cfg, app_data_dir, &relevant, profile_id),
         )
         .await
         {

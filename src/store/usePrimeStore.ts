@@ -190,8 +190,11 @@ const DEFAULT_SETTINGS: AppSettings = {
     replayCacheMaxMb: 512,
     replayEncoder: "auto",
     replayCodec: "h264",
-    replayPreset: "fast",
+    replayPreset: "p2",
+    replayTune: "ll",
     replayRateControl: "cbr",
+    replayKeyframeSec: 2,
+    replayCpuThreads: 4,
     mediaDir: "",
   },
   trophies: {
@@ -209,6 +212,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   },
   saveVault: {
     enabled: false,
+    localVaultDir: "",
     backend: "smb",
     gameSaveSyncEnabled: false,
     autoBackupOnGameExit: false,

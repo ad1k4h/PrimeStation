@@ -749,10 +749,16 @@ pub struct CaptureSettings {
     pub replay_encoder: String,
     /// Codec selection tailored to chosen encoder: "h264" | "hevc" | "av1"
     pub replay_codec: String,
-    /// Encoder quality preset: "fast" | "balanced" | "quality"
+    /// Encoder-specific quality preset: NVENC `p1..p7`, CPU `ultrafast|superfast|veryfast|faster|fast|medium`, AMF `speed|balanced|quality`, QSV `veryfast|faster|fast|medium` (also maps legacy `fast|balanced|quality`)
     pub replay_preset: String,
+    /// Encoder-specific tune/latency mode: NVENC `ull|ll|hq`, CPU `zerolatency|fastdecode|film|animation|none`, AMF `ultralowlatency|lowlatency|transcoding`, QSV `low_power|normal`
+    pub replay_tune: String,
     /// Rate control mode: "vbr" | "cbr" | "cqp"
     pub replay_rate_control: String,
+    /// Keyframe / GOP interval in seconds (1 or 2; default 2)
+    pub replay_keyframe_sec: u32,
+    /// CPU encoder thread count when using x264/x265 (0 = auto, 2..=16; default 4)
+    pub replay_cpu_threads: u32,
     /// Optional custom output directory (empty -> <AppData>/media)
     pub media_dir: String,
 }
@@ -772,8 +778,11 @@ impl Default for CaptureSettings {
             replay_cache_max_mb: 512,
             replay_encoder: "auto".to_string(),
             replay_codec: "h264".to_string(),
-            replay_preset: "fast".to_string(),
+            replay_preset: "p2".to_string(),
+            replay_tune: "ll".to_string(),
             replay_rate_control: "cbr".to_string(),
+            replay_keyframe_sec: 2,
+            replay_cpu_threads: 4,
             media_dir: String::new(),
         }
     }
@@ -851,6 +860,47 @@ pub struct ProfileSwitchSyncResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct VaultDiffItem {
+    /// "config" | "game_save"
+    pub kind: String,
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub changed_files: Vec<String>,
+    /// "local_newer" | "vault_newer" | "not_synced"
+    pub direction: String,
+    pub local_updated_at: Option<String>,
+    pub vault_updated_at: Option<String>,
+    #[serde(default)]
+    pub auto_uploaded: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultConnectionHealth {
+    /// "disabled" | "connected" | "syncing" | "reconnecting" | "offline"
+    pub state: String,
+    pub backend: String,
+    pub target: String,
+    pub last_checked_at: Option<String>,
+    pub last_connected_at: Option<String>,
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub retry_attempt: u32,
+    #[serde(default)]
+    pub next_retry_secs: u32,
+    pub active_transfer_label: Option<String>,
+    pub active_transfer_direction: Option<String>,
+    #[serde(default)]
+    pub active_transfer_percent: u8,
+    #[serde(default)]
+    pub active_transfer_bps: u64,
+    #[serde(default)]
+    pub local_vault_dir: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct VaultSyncStatus {
     /// "synced" | "not_synced" | "local_newer" | "vault_newer" | "unreachable" | "disabled"
     pub state: String,
@@ -860,6 +910,12 @@ pub struct VaultSyncStatus {
     pub detail: Option<String>,
     #[serde(default)]
     pub game_conflicts: Vec<GameVaultSyncStatus>,
+    #[serde(default)]
+    pub diff_items: Vec<VaultDiffItem>,
+    #[serde(default)]
+    pub auto_uploaded_count: usize,
+    #[serde(default)]
+    pub health: Option<VaultConnectionHealth>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -988,6 +1044,9 @@ impl Default for OledProtectionSettings {
 #[serde(rename_all = "camelCase", default)]
 pub struct SaveVaultSettings {
     pub enabled: bool,
+    /// Optional custom local directory / drive for PrimeStation's local Vault data pool
+    /// (profile saves, safety copies, and local media fallback). Empty -> `<AppData>/profiles`.
+    pub local_vault_dir: String,
     /// "smb" | "ftp" | "google_drive"
     pub backend: String,
     /// Master opt-in switch for automatic game save backup, profile-switch swapping, upload/restore/clear.
@@ -1019,6 +1078,7 @@ impl Default for SaveVaultSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            local_vault_dir: String::new(),
             backend: "smb".to_string(),
             game_save_sync_enabled: false,
             auto_backup_on_game_exit: false,

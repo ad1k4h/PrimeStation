@@ -351,6 +351,13 @@ export const api = {
     invoke<import("../types").SaveBackupRecord[]>("backup_all_game_saves_vault_cmd"),
   checkVaultSyncStatus: () =>
     invoke<import("../types").VaultSyncStatus>("check_vault_sync_status_cmd"),
+  getVaultConnectionHealth: () =>
+    invoke<import("../types").VaultConnectionHealth>("get_vault_connection_health_cmd"),
+  setLocalVaultDir: (newDir: string, migrateExisting = true) =>
+    invoke<{ path: string; migratedFiles: number }>("set_local_vault_dir_cmd", {
+      newDir,
+      migrateExisting,
+    }),
   restorePrimeStationVault: () =>
     invoke<AppSettings>("restore_primestation_vault_cmd"),
   restoreGameSavesVault: (gameId: string) =>

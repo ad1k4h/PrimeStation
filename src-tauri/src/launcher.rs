@@ -212,6 +212,7 @@ pub mod win32_focus {
             lParam: LPARAM,
         ) -> BOOL;
         fn GetForegroundWindow() -> HWND;
+        fn GetWindow(hWnd: HWND, uCmd: u32) -> HWND;
         fn MonitorFromWindow(hWnd: HWND, dwFlags: u32) -> *mut c_void;
         fn GetMonitorInfoW(hMonitor: *mut c_void, lpmi: *mut MONITORINFO) -> BOOL;
         fn GetWindowLongPtrW(hWnd: HWND, nIndex: i32) -> isize;
@@ -509,8 +510,9 @@ pub mod win32_focus {
         set_window_topmost_sync(game_hwnd as isize, false, false);
     }
 
-    /// Returns true if an executable name belongs to a third-party game storefront or bridge
-    /// launcher (GOG Galaxy, Steam, Epic, REDlauncher, EA, Ubisoft, Rockstar, Battle.net).
+    /// Returns true if an executable name belongs to a third-party game storefront, pre-launcher,
+    /// overlay helper, or bridge launcher (GOG Galaxy, Steam, Epic, REDlauncher, EA, Ubisoft,
+    /// Rockstar, Battle.net, Riot, Larian, 2K, Paradox, Xbox).
     pub fn is_storefront_launcher_exe(name_lower: &str) -> bool {
         matches!(
             name_lower,
@@ -518,24 +520,126 @@ pub mod win32_focus {
                 | "galaxyclient helper.exe"
                 | "steam.exe"
                 | "steamwebhelper.exe"
+                | "steamservice.exe"
                 | "epicgameslauncher.exe"
                 | "epicwebhelper.exe"
                 | "redlauncher.exe"
                 | "redprelauncher.exe"
                 | "eadesktop.exe"
                 | "ealauncher.exe"
+                | "eabackgroundservice.exe"
+                | "link2ea.exe"
                 | "upc.exe"
                 | "ubisoftconnect.exe"
+                | "uplaywebcore.exe"
                 | "launcher.exe"
+                | "launcherpatcher.exe"
+                | "socialclubhelper.exe"
                 | "rockstarservice.exe"
                 | "battle.net.exe"
                 | "battlenet.exe"
+                | "riotclientux.exe"
+                | "riotclientservices.exe"
+                | "larilauncher.exe"
+                | "dowser.exe"
+                | "2klauncher.exe"
+                | "xboxpcapp.exe"
+                | "gamingservicesui.exe"
+                | "bethesdanetlauncher.exe"
         ) || name_lower.contains("galaxyclient")
             || name_lower.contains("redlauncher")
             || name_lower.contains("redprelauncher")
             || name_lower.contains("epicgameslauncher")
+            || name_lower.contains("epicwebhelper")
             || name_lower.contains("ubisoftconnect")
+            || name_lower.contains("uplay")
             || name_lower.contains("eadesktop")
+            || name_lower.contains("ealauncher")
+            || name_lower.contains("rockstar")
+            || name_lower.contains("socialclub")
+            || name_lower.contains("battle.net")
+            || name_lower.contains("riotclient")
+            || name_lower.contains("larilauncher")
+            || name_lower.contains("2klauncher")
+            || name_lower.contains("paradox")
+    }
+
+    /// Returns true if the current Windows foreground window belongs to the game/launcher itself,
+    /// an owned popup/sub-dialog of `game_hwnd`, ANY subprocess in `active_pids`, an external
+    /// storefront launcher/helper, or a UAC/installer/browser login helper window.
+    /// Prevents PrimeStation from EVER fighting focus while the user interacts with a launcher,
+    /// login prompt, cloud-sync popup, update dialog, or child subprocess!
+    pub fn is_foreground_related_or_launcher(
+        sys: &sysinfo::System,
+        active_pids: &HashSet<u32>,
+        game_hwnd: usize,
+    ) -> bool {
+        const GW_OWNER: u32 = 4;
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg.is_null() {
+                return false;
+            }
+            let fg_raw = fg as usize;
+            if game_hwnd != 0 && fg_raw == game_hwnd {
+                return true;
+            }
+            if game_hwnd != 0 {
+                let owner = GetWindow(fg, GW_OWNER) as usize;
+                if owner == game_hwnd {
+                    return true;
+                }
+            }
+            let mut fg_pid: u32 = 0;
+            GetWindowThreadProcessId(fg, &mut fg_pid);
+            if fg_pid == 0 || fg_pid == std::process::id() {
+                return false;
+            }
+            if active_pids.contains(&fg_pid) {
+                return true;
+            }
+            if let Some(p) = sys.process(sysinfo::Pid::from_u32(fg_pid)) {
+                let n = p.name().to_string_lossy().to_lowercase();
+                if is_storefront_launcher_exe(&n)
+                    || matches!(
+                        n.as_str(),
+                        "consent.exe"
+                            | "msiexec.exe"
+                            | "msedge.exe"
+                            | "chrome.exe"
+                            | "firefox.exe"
+                            | "brave.exe"
+                            | "opera.exe"
+                            | "easyanticheat_eos.exe"
+                            | "easyanticheat.exe"
+                            | "beservice.exe"
+                            | "setup.exe"
+                            | "vc_redist.x64.exe"
+                            | "dxsetup.exe"
+                    )
+                    || n.contains("webhelper")
+                    || n.contains("anticheat")
+                    || n.contains("updater")
+                    || n.contains("bootstrapper")
+                    || n.contains("prelauncher")
+                {
+                    return true;
+                }
+                // Also allow direct children of any active storefront launcher PID
+                if let Some(ppid) = p.parent() {
+                    if active_pids.contains(&ppid.as_u32()) {
+                        return true;
+                    }
+                    if let Some(parent_p) = sys.process(ppid) {
+                        let pn = parent_p.name().to_string_lossy().to_lowercase();
+                        if is_storefront_launcher_exe(&pn) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        }
     }
 
     struct MinimizeStoreCtx {
@@ -1832,11 +1936,15 @@ pub fn start_console_zorder_guardian(app: AppHandle) {
 /// thread (which owns Win32 foreground rights!), forcing the game `HWND_TOPMOST` and parking
 /// PrimeStation behind it at `HWND_BOTTOM` (NEVER auto-minimizing PrimeStation!).
 #[cfg(target_os = "windows")]
-fn dispatch_game_handoff_on_ui_thread(app: &AppHandle, game_hwnd: usize, game_pid: u32) {
+fn dispatch_game_handoff_on_ui_thread_with_mode(
+    app: &AppHandle,
+    game_hwnd: usize,
+    game_pid: u32,
+    force_topmost: bool,
+) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.set_always_on_top(false);
     }
-    let force_topmost = is_force_game_on_top_enabled();
     let prime_hwnd = get_main_hwnd(app);
     let _ = app.run_on_main_thread(move || {
         let fg_ok =
@@ -1853,6 +1961,16 @@ fn dispatch_game_handoff_on_ui_thread(app: &AppHandle, game_hwnd: usize, game_pi
             ),
         );
     });
+}
+
+#[cfg(target_os = "windows")]
+fn dispatch_game_handoff_on_ui_thread(app: &AppHandle, game_hwnd: usize, game_pid: u32) {
+    dispatch_game_handoff_on_ui_thread_with_mode(
+        app,
+        game_hwnd,
+        game_pid,
+        is_force_game_on_top_enabled(),
+    );
 }
 
 fn is_generic_container_dir(name_lower: &str) -> bool {
@@ -2370,21 +2488,16 @@ pub fn launch_game(
                     };
 
                     // If the active HWND belongs to an intermediate launcher bridge (GOG Galaxy, REDlauncher,
-                    // Rockstar, EA, Ubisoft), keep scanning so when the user clicks Play inside it we adopt
-                    // the REAL game window (e.g. Cyberpunk2077.exe) immediately!
+                    // Rockstar, EA, Ubisoft, Steam, Epic, etc.), keep scanning so when the user finishes
+                    // interacting with the launcher & its subprocesses we adopt the REAL game window seamlessly!
                     #[cfg(target_os = "windows")]
                     let is_launcher_bridge_pid = {
                         if last_focused_pid != 0 {
                             sys.process(sysinfo::Pid::from_u32(last_focused_pid))
                                 .map(|p| {
-                                    let n = p.name().to_string_lossy().to_lowercase();
-                                    n.contains("galaxyclient")
-                                        || n.contains("redlauncher")
-                                        || n.contains("redprelauncher")
-                                        || n.contains("eadesktop")
-                                        || n.contains("ubisoft")
-                                        || n.contains("upc.exe")
-                                        || n.contains("rockstar")
+                                    win32_focus::is_storefront_launcher_exe(
+                                        &p.name().to_string_lossy().to_lowercase(),
+                                    )
                                 })
                                 .unwrap_or(false)
                         } else {
@@ -2518,17 +2631,41 @@ pub fn launch_game(
                             }
 
                             let enforce_game_top = is_force_game_on_top_enabled();
-                            let needs_enforce = !window_ready
-                                || (enforce_game_top
-                                    && !overlay_open
-                                    && !crate::dualsense::is_desktop_mouse_active()
-                                    && last_enforce_at.elapsed() >= Duration::from_millis(750)
-                                    && (!win32_focus::is_window_topmost(game_hwnd as isize)
-                                        || !win32_focus::is_window_foreground(game_hwnd)));
+                            if win_is_storefront {
+                                // External launcher / pre-launcher bridge: NEVER pin TOPMOST or hijack focus
+                                // away from its login/update/settings/browser subprocess windows!
+                                // Park PrimeStation strictly behind and keep the cursor visible so interaction is effortless.
+                                win32_focus::release_game_topmost(game_hwnd);
+                                if !window_ready || prev_hwnd != game_hwnd {
+                                    dispatch_game_handoff_on_ui_thread_with_mode(
+                                        &app_clone,
+                                        game_hwnd,
+                                        win_pid,
+                                        false,
+                                    );
+                                    crate::set_main_cursor_visible(&app_clone, true);
+                                    last_enforce_at = Instant::now();
+                                }
+                            } else {
+                                let fg_is_related = win32_focus::is_foreground_related_or_launcher(
+                                    &sys,
+                                    &active_pids,
+                                    game_hwnd,
+                                );
+                                let needs_enforce = !window_ready
+                                    || prev_hwnd != game_hwnd
+                                    || (enforce_game_top
+                                        && !overlay_open
+                                        && !fg_is_related
+                                        && !crate::dualsense::is_desktop_mouse_active()
+                                        && last_enforce_at.elapsed() >= Duration::from_millis(900)
+                                        && (!win32_focus::is_window_topmost(game_hwnd as isize)
+                                            || !win32_focus::is_window_foreground(game_hwnd)));
 
-                            if needs_enforce {
-                                dispatch_game_handoff_on_ui_thread(&app_clone, game_hwnd, win_pid);
-                                last_enforce_at = Instant::now();
+                                if needs_enforce {
+                                    dispatch_game_handoff_on_ui_thread(&app_clone, game_hwnd, win_pid);
+                                    last_enforce_at = Instant::now();
+                                }
                             }
 
                             if !window_ready {
@@ -2594,11 +2731,15 @@ pub fn launch_game(
                         }
                     }
 
-                    // Instant "Closing Game..." preloader transition the moment the game's window closes!
-                    // Prevents ever staring at a bare Windows desktop while child processes finish exiting.
-                    if window_ready && !fast_hwnd_alive && !overlay_open {
+                    // Instant "Closing Game..." preloader transition the moment a REAL game window closes!
+                    // Never flash "Closing..." while handing off from an external launcher bridge to the real game!
+                    #[cfg(target_os = "windows")]
+                    let closing_blocked_by_launcher = is_launcher_bridge_pid;
+                    #[cfg(not(target_os = "windows"))]
+                    let closing_blocked_by_launcher = false;
+                    if window_ready && !fast_hwnd_alive && !overlay_open && !closing_blocked_by_launcher {
                         let lost_at = window_lost_since.get_or_insert_with(Instant::now);
-                        if !closing_announced && lost_at.elapsed() >= Duration::from_millis(450) {
+                        if !closing_announced && lost_at.elapsed() >= Duration::from_millis(600) {
                             closing_announced = true;
                             if let Ok(mut lock) = running_clone.lock() {
                                 if let Some(ref mut r) = *lock {
@@ -2797,7 +2938,22 @@ pub fn launch_game(
                 };
 
                 #[cfg(target_os = "windows")]
+                let is_uri_launcher_bridge = if last_focused_pid != 0 {
+                    sys.process(sysinfo::Pid::from_u32(last_focused_pid))
+                        .map(|p| {
+                            win32_focus::is_storefront_launcher_exe(
+                                &p.name().to_string_lossy().to_lowercase(),
+                            )
+                        })
+                        .unwrap_or(false)
+                } else {
+                    false
+                };
+
+                #[cfg(target_os = "windows")]
                 let need_full_scan = !fast_hwnd_alive
+                    || (is_uri_launcher_bridge
+                        && last_full_scan.elapsed() >= Duration::from_millis(1200))
                     || (start_instant.elapsed() <= Duration::from_secs(full_scan_window_secs)
                         && last_full_scan.elapsed() >= Duration::from_secs(3));
                 #[cfg(not(target_os = "windows"))]
@@ -2919,16 +3075,41 @@ pub fn launch_game(
                             }
                         }
 
-                        let needs_enforce = !window_ready
-                            || (!overlay_open
-                                && !crate::dualsense::is_desktop_mouse_active()
-                                && last_enforce_at.elapsed() >= Duration::from_millis(750)
-                                && (!win32_focus::is_window_topmost(game_hwnd as isize)
-                                    || !win32_focus::is_window_foreground(game_hwnd)));
+                        let enforce_game_top = is_force_game_on_top_enabled();
+                        if win_is_storefront {
+                            // External URI storefront launcher (Steam, Epic, GOG, Ubisoft, EA):
+                            // Never force TOPMOST or steal focus from launcher popups/updates/subprocesses!
+                            win32_focus::release_game_topmost(game_hwnd);
+                            if !window_ready || prev_hwnd != game_hwnd {
+                                dispatch_game_handoff_on_ui_thread_with_mode(
+                                    &app_clone,
+                                    game_hwnd,
+                                    win_pid,
+                                    false,
+                                );
+                                crate::set_main_cursor_visible(&app_clone, true);
+                                last_enforce_at = Instant::now();
+                            }
+                        } else {
+                            let fg_is_related = win32_focus::is_foreground_related_or_launcher(
+                                &sys,
+                                &active_pids,
+                                game_hwnd,
+                            );
+                            let needs_enforce = !window_ready
+                                || prev_hwnd != game_hwnd
+                                || (enforce_game_top
+                                    && !overlay_open
+                                    && !fg_is_related
+                                    && !crate::dualsense::is_desktop_mouse_active()
+                                    && last_enforce_at.elapsed() >= Duration::from_millis(900)
+                                    && (!win32_focus::is_window_topmost(game_hwnd as isize)
+                                        || !win32_focus::is_window_foreground(game_hwnd)));
 
-                        if needs_enforce {
-                            dispatch_game_handoff_on_ui_thread(&app_clone, game_hwnd, win_pid);
-                            last_enforce_at = Instant::now();
+                            if needs_enforce {
+                                dispatch_game_handoff_on_ui_thread(&app_clone, game_hwnd, win_pid);
+                                last_enforce_at = Instant::now();
+                            }
                         }
 
                         if !window_ready {

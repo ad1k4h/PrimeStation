@@ -51,7 +51,7 @@ use crate::models::{
     NetworkStatus, NewsArticle, NewsPortalInfo, OnlineWallpaper, ProcessUsageItem,
     ProfileSwitchSyncResult, RunningGameInfo, SaveBackupRecord, SaveVaultSettings, ScanSummary,
     SystemAudioState, SystemInfo, TelemetryHistoryPoint, TransmissionState, TrophyUnlockEvent,
-    UpdateInfo, VaultSyncStatus, VirtualControllerDriverStatus, WifiNetwork,
+    UpdateInfo, VaultConnectionHealth, VaultSyncStatus, VirtualControllerDriverStatus, WifiNetwork,
 };
 use crate::storage::Storage;
 use crate::system::TelemetryMonitor;
@@ -188,6 +188,9 @@ async fn save_settings(
         .map(|s| s.capture.clone())
         .unwrap_or_default();
 
+    // Keep Local Vault override in sync immediately whenever settings are saved!
+    save_vault::set_local_vault_dir_override(&settings.save_vault.local_vault_dir);
+
     if let Ok(mut lock) = state.settings.lock() {
         *lock = settings.clone();
     }
@@ -219,7 +222,10 @@ async fn save_settings(
         || prev_cap.replay_encoder != settings.capture.replay_encoder
         || prev_cap.replay_codec != settings.capture.replay_codec
         || prev_cap.replay_preset != settings.capture.replay_preset
-        || prev_cap.replay_rate_control != settings.capture.replay_rate_control;
+        || prev_cap.replay_tune != settings.capture.replay_tune
+        || prev_cap.replay_rate_control != settings.capture.replay_rate_control
+        || prev_cap.replay_keyframe_sec != settings.capture.replay_keyframe_sec
+        || prev_cap.replay_cpu_threads != settings.capture.replay_cpu_threads;
     if !settings.capture.instant_replay_enabled {
         state.capture.stop_replay_buffer();
     } else if state.launcher.get_running().is_some()
@@ -3682,74 +3688,110 @@ pub(crate) fn notify_remote_torrent_added(
     );
 }
 
-/// Background worker that watches for Save Vault reconnection and automatically uploads any
-/// locally captured screenshots/replays that were saved locally while the Vault was offline
-/// (and deletes the local originals afterward when `delete_local_media_after_upload` is enabled).
+/// Background worker that continuously monitors Save Vault reachability (updating live health
+/// state for both PrimeStation UI & Web Companion with retry attempts/countdowns!), and
+/// automatically uploads pending local captures & config diffs once connectivity returns!
 fn start_vault_media_sync_worker(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        // Give startup a brief breather before first check
-        tokio::time::sleep(std::time::Duration::from_secs(12)).await;
+        tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+        let mut retry_attempt: u32 = 0;
+        let mut ticks_since_ok_probe: u32 = 99;
         loop {
-            tokio::time::sleep(std::time::Duration::from_secs(20)).await;
             let Some(state) = app.try_state::<AppState>() else {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                 continue;
             };
-            let vault_cfg = match state.settings.lock() {
-                Ok(s) => s.save_vault.clone(),
-                Err(_) => continue,
+            let Some(vault_cfg) = state
+                .settings
+                .lock()
+                .ok()
+                .map(|s| s.save_vault.clone())
+            else {
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                continue;
             };
-            if !vault_cfg.enabled || !vault_cfg.upload_captured_media {
+            if !vault_cfg.enabled {
+                retry_attempt = 0;
+                ticks_since_ok_probe = 99;
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
                 continue;
             }
 
             // Collect local-only captures that have not been uploaded to Save Vault yet
-            let pending: Vec<CapturedMediaItem> = state
-                .captured_media
-                .lock()
-                .map(|list| {
-                    list.iter()
-                        .filter(|m| {
-                            m.remote_ref.is_none()
-                                && m.local_path
-                                    .as_deref()
-                                    .map(|p| std::path::Path::new(p).exists())
-                                    .unwrap_or(false)
-                        })
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default();
+            let pending: Vec<CapturedMediaItem> = if vault_cfg.upload_captured_media {
+                state
+                    .captured_media
+                    .lock()
+                    .map(|list| {
+                        list.iter()
+                            .filter(|m| {
+                                m.remote_ref.is_none()
+                                    && m.local_path
+                                        .as_deref()
+                                        .map(|p| std::path::Path::new(p).exists())
+                                        .unwrap_or(false)
+                            })
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
 
             let was_offline = save_vault::is_vault_offline();
-            if pending.is_empty() && !was_offline {
-                continue;
-            }
+            let should_probe = was_offline || !pending.is_empty() || ticks_since_ok_probe >= 3;
 
-            // Probe Vault reachability & writability without spamming notifications
-            if save_vault::test_connection(&vault_cfg, false).await.is_err() {
-                continue;
-            }
-
-            if was_offline {
-                save_vault::mark_vault_online();
-                logger::info(
-                    "save_vault",
-                    &format!(
-                        "Save Vault ({}) reconnected — {} pending local media file(s) to sync",
-                        vault_cfg.backend,
-                        pending.len()
-                    ),
-                );
-                let _ = app.emit(
-                    "vault-connection-restored",
-                    serde_json::json!({
-                        "backend": vault_cfg.backend,
-                        "pendingCount": pending.len(),
-                    }),
-                );
+            if should_probe {
+                match save_vault::test_connection(&vault_cfg, false).await {
+                    Ok(_) => {
+                        retry_attempt = 0;
+                        ticks_since_ok_probe = 0;
+                        save_vault::record_vault_health_connected(Some(&app), &vault_cfg);
+                        if was_offline {
+                            save_vault::mark_vault_online();
+                            logger::info(
+                                "save_vault",
+                                &format!(
+                                    "Save Vault ({}) reconnected — {} pending local media file(s) to sync",
+                                    vault_cfg.backend,
+                                    pending.len()
+                                ),
+                            );
+                            let _ = app.emit(
+                                "vault-connection-restored",
+                                serde_json::json!({
+                                    "backend": vault_cfg.backend,
+                                    "pendingCount": pending.len(),
+                                }),
+                            );
+                        }
+                    }
+                    Err(reason) => {
+                        retry_attempt = retry_attempt.saturating_add(1);
+                        let next_secs: u32 = if retry_attempt <= 3 { 15 } else { 30 };
+                        save_vault::notify_vault_offline_once(
+                            Some(&app),
+                            &vault_cfg.backend,
+                            &reason,
+                        );
+                        save_vault::record_vault_health_reconnecting(
+                            Some(&app),
+                            &vault_cfg,
+                            &reason,
+                            retry_attempt,
+                            next_secs,
+                        );
+                        tokio::time::sleep(std::time::Duration::from_secs(next_secs as u64)).await;
+                        continue;
+                    }
+                }
+            } else {
+                ticks_since_ok_probe = ticks_since_ok_probe.saturating_add(1);
             }
 
             if pending.is_empty() {
+                tokio::time::sleep(std::time::Duration::from_secs(15)).await;
                 continue;
             }
 
@@ -3797,6 +3839,7 @@ fn start_vault_media_sync_worker(app: AppHandle) {
                     }),
                 );
             }
+            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
         }
     });
 }
@@ -4383,7 +4426,10 @@ async fn backup_all_game_saves_vault_cmd(
 }
 
 #[tauri::command]
-async fn check_vault_sync_status_cmd(state: State<'_, AppState>) -> Result<VaultSyncStatus, String> {
+async fn check_vault_sync_status_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<VaultSyncStatus, String> {
     let (vault_cfg, profile_id) = state
         .settings
         .lock()
@@ -4400,7 +4446,47 @@ async fn check_vault_sync_status_cmd(state: State<'_, AppState>) -> Result<Vault
         .map(|g| g.clone())
         .unwrap_or_default();
     let base_dir = state.storage.base_dir.clone();
-    Ok(save_vault::check_sync_status(&vault_cfg, &base_dir, &games, &profile_id).await)
+    Ok(save_vault::check_sync_status(Some(&app), &vault_cfg, &base_dir, &games, &profile_id).await)
+}
+
+#[tauri::command]
+fn get_vault_connection_health_cmd(state: State<'_, AppState>) -> VaultConnectionHealth {
+    let vault_cfg = state
+        .settings
+        .lock()
+        .map(|s| s.save_vault.clone())
+        .unwrap_or_default();
+    save_vault::get_connection_health(&vault_cfg, &state.storage.base_dir)
+}
+
+#[tauri::command]
+async fn set_local_vault_dir_cmd(
+    state: State<'_, AppState>,
+    new_dir: String,
+    migrate_existing: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    let old_dir = state
+        .settings
+        .lock()
+        .map(|s| s.save_vault.local_vault_dir.clone())
+        .unwrap_or_default();
+    let base_dir = state.storage.base_dir.clone();
+    let migrate = migrate_existing.unwrap_or(true);
+    let new_dir_c = new_dir.clone();
+    let (resolved_path, migrated_files) = tokio::task::spawn_blocking(move || {
+        save_vault::migrate_local_vault_dir(&base_dir, &old_dir, &new_dir_c, migrate)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    if let Ok(mut s) = state.settings.lock() {
+        s.save_vault.local_vault_dir = new_dir.trim().to_string();
+        let _ = state.storage.save_settings(&s);
+    }
+    Ok(serde_json::json!({
+        "path": resolved_path,
+        "migratedFiles": migrated_files,
+    }))
 }
 
 #[tauri::command]
@@ -4993,6 +5079,7 @@ pub fn run() {
             true_console_boot::restore_windows_explorer_shell();
             overlay_hud::init();
             let mut settings = storage.load_settings();
+            save_vault::set_local_vault_dir_override(&settings.save_vault.local_vault_dir);
             let mut games = storage.load_games();
             let bookmarks = storage.load_bookmarks();
 
@@ -5758,6 +5845,8 @@ pub fn run() {
             backup_game_saves_vault_cmd,
             backup_all_game_saves_vault_cmd,
             check_vault_sync_status_cmd,
+            get_vault_connection_health_cmd,
+            set_local_vault_dir_cmd,
             restore_primestation_vault_cmd,
             restore_game_saves_vault_cmd,
             get_game_save_status_cmd,

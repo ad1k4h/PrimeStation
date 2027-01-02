@@ -22,6 +22,7 @@ import { ps5Audio } from "../audio/ps5Audio";
 import { getTranslations } from "../i18n";
 import { api, isTauriRuntime, safeListen } from "../lib/tauri";
 import { usePrimeStore } from "../store/usePrimeStore";
+import type { VaultConnectionHealth } from "../types";
 import { DualSenseIcon, PSButtonGlyph, XboxControllerIcon } from "./PS5Icons";
 import { ProfileAvatar } from "./ProfileAvatar";
 
@@ -107,6 +108,31 @@ export const TopBar: React.FC<TopBarProps> = ({ topBarRef }) => {
   const w = settings.widgets;
   const [clock, setClock] = useState("");
   const [isFullscreen, setIsFullscreen] = useState(true);
+  const [vaultHealth, setVaultHealth] = useState<VaultConnectionHealth | null>(null);
+
+  useEffect(() => {
+    if (!isTauriRuntime() || !settings.saveVault?.enabled) {
+      setVaultHealth(null);
+      return;
+    }
+    let alive = true;
+    void api
+      .getVaultConnectionHealth()
+      .then((h) => {
+        if (alive) setVaultHealth(h);
+      })
+      .catch(() => {});
+    let unlisten: (() => void) | null = null;
+    void safeListen<VaultConnectionHealth>("vault-health-changed", (h) => {
+      if (alive) setVaultHealth(h);
+    }).then((u) => {
+      unlisten = u;
+    });
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, [settings.saveVault?.enabled, settings.saveVault?.backend]);
 
   const use24h = settings.appearance?.clock24h ?? true;
 
@@ -312,6 +338,48 @@ export const TopBar: React.FC<TopBarProps> = ({ topBarRef }) => {
             {vaultTransfer.percent > 0 && vaultTransfer.percent < 100 && (
               <span className="opacity-75">{vaultTransfer.percent}%</span>
             )}
+          </button>
+        )}
+
+        {/* Live Save Vault Connection Status Pill when idle */}
+        {!vaultTransfer?.active && settings.saveVault?.enabled && vaultHealth && (
+          <button
+            onClick={() => {
+              ps5Audio.playSelect();
+              openSettingsCategory("console_extras");
+            }}
+            title={vaultHealth.lastError || vaultHealth.target || "Save Vault"}
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border text-[11px] font-bold transition cursor-pointer shrink-0 ${
+              vaultHealth.state === "connected"
+                ? "bg-emerald-500/14 border-emerald-400/35 text-emerald-200 hover:bg-emerald-500/24"
+                : vaultHealth.state === "reconnecting"
+                  ? "bg-amber-500/18 border-amber-400/40 text-amber-200 hover:bg-amber-500/28"
+                  : vaultHealth.state === "offline"
+                    ? "bg-rose-500/18 border-rose-400/40 text-rose-200 hover:bg-rose-500/28"
+                    : "bg-sky-500/15 border-sky-400/35 text-sky-200"
+            }`}
+          >
+            <Cloud className="w-3.5 h-3.5 shrink-0" />
+            <span
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                vaultHealth.state === "connected"
+                  ? "bg-emerald-400"
+                  : vaultHealth.state === "reconnecting"
+                    ? "bg-amber-400 animate-pulse"
+                    : vaultHealth.state === "offline"
+                      ? "bg-rose-400"
+                      : "bg-sky-400 animate-pulse"
+              }`}
+            />
+            <span>
+              {vaultHealth.state === "reconnecting"
+                ? settings.language === "hu"
+                  ? `Vault #${vaultHealth.retryAttempt || 1}`
+                  : `Vault Retry #${vaultHealth.retryAttempt || 1}`
+                : vaultHealth.state === "offline"
+                  ? "Vault OFF"
+                  : "Vault"}
+            </span>
           </button>
         )}
 

@@ -892,6 +892,8 @@ async fn handle_connection(
         };
         let activity = state.web_portal.recent_activity();
 
+        let vault_health =
+            crate::save_vault::get_connection_health(&vault_cfg, &state.storage.base_dir);
         let payload = serde_json::json!({
             "runningGame": running_game_detail,
             "fps": {
@@ -913,7 +915,19 @@ async fn handle_connection(
             "vault": {
                 "enabled": vault_cfg.enabled,
                 "backend": vault_cfg.backend,
-                "online": !crate::save_vault::is_vault_offline(),
+                "state": vault_health.state,
+                "target": vault_health.target,
+                "online": vault_health.state == "connected" || vault_health.state == "syncing",
+                "retryAttempt": vault_health.retry_attempt,
+                "nextRetrySecs": vault_health.next_retry_secs,
+                "lastError": vault_health.last_error,
+                "lastConnectedAt": vault_health.last_connected_at,
+                "lastCheckedAt": vault_health.last_checked_at,
+                "activeTransferLabel": vault_health.active_transfer_label,
+                "activeTransferDirection": vault_health.active_transfer_direction,
+                "activeTransferPercent": vault_health.active_transfer_percent,
+                "activeTransferBps": vault_health.active_transfer_bps,
+                "localVaultDir": vault_health.local_vault_dir,
                 "pendingMediaCount": pending_vault_count,
                 "deleteLocalAfterUpload": vault_cfg.delete_local_media_after_upload,
             },
@@ -1626,6 +1640,41 @@ async fn handle_connection(
                     None
                 };
                 return stream_file_with_range(&mut stream, &path, dl_name, req.header("range")).await;
+            }
+        }
+    }
+
+    // Manual Save Vault reconnect / health check trigger from Web Companion
+    if req.path == "/api/vault/reconnect" && req.method == "POST" {
+        if !vault_cfg.enabled {
+            return write_json(
+                &mut stream,
+                "200 OK",
+                serde_json::json!({ "ok": false, "state": "disabled" }),
+            )
+            .await;
+        }
+        let is_hu = lang == "hu";
+        match crate::save_vault::test_connection(&vault_cfg, is_hu).await {
+            Ok(msg) => {
+                crate::save_vault::record_vault_health_connected(Some(&app), &vault_cfg);
+                let h = crate::save_vault::get_connection_health(&vault_cfg, &state.storage.base_dir);
+                return write_json(
+                    &mut stream,
+                    "200 OK",
+                    serde_json::json!({ "ok": true, "message": msg, "health": h }),
+                )
+                .await;
+            }
+            Err(err) => {
+                crate::save_vault::record_vault_health_reconnecting(Some(&app), &vault_cfg, &err, 1, 15);
+                let h = crate::save_vault::get_connection_health(&vault_cfg, &state.storage.base_dir);
+                return write_json(
+                    &mut stream,
+                    "200 OK",
+                    serde_json::json!({ "ok": false, "error": err, "health": h }),
+                )
+                .await;
             }
         }
     }

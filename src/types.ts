@@ -244,9 +244,39 @@ export interface CaptureSettings {
   replayCacheMaxMb?: number;
   replayEncoder: "auto" | "nvenc" | "amf" | "qsv" | "cpu" | string;
   replayCodec?: "h264" | "hevc" | "av1" | string;
-  replayPreset?: "fast" | "balanced" | "quality" | string;
+  replayPreset?: string;
+  replayTune?: string;
   replayRateControl?: "vbr" | "cbr" | "cqp" | string;
+  replayKeyframeSec?: number;
+  replayCpuThreads?: number;
   mediaDir: string;
+}
+
+export interface VaultDiffItem {
+  kind: "config" | "game_save" | string;
+  id: string;
+  label: string;
+  changedFiles: string[];
+  direction: "local_newer" | "vault_newer" | "not_synced" | string;
+  localUpdatedAt?: string | null;
+  vaultUpdatedAt?: string | null;
+  autoUploaded: boolean;
+}
+
+export interface VaultConnectionHealth {
+  state: "disabled" | "connected" | "syncing" | "reconnecting" | "offline" | string;
+  backend: string;
+  target: string;
+  lastCheckedAt?: string | null;
+  lastConnectedAt?: string | null;
+  lastError?: string | null;
+  retryAttempt: number;
+  nextRetrySecs: number;
+  activeTransferLabel?: string | null;
+  activeTransferDirection?: string | null;
+  activeTransferPercent: number;
+  activeTransferBps: number;
+  localVaultDir: string;
 }
 
 export interface GameVaultSyncStatus {
@@ -265,6 +295,9 @@ export interface VaultSyncStatus {
   vaultUpdatedAt?: string | null;
   detail?: string | null;
   gameConflicts: GameVaultSyncStatus[];
+  diffItems?: VaultDiffItem[];
+  autoUploadedCount?: number;
+  health?: VaultConnectionHealth | null;
 }
 
 export interface VaultTransferProgress {
@@ -352,6 +385,7 @@ export interface OledProtectionSettings {
 
 export interface SaveVaultSettings {
   enabled: boolean;
+  localVaultDir?: string;
   backend: "smb" | "ftp" | "google_drive" | string;
   gameSaveSyncEnabled?: boolean;
   autoBackupOnGameExit: boolean;

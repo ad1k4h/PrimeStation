@@ -231,6 +231,7 @@ export const OnboardingWizard: React.FC = () => {
   const isScanning = usePrimeStore((s) => s.isScanning);
   const scanLibrary = usePrimeStore((s) => s.scanLibrary);
   const openVirtualKeyboard = usePrimeStore((s) => s.openVirtualKeyboard);
+  const openFileBrowser = usePrimeStore((s) => s.openFileBrowser);
   const virtualKeyboard = usePrimeStore((s) => s.virtualKeyboard);
   const fileBrowser = usePrimeStore((s) => s.fileBrowser);
   const pushToast = usePrimeStore((s) => s.pushToast);
@@ -735,7 +736,7 @@ export const OnboardingWizard: React.FC = () => {
                     <div className="text-center max-w-2xl mx-auto space-y-3 pt-2">
                       <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-sky-500/15 border border-sky-400/35 text-sky-200 text-xs font-semibold">
                         <Sparkles className="w-3.5 h-3.5" />
-                        <span>PrimeStation v1.2.0 • Living-Room Console OS</span>
+                        <span>PrimeStation v1.2.1 • Living-Room Console OS</span>
                       </div>
                       <h2 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white">
                         {isHu
@@ -1054,6 +1055,101 @@ export const OnboardingWizard: React.FC = () => {
                               : "OFF"}
                         </span>
                       </button>
+                    </div>
+
+                    {/* Local Vault / Data Pool Folder Selector (Choose Drive/Folder at First-Time Setup!) */}
+                    <div className="p-4 rounded-2xl bg-sky-500/10 border border-sky-400/25 flex items-center justify-between gap-4 flex-wrap">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <p className="text-sm font-bold text-white flex items-center gap-2">
+                          <HardDrive className="w-4 h-4 text-sky-300 shrink-0" />
+                          <span>
+                            {isHu
+                              ? "Helyi Vault / Adattár helye (Meghajtó / Mappa)"
+                              : "Local Vault & Data Pool Location (Drive / Folder)"}
+                          </span>
+                        </p>
+                        <p className="text-xs font-mono text-sky-200/90 truncate">
+                          {settings.saveVault?.localVaultDir &&
+                          settings.saveVault.localVaultDir.trim().length > 0
+                            ? settings.saveVault.localVaultDir
+                            : isHu
+                              ? "Alapértelmezett (%LOCALAPPDATA%\\PrimeStation\\profiles)"
+                              : "Default (%LOCALAPPDATA%\\PrimeStation\\profiles)"}
+                        </p>
+                        <p className="text-[11px] text-white/55">
+                          {isHu
+                            ? "Itt tárolódnak helyben a profil mentések, biztonsági másolatok és rögzített médiák. Bármikor áthelyezhető másik meghajtóra a Beállításokban is."
+                            : "Stores local profile saves, safety copies, and captured media. Can be moved to another drive anytime in Settings."}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          data-wizard-focus="1"
+                          onClick={() => {
+                            ps5Audio.playSelect();
+                            openFileBrowser({
+                              title: isHu
+                                ? "Helyi Vault mappa kiválasztása"
+                                : "Choose Local Vault Folder",
+                              mode: "folder",
+                              onSelect: async (dir) => {
+                                try {
+                                  if (isTauriRuntime()) {
+                                    await api.setLocalVaultDir(dir, true);
+                                  }
+                                  await updateSettings({
+                                    saveVault: {
+                                      ...(settings.saveVault as NonNullable<
+                                        typeof settings.saveVault
+                                      >),
+                                      localVaultDir: dir,
+                                    },
+                                  });
+                                  pushToast({
+                                    title: isHu
+                                      ? "Helyi Vault mappa beállítva"
+                                      : "Local Vault Folder Updated",
+                                    subtitle: dir,
+                                    kind: "success",
+                                  });
+                                } catch (e) {
+                                  pushToast({
+                                    title: isHu ? "Mappa hiba" : "Folder Error",
+                                    subtitle: String(e),
+                                    kind: "warning",
+                                  });
+                                }
+                              },
+                            });
+                          }}
+                          className="h-9 px-4 rounded-full bg-white text-slate-950 hover:bg-sky-100 focus:ring-2 focus:ring-sky-300 text-xs font-extrabold cursor-pointer transition outline-none"
+                        >
+                          {isHu ? "Mappa választása" : "Choose Folder"}
+                        </button>
+                        {settings.saveVault?.localVaultDir &&
+                          settings.saveVault.localVaultDir.trim().length > 0 && (
+                            <button
+                              data-wizard-focus="1"
+                              onClick={async () => {
+                                ps5Audio.playSelect();
+                                if (isTauriRuntime()) {
+                                  await api.setLocalVaultDir("", false).catch(() => {});
+                                }
+                                await updateSettings({
+                                  saveVault: {
+                                    ...(settings.saveVault as NonNullable<
+                                      typeof settings.saveVault
+                                    >),
+                                    localVaultDir: "",
+                                  },
+                                });
+                              }}
+                              className="h-9 px-3.5 rounded-full bg-white/12 hover:bg-white/22 text-white text-xs font-semibold cursor-pointer transition outline-none"
+                            >
+                              {isHu ? "Alapértelmezett" : "Default"}
+                            </button>
+                          )}
+                      </div>
                     </div>
                   </motion.div>
                 )}
