@@ -569,8 +569,10 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
   .stream-stage-loader {{ position:absolute; inset:0; z-index:5; background:rgba(2,6,16,.84); backdrop-filter:blur(14px); display:none; flex-direction:column; align-items:center; justify-content:center; gap:12px; text-align:center; padding:20px; }}
   .stream-stage-loader.show {{ display:flex; }}
   .stream-diag-strip {{ margin-top:12px; padding:12px 14px; border-radius:18px; background:rgba(3,7,18,.68); border:1px solid rgba(148,197,255,.13); display:flex; flex-direction:column; gap:10px; }}
-  .stream-lowfps-banner {{ display:none; align-items:center; gap:10px; padding:9px 13px; border-radius:13px; background:linear-gradient(90deg,rgba(245,158,11,.18),rgba(234,88,12,.12)); border:1px solid rgba(251,191,36,.42); color:#fde68a; font-size:.8rem; font-weight:700; line-height:1.35; }}
+  .dot.warn-dot {{ width:19px; height:19px; border-radius:999px; background:linear-gradient(135deg,#fbbf24,#f97316); color:#0b1120; box-shadow:0 0 14px rgba(251,191,36,.85); display:inline-flex; align-items:center; justify-content:center; font-size:.76rem; font-weight:900; line-height:1; animation:pulse 1.2s infinite; }}
+  .stream-lowfps-banner {{ display:none; align-items:center; gap:9px; margin-bottom:10px; padding:7px 12px; border-radius:12px; background:linear-gradient(90deg,rgba(245,158,11,.14),rgba(234,88,12,.08)); border:1px solid rgba(251,191,36,.34); color:#fde68a; font-size:.76rem; font-weight:600; line-height:1.4; }}
   .stream-lowfps-banner.show {{ display:flex; }}
+  .stream-lowfps-ico {{ width:18px; height:18px; border-radius:999px; background:rgba(251,191,36,.22); border:1px solid rgba(251,191,36,.6); color:#fbbf24; display:inline-flex; align-items:center; justify-content:center; font-size:.72rem; font-weight:900; flex-shrink:0; }}
   .lang-switch {{ display:inline-flex; padding:2px; border-radius:999px; background:rgba(255,255,255,.06); border:1px solid rgba(148,197,255,.18); gap:2px; }}
   .lang-switch button {{ border:0; background:transparent; color:var(--muted); border-radius:999px; padding:4px 9px; font-size:.7rem; font-weight:900; letter-spacing:.05em; cursor:pointer; transition:.15s; }}
   .lang-switch button:hover {{ color:#fff; }}
@@ -996,6 +998,12 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
           </div>
         </div>
 
+        <!-- Discreet Top Low-FPS Performance Notice (strictly above video, never covers gameplay!) -->
+        <div class="stream-lowfps-banner" id="ls-lowfps-banner">
+          <span class="stream-lowfps-ico">!</span>
+          <span id="ls-lowfps-text"></span>
+        </div>
+
         <!-- 100% clean unobstructed video canvas (ZERO overlay text or browser cursor on top of the picture!) -->
         <div class="stream-stage" id="ls-stage" tabindex="0" style="outline:none;">
           <video id="ls-video" autoplay playsinline style="user-select:none;-webkit-user-drag:none;"></video>
@@ -1017,10 +1025,6 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
 
         <!-- Live Stream Mini-Diagnostics Strip + Real-Time Sparkline Chart (strictly BELOW video!) -->
         <div class="stream-diag-strip" id="ls-diag-strip">
-          <div class="stream-lowfps-banner" id="ls-lowfps-banner">
-            <span style="font-size:1.05rem;flex-shrink:0;">⚠️</span>
-            <span id="ls-lowfps-text"></span>
-          </div>
           <div class="stream-kpi-row">
             <div class="stream-kpi"><small>{ls_lat_lbl}</small><strong id="lsd-lat" style="color:#34d399;">—</strong></div>
             <div class="stream-kpi"><small>LAN PING</small><strong id="lsd-ping" style="color:#38bdf8;">—</strong></div>
@@ -3527,31 +3531,35 @@ function clearStreamLowFpsWarning() {{
   document.getElementById("ls-lowfps-banner")?.classList.remove("show");
   const pill = document.getElementById("ls-fps-warn-pill");
   if (pill) pill.style.display = "none";
+  const dot = document.getElementById("ls-dot");
+  if (dot) {{
+    dot.classList.remove("warn-dot");
+    dot.textContent = "";
+    dot.title = "";
+  }}
 }}
 
 function evaluateStreamLowFpsWarning() {{
   const banner = document.getElementById("ls-lowfps-banner");
   const txt = document.getElementById("ls-lowfps-text");
   const pill = document.getElementById("ls-fps-warn-pill");
+  const dot = document.getElementById("ls-dot");
   if (!lsStreaming) {{
     clearStreamLowFpsWarning();
     return;
   }}
   const targetFps = Math.max(24, Number(lsConfig.fps) || 60);
-  const gameMargin = Math.max(3, Math.round(targetFps * 0.06));
-  const streamMargin = Math.max(5, Math.round(targetFps * 0.14));
-
-  let below = false;
+  // Trigger strictly below 60 FPS (or below requested target FPS when 30/60/120 is set!)
+  const warnLimit = targetFps >= 60 ? targetFps : targetFps;
   let measuredFps = 0;
-  let isGameSource = false;
+  let below = false;
 
   if (lsGameRunning && lsGameFps > 0) {{
     measuredFps = Math.round(lsGameFps);
-    isGameSource = true;
-    below = measuredFps < (targetFps - gameMargin);
-  }} else if (lsGameRunning && lsLastFps > 0) {{
+    below = measuredFps < 60 || measuredFps < warnLimit;
+  }} else if (lsLastFps > 0) {{
     measuredFps = Math.round(lsLastFps);
-    below = measuredFps < (targetFps - streamMargin);
+    below = measuredFps < warnLimit || (targetFps >= 60 && measuredFps < 60);
   }}
 
   if (below) {{
@@ -3561,27 +3569,33 @@ function evaluateStreamLowFpsWarning() {{
   }}
 
   if (lsLowFpsStreak >= 2) {{
+    if (dot) {{
+      dot.classList.add("warn-dot");
+      dot.textContent = "!";
+      dot.title = IS_HU
+        ? `Alacsony FPS (${{measuredFps}} FPS) — a streamelés teljesítménye csökkenhet és akadhat`
+        : `Low FPS (${{measuredFps}} FPS) — streaming performance may degrade and stutter`;
+    }}
     if (txt) {{
-      if (isGameSource) {{
-        txt.textContent = IS_HU
-          ? `A játék FPS-e (${{measuredFps}} FPS) a kért stream érték (${{targetFps}} FPS) alá esett — a streamelés teljesítménye csökkenhet.`
-          : `Game FPS (${{measuredFps}} FPS) dropped below the requested stream target (${{targetFps}} FPS) — streaming performance may degrade.`;
-      }} else {{
-        txt.textContent = IS_HU
-          ? `A stream képfrissítése (${{measuredFps}} FPS) a kért ${{targetFps}} FPS alá esett — a streamelés teljesítménye csökkenhet.`
-          : `Stream framerate (${{measuredFps}} FPS) dropped below the requested ${{targetFps}} FPS — streaming performance may degrade.`;
-      }}
+      txt.innerHTML = IS_HU
+        ? `<strong>Teljesítményprobléma (${{measuredFps}} FPS / cél: ${{targetFps}} FPS):</strong> a streamelés teljesítménye csökkenhet, a közvetítés akadozhat. A játék grafikai beállításainak csökkentése segíthet ezen az állapoton.`
+        : `<strong>Performance Warning (${{measuredFps}} FPS / target: ${{targetFps}} FPS):</strong> streaming performance may degrade and playback may stutter. Lowering the game's graphics settings can help improve smoothness.`;
     }}
     banner?.classList.add("show");
     if (pill) {{
       pill.style.display = "inline-flex";
       pill.textContent = IS_HU
-        ? `⚠️ ${{measuredFps}} / ${{targetFps}} FPS — Teljesítmény csökkenhet`
-        : `⚠️ ${{measuredFps}} / ${{targetFps}} FPS — Perf. may degrade`;
+        ? `! ${{measuredFps}} FPS — Akadozhat`
+        : `! ${{measuredFps}} FPS — May stutter`;
     }}
   }} else {{
     banner?.classList.remove("show");
     if (pill) pill.style.display = "none";
+    if (dot) {{
+      dot.classList.remove("warn-dot");
+      dot.textContent = "";
+      dot.title = "";
+    }}
   }}
 }}
 
