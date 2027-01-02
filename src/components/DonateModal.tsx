@@ -68,11 +68,14 @@ export const DonateModal: React.FC = () => {
   }, [activeUrl]);
 
   const scheduleNextPrompt = useCallback(
-    (delta: number) => {
+    (delta: number, nextAlreadyCount?: number) => {
       const count = settings.supportGamesClosedCount ?? 0;
       void updateSettings({
         supportGamesClosedCount: count,
         supportPromptNextAt: count + delta,
+        ...(typeof nextAlreadyCount === "number"
+          ? { supportAlreadySupportedCount: nextAlreadyCount }
+          : {}),
       });
     },
     [settings.supportGamesClosedCount, updateSettings],
@@ -86,21 +89,29 @@ export const DonateModal: React.FC = () => {
     setOpen(false);
   }, [isPrompt, scheduleNextPrompt, setOpen]);
 
+  const scheduleSupportedSnooze = useCallback(() => {
+    const prevClicks = settings.supportAlreadySupportedCount ?? 0;
+    const nextClicks = prevClicks + 1;
+    // 1st "I Already Supported" click => 100 game exits; 2nd+ click => 500 game exits!
+    const delta = nextClicks >= 2 ? 500 : 100;
+    scheduleNextPrompt(delta, nextClicks);
+  }, [settings.supportAlreadySupportedCount, scheduleNextPrompt]);
+
   const markAlreadySupported = useCallback(() => {
     ps5Audio.playSelect();
-    scheduleNextPrompt(100);
+    scheduleSupportedSnooze();
     setOpen(false);
     pushToast({
       title: t.donate.thankYouTitle,
       subtitle: t.donate.thankYouSub,
       kind: "success",
     });
-  }, [scheduleNextPrompt, setOpen, pushToast, t]);
+  }, [scheduleSupportedSnooze, setOpen, pushToast, t]);
 
   const openInPrimeBrowser = useCallback(() => {
     ps5Audio.playSelect();
     if (isPrompt) {
-      scheduleNextPrompt(100);
+      scheduleSupportedSnooze();
       pushToast({
         title: t.donate.thankYouTitle,
         subtitle: t.donate.thankYouSub,
@@ -109,12 +120,12 @@ export const DonateModal: React.FC = () => {
     }
     setOpen(false);
     openBrowserWithUrl(activeUrl);
-  }, [isPrompt, scheduleNextPrompt, pushToast, t, setOpen, openBrowserWithUrl, activeUrl]);
+  }, [isPrompt, scheduleSupportedSnooze, pushToast, t, setOpen, openBrowserWithUrl, activeUrl]);
 
   const openExternal = useCallback(() => {
     ps5Audio.playSelect();
     if (isPrompt) {
-      scheduleNextPrompt(100);
+      scheduleSupportedSnooze();
       pushToast({
         title: t.donate.thankYouTitle,
         subtitle: t.donate.thankYouSub,
@@ -127,7 +138,7 @@ export const DonateModal: React.FC = () => {
       window.open(activeUrl, "_blank");
     }
     setOpen(false);
-  }, [isPrompt, scheduleNextPrompt, pushToast, t, activeUrl, setOpen]);
+  }, [isPrompt, scheduleSupportedSnooze, pushToast, t, activeUrl, setOpen]);
 
   const switchProvider = useCallback((next: DonateProvider) => {
     setProvider((cur) => {
@@ -211,7 +222,7 @@ export const DonateModal: React.FC = () => {
 
   const isRevolut = provider === "revolut";
   const providerDisplay = isRevolut ? "Revolut" : "PayPal";
-  const appVer = systemInfo?.appVersion || "1.2.3";
+  const appVer = systemInfo?.appVersion || "1.2.4";
 
   return (
     <AnimatePresence>

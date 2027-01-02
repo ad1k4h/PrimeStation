@@ -1,6 +1,6 @@
 [package]
 name = "primestation"
-version = "1.2.3"
+version = "1.2.4"
 description = "PrimeStation — Native Living-Room Gaming Console Experience for Windows PC"
 authors = ["Adam \"ad1k4h\" Kecskes"]
 license = "MIT"

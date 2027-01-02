@@ -14,14 +14,14 @@ export interface EulaDocument {
   scrollHint: string;
 }
 
-export const EULA_VERSION = "1.2.3";
+export const EULA_VERSION = "1.2.4";
 
 export const EULA_CONTENT: Record<"hu" | "en", EulaDocument> = {
   hu: {
     title: "Végfelhasználói Licencszerződés (EULA) és Jogi Nyilatkozat",
     subtitle:
       "Kérjük, a PrimeStation használatának megkezdése előtt olvasd el figyelmesen és fogadd el az alábbi felhasználási feltételeket.",
-    version: "PrimeStation v1.2.3 • MIT Szabad Szoftver Licenc",
+    version: "PrimeStation v1.2.4 • MIT Szabad Szoftver Licenc",
     licenseBadge: "MIT Open-Source • Garancia nélkül („AS IS”)",
     sections: [
       {
@@ -57,7 +57,7 @@ export const EULA_CONTENT: Record<"hu" | "en", EulaDocument> = {
     title: "End-User License Agreement (EULA) & Legal Notice",
     subtitle:
       "Please review and accept the following terms and license notice carefully before using PrimeStation.",
-    version: "PrimeStation v1.2.3 • MIT Open-Source License",
+    version: "PrimeStation v1.2.4 • MIT Open-Source License",
     licenseBadge: "MIT Open-Source • Provided AS IS (No Warranty)",
     sections: [
       {

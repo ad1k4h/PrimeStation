@@ -212,7 +212,9 @@ export const SettingsScreen: React.FC = () => {
 
   const t = getTranslations(settings.language);
   const [catIdx, setCatIdx] = useState(0);
-  const [paneFocus, setPaneFocus] = useState<"categories" | "detail">("categories");
+  const [paneFocus, setPaneFocus] = useState<"header" | "categories" | "detail">("categories");
+  const [headerIdx, setHeaderIdx] = useState<0 | 1 | 2>(1);
+  const [headerReturnPane, setHeaderReturnPane] = useState<"categories" | "detail">("categories");
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [applyingTx, setApplyingTx] = useState(false);
@@ -871,6 +873,43 @@ export const SettingsScreen: React.FC = () => {
           return true;
         }
 
+        if (paneFocus === "header") {
+          if (action === "circle") {
+            ps5Audio.playBack();
+            setPaneFocus(headerReturnPane);
+            return true;
+          }
+          if (action === "left") {
+            ps5Audio.playMove();
+            setHeaderIdx((i) => (i === 0 ? 2 : ((i - 1) as 0 | 1 | 2)));
+            return true;
+          }
+          if (action === "right") {
+            ps5Audio.playMove();
+            setHeaderIdx((i) => (((i + 1) % 3) as 0 | 1 | 2));
+            return true;
+          }
+          if (action === "down") {
+            ps5Audio.playMove();
+            setPaneFocus(headerIdx === 0 ? "categories" : headerReturnPane);
+            return true;
+          }
+          if (action === "cross") {
+            if (headerIdx === 0) {
+              ps5Audio.playBack();
+              setActiveScreen("home");
+            } else if (headerIdx === 1) {
+              ps5Audio.playSelect();
+              setDonateModalOpen(true, "manual", "paypal");
+            } else {
+              ps5Audio.playSelect();
+              openPowerMenu();
+            }
+            return true;
+          }
+          return true;
+        }
+
         if (paneFocus === "detail") {
           if (action === "circle") {
             ps5Audio.playBack();
@@ -900,6 +939,11 @@ export const SettingsScreen: React.FC = () => {
             if (res === "edge" && action === "left") {
               ps5Audio.playMove();
               setPaneFocus("categories");
+            } else if (res === "edge" && action === "up") {
+              ps5Audio.playMove();
+              setHeaderReturnPane("detail");
+              setHeaderIdx(1);
+              setPaneFocus("header");
             }
           } else if (action === "cross") {
             activateSpatialFocus(detailRef.current);
@@ -915,7 +959,13 @@ export const SettingsScreen: React.FC = () => {
         }
         if (action === "up") {
           ps5Audio.playMove();
-          setCatIdx((i) => (i - 1 + CATEGORIES.length) % CATEGORIES.length);
+          if (catIdx === 0) {
+            setHeaderReturnPane("categories");
+            setHeaderIdx(1);
+            setPaneFocus("header");
+          } else {
+            setCatIdx((i) => i - 1);
+          }
           return true;
         }
         if (action === "down") {
@@ -932,7 +982,12 @@ export const SettingsScreen: React.FC = () => {
       },
       [
         paneFocus,
+        headerIdx,
+        headerReturnPane,
+        catIdx,
         setActiveScreen,
+        setDonateModalOpen,
+        openPowerMenu,
         logZoomOpen,
         changelogModalOpen,
         eulaModalOpen,
@@ -964,11 +1019,18 @@ export const SettingsScreen: React.FC = () => {
       <div className="flex items-center justify-between gap-4 mb-7">
         <div className="flex items-center gap-4">
           <button
+            onMouseEnter={() => {
+              if (paneFocus === "header") setHeaderIdx(0);
+            }}
             onClick={() => {
               ps5Audio.playBack();
               setActiveScreen("home");
             }}
-            className="w-11 h-11 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center transition cursor-pointer"
+            className={`w-11 h-11 rounded-full flex items-center justify-center transition cursor-pointer ${
+              paneFocus === "header" && headerIdx === 0
+                ? "bg-white text-slate-950 ps5-focus-ring scale-105"
+                : "bg-white/10 hover:bg-white/20 text-white"
+            }`}
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
@@ -979,20 +1041,34 @@ export const SettingsScreen: React.FC = () => {
 
         <div className="flex items-center gap-2.5">
           <button
+            onMouseEnter={() => {
+              if (paneFocus === "header") setHeaderIdx(1);
+            }}
             onClick={() => {
               ps5Audio.playSelect();
-              setDonateModalOpen(true);
+              setDonateModalOpen(true, "manual", "paypal");
             }}
-            className="h-10 px-5 rounded-full bg-gradient-to-r from-[#0070ba] to-[#005ea6] hover:brightness-110 text-white text-xs font-semibold flex items-center gap-2 shadow-lg transition cursor-pointer"
+            className={`h-10 px-5 rounded-full bg-gradient-to-r from-[#0070ba] to-[#005ea6] hover:brightness-110 text-white text-xs font-semibold flex items-center gap-2 shadow-lg transition cursor-pointer ${
+              paneFocus === "header" && headerIdx === 1
+                ? "ps5-focus-ring brightness-125 scale-105 ring-2 ring-white"
+                : ""
+            }`}
           >
             <Heart className="w-3.5 h-3.5 text-rose-300 fill-rose-300" />
             <span>{t.donate.buttonShort}</span>
           </button>
 
           <button
+            onMouseEnter={() => {
+              if (paneFocus === "header") setHeaderIdx(2);
+            }}
             onClick={() => openPowerMenu()}
             title={`${t.controlCenter.powerTitle} (${t.controlCenter.exitApp})`}
-            className="w-10 h-10 rounded-full bg-white/10 hover:bg-rose-500 text-white border border-white/15 hover:border-rose-400/60 flex items-center justify-center transition cursor-pointer"
+            className={`w-10 h-10 rounded-full border flex items-center justify-center transition cursor-pointer ${
+              paneFocus === "header" && headerIdx === 2
+                ? "bg-rose-500 text-white border-rose-300 ps5-focus-ring scale-105"
+                : "bg-white/10 hover:bg-rose-500 text-white border-white/15 hover:border-rose-400/60"
+            }`}
           >
             <Power className="w-4 h-4" />
           </button>
@@ -1170,7 +1246,7 @@ export const SettingsScreen: React.FC = () => {
                 <button
                   onClick={() => {
                     pushToast({
-                      title: "PrimeStation v1.2.3",
+                      title: "PrimeStation v1.2.4",
                       subtitle:
                         settings.language === "hu"
                           ? "Konzol értesítés sikeresen megjelenítve!"
@@ -6427,7 +6503,7 @@ export const SettingsScreen: React.FC = () => {
                     <div className="flex items-center gap-2.5">
                       <h3 className="text-xl font-semibold text-white">PrimeStation</h3>
                       <span className="px-2.5 py-0.5 rounded-full bg-sky-500/25 border border-sky-400/40 text-xs font-semibold text-sky-200">
-                        v{systemInfo?.appVersion || "1.2.3"}
+                        v{systemInfo?.appVersion || "1.2.4"}
                         {systemInfo?.buildNumber ? ` • Build #${systemInfo.buildNumber}` : ""}
                       </span>
                     </div>
@@ -6475,7 +6551,7 @@ export const SettingsScreen: React.FC = () => {
                     <p className="text-xs text-white/65 mt-0.5">
                       {t.settings.currentVersion}:{" "}
                       <span className="text-sky-300 font-semibold">
-                        v{systemInfo?.appVersion || "1.2.3"}
+                        v{systemInfo?.appVersion || "1.2.4"}
                         {systemInfo?.buildNumber ? ` (Build #${systemInfo.buildNumber})` : ""}
                       </span>{" "}
                       • github.com/ad1k4h/PrimeStation

@@ -325,6 +325,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   eulaAccepted: false,
   supportGamesClosedCount: 0,
   supportPromptNextAt: 10,
+  supportAlreadySupportedCount: 0,
 };
 
 const DEFAULT_CONTROLLER: ControllerStatus = {

@@ -1471,6 +1471,9 @@ pub struct AppSettings {
     /// Next `support_games_closed_count` milestone at which the Support modal should appear (default: 10).
     #[serde(default = "default_support_prompt_next_at")]
     pub support_prompt_next_at: u32,
+    /// Number of times the user has clicked "I Already Supported" (1st => +100 games, 2nd+ => +500 games).
+    #[serde(default)]
+    pub support_already_supported_count: u32,
 }
 
 fn default_install_id() -> String {
@@ -1558,6 +1561,7 @@ impl Default for AppSettings {
             eula_accepted: false,
             support_games_closed_count: 0,
             support_prompt_next_at: 10,
+            support_already_supported_count: 0,
         }
     }
 }

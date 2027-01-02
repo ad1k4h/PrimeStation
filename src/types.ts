@@ -836,6 +836,7 @@ export interface AppSettings {
   eulaAccepted?: boolean;
   supportGamesClosedCount?: number;
   supportPromptNextAt?: number;
+  supportAlreadySupportedCount?: number;
 }
 
 export interface ConnectedControllerInfo {

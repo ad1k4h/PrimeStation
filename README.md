@@ -59,7 +59,7 @@ Stream PrimeStation's full 4K console interface and all your PC games to an **Ap
 
 ## Installation (Windows x64)
 
-1. Download the latest `PrimeStation_1.2.3_x64-setup.exe` from [GitHub Releases](https://github.com/ad1k4h/PrimeStation/releases/latest) or [primestation.ad1k4h.com](https://primestation.ad1k4h.com).
+1. Download the latest `PrimeStation_1.2.4_x64-setup.exe` from [GitHub Releases](https://github.com/ad1k4h/PrimeStation/releases/latest) or [primestation.ad1k4h.com](https://primestation.ad1k4h.com).
 2. Run the installer and launch PrimeStation.
 3. Future updates are detected and installed automatically inside the app.
 
