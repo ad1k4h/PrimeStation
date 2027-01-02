@@ -6435,21 +6435,35 @@ export const SettingsScreen: React.FC = () => {
                       PrimeStation 2027 © Adam &quot;ad1k4h&quot; Kecskes
                     </p>
                     <p className="text-[11px] text-white/50 mt-0.5">
-                      github.com/ad1k4h/PrimeStation • paypal.me/ad1k4h
+                      github.com/ad1k4h/PrimeStation • paypal.me/ad1k4h • revolut.me/ad1k4h
                     </p>
                   </div>
                 </div>
 
-                <button
-                  onClick={() => {
-                    ps5Audio.playSelect();
-                    setDonateModalOpen(true);
-                  }}
-                  className="px-5 py-3 rounded-2xl bg-gradient-to-r from-[#0070ba] to-[#00457c] hover:brightness-110 text-white text-sm font-semibold flex items-center gap-2.5 shadow-lg shrink-0 cursor-pointer transition"
-                >
-                  <BrandIcon idOrUrl="paypal" className="w-5 h-5" />
-                  <span>{t.donate.buttonShort}</span>
-                </button>
+                <div className="flex items-center gap-2.5 shrink-0 flex-wrap justify-end">
+                  <button
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      setDonateModalOpen(true, "manual", "paypal");
+                    }}
+                    className="px-4 py-3 rounded-2xl bg-gradient-to-r from-[#0070ba] to-[#00457c] hover:brightness-110 text-white text-sm font-semibold flex items-center gap-2 shadow-lg shrink-0 cursor-pointer transition"
+                  >
+                    <BrandIcon idOrUrl="paypal" className="w-5 h-5" />
+                    <span>{t.donate.paypalLabel}</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      ps5Audio.playSelect();
+                      setDonateModalOpen(true, "manual", "revolut");
+                    }}
+                    className="px-4 py-3 rounded-2xl bg-gradient-to-r from-zinc-900 to-black hover:from-zinc-800 hover:to-zinc-950 border border-white/25 hover:border-white/50 text-white text-sm font-semibold flex items-center gap-2 shadow-lg shrink-0 cursor-pointer transition"
+                  >
+                    <BrandIcon idOrUrl="revolut" className="w-5 h-5 text-white" />
+                    <span>{t.donate.revolutLabel}</span>
+                    <span className="text-[11px] font-mono text-white/70">@ad1k4h</span>
+                  </button>
+                </div>
               </div>
 
               <div className="p-6 rounded-2xl bg-white/[0.06] border border-white/12 space-y-4">

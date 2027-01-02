@@ -87,7 +87,7 @@ npm run tauri:build
 ## Community & support
 
 - Join the Discord server for feedback, bug reports, and discussion: [https://discord.gg/g3F4bQ6pRJ](https://discord.gg/g3F4bQ6pRJ)
-- Optional support for development: [paypal.me/ad1k4h](https://www.paypal.me/ad1k4h)
+- Optional support for development: [PayPal (`paypal.me/ad1k4h`)](https://www.paypal.com/paypalme/ad1k4h) • [Revolut (`@ad1k4h` — `revolut.me/ad1k4h`)](https://revolut.me/ad1k4h)
 
 ## Development note & license
 

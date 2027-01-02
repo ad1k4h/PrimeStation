@@ -736,6 +736,27 @@ export function App() {
         document.documentElement.classList.add("ps5-cursor-hidden");
         if (isTauriRuntime()) void api.setCursorVisible(false, true);
       }
+      // Track completed game sessions & gently show Support prompt every 10th close
+      // ("Maybe Later" snoozes +10 closes; "I Already Supported" snoozes +100 closes)
+      const nextClosed = (st.settings.supportGamesClosedCount ?? 0) + 1;
+      const nextPromptAt = Math.max(10, st.settings.supportPromptNextAt ?? 10);
+      void st.updateSettings({
+        supportGamesClosedCount: nextClosed,
+        supportPromptNextAt: nextPromptAt,
+      });
+      if (nextClosed >= nextPromptAt) {
+        window.setTimeout(() => {
+          const latest = usePrimeStore.getState();
+          if (
+            !latest.runningGame &&
+            !latest.donateModalOpen &&
+            !latest.onboardingOpen &&
+            !latest.featureSetupOpen
+          ) {
+            latest.setDonateModalOpen(true, "prompt");
+          }
+        }, 1400);
+      }
       if (st.settings.autoCheckUpdates) {
         window.setTimeout(() => void usePrimeStore.getState().checkForUpdates(true, false), 2500);
       }

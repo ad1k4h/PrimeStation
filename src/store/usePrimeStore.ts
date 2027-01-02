@@ -323,6 +323,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   demoMode: false,
   usageAnalyticsEnabled: true,
   eulaAccepted: false,
+  supportGamesClosedCount: 0,
+  supportPromptNextAt: 10,
 };
 
 const DEFAULT_CONTROLLER: ControllerStatus = {
@@ -408,6 +410,8 @@ interface PrimeStore {
   inGameUiUnlocked: boolean;
   controlCenterInitialPanel: "power" | null;
   donateModalOpen: boolean;
+  donateModalMode: "manual" | "prompt";
+  donateInitialProvider: "paypal" | "revolut";
   onboardingOpen: boolean;
   featureSetupOpen: boolean;
   profileSwitcherOpen: boolean;
@@ -466,7 +470,11 @@ interface PrimeStore {
   openInGameOverlay: () => void;
   setInGameOverlayBackdrop: (url: string | null) => void;
   unlockPrimeStationInGame: () => void;
-  setDonateModalOpen: (open: boolean) => void;
+  setDonateModalOpen: (
+    open: boolean,
+    mode?: "manual" | "prompt",
+    provider?: "paypal" | "revolut",
+  ) => void;
   setOnboardingOpen: (open: boolean) => void;
   setFeatureSetupOpen: (open: boolean) => void;
   setProfileSwitcherOpen: (open: boolean) => void;
@@ -635,6 +643,8 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
   inGameUiUnlocked: false,
   controlCenterInitialPanel: null,
   donateModalOpen: false,
+  donateModalMode: "manual",
+  donateInitialProvider: "paypal",
   onboardingOpen: false,
   featureSetupOpen: false,
   profileSwitcherOpen: false,
@@ -964,11 +974,16 @@ export const usePrimeStore = create<PrimeStore>((set, get) => ({
     });
   },
 
-  setDonateModalOpen: (open) => {
+  setDonateModalOpen: (open, mode, provider) => {
     if (get().activeScreen === "browser" && isTauriRuntime()) {
       void api.browserSetVisible(!open);
     }
-    set({ donateModalOpen: open, controlCenterOpen: false });
+    set((state) => ({
+      donateModalOpen: open,
+      donateModalMode: open ? (mode ?? "manual") : "manual",
+      donateInitialProvider: open ? (provider ?? state.donateInitialProvider) : state.donateInitialProvider,
+      controlCenterOpen: false,
+    }));
   },
 
   setOnboardingOpen: (open) => {

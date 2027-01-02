@@ -169,13 +169,27 @@ export const hu: TranslationDict = {
 
   donate: {
     badge: "PrimeStation Támogatás",
-    title: "Támogasd a fejlesztőt",
+    promptBadge: "Tetszik a PrimeStation?",
+    title: "Támogasd a fejlesztést",
+    promptTitle: "Tetszik a PrimeStation? Ha igen, támogasd a fejlesztést!",
     description:
-      "A PrimeStationt szívvel-lélekkel készíti Adam \"ad1k4h\" Kecskes. Ha tetszik, hogy a PC-dből igazi konzol lett, PayPalon keresztül támogathatod a további fejlesztést.",
+      "A PrimeStation 100%-ban ingyenes, reklámmentes és nyílt forráskódú projekt, amelyet Adam „ad1k4h” Kecskes készít szívvel-lélekkel. Ha tetszik, hogy a PC-dből igazi nappali konzol lett, PayPalon vagy Revoluton (@ad1k4h) keresztül támogathatod a további fejlesztést.",
+    promptDescription:
+      "Már {count} játékmenetet zártál a PrimeStationnel! A program 100%-ban ingyenes, reklámmentes és nyílt forráskódú — ha örömet szerzett és feldobta a nappali gamer élményedet, egy kávé árával PayPalon vagy Revoluton (Revtag: @ad1k4h) hatalmasat segítesz az új funkciók és a folyamatos frissítések elkészítésében.",
     openInPrimeBrowser: "Támogatás a PrimeBrowserben",
-    openExternal: "PayPal megnyitása külső böngészőben",
+    openExternal: "Megnyitás külső böngészőben",
     scanQrHint: "Olvasd be a telefonod kamerájával közvetlenül a kanapéról",
-    buttonShort: "Támogatás (PayPal)",
+    buttonShort: "Támogatás",
+    paypalLabel: "PayPal",
+    revolutLabel: "Revolut",
+    revolutTag: "Revtag: @ad1k4h",
+    maybeLater: "Majd később",
+    maybeLaterHint: "10 játék múlva",
+    alreadySupported: "Már támogattam",
+    alreadySupportedHint: "100 játék múlva",
+    thankYouTitle: "Köszönjük, hogy támogatod a PrimeStationt!",
+    thankYouSub: "Hatalmas segítség abban, hogy a PrimeStation továbbra is ingyenesen fejlődhessen.",
+    switchHint: "Váltás: PayPal / Revolut",
   },
 
   addGame: {

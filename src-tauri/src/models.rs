@@ -1465,10 +1465,20 @@ pub struct AppSettings {
     pub usage_analytics_enabled: bool,
     #[serde(default)]
     pub eula_accepted: bool,
+    /// Total number of game sessions closed since installation (used for the periodic Support prompt).
+    #[serde(default)]
+    pub support_games_closed_count: u32,
+    /// Next `support_games_closed_count` milestone at which the Support modal should appear (default: 10).
+    #[serde(default = "default_support_prompt_next_at")]
+    pub support_prompt_next_at: u32,
 }
 
 fn default_install_id() -> String {
     uuid::Uuid::new_v4().to_string()
+}
+
+fn default_support_prompt_next_at() -> u32 {
+    10
 }
 
 fn default_true_flag() -> bool {
@@ -1546,6 +1556,8 @@ impl Default for AppSettings {
             install_id: default_install_id(),
             usage_analytics_enabled: true,
             eula_accepted: false,
+            support_games_closed_count: 0,
+            support_prompt_next_at: 10,
         }
     }
 }

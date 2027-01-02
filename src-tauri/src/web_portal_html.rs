@@ -564,7 +564,8 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
 
   /* Live Screen Stream & Remote Gamepad Stage */
   .stream-stage {{ position:relative; width:100%; aspect-ratio:16/9; max-height:76vh; background:#02050c; border:1px solid rgba(56,189,248,.32); border-radius:22px; overflow:hidden; display:flex; align-items:center; justify-content:center; box-shadow:0 28px 70px rgba(0,0,0,.82); cursor:default; }}
-  .stream-stage.live-playing, .stream-stage.live-playing * {{ cursor:none !important; }}
+  .stream-stage.live-playing.hide-cursor, .stream-stage.live-playing.hide-cursor * {{ cursor:none !important; }}
+  .kbd-hint {{ font-size:.62rem; font-weight:800; letter-spacing:.04em; opacity:.82; padding:1px 5px; border-radius:5px; background:rgba(255,255,255,.12); border:1px solid rgba(255,255,255,.18); }}
   .stream-stage video {{ width:100%; height:100%; object-fit:contain; background:#000; display:block; }}
   .stream-stage-loader {{ position:absolute; inset:0; z-index:5; background:rgba(2,6,16,.84); backdrop-filter:blur(14px); display:none; flex-direction:column; align-items:center; justify-content:center; gap:12px; text-align:center; padding:20px; }}
   .stream-stage-loader.show {{ display:flex; }}
@@ -994,6 +995,8 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
             <input id="ls-vol" type="range" min="0" max="1" step="0.05" value="1" style="width:76px;accent-color:#38bdf8;" title="Volume" />
             <button class="btn active" id="ls-kbm-btn" title="Keyboard &amp; Mouse">🖱+⌨️ ON</button>
             <button class="btn" id="ls-lock-btn" title="Pointer Lock for 3D FPS games">🎯 FPS</button>
+            <button class="btn hidden" id="ls-shot-btn" title="Screenshot (F9 / Alt+S)">📸 Screenshot <span class="kbd-hint">F9</span></button>
+            <button class="btn hidden" id="ls-replay-btn" title="Instant Replay (F10 / Alt+R)">🎬 Replay <span class="kbd-hint">F10</span></button>
             <button class="btn" id="ls-fs-btn">⛶ Fullscreen</button>
           </div>
         </div>
@@ -3360,9 +3363,28 @@ function bindStreamKbmEvents() {{
   }}, {{ passive: false }});
 
   window.addEventListener("keydown", e => {{
-    if (!lsStreaming || !lsKbmEnabled || !lsConfig.allowGamepad || activeTab !== "stream") return;
+    if (activeTab !== "stream") return;
     const tag = (document.activeElement?.tagName || "").toUpperCase();
     if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+    // Live Stream Capture Hotkeys (when enabled in PrimeStation Settings):
+    // F9 or Alt+S => Screenshot | F10 or Alt+R => Instant Replay (never forwarded to remote PC!)
+    if (!e.repeat && (e.code === "F9" || (e.altKey && !e.ctrlKey && !e.metaKey && e.code === "KeyS"))) {{
+      if (lsConfig.screenshotEnabled === true) {{
+        e.preventDefault();
+        e.stopPropagation();
+        triggerStreamCaptureBtn("screenshot");
+        return;
+      }}
+    }}
+    if (!e.repeat && (e.code === "F10" || (e.altKey && !e.ctrlKey && !e.metaKey && e.code === "KeyR"))) {{
+      if (lsConfig.replayEnabled === true) {{
+        e.preventDefault();
+        e.stopPropagation();
+        triggerStreamCaptureBtn("replay");
+        return;
+      }}
+    }}
+    if (!lsStreaming || !lsKbmEnabled || !lsConfig.allowGamepad) return;
     // Allow Esc to unlock Pointer Lock cleanly while still forwarding in non-locked mode
     if (e.code === "Escape" && document.pointerLockElement) return;
     e.preventDefault();
@@ -3372,6 +3394,8 @@ function bindStreamKbmEvents() {{
     if (!lsStreaming || !lsKbmEnabled || !lsConfig.allowGamepad || activeTab !== "stream") return;
     const tag = (document.activeElement?.tagName || "").toUpperCase();
     if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+    if ((e.code === "F9" || (e.altKey && e.code === "KeyS")) && lsConfig.screenshotEnabled === true) return;
+    if ((e.code === "F10" || (e.altKey && e.code === "KeyR")) && lsConfig.replayEnabled === true) return;
     e.preventDefault();
     sendKbmImmediate({{ kind: "keyup", code: e.code }});
   }});
@@ -3582,6 +3606,51 @@ document.getElementById("ls-encoder")?.addEventListener("change", e => {{
 }});
 syncEncoderDynamicDropdowns("auto", "p2", "ll");
 
+function syncStreamCursorClass() {{
+  const st = document.getElementById("ls-stage");
+  if (!st) return;
+  const wantCursor = lsConfig.showCursor === true;
+  st.classList.toggle("hide-cursor", lsStreaming && !wantCursor);
+}}
+
+let lsCapBusy = false;
+async function triggerStreamCaptureBtn(kind) {{
+  if (lsCapBusy) return;
+  const btn = document.getElementById(kind === "screenshot" ? "ls-shot-btn" : "ls-replay-btn");
+  lsCapBusy = true;
+  if (btn) btn.classList.add("sky");
+  try {{
+    await triggerRemoteCapture(kind);
+  }} finally {{
+    setTimeout(() => {{
+      lsCapBusy = false;
+      if (btn) btn.classList.remove("sky");
+    }}, 500);
+  }}
+}}
+
+function syncStreamCaptureControls() {{
+  const shotBtn = document.getElementById("ls-shot-btn");
+  const repBtn = document.getElementById("ls-replay-btn");
+  const showShot = lsConfig.screenshotEnabled === true;
+  const showRep = lsConfig.replayEnabled === true;
+  if (shotBtn) {{
+    shotBtn.classList.toggle("hidden", !showShot);
+    shotBtn.title = IS_HU ? "Screenshot készítése (F9 / Alt+S)" : "Take Screenshot (F9 / Alt+S)";
+  }}
+  if (repBtn) {{
+    repBtn.classList.toggle("hidden", !showRep);
+    repBtn.title = IS_HU ? "Instant Replay mentése (F10 / Alt+R)" : "Save Instant Replay (F10 / Alt+R)";
+  }}
+}}
+
+document.getElementById("ls-shot-btn")?.addEventListener("click", () => triggerStreamCaptureBtn("screenshot"));
+document.getElementById("ls-replay-btn")?.addEventListener("click", () => triggerStreamCaptureBtn("replay"));
+document.getElementById("ls-show-cursor")?.addEventListener("change", e => {{
+  lsConfig.showCursor = Boolean(e.target.checked);
+  syncStreamCursorClass();
+}});
+
 async function loadStreamConfig() {{
   if (!ALLOW_S) return;
   try {{
@@ -3611,6 +3680,8 @@ async function loadStreamConfig() {{
     document.getElementById("ls-allow-gp").checked = c.allowGamepad !== false;
     const curEl = document.getElementById("ls-show-cursor");
     if (curEl) curEl.checked = c.showCursor === true;
+    syncStreamCursorClass();
+    syncStreamCaptureControls();
     if (!c.ffmpegAvailable) {{
       document.getElementById("ls-status-pill").textContent = IS_HU ? "FFmpeg szükséges (Beállítások → Rögzítés)" : "FFmpeg required (Settings → Capture)";
     }}
@@ -4085,6 +4156,7 @@ async function startLiveStream(isReconnect = false) {{
   stopLiveStream(false, true);
   lsStreaming = true;
   document.getElementById("ls-stage")?.classList.add("live-playing");
+  syncStreamCursorClass();
   const vid = document.getElementById("ls-video");
   const ph = document.getElementById("ls-placeholder");
   const stPill = document.getElementById("ls-status-pill");
@@ -4262,7 +4334,9 @@ async function startLiveStream(isReconnect = false) {{
 function stopLiveStream(callApi = true, keepPlaceholderHidden = false) {{
   lsStreaming = false;
   clearStreamLowFpsWarning();
-  document.getElementById("ls-stage")?.classList.remove("live-playing");
+  const lsStageEl = document.getElementById("ls-stage");
+  lsStageEl?.classList.remove("live-playing");
+  lsStageEl?.classList.remove("hide-cursor");
   stopLiveAudio();
   clearTimeout(lsReconnectTimer);
   clearInterval(lsWatchdogTimer);
@@ -4335,6 +4409,8 @@ document.getElementById("ls-apply-btn")?.addEventListener("click", async () => {
   }});
   if (r.ok) {{
     lsConfig = await r.json();
+    syncStreamCursorClass();
+    syncStreamCaptureControls();
     showToast(IS_HU ? "Stream beállítások mentve!" : "Stream settings saved!");
     if (lsStreaming) startLiveStream();
   }} else {{

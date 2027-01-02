@@ -834,6 +834,8 @@ export interface AppSettings {
   installId?: string;
   usageAnalyticsEnabled?: boolean;
   eulaAccepted?: boolean;
+  supportGamesClosedCount?: number;
+  supportPromptNextAt?: number;
 }
 
 export interface ConnectedControllerInfo {

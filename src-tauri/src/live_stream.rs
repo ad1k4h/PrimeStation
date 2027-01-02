@@ -102,9 +102,19 @@ struct HeldInputState {
 }
 
 static WEB_REMOTE_VIGEM_PLUGGED: AtomicBool = AtomicBool::new(false);
+static WEB_STREAM_FORCE_CURSOR: AtomicBool = AtomicBool::new(false);
+static LAST_CURSOR_WAKE_MS: AtomicU64 = AtomicU64::new(0);
 
 pub fn is_web_remote_gamepad_plugged() -> bool {
     WEB_REMOTE_VIGEM_PLUGGED.load(Ordering::Relaxed)
+}
+
+/// Returns true while a Web Companion Live Stream is actively running with
+/// "Show Windows mouse cursor in stream" (`stream_show_cursor`) enabled.
+/// Prevents PrimeStation's couch cursor auto-hide from hiding the OS pointer
+/// that DXGI `ddagrab=draw_mouse=1` needs to capture.
+pub fn is_web_stream_cursor_forced() -> bool {
+    WEB_STREAM_FORCE_CURSOR.load(Ordering::Relaxed)
 }
 
 #[cfg(target_os = "windows")]
@@ -141,6 +151,7 @@ pub struct LiveStreamManager {
     active_pid: Mutex<Option<u32>>,
     active_pc: Mutex<Option<Arc<RTCPeerConnection>>>,
     active_audio_stop: Mutex<Option<Arc<AtomicBool>>>,
+    active_app: Mutex<Option<AppHandle>>,
     active_encoder: Mutex<String>,
     active_capture: Mutex<String>,
     menu_edge: Mutex<MenuEdgeState>,
@@ -158,6 +169,7 @@ impl LiveStreamManager {
             active_pid: Mutex::new(None),
             active_pc: Mutex::new(None),
             active_audio_stop: Mutex::new(None),
+            active_app: Mutex::new(None),
             active_encoder: Mutex::new("inactive".to_string()),
             active_capture: Mutex::new(String::new()),
             menu_edge: Mutex::new(MenuEdgeState::default()),
@@ -190,8 +202,32 @@ impl LiveStreamManager {
         mgr
     }
 
+    /// Ensures the Windows OS + WebView2 cursor is visibly shown (unparked) whenever a Web
+    /// Live Stream is running with `stream_show_cursor == true`, and releases that override cleanly
+    /// when turned off or when the stream stops.
+    pub fn set_stream_cursor_override(&self, app: &AppHandle, show: bool) {
+        if let Ok(mut lock) = self.active_app.lock() {
+            *lock = Some(app.clone());
+        }
+        WEB_STREAM_FORCE_CURSOR.store(show, Ordering::SeqCst);
+        if show {
+            crate::dualsense::unpark_desktop_cursor_if_parked();
+            crate::set_main_cursor_visible(app, true);
+            let _ = app.emit("physical-mouse-visible", true);
+        } else if !crate::dualsense::is_desktop_mouse_active() {
+            let game_running = app
+                .try_state::<crate::AppState>()
+                .map(|st| st.launcher.get_running().is_some() && !st.launcher.is_overlay_active())
+                .unwrap_or(false);
+            if !game_running {
+                crate::hide_and_park_cursor_if_controller_mode(app);
+            }
+        }
+    }
+
     /// Stops any active FFmpeg stream, WebRTC peer connection & WASAPI audio loopback immediately -> 0% CPU/GPU load!
     pub fn stop_stream(&self) {
+        let was_cursor_forced = WEB_STREAM_FORCE_CURSOR.swap(false, Ordering::SeqCst);
         self.active_gen.fetch_add(1, Ordering::SeqCst);
         self.stop_audio_only();
         if let Ok(mut pc_lock) = self.active_pc.lock() {
@@ -216,6 +252,21 @@ impl LiveStreamManager {
         #[cfg(target_os = "windows")]
         if let Ok(mut v) = self.vigem.lock() {
             *v = None;
+        }
+        if was_cursor_forced && !crate::dualsense::is_desktop_mouse_active() {
+            if let Ok(lock) = self.active_app.lock() {
+                if let Some(ref app) = *lock {
+                    let game_running = app
+                        .try_state::<crate::AppState>()
+                        .map(|st| {
+                            st.launcher.get_running().is_some() && !st.launcher.is_overlay_active()
+                        })
+                        .unwrap_or(false);
+                    if !game_running {
+                        crate::hide_and_park_cursor_if_controller_mode(app);
+                    }
+                }
+            }
         }
     }
 
@@ -312,6 +363,7 @@ impl LiveStreamManager {
         }
 
         // Spawn raw Annex-B H.264 FFmpeg first so we validate the capture/encoder pipeline upfront
+        self.set_stream_cursor_override(&app, cfg.stream_show_cursor);
         let live_for_spawn = Arc::clone(self);
         let mut h264_cfg = cfg.clone();
         h264_cfg.stream_codec = "h264".to_string();
@@ -794,6 +846,31 @@ impl LiveStreamManager {
     }
 
     pub fn apply_remote_input(&self, ev: RemoteInputEvent) {
+        let is_mouse = matches!(
+            ev,
+            RemoteInputEvent::Move { .. }
+                | RemoteInputEvent::Rel { .. }
+                | RemoteInputEvent::Mousedown { .. }
+        );
+        if is_mouse && is_web_stream_cursor_forced() {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let prev = LAST_CURSOR_WAKE_MS.load(Ordering::Relaxed);
+            if now_ms.saturating_sub(prev) >= 1800
+                && LAST_CURSOR_WAKE_MS
+                    .compare_exchange(prev, now_ms, Ordering::SeqCst, Ordering::Relaxed)
+                    .is_ok()
+            {
+                if let Ok(lock) = self.active_app.lock() {
+                    if let Some(ref app) = *lock {
+                        crate::dualsense::unpark_desktop_cursor_if_parked();
+                        let _ = app.emit("physical-mouse-visible", true);
+                    }
+                }
+            }
+        }
         match ev {
             RemoteInputEvent::Move { x, y } => {
                 win_input::mouse_move_norm(x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));

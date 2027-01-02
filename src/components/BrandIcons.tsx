@@ -204,6 +204,18 @@ export const BrandIcon: React.FC<BrandIconProps> = ({ idOrUrl, className = "w-10
     );
   }
 
+  if (key.includes("revolut")) {
+    return (
+      <svg viewBox="0 0 64 64" fill="none" className={className} aria-label="Revolut">
+        <rect x="14" y="22.5" width="10.2" height="31.5" rx="1" fill="currentColor" />
+        <path
+          d="M14 10H36C45.8 10 51.5 15.1 51.5 22.8C51.5 29.3 47.3 33.9 40.3 35.1L52 54H40.1L28.4 35.6H27.2V27.4H35.6C39.4 27.4 41.6 25.6 41.6 22.7C41.6 19.7 39.4 18 35.6 18H14V10Z"
+          fill="currentColor"
+        />
+      </svg>
+    );
+  }
+
   // Real high-res website Favicon for custom bookmarks — served from permanent local disk cache!
   if (domain && (cachedSrc || faviconStep < 2)) {
     const src =

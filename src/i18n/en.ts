@@ -167,13 +167,27 @@ export const en = {
 
   donate: {
     badge: "Support PrimeStation",
-    title: "Support the Creator",
+    promptBadge: "Enjoying PrimeStation?",
+    title: "Support Development",
+    promptTitle: "Enjoying PrimeStation? Support Development!",
     description:
-      "PrimeStation is crafted with passion by Adam \"ad1k4h\" Kecskes. If you enjoy turning your PC into a real console, you can support ongoing development via PayPal.",
-    openInPrimeBrowser: "Donate via PrimeBrowser",
-    openExternal: "Open PayPal in System Browser",
+      "PrimeStation is 100% free, ad-free, and open source — crafted with passion by Adam \"ad1k4h\" Kecskes. If turning your PC into a real living-room console brought you joy, you can fuel ongoing updates via PayPal or Revolut (@ad1k4h).",
+    promptDescription:
+      "You've already finished {count} game sessions with PrimeStation! It's 100% free, ad-free, and open source, built with love for living-room PC gamers. If PrimeStation elevated your gaming experience, buying the developer a coffee via PayPal or Revolut (@ad1k4h) directly helps keep new features and updates coming.",
+    openInPrimeBrowser: "Support in PrimeBrowser",
+    openExternal: "Open in System Browser",
     scanQrHint: "Scan with your phone camera directly from your couch",
-    buttonShort: "Donate (PayPal)",
+    buttonShort: "Support",
+    paypalLabel: "PayPal",
+    revolutLabel: "Revolut",
+    revolutTag: "Revtag: @ad1k4h",
+    maybeLater: "Maybe Later",
+    maybeLaterHint: "Remind in 10 games",
+    alreadySupported: "I Already Supported",
+    alreadySupportedHint: "Hide for 100 games",
+    thankYouTitle: "Thank you for supporting PrimeStation!",
+    thankYouSub: "Your generosity helps keep PrimeStation free and constantly improving.",
+    switchHint: "Switch PayPal / Revolut",
   },
 
   addGame: {

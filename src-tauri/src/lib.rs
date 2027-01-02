@@ -585,7 +585,9 @@ pub fn set_main_cursor_visible(app: &AppHandle, visible: bool) {
 }
 
 fn set_main_cursor_visible_inner(app: &AppHandle, visible: bool, send_nudge: bool) {
-    if !visible && dualsense::is_desktop_mouse_active() {
+    if !visible
+        && (dualsense::is_desktop_mouse_active() || live_stream::is_web_stream_cursor_forced())
+    {
         return;
     }
     MAIN_CURSOR_VISIBLE.store(visible, std::sync::atomic::Ordering::SeqCst);
@@ -682,8 +684,9 @@ fn start_physical_mouse_watcher(app: AppHandle) {
                     continue;
                 }
 
-                // Never interfere while Controller Mouse Mode is steering the cursor or while a game owns foreground!
-                if dualsense::is_desktop_mouse_active() {
+                // Never interfere while Controller Mouse Mode or Web Live Stream cursor display is active,
+                // or while a game owns foreground!
+                if dualsense::is_desktop_mouse_active() || live_stream::is_web_stream_cursor_forced() {
                     shown_by_physical = false;
                     PHYSICAL_MOUSE_VISIBLE.store(false, std::sync::atomic::Ordering::SeqCst);
                     unsafe {
@@ -752,6 +755,7 @@ fn start_physical_mouse_watcher(app: AppHandle) {
 /// user disabled Cursor Auto-Hide!
 pub fn hide_and_park_cursor_if_controller_mode(app: &AppHandle) {
     if dualsense::is_desktop_mouse_active()
+        || live_stream::is_web_stream_cursor_forced()
         || !CURSOR_AUTO_HIDE_ENABLED.load(std::sync::atomic::Ordering::SeqCst)
     {
         return;

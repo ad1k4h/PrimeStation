@@ -1781,6 +1781,11 @@ async fn handle_connection(
     if req.path == "/api/stream/config" && req.method == "GET" {
         let (gp_active, gp_kind) = state.live_stream.remote_gamepad_active();
         let (act_enc, act_cap, act_audio) = state.live_stream.active_info();
+        let (shot_en, replay_en) = state
+            .settings
+            .lock()
+            .map(|s| (s.capture.screenshot_enabled, s.capture.instant_replay_enabled))
+            .unwrap_or((true, false));
         return write_json(
             &mut stream,
             "200 OK",
@@ -1803,6 +1808,8 @@ async fn handle_connection(
                 "audioBitrateKbps": portal_cfg.stream_audio_bitrate_kbps,
                 "allowGamepad": portal_cfg.stream_allow_gamepad,
                 "showCursor": portal_cfg.stream_show_cursor,
+                "screenshotEnabled": shot_en,
+                "replayEnabled": replay_en,
                 "activeEncoder": act_enc,
                 "activeCapture": act_cap,
                 "activeAudio": act_audio,
@@ -1938,6 +1945,11 @@ async fn handle_connection(
             if lang == "hu" { "Élő közvetítés beállítva" } else { "Live Stream Configured" },
             &summary,
         );
+        let (shot_en, replay_en) = state
+            .settings
+            .lock()
+            .map(|s| (s.capture.screenshot_enabled, s.capture.instant_replay_enabled))
+            .unwrap_or((true, false));
         return write_json(
             &mut stream,
             "200 OK",
@@ -1959,6 +1971,8 @@ async fn handle_connection(
                 "audioBitrateKbps": updated.stream_audio_bitrate_kbps,
                 "allowGamepad": updated.stream_allow_gamepad,
                 "showCursor": updated.stream_show_cursor,
+                "screenshotEnabled": shot_en,
+                "replayEnabled": replay_en,
             }),
         )
         .await;
@@ -2156,6 +2170,9 @@ async fn handle_connection(
             .await;
         }
         let gpu_vendor = state.telemetry.snapshot().gpu_vendor;
+        state
+            .live_stream
+            .set_stream_cursor_override(&app, portal_cfg.stream_show_cursor);
         let spawned = {
             let live_arc = Arc::clone(&state.live_stream);
             let cfg_clone = portal_cfg.clone();
