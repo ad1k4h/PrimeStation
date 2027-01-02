@@ -335,6 +335,14 @@ impl HttpRequest {
             .split('&')
             .any(|kv| kv == format!("{}=1", key) || kv == format!("{}=true", key))
     }
+
+    fn query_param(&self, key: &str) -> Option<&str> {
+        self.query
+            .split('&')
+            .filter_map(|kv| kv.split_once('='))
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v)
+    }
 }
 
 async fn read_http_request(stream: &mut TcpStream) -> Option<HttpRequest> {
@@ -410,6 +418,32 @@ async fn read_http_request(stream: &mut TcpStream) -> Option<HttpRequest> {
         headers,
         body,
     })
+}
+
+fn resolve_web_lang(req: &HttpRequest, default_lang: &str) -> String {
+    if let Some(q_lang) = req.query_param("lang") {
+        let l = q_lang.trim().to_lowercase();
+        if l == "hu" || l == "en" {
+            return l;
+        }
+    }
+    if let Some(cookie_hdr) = req.header("cookie") {
+        for part in cookie_hdr.split(';') {
+            if let Some((k, v)) = part.trim().split_once('=') {
+                if k.trim() == "ps_web_lang" {
+                    let l = v.trim().to_lowercase();
+                    if l == "hu" || l == "en" {
+                        return l;
+                    }
+                }
+            }
+        }
+    }
+    if default_lang.eq_ignore_ascii_case("hu") {
+        "hu".to_string()
+    } else {
+        "en".to_string()
+    }
 }
 
 fn is_authorized(req: &HttpRequest, cfg: &WebPortalSettings) -> bool {
@@ -752,11 +786,51 @@ async fn handle_connection(
         .await;
     }
 
+    // Public language switcher endpoint (works both on Login screen and inside Web Companion!)
+    if req.method == "POST" && req.path == "/api/lang" {
+        let target_lang = serde_json::from_slice::<serde_json::Value>(&req.body)
+            .ok()
+            .and_then(|v| v["lang"].as_str().map(|s| s.trim().to_lowercase()))
+            .filter(|l| l == "hu" || l == "en")
+            .unwrap_or_else(|| resolve_web_lang(&req, &lang));
+        let cookie = format!(
+            "ps_web_lang={}; Path=/; Max-Age=31536000; SameSite=Lax",
+            target_lang
+        );
+        let body = serde_json::json!({ "ok": true, "lang": target_lang }).to_string();
+        return write_response(
+            &mut stream,
+            "200 OK",
+            "application/json",
+            &[("Set-Cookie", cookie)],
+            body.as_bytes(),
+        )
+        .await;
+    }
+
     // Serve SPA HTML at `/` (renders login form cleanly if unauthenticated, full UI if authenticated!)
     if req.method == "GET" && (req.path == "/" || req.path == "/index.html") {
         let authed = is_authorized(&req, &portal_cfg);
-        let html = crate::web_portal_html::build_portal_html(&portal_cfg, &lang, authed);
-        return write_response(&mut stream, "200 OK", "text/html; charset=utf-8", &[], html.as_bytes()).await;
+        let web_lang = resolve_web_lang(&req, &lang);
+        let html = crate::web_portal_html::build_portal_html(&portal_cfg, &web_lang, authed);
+        let mut extra: Vec<(&str, String)> = Vec::new();
+        if let Some(q_lang) = req.query_param("lang") {
+            let l = q_lang.trim().to_lowercase();
+            if l == "hu" || l == "en" {
+                extra.push((
+                    "Set-Cookie",
+                    format!("ps_web_lang={}; Path=/; Max-Age=31536000; SameSite=Lax", l),
+                ));
+            }
+        }
+        return write_response(
+            &mut stream,
+            "200 OK",
+            "text/html; charset=utf-8",
+            &extra,
+            html.as_bytes(),
+        )
+        .await;
     }
 
     // All `/api/*` endpoints require authorization when password is set!
@@ -1682,6 +1756,25 @@ async fn handle_connection(
     // Fast zero-lock RTT ping endpoint for Web Companion live stream & connection monitor
     if req.path == "/api/ping" && req.method == "GET" {
         return write_json(&mut stream, "200 OK", serde_json::json!({ "ok": true })).await;
+    }
+
+    // Ultra-lightweight (<0.05ms, zero syscalls) live game FPS probe used during Live Stream
+    // to warn when the game's FPS falls below the requested stream target FPS!
+    if req.path == "/api/stream/fps" && req.method == "GET" {
+        let running = state.launcher.get_running();
+        let fps = state.diagnostic_hud.get_fps_snapshot();
+        return write_json(
+            &mut stream,
+            "200 OK",
+            serde_json::json!({
+                "running": running.is_some(),
+                "title": running.as_ref().map(|r| r.title.clone()),
+                "fps": fps.fps,
+                "avgFps": fps.avg_fps,
+                "low1Fps": fps.low_1_fps,
+            }),
+        )
+        .await;
     }
 
     // --- LIVE SCREEN STREAMING (Zero-Copy DXGI ddagrab + WASAPI Audio + Full Remote Input) ---

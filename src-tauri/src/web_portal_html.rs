@@ -569,6 +569,12 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
   .stream-stage-loader {{ position:absolute; inset:0; z-index:5; background:rgba(2,6,16,.84); backdrop-filter:blur(14px); display:none; flex-direction:column; align-items:center; justify-content:center; gap:12px; text-align:center; padding:20px; }}
   .stream-stage-loader.show {{ display:flex; }}
   .stream-diag-strip {{ margin-top:12px; padding:12px 14px; border-radius:18px; background:rgba(3,7,18,.68); border:1px solid rgba(148,197,255,.13); display:flex; flex-direction:column; gap:10px; }}
+  .stream-lowfps-banner {{ display:none; align-items:center; gap:10px; padding:9px 13px; border-radius:13px; background:linear-gradient(90deg,rgba(245,158,11,.18),rgba(234,88,12,.12)); border:1px solid rgba(251,191,36,.42); color:#fde68a; font-size:.8rem; font-weight:700; line-height:1.35; }}
+  .stream-lowfps-banner.show {{ display:flex; }}
+  .lang-switch {{ display:inline-flex; padding:2px; border-radius:999px; background:rgba(255,255,255,.06); border:1px solid rgba(148,197,255,.18); gap:2px; }}
+  .lang-switch button {{ border:0; background:transparent; color:var(--muted); border-radius:999px; padding:4px 9px; font-size:.7rem; font-weight:900; letter-spacing:.05em; cursor:pointer; transition:.15s; }}
+  .lang-switch button:hover {{ color:#fff; }}
+  .lang-switch button.active {{ background:linear-gradient(135deg,#38bdf8,#0ea5e9); color:#020617; }}
   .stream-kpi-row {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(125px,1fr)); gap:8px; }}
   .stream-kpi {{ padding:8px 11px; border-radius:12px; background:rgba(15,23,42,.58); border:1px solid rgba(148,197,255,.1); }}
   .stream-kpi small {{ display:block; font-size:.63rem; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); }}
@@ -670,13 +676,19 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
 <!-- LOGIN VIEW -->
 <div class="wrap {login_cls}" id="login-view">
   <div class="glass login-box">
-    <div class="brand" style="margin-bottom:14px;">
-      <span class="brand-emblem">
-        <svg viewBox="0 0 80 80" width="20" height="20" fill="none"><path d="M40 6L70 23V57L40 74L10 57V23L40 6Z" stroke="rgba(125,211,252,.6)" stroke-width="3.5"/><path d="M24 62V19H43.5C52.8 19 58.5 24.4 58.5 32.8C58.5 41.2 52.8 46.6 43.5 46.6H24" stroke="#fff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/><path d="M41 48L60 62" stroke="#38bdf8" stroke-width="7.5" stroke-linecap="round"/></svg>
-      </span>
-      <div>
-        <div>PrimeStation</div>
-        <div class="muted" style="font-size:.73rem;font-weight:600;">Web Companion Portal</div>
+    <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:14px;">
+      <div class="brand">
+        <span class="brand-emblem">
+          <svg viewBox="0 0 80 80" width="20" height="20" fill="none"><path d="M40 6L70 23V57L40 74L10 57V23L40 6Z" stroke="rgba(125,211,252,.6)" stroke-width="3.5"/><path d="M24 62V19H43.5C52.8 19 58.5 24.4 58.5 32.8C58.5 41.2 52.8 46.6 43.5 46.6H24" stroke="#fff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/><path d="M41 48L60 62" stroke="#38bdf8" stroke-width="7.5" stroke-linecap="round"/></svg>
+        </span>
+        <div>
+          <div>PrimeStation</div>
+          <div class="muted" style="font-size:.73rem;font-weight:600;">Web Companion Portal</div>
+        </div>
+      </div>
+      <div class="lang-switch" title="Language / Nyelv">
+        <button type="button" class="{lang_hu_cls}" onclick="setPortalLang('hu')">HU</button>
+        <button type="button" class="{lang_en_cls}" onclick="setPortalLang('en')">EN</button>
       </div>
     </div>
     <p class="muted" style="margin-top:0;line-height:1.5;">{login_sub}</p>
@@ -713,6 +725,10 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
           {tab_torrents}
           {tab_media}
         </nav>
+        <div class="lang-switch" title="Language / Nyelv">
+          <button type="button" class="{lang_hu_cls}" onclick="setPortalLang('hu')">HU</button>
+          <button type="button" class="{lang_en_cls}" onclick="setPortalLang('en')">EN</button>
+        </div>
         <button class="btn danger" id="logout-btn" title="{logout_lbl}">🚪 {logout_lbl}</button>
       </div>
     </div>
@@ -965,6 +981,7 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
             <strong style="font-size:1rem;">📡 {tab_stream_lbl}</strong>
             <span class="pill dl" id="ls-status-pill">{ls_ready_lbl}</span>
             <span class="pill" id="ls-lat-pill" style="display:none;">⚡ --ms</span>
+            <span class="pill pause" id="ls-fps-warn-pill" style="display:none;">⚠️ -- FPS</span>
             <span class="pill" id="ls-gp-pill">🎮 {ls_gp_wait_lbl}</span>
           </div>
           <div class="row" style="gap:8px;">
@@ -999,6 +1016,10 @@ pub fn build_portal_html(cfg: &WebPortalSettings, lang: &str, authed: bool) -> S
 
         <!-- Live Stream Mini-Diagnostics Strip + Real-Time Sparkline Chart (strictly BELOW video!) -->
         <div class="stream-diag-strip" id="ls-diag-strip">
+          <div class="stream-lowfps-banner" id="ls-lowfps-banner">
+            <span style="font-size:1.05rem;flex-shrink:0;">⚠️</span>
+            <span id="ls-lowfps-text"></span>
+          </div>
           <div class="stream-kpi-row">
             <div class="stream-kpi"><small>{ls_lat_lbl}</small><strong id="lsd-lat" style="color:#34d399;">—</strong></div>
             <div class="stream-kpi"><small>LAN PING</small><strong id="lsd-ping" style="color:#38bdf8;">—</strong></div>
@@ -1260,6 +1281,19 @@ let pendingConfirm = null;
 
 function esc(s) {{
   return String(s ?? "").replace(/[&<>"']/g, c => ({{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}})[c]);
+}}
+async function setPortalLang(nextLang) {{
+  const cur = IS_HU ? "hu" : "en";
+  if (nextLang === cur) return;
+  try {{ sessionStorage.setItem("ps_web_tab", activeTab || "diag"); }} catch {{}}
+  try {{
+    await fetch("/api/lang", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json" }},
+      body: JSON.stringify({{ lang: nextLang }}),
+    }});
+  }} catch {{}}
+  location.reload();
 }}
 function showToast(msg) {{
   const el = document.getElementById("web-toast");
@@ -3365,6 +3399,72 @@ let lsLastBufMs = 0;
 let lsLastNetMbps = 0;
 let lsLastFps = 0;
 let lsDiagHistory = [];
+let lsGameFps = 0;
+let lsGameRunning = false;
+let lsLowFpsStreak = 0;
+
+function clearStreamLowFpsWarning() {{
+  lsLowFpsStreak = 0;
+  document.getElementById("ls-lowfps-banner")?.classList.remove("show");
+  const pill = document.getElementById("ls-fps-warn-pill");
+  if (pill) pill.style.display = "none";
+}}
+
+function evaluateStreamLowFpsWarning() {{
+  const banner = document.getElementById("ls-lowfps-banner");
+  const txt = document.getElementById("ls-lowfps-text");
+  const pill = document.getElementById("ls-fps-warn-pill");
+  if (!lsStreaming) {{
+    clearStreamLowFpsWarning();
+    return;
+  }}
+  const targetFps = Math.max(24, Number(lsConfig.fps) || 60);
+  const gameMargin = Math.max(3, Math.round(targetFps * 0.06));
+  const streamMargin = Math.max(5, Math.round(targetFps * 0.14));
+
+  let below = false;
+  let measuredFps = 0;
+  let isGameSource = false;
+
+  if (lsGameRunning && lsGameFps > 0) {{
+    measuredFps = Math.round(lsGameFps);
+    isGameSource = true;
+    below = measuredFps < (targetFps - gameMargin);
+  }} else if (lsGameRunning && lsLastFps > 0) {{
+    measuredFps = Math.round(lsLastFps);
+    below = measuredFps < (targetFps - streamMargin);
+  }}
+
+  if (below) {{
+    lsLowFpsStreak++;
+  }} else {{
+    lsLowFpsStreak = 0;
+  }}
+
+  if (lsLowFpsStreak >= 2) {{
+    if (txt) {{
+      if (isGameSource) {{
+        txt.textContent = IS_HU
+          ? `A játék FPS-e (${{measuredFps}} FPS) a kért stream érték (${{targetFps}} FPS) alá esett — a streamelés teljesítménye csökkenhet.`
+          : `Game FPS (${{measuredFps}} FPS) dropped below the requested stream target (${{targetFps}} FPS) — streaming performance may degrade.`;
+      }} else {{
+        txt.textContent = IS_HU
+          ? `A stream képfrissítése (${{measuredFps}} FPS) a kért ${{targetFps}} FPS alá esett — a streamelés teljesítménye csökkenhet.`
+          : `Stream framerate (${{measuredFps}} FPS) dropped below the requested ${{targetFps}} FPS — streaming performance may degrade.`;
+      }}
+    }}
+    banner?.classList.add("show");
+    if (pill) {{
+      pill.style.display = "inline-flex";
+      pill.textContent = IS_HU
+        ? `⚠️ ${{measuredFps}} / ${{targetFps}} FPS — Teljesítmény csökkenhet`
+        : `⚠️ ${{measuredFps}} / ${{targetFps}} FPS — Perf. may degrade`;
+    }}
+  }} else {{
+    banner?.classList.remove("show");
+    if (pill) pill.style.display = "none";
+  }}
+}}
 
 function showStreamLoader(show, icon, title, sub) {{
   const el = document.getElementById("ls-stage-loader");
@@ -3525,6 +3625,17 @@ function startStreamDiagnosticsLoop(vid) {{
     lsDiagHistory.push({{ lat: lsLastBufMs, ping: lsLastPingMs, net: lsLastNetMbps, fps: lsLastFps }});
     if (lsDiagHistory.length > 60) lsDiagHistory.shift();
     drawStreamDiagChart();
+
+    // Lightweight (<0.05ms) live game FPS check -> warn if game FPS drops below requested stream FPS!
+    try {{
+      const fr = await fetch("/api/stream/fps?t=" + Date.now(), {{ cache: "no-store" }});
+      if (fr.ok) {{
+        const fj = await fr.json();
+        lsGameRunning = Boolean(fj.running);
+        lsGameFps = Number(fj.fps) || 0;
+      }}
+    }} catch {{}}
+    evaluateStreamLowFpsWarning();
   }}, 1000);
 
   // 500ms SELF-HEALING FREEZE WATCHDOG!
@@ -3905,6 +4016,7 @@ async function startLiveStream(isReconnect = false) {{
 
 function stopLiveStream(callApi = true, keepPlaceholderHidden = false) {{
   lsStreaming = false;
+  clearStreamLowFpsWarning();
   document.getElementById("ls-stage")?.classList.remove("live-playing");
   stopLiveAudio();
   clearTimeout(lsReconnectTimer);
@@ -4067,6 +4179,15 @@ window.addEventListener("gamepadconnected", () => {{
 }});
 
 if (!document.getElementById("app-view").classList.contains("hidden")) {{
+  try {{
+    const savedTab = sessionStorage.getItem("ps_web_tab");
+    if (savedTab) {{
+      sessionStorage.removeItem("ps_web_tab");
+      if (["diag", "library", "stream", "torrents", "media"].includes(savedTab)) {{
+        switchTab(savedTab);
+      }}
+    }}
+  }} catch {{}}
   // Wait for ALL initial data (diagnostics + stream config + library + torrents/media) AND first chart paint
   // BEFORE fading out the preloader so the page appears 100% complete with zero late layout jumps!
   const bootTasks = [
@@ -4093,6 +4214,8 @@ if (!document.getElementById("app-view").classList.contains("hidden")) {{
 </body>
 </html>"##,
         lang = if is_hu { "hu" } else { "en" },
+        lang_hu_cls = if is_hu { "active" } else { "" },
+        lang_en_cls = if !is_hu { "active" } else { "" },
         default_user = default_user,
         login_cls = if authed { "hidden" } else { "" },
         app_cls = if authed { "" } else { "hidden" },
